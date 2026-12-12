@@ -8,11 +8,10 @@
 //! the setting — how the submitted value compares with the PREVIOUS one decides nothing, so a
 //! write that differs from the stored value only in case is still the value the group now
 //! carries. Which SOURCE that value is reported under is the sibling rule: the caller's own
-//! (`Source` `user`) where the value differs from the one the parameter's published record
-//! carries, and the published source where the write repeats that published value, since the
-//! value in force is then still the published one. Only `ResetDBParameterGroup` takes the
-//! setting away, after which the parameter reports under the source its published value comes
-//! from again, whichever of the two it was.
+//! (`Source` `user`), because the value in force came from the caller — whether or not it is the
+//! one the parameter's published record carries. Only `ResetDBParameterGroup` takes the setting
+//! away, after which the parameter reports under the source its published value comes from
+//! again.
 //!
 //! The tables span what the rule generalises over: both levels (a DB parameter group and a DB
 //! cluster parameter group), three engine vocabularies, a parameter whose published value the
@@ -152,8 +151,8 @@ async fn reset(router: &MultiServiceRouter, case: &str, group: &str, name: &str)
 
 /// Every value a caller writes is recorded as it was sent and reported back at that value,
 /// write after write — including one that differs from the stored value only in case and one
-/// that is exactly the value the family publishes, which is reported under the published source
-/// because the value in force is then the published one.
+/// that is exactly the value the family publishes, which is reported under the caller's source
+/// just the same because that is where the value in force came from.
 #[tokio::test]
 async fn each_written_value_is_reported_as_the_caller_sent_it() {
     let router = emulator();
@@ -200,13 +199,10 @@ async fn each_written_value_is_reported_as_the_caller_sent_it() {
         for value in values {
             let case = format!("{case}, after writing {value:?}");
             write(&router, level, &case, &group, name, value).await;
-            // Whether this write OVERRIDES the published value, which is what decides the
-            // source the parameter is reported under: a write repeating the published value
-            // leaves the value in force the published one.
-            let overrides = **value != *spec.default_value;
 
             // The whole report carries the parameter once, at the value the request sent, byte
-            // for byte: a parameter has ONE source, and this is the value in force.
+            // for byte, under the caller's source: a parameter has ONE source, and the value in
+            // force came from the caller.
             let whole = one_row(&router, level, &case, &group, name, None).await;
             assert_eq!(
                 whole
@@ -214,21 +210,14 @@ async fn each_written_value_is_reported_as_the_caller_sent_it() {
                     .map(|row| (row.value.clone(), row.source.clone())),
                 Some((
                     Some((*value).to_string()),
-                    Some(
-                        if overrides {
-                            PARAMETER_SOURCE_USER
-                        } else {
-                            published_source
-                        }
-                        .to_string()
-                    )
+                    Some(PARAMETER_SOURCE_USER.to_string())
                 )),
                 "case {case:?}: the whole report must carry the value the request sent, under \
                  the source the value in force comes from, got {whole:?}"
             );
-            // And the two halves PARTITION the group's list: the value is in the caller's half
-            // where it overrides the published one, and in the published half where it repeats
-            // it — never in both and never in neither.
+            // And the two halves PARTITION the group's list: a parameter the group holds a
+            // setting for is in the caller's half and in no other — never in both and never in
+            // neither.
             let own = one_row(
                 &router,
                 level,
@@ -239,17 +228,15 @@ async fn each_written_value_is_reported_as_the_caller_sent_it() {
             )
             .await;
             let half = one_row(&router, level, &case, &group, name, Some(published_source)).await;
-            let selected = if overrides { &own } else { &half };
-            let other = if overrides { &half } else { &own };
             assert_eq!(
-                selected.as_ref().and_then(|row| row.value.clone()),
+                own.as_ref().and_then(|row| row.value.clone()),
                 Some((*value).to_string()),
                 "case {case:?}: the half the value in force comes from must carry it, got \
-                 {selected:?}"
+                 {own:?}"
             );
             assert!(
-                other.is_none(),
-                "case {case:?}: the other half of the report carries it not at all, got {other:?}"
+                half.is_none(),
+                "case {case:?}: the other half of the report carries it not at all, got {half:?}"
             );
         }
     }
@@ -259,8 +246,8 @@ async fn each_written_value_is_reported_as_the_caller_sent_it() {
 /// reports under the source its published value comes from, at that published value.
 ///
 /// The rows span the two kinds of setting a reset clears: one whose value repeats the value the
-/// family publishes (which the group carries all the same, and reports under the published
-/// source) and one that differs from it.
+/// family publishes (which the group carries and reports as the caller's all the same) and one
+/// that differs from it.
 #[tokio::test]
 async fn only_a_reset_takes_the_callers_value_away() {
     let router = emulator();
@@ -299,8 +286,8 @@ async fn only_a_reset_takes_the_callers_value_away() {
         .await;
         assert_eq!(
             own.as_ref().and_then(|row| row.value.clone()),
-            (written != published_value).then(|| written.to_string()),
-            "case {case:?}: the caller's half carries the write only where it overrides the \
+            Some(written.to_string()),
+            "case {case:?}: the caller's half carries the write, whether or not it repeats the \
              published value {published_value:?}, got {own:?}"
         );
 

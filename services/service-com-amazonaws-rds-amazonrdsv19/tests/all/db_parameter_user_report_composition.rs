@@ -3,13 +3,12 @@
 //! End-to-end tests for WHICH rows a `DescribeDBParameters` report narrowed to the caller's
 //! source carries, and for the pages and the continuation `Marker` that follow from them.
 //!
-//! RULE: the report selecting `Source` `user` carries every parameter the GROUP OVERRIDES the
-//! published value of — each under the value the caller submitted — because a parameter group is
-//! a delta over what its family publishes and such a setting is what makes the value in force the
-//! caller's. A setting that repeats the value the published list states is no delta, so that
-//! parameter keeps reporting under the published source and this report carries nothing for it,
-//! while a parameter whose value the engine's own build settles publishes no value at all, so any
-//! setting for it is the caller's. That set is what the report's order and its paging are over: a
+//! RULE: the report selecting `Source` `user` carries every parameter the GROUP holds a caller's
+//! setting for — each under the value the caller submitted — because `Parameter$Source` reports
+//! where the value in force came from, and a value a caller applied came from that caller however
+//! it compares with the one the published list states (a parameter the engine's own build settles
+//! publishes no value at all, so there is nothing to compare with either). That set is what the
+//! report's order and its paging are over: a
 //! page carries the parameters that follow the `Marker` it resumed from, in ascending
 //! `ParameterName` order, filled to `MaxRecords` while rows remain, and the `Marker` it answers
 //! encodes the LAST parameter it served, so the next page continues at the next one and the final
@@ -276,8 +275,8 @@ async fn every_parameter_with_no_published_value_reports_each_written_value_as_t
 // ---------------------------------------------------------------------------
 
 /// One setting written on the group under test: the parameter, the value written, and whether
-/// that value REPEATS the one the family publishes — the settings this report carries nothing
-/// for, which are here so the table is known to span both kinds.
+/// that value REPEATS the one the family publishes — which this report carries just the same,
+/// and which is tracked here so the table is known to span both kinds of setting.
 struct Written {
     name: &'static str,
     value: String,
@@ -317,11 +316,10 @@ fn settings_of_every_kind(family: &str) -> Vec<Written> {
         .collect()
 }
 
-/// A group carrying settings of every kind reports every parameter it OVERRIDES a published
-/// value of, in name order, paged to `MaxRecords` with a `Marker` that encodes the last
+/// A group carrying settings of every kind reports every parameter it holds a setting for, in
+/// name order, paged to `MaxRecords` with a `Marker` that encodes the last
 /// parameter each page served — so the page after a marker opens at the next parameter and the
-/// last page carries the rows that remain, while a setting repeating a published value is no
-/// part of this report at all.
+/// last page carries the rows that remain, a setting repeating a published value among them.
 #[tokio::test]
 async fn the_user_report_pages_every_caller_set_parameter_and_marks_the_last_one_served() {
     let router = emulator();
@@ -331,11 +329,7 @@ async fn the_user_report_pages_every_caller_set_parameter_and_marks_the_last_one
         .filter(|written| written.repeats_the_published_value)
         .map(|written| written.name)
         .collect();
-    let mut expected: Vec<&str> = settings
-        .iter()
-        .filter(|written| !written.repeats_the_published_value)
-        .map(|written| written.name)
-        .collect();
+    let mut expected: Vec<&str> = settings.iter().map(|written| written.name).collect();
     expected.sort_unstable();
     let low = *MAX_RECORDS_RANGE.start() as usize;
     let high = *MAX_RECORDS_RANGE.end() as usize;
@@ -448,9 +442,9 @@ async fn the_user_report_pages_every_caller_set_parameter_and_marks_the_last_one
         );
         for name in &repeating {
             assert!(
-                !served.iter().any(|served| served == name),
-                "case {case:?}: {name} was written with the value its family publishes, so it \
-                 overrides nothing and this report carries it not at all, got {served:?}"
+                served.iter().any(|served| served == name),
+                "case {case:?}: {name} was written with the value its family publishes, which is \
+                 still a value the caller applied, so this report carries it, got {served:?}"
             );
         }
     }

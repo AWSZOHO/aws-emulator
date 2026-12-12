@@ -192,17 +192,16 @@ async fn a_formula_is_a_value_a_numeric_db_parameter_takes() {
                  given, got {stored:?}"
             );
             // WHOSE value it is: the group carries a setting a caller applied, so the formula
-            // is the caller's own — unless it is the very formula the catalog publishes as that
-            // parameter's default, in which case the value in force is still the published one
-            // and the caller-scoped read carries nothing for it (the sibling suite
-            // `parameter_value_source_of_a_setting` pins that rule whole).
+            // is the caller's own — including when it is the very formula the catalog publishes
+            // as that parameter's default, since `Source` reports where the value in force came
+            // from (the sibling suite `parameter_value_source_of_a_setting` pins that rule
+            // whole).
             let own = user_value(&router, &case, &group, name).await;
             assert_eq!(
                 own.as_deref(),
-                (formula != spec.default_value).then_some(formula),
-                "case {case:?}: the caller-scoped read carries the formula only where it \
-                 overrides the published default {:?}, got {own:?}",
-                spec.default_value
+                Some(formula),
+                "case {case:?}: the caller-scoped read carries the formula the caller applied, \
+                 got {own:?}"
             );
         }
     }

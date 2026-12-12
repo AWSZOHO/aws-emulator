@@ -3,28 +3,26 @@
 //! WHO a parameter group's value came from: what `Parameter$Source` reports for a parameter a
 //! modification has set.
 //!
-//! RULE: a parameter group is a delta over the values its family publishes, and `Parameter$Source`
-//! is "the source of the parameter value" out of the closed list its own documentation publishes
-//! ("Valid Values: engine-default | system | user"). So a modification the service ACCEPTED is
-//! recorded against the group and read back as the customer's own —
-//! `DescribeDBClusterParameters` and `DescribeDBParameters` report that parameter with `Source`
-//! `user`, its `ParameterValue` the submitted value and its `ApplyMethod` the one the request
-//! asked for, whichever apply method that was — WHERE the submitted value differs from the value
-//! the engine publishes as that parameter's default. A value that is the very published default
-//! overrides nothing: the value in force is still the published one, so the parameter keeps
-//! reporting exactly the published row it reported before. A parameter nobody has set keeps
-//! reporting under the source its published value comes from (`engine-default`), and a report
-//! narrowed to the customer's source carries only the parameters whose value a modification made
-//! the customer's.
+//! RULE: `Parameter$Source` is "the source of the parameter value" out of the closed list its own
+//! documentation publishes ("Valid Values: engine-default | system | user"), so it reports WHERE
+//! the value in force came from. A modification the service ACCEPTED is recorded against the group
+//! and read back as the customer's own — `DescribeDBClusterParameters` and `DescribeDBParameters`
+//! report that parameter with `Source` `user`, its `ParameterValue` the submitted value and its
+//! `ApplyMethod` the one the request asked for, whichever apply method that was — however that
+//! value compares with the one the engine publishes as the parameter's default, since the value
+//! came from the caller either way. A parameter nobody has set keeps reporting under the source
+//! its published value comes from (`engine-default`), and a report narrowed to the customer's
+//! source carries exactly the parameters a modification has set.
 //!
 //! The rows differ along what the rule generalises over: both parameter-group levels of this one
 //! front door (`ModifyDBClusterParameterGroup` / `ModifyDBParameterGroup`, each read back through
 //! its own describe), several engine vocabularies at each level, the apply method asked for
 //! (`pending-reboot`, and `immediate` for a parameter the engine applies dynamically), the data
-//! type of the parameter (a boolean switch and a parameter of another type), and — the axis the
-//! rule turns on — whether the submitted value EQUALS the value the family publishes as that
-//! parameter's default or differs from it. Every expected value is read from the family's own
-//! published catalog rather than written out, so no row can pass on a value baked into the test.
+//! type of the parameter (a boolean switch and a parameter of another type), and whether the
+//! submitted value EQUALS the value the family publishes as that parameter's default or differs
+//! from it — the rule holds across that axis rather than turning on it. Every expected value is
+//! read from the family's own published catalog rather than written out, so no row can pass on a
+//! value baked into the test.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     family_parameters, published_cluster_parameters, published_db_parameters,
@@ -219,7 +217,7 @@ async fn customer_sourced(router: &MultiServiceRouter, level: Level, group: &str
 }
 
 /// The values one row submits for `spec`, in order: the family's own published default — the case
-/// the rule turns on, since the value in force does not change — and, where the parameter
+/// a value-versus-default comparison would read as no setting at all — and, where the parameter
 /// publishes a value list, one of the other values it admits.
 fn values_for(spec: &ClusterParameterSpec) -> Vec<String> {
     let mut values: Vec<String> = vec![spec.default_value.to_string()];
@@ -236,8 +234,8 @@ fn values_for(spec: &ClusterParameterSpec) -> Vec<String> {
 }
 
 /// RULE: an accepted modification is recorded against the group and read back with `Source`
-/// `user`, the submitted value and the apply method asked for, where that value overrides the
-/// family's published default — and leaves the published row in place where it repeats it.
+/// `user`, the submitted value and the apply method asked for, whether or not that value is the
+/// one the family publishes as the parameter's default.
 #[tokio::test]
 async fn an_accepted_parameter_value_is_reported_as_the_customers_own() {
     let router = emulator();
@@ -278,8 +276,7 @@ async fn an_accepted_parameter_value_is_reported_as_the_customers_own() {
             .cloned();
 
         for spec in &specs {
-            // What the group reports for the parameter BEFORE any write: its published row,
-            // which is what a setting repeating the published value leaves in force.
+            // What the group reports for the parameter BEFORE any write: its published row.
             let published_row = reported(&router, level, &group, spec.name).await;
             assert!(
                 published_row.is_some(),
@@ -301,36 +298,29 @@ async fn an_accepted_parameter_value_is_reported_as_the_customers_own() {
                         "{case}: {family} {} = {value:?} ({apply_method})",
                         spec.name
                     );
-                    let overrides = *value != spec.default_value;
                     expect_ok(
                         &case,
                         modify(&router, level, &group, spec.name, value, apply_method).await,
                     );
                     let read_back = reported(&router, level, &group, spec.name).await;
-                    let expected = if overrides {
-                        Some(Reported {
-                            value: value.clone(),
-                            source: PARAMETER_SOURCE_USER.to_string(),
-                            apply_method: Some((*apply_method).to_string()),
-                        })
-                    } else {
-                        published_row.clone()
-                    };
+                    let expected = Some(Reported {
+                        value: value.clone(),
+                        source: PARAMETER_SOURCE_USER.to_string(),
+                        apply_method: Some((*apply_method).to_string()),
+                    });
                     assert_eq!(
                         read_back.as_ref(),
                         expected.as_ref(),
-                        "case {case:?}: expected the group to report the value in force under \
-                         the source it comes from, got {read_back:?}"
+                        "case {case:?}: expected the group to report the value the caller \
+                         submitted under the caller's source, got {read_back:?}"
                     );
-                    // …and the report narrowed to the customer's source carries it exactly where
-                    // the value in force is the customer's, which is how a client lists the
-                    // overrides a group holds.
+                    // …and the report narrowed to the customer's source carries it, which is how
+                    // a client lists the settings a group holds.
                     let own = customer_sourced(&router, level, &group).await;
-                    assert_eq!(
+                    assert!(
                         own.contains(&spec.name.to_string()),
-                        overrides,
-                        "case {case:?}: expected the customer-sourced report to carry {} == \
-                         {overrides}, got {own:?}",
+                        "case {case:?}: expected the customer-sourced report to carry {}, got \
+                         {own:?}",
                         spec.name
                     );
                 }
@@ -355,22 +345,14 @@ async fn an_accepted_parameter_value_is_reported_as_the_customers_own() {
         }
         let mut own = customer_sourced(&router, level, &group).await;
         own.sort();
-        // The settings in force at the end of the row: a spec whose last written value is the
-        // family's published default overrides nothing, so the customer's half carries it not.
-        let mut set: Vec<String> = specs
-            .iter()
-            .filter(|spec| {
-                values_for(spec)
-                    .last()
-                    .is_some_and(|value| *value != spec.default_value)
-            })
-            .map(|spec| spec.name.to_string())
-            .collect();
+        // The settings in force at the end of the row: every parameter this row wrote, whatever
+        // value it last wrote for it.
+        let mut set: Vec<String> = specs.iter().map(|spec| spec.name.to_string()).collect();
         set.sort();
         assert_eq!(
             own, set,
             "case {case:?}: expected the customer-sourced report to carry exactly the \
-             parameters this group overrides a published value of"
+             parameters this group holds a setting for"
         );
     }
 }

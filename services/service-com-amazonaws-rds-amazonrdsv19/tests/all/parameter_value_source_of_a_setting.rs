@@ -3,15 +3,13 @@
 //! WHICH source a parameter group reports a parameter under once a caller has written a value
 //! on it, on both parameter-group levels of this one `rds` front door.
 //!
-//! The rule: a parameter group is a DELTA over the values its family publishes — it holds what a
-//! caller APPLIED to it, and only resetting a parameter takes that entry away — so
-//! `Parameter$Source`, "the source of the parameter value", is the caller's (`user`) for every
-//! parameter the group OVERRIDES the published value of, under the value the caller submitted,
-//! and the source the family's published value comes from for every other parameter of the
-//! group's list. A setting that writes the very value the family already publishes is no such
-//! delta: the value in force is still the published one, so the parameter keeps reporting under
-//! the published source, and the caller-scoped report carries nothing for it — exactly as it
-//! carried nothing before that setting was applied.
+//! The rule: a parameter group holds what a caller APPLIED to it, and only resetting a parameter
+//! takes that entry away — so `Parameter$Source`, "the source of the parameter value", is the
+//! caller's (`user`) for every parameter the group carries a setting for, under the value the
+//! caller submitted, and the source the family's published value comes from for every other
+//! parameter of the group's list. A setting that writes the very value the family also publishes
+//! is a value that came from the caller just the same, so it reports under the caller's source
+//! too: the published source returns only when a reset takes the entry away.
 //!
 //! The rows span what the rule generalises over: both levels (a DB parameter group and a DB
 //! cluster parameter group), four engine vocabularies, the published-domain forms a value can
@@ -146,7 +144,11 @@ fn admits(spec: &ClusterParameterSpec, value: &str) -> bool {
 
 /// The record `family` publishes for `name` at `level`, resolved for that family
 /// ([`published_spec_for_family`]), or `None` where the family publishes no record of the name.
-fn published(level: Level, family: &str, name: &str) -> Option<ClusterParameterSpec> {
+///
+/// `pub(crate)` with [`source_of_the_published_value`], [`create`] and [`write`] because the
+/// sibling suite `parameter_source_is_where_the_value_came_from` drives a group of either level
+/// through the SAME readers and writers rather than growing a second copy of them.
+pub(crate) fn published(level: Level, family: &str, name: &str) -> Option<ClusterParameterSpec> {
     let spec = match level {
         Level::Instance => published_db_parameter(family, name),
         Level::Cluster => published_cluster_parameters(family)
@@ -158,7 +160,9 @@ fn published(level: Level, family: &str, name: &str) -> Option<ClusterParameterS
 /// The `Source` a report carries for the published parameter `name` at `level`: the source the
 /// value that level's catalogue publishes comes from. A cluster catalogue names no value the
 /// managed service supplies, so every entry of one is the engine's own.
-fn source_of_the_published_value(level: Level, name: &str) -> &'static str {
+///
+/// `pub(crate)`; see [`published`].
+pub(crate) fn source_of_the_published_value(level: Level, name: &str) -> &'static str {
     match level {
         Level::Instance => published_source(name),
         Level::Cluster => PARAMETER_SOURCE_ENGINE_DEFAULT,
@@ -166,7 +170,9 @@ fn source_of_the_published_value(level: Level, name: &str) -> &'static str {
 }
 
 /// Create a parameter group of `family` at `level` and answer the name the store keys it under.
-async fn create(
+///
+/// `pub(crate)`; see [`published`].
+pub(crate) async fn create(
     router: &MultiServiceRouter,
     level: Level,
     case: &str,
@@ -180,7 +186,9 @@ async fn create(
 }
 
 /// Write `value` on `name` in `group` at `level`, asserted to answer 200.
-async fn write(
+///
+/// `pub(crate)`; see [`published`].
+pub(crate) async fn write(
     router: &MultiServiceRouter,
     level: Level,
     case: &str,
@@ -270,11 +278,11 @@ pub(crate) async fn one_row(
     rows.into_iter().next()
 }
 
-/// Every value a caller sets that OVERRIDES the published one is the CALLER's own, while a
-/// parameter no caller has set — and one set to the very value its family publishes — reports
-/// under the source its published value comes from.
+/// Every value a caller sets is the CALLER's own, whether or not it is the value the family
+/// publishes, while a parameter no caller has set reports under the source its published value
+/// comes from.
 #[tokio::test]
-async fn a_set_value_is_the_callers_where_it_overrides_the_published_value() {
+async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
     let router = emulator();
 
     for (index, (case, level, family, name, own)) in ROWS.into_iter().enumerate() {
@@ -340,21 +348,17 @@ async fn a_set_value_is_the_callers_where_it_overrides_the_published_value() {
              {published_source:?}, got {whole:?}"
         );
 
-        // 2. The caller writes the value the family already publishes. The group carries the
-        //    setting, but it overrides nothing — the value in force is still the published one —
-        //    so the parameter keeps reporting under the published source and the caller-scoped
-        //    report carries nothing for it.
+        // 2. The caller writes the value the family already publishes. The group now carries the
+        //    setting, and the value in force came from the caller, so the parameter reports under
+        //    the caller's source and the published half carries it no more.
         for (step, value) in [
             ("the published value", value_published),
-            // 3. A value of the caller's own: now the group DOES override the published value,
-            //    so the parameter is the caller's, at the value submitted.
+            // 3. A value of the caller's own, which is the caller's by the same rule.
             ("a value of the caller's own", own),
-            // 4. And the published value again: the setting is back to overriding nothing, so
-            //    the parameter reports under the published source once more.
+            // 4. And the published value again: still a value the caller applied.
             ("the published value again", value_published),
         ] {
             let case = format!("{case}, writing {step}");
-            let overrides = value != value_published;
             write(&router, level, &case, &group, name, value).await;
             let own_half = one_row(
                 &router,
@@ -369,12 +373,12 @@ async fn a_set_value_is_the_callers_where_it_overrides_the_published_value() {
                 own_half
                     .as_ref()
                     .map(|row| (row.value.clone(), row.source.clone())),
-                overrides.then(|| (
+                Some((
                     Some(value.to_string()),
                     Some(PARAMETER_SOURCE_USER.to_string())
                 )),
-                "case {case:?}: the caller's half carries the parameter only where the setting \
-                 overrides the published value, got {own_half:?}"
+                "case {case:?}: the caller's half carries every parameter the group holds a \
+                 setting for, got {own_half:?}"
             );
             let whole = one_row(&router, level, &case, &group, name, None).await;
             assert_eq!(
@@ -383,26 +387,17 @@ async fn a_set_value_is_the_callers_where_it_overrides_the_published_value() {
                     .map(|row| (row.value.clone(), row.source.clone())),
                 Some((
                     Some(value.to_string()),
-                    Some(
-                        if overrides {
-                            PARAMETER_SOURCE_USER
-                        } else {
-                            published_source
-                        }
-                        .to_string()
-                    )
+                    Some(PARAMETER_SOURCE_USER.to_string())
                 )),
                 "case {case:?}: the whole report carries the value in force under the source it \
                  comes from, got {whole:?}"
             );
             let published_half =
                 one_row(&router, level, &case, &group, name, Some(published_source)).await;
-            assert_eq!(
+            assert!(
                 published_half.is_none(),
-                overrides,
-                "case {case:?}: the sources partition the group's parameters, so {published_source:?} \
-                 carries the parameter exactly where the caller's half does not, got \
-                 {published_half:?}"
+                "case {case:?}: the sources partition the group's parameters, so \
+                 {published_source:?} carries the parameter no more, got {published_half:?}"
             );
         }
     }
@@ -497,7 +492,7 @@ async fn a_parameter_the_family_publishes_no_value_for_is_always_the_callers() {
                 Some(value.to_string()),
                 Some(PARAMETER_SOURCE_USER.to_string())
             )),
-            "case {case:?}: with no published value to repeat, the caller's value is the \
+            "case {case:?}: with no published value at all, the caller's value is the \
              parameter's own source, got {own_half:?}"
         );
     }

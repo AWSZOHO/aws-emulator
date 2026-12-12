@@ -587,19 +587,15 @@ async fn a_parameter_value_outside_the_published_set_is_refused() {
                     group,
                     "case {case:?}: expected the group name echoed, got {answered}"
                 );
-                // A value the caller applied is reported at the value submitted; WHICH source
-                // it reports under follows from whether it overrides the published value, the
-                // rule the sibling suite `parameter_value_source_of_a_setting` pins whole: a
-                // write repeating the published value leaves the value in force the published
-                // one, so the caller's half carries nothing for it. The published value is the
-                // FAMILY's own, since a record the engine moved between versions reads as that
-                // family carries it (`published_spec_for_family`).
-                let overrides = *value != published_spec_for_family(family, spec).default_value;
+                // A value the caller applied is reported at the value submitted, under the
+                // caller's source — the rule the sibling suite
+                // `parameter_value_source_of_a_setting` pins whole: `Source` reports where the
+                // value in force came from, so a write repeating the value the family publishes
+                // is the caller's just the same.
                 assert_eq!(
                     reported_value(&router, &case, &group, Some("user"), spec.name).await,
-                    overrides.then(|| (value.clone(), PARAMETER_SOURCE_USER.to_string())),
-                    "case {case:?}: the caller's half carries the stored value only where it \
-                     overrides the published one"
+                    Some((value.clone(), PARAMETER_SOURCE_USER.to_string())),
+                    "case {case:?}: the caller's half carries the stored value"
                 );
             }
             for value in &refused {

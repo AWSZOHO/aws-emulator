@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for WHICH of a DB parameter group's settings are OVERRIDES — the question
-//! a `DescribeDBParameters` read narrowed to `Source` `user` answers.
+//! End-to-end tests for WHICH of a DB parameter group's settings the caller's half of the report
+//! carries — the question a `DescribeDBParameters` read narrowed to `Source` `user` answers.
 //!
-//! RULE: `Parameter$Source` is "the source of the parameter value", so a parameter is reported
-//! under the caller's source exactly where the group's stored value DIFFERS from the value that
-//! parameter's published record carries. A parameter group is a delta over the values its family
-//! publishes, and a setting that writes the very value already published is no delta: the value
-//! in force is still the published one and still comes from the source that published it, so such
-//! a setting leaves the parameter in the published half of the report and the caller's half
-//! carries nothing for it. A parameter the published half carries no value for at all — one the
-//! engine autosizes at startup, or a name the family's published list has no record of — has no
-//! published value a setting could repeat, so every setting for it is the caller's.
+//! RULE: `Parameter$Source` is "the source of the parameter value", so it reports WHERE the value
+//! in force came from: a parameter a caller applied to the group is reported under the caller's
+//! source, at the value applied, whether or not that value is the one the parameter's published
+//! record carries — the value came from the caller either way, and only a reset takes the setting
+//! away and returns the parameter to its published row. A parameter the group holds no setting for
+//! reports under the source its published value comes from.
 //!
-//! What this suite pins, and the sibling suites do not: the EMPTINESS of the caller's half as a
-//! whole after a group has been modified (the read a client makes to ask "has this group been
-//! customised?"), and the PARTITION of a filled group's whole report across the three sources.
+//! What this suite pins, and the sibling suites do not: the CONTENT of the caller's half as a
+//! whole after a group has been modified (the read a client makes to ask "what has this group had
+//! applied to it?"), and the PARTITION of a filled group's whole report across the three sources.
 //! `parameter_value_source_of_a_setting` pins one named row's source before and after a write,
 //! `db_parameter_written_value_is_kept` that the value is kept byte for byte, and
 //! `db_parameter_user_report_composition` the pages and the `Marker` of the caller's half.
@@ -34,7 +31,7 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{emulator, expect_ok, REGION};
-use crate::db_parameter_catalog_rows::{an_admitted_value, page, write_all, writable};
+use crate::db_parameter_catalog_rows::{an_admitted_value, page, writable, write_all};
 use crate::db_parameters::{create_group, modify_in};
 use crate::engine_default_parameters::{published_source, Reported};
 
@@ -61,7 +58,7 @@ const ROWS: [Row; 6] = [
         "binlog_row_image",
     ),
     // A parameter whose published value the managed SERVICE supplies, so the half the setting
-    // leaves it in is that source's rather than the engine's.
+    // takes it out of is that source's rather than the engine's.
     (
         "a value the managed service supplies",
         "mysql8.0",
@@ -79,8 +76,8 @@ const ROWS: [Row; 6] = [
         "mysql8.4",
         "innodb_flush_neighbors",
     ),
-    // The one record whose published value MOVES with the engine version, so the value a setting
-    // is compared against is the family's own.
+    // The one record whose published value MOVES with the engine version, so the value the row
+    // writes is the family's own.
     (
         "a record whose published value is the family's own",
         "postgres16",
@@ -152,16 +149,15 @@ fn published(family: &str, name: &str) -> ClusterParameterSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 1: a setting that repeats the published value leaves the caller's half empty
+// Rule 1: a setting is the caller's value, whether or not it repeats the published one
 // ---------------------------------------------------------------------------
 
 /// For each named row: a group whose only setting writes the very value its family publishes
-/// reports an EMPTY caller's half — the group holds no override at all — while its whole report
-/// still carries that parameter once, at the published value, under the source that value comes
-/// from. A second write, of a value the parameter admits that differs from the published one,
-/// then makes the parameter the caller's and the caller's half exactly that one row.
+/// reports that parameter in the caller's half, at that value, and the published half carries it
+/// no more — the value came from the caller. A second write, of a value the parameter admits that
+/// differs from the published one, leaves the caller's half exactly that one row at the new value.
 #[tokio::test]
-async fn a_setting_that_repeats_the_published_value_is_no_override() {
+async fn a_setting_is_the_callers_value_whether_or_not_it_repeats_the_published_one() {
     let router = emulator();
 
     for (index, (case, family, name)) in ROWS.into_iter().enumerate() {
@@ -188,17 +184,23 @@ async fn a_setting_that_repeats_the_published_value_is_no_override() {
             modify_in(&router, REGION, &group, &[(name, published_value, None)]).await,
         );
         let own = half(&router, &case, &group, Some(PARAMETER_SOURCE_USER)).await;
-        assert!(
-            own.is_empty(),
-            "case {case:?}: a setting repeating the published value overrides nothing, so the \
-             caller's half is empty, got {:?}",
-            names(&own)
+        assert_eq!(
+            own.iter()
+                .map(|row| (row.name.clone(), row.value.clone(), row.source.clone()))
+                .collect::<Vec<(String, Option<String>, Option<String>)>>(),
+            vec![(
+                name.to_string(),
+                Some(published_value.to_string()),
+                Some(PARAMETER_SOURCE_USER.to_string())
+            )],
+            "case {case:?}: the caller's half is exactly the setting the caller applied, at the \
+             value applied"
         );
         let whole = half(&router, &case, &group, None).await;
         let carried = row_for(&whole, name);
         assert_eq!(
             carried.map(|row| (row.value.as_deref(), row.source.as_deref())),
-            Some((Some(published_value), Some(source))),
+            Some((Some(published_value), Some(PARAMETER_SOURCE_USER))),
             "case {case:?}: the whole report carries the value in force under the source it \
              comes from, got {carried:?}"
         );
@@ -214,13 +216,13 @@ async fn a_setting_that_repeats_the_published_value_is_no_override() {
         );
         let published_half = half(&router, &case, &group, Some(source)).await;
         assert!(
-            row_for(&published_half, name).is_some(),
-            "case {case:?}: the published half carries the parameter the setting left to it, got \
-             {:?}",
+            row_for(&published_half, name).is_none(),
+            "case {case:?}: the sources partition the group's parameters, so {source:?} carries \
+             the parameter no more, got {:?}",
             names(&published_half)
         );
 
-        // …and then a value of the caller's own, which the group DOES override with.
+        // …and then a value of the caller's own, which is the caller's by the same rule.
         expect_ok(
             &case,
             modify_in(&router, REGION, &group, &[(name, &own_value, None)]).await,
@@ -235,7 +237,7 @@ async fn a_setting_that_repeats_the_published_value_is_no_override() {
                 Some(own_value.clone()),
                 Some(PARAMETER_SOURCE_USER.to_string())
             )],
-            "case {case:?}: the caller's half is exactly the parameter the group now overrides"
+            "case {case:?}: the caller's half is exactly the parameter the group now sets"
         );
         let published_half = half(&router, &case, &group, Some(source)).await;
         assert!(
@@ -251,9 +253,9 @@ async fn a_setting_that_repeats_the_published_value_is_no_override() {
 // ---------------------------------------------------------------------------
 
 /// The same class DERIVED from two whole published catalogues: a group filled with settings of
-/// both kinds reports the caller's half as exactly the settings that override a published value,
-/// the published halves as exactly the rest of its family's list, and every parameter once —
-/// each at the value in force.
+/// both kinds reports the caller's half as exactly the settings it was written with — the ones
+/// repeating a published value among them — the published halves as exactly the rest of its
+/// family's list, and every parameter once, each at the value in force.
 #[tokio::test]
 async fn the_sources_partition_a_filled_groups_report() {
     let router = emulator();
@@ -262,10 +264,9 @@ async fn the_sources_partition_a_filled_groups_report() {
         let case = format!("the whole published catalogue of {family}");
         // Every other parameter is written with the value its family publishes and the rest with
         // a value of the caller's own, so the group carries settings of both kinds. A parameter
-        // the catalogue publishes no value for cannot repeat one, so it joins the overriding
-        // half.
+        // the catalogue publishes no value for cannot repeat one.
         let mut repeating: Vec<&str> = Vec::new();
-        let mut overriding: Vec<&str> = Vec::new();
+        let mut differing: Vec<&str> = Vec::new();
         let mut unvalued = 0usize;
         let mut written: Vec<(String, String)> = Vec::new();
         for (position, (spec, own_value)) in
@@ -280,44 +281,38 @@ async fn the_sources_partition_a_filled_groups_report() {
                 repeating.push(spec.name);
                 published.default_value.to_string()
             } else {
-                overriding.push(spec.name);
+                differing.push(spec.name);
                 own_value
             };
             written.push((spec.name.to_string(), value));
         }
         assert!(
-            !repeating.is_empty() && !overriding.is_empty() && unvalued > 0,
+            !repeating.is_empty() && !differing.is_empty() && unvalued > 0,
             "case {case:?}: the derived table must span both kinds of setting and carry a \
-             parameter the catalogue publishes no value for, got {} repeating, {} overriding and \
+             parameter the catalogue publishes no value for, got {} repeating, {} differing and \
              {unvalued} unvalued",
             repeating.len(),
-            overriding.len()
+            differing.len()
         );
 
         let group = create_group(&router, &case, &format!("emu-partition-{index}"), family).await;
         write_all(&router, &case, &group, &written).await;
 
         let own = half(&router, &case, &group, Some(PARAMETER_SOURCE_USER)).await;
-        let mut expected = overriding.clone();
+        let mut expected: Vec<String> = written.iter().map(|(name, _)| name.clone()).collect();
         expected.sort_unstable();
         assert_eq!(
             names(&own),
-            expected
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect::<Vec<String>>(),
-            "case {case:?}: the caller's half is exactly the settings that override a published \
-             value"
+            expected,
+            "case {case:?}: the caller's half is exactly the settings the group was written with"
         );
         for (name, value) in &written {
-            if overriding.contains(&name.as_str()) {
-                let row = row_for(&own, name);
-                assert_eq!(
-                    row.and_then(|row| row.value.clone()),
-                    Some(value.clone()),
-                    "case {case:?}: {name} is reported at the value the caller wrote, got {row:?}"
-                );
-            }
+            let row = row_for(&own, name);
+            assert_eq!(
+                row.and_then(|row| row.value.clone()),
+                Some(value.clone()),
+                "case {case:?}: {name} is reported at the value the caller wrote, got {row:?}"
+            );
         }
 
         // The three halves PARTITION the whole report: every row of it is in exactly one of
@@ -349,14 +344,14 @@ async fn the_sources_partition_a_filled_groups_report() {
             names(&whole),
             "case {case:?}: the three halves together are the whole report"
         );
-        // And a setting that repeats a published value is in the published half, at that value.
+        // And a setting that repeats a published value is in the CALLER's half, at that value.
         for name in &repeating {
-            let row = row_for(&engine, name).or_else(|| row_for(&system, name));
+            let row = row_for(&own, name);
             assert_eq!(
                 row.and_then(|row| row.value.clone()),
                 Some(published(family, name).default_value.to_string()),
-                "case {case:?}: {name} repeats the published value, so the published half \
-                 carries it at that value, got {row:?}"
+                "case {case:?}: {name} repeats the published value, which is still a value the \
+                 caller applied, so the caller's half carries it at that value, got {row:?}"
             );
         }
     }
