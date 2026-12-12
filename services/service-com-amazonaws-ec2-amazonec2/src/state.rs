@@ -3092,6 +3092,15 @@ pub use guest_aws_cli::*;
 pub mod capacity_manager_metrics;
 pub use capacity_manager_metrics::*;
 
+/// What Capacity Manager MEASURES over those resources: the capacity one of them holds and
+/// the value each metric of the modelled catalog reads off a period of them — the one place a
+/// metric value is computed, so a metric read reports a measurement of the capacity the
+/// account holds rather than a number anybody stored. A SUBMODULE for the same reason
+/// [`capacity_manager_metrics`] is one, and `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+pub mod capacity_manager_metric_values;
+pub use capacity_manager_metric_values::*;
+
 /// The tag keys EC2 Capacity Manager monitors for the account: what one is stored as, the
 /// statuses the clock carries it through, and the one writer and the one reader every
 /// operation that answers along them shares. A SUBMODULE for the same reason

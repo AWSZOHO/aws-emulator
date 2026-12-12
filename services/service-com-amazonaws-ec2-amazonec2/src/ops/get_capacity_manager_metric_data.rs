@@ -2,7 +2,8 @@
 
 //! @op GetCapacityManagerMetricData
 //! IMPLEMENTED: REPORTING ONLY — this operation "retrieves capacity usage metrics for your
-//! EC2 resources", so it reads and writes nothing of its own.
+//! EC2 resources", so it MEASURES the capacity the account already holds and writes nothing
+//! of its own.
 //!
 //! Every parameter the query is built from is read first — the metrics, the window, the
 //! granularity the window has to be a multiple of, the grouping, the filter conditions, the
@@ -12,15 +13,26 @@
 //!   refused `CapacityManager.Disabled` ([`crate::state::capacity_manager_disabled`]) — the
 //!   same gate `GetCapacityManagerMetricDimensions` and `GetCapacityManagerAttributes` apply,
 //!   read through the one reading of the account's settings;
-//! * a window the account holds no ingested datapoint in is refused
-//!   `CapacityManager.DataNotAvailable` ([`crate::state::capacity_manager_data_not_available`])
-//!   and NO datapoint is reported — "Capacity Manager data isn't available yet". Which
-//!   datapoints the account holds is read through the one place this crate holds that window
+//! * an account holding no datapoint at all — one whose initial ingestion has not completed,
+//!   or that holds no capacity resource to have measured — and a window holding none of the
+//!   data it does hold, are refused `CapacityManager.DataNotAvailable`
+//!   ([`crate::state::capacity_manager_data_not_available`]) and NO datapoint is reported:
+//!   "Capacity Manager data isn't available yet". Which window the account holds data in is
+//!   read through the one place this crate holds that fact
 //!   ([`crate::state::ComAmazonawsEc2Amazonec2State::capacity_manager_datapoint_window`]),
 //!   which is also what `GetCapacityManagerAttributes` bounds its `EarliestDatapointTimestamp`
 //!   and `LatestDatapointTimestamp` with, so the report of what data exists and the read of
-//!   that data cannot disagree. Nothing in this emulator INGESTS such a datapoint, so that is
-//!   the answer an enabled account gets for every window.
+//!   that data cannot disagree;
+//! * otherwise the capacity the account holds IS the data: every capacity resource with
+//!   capacity in the window — the Capacity Reservations the `reservation-…` and `reserved-…`
+//!   metrics measure, the Spot instances the `spot-…` metrics measure and the instances no
+//!   Spot request launched that the `unreserved-…` metrics measure
+//!   ([`crate::state::ComAmazonawsEc2Amazonec2State::capacity_manager_capacity_resources`],
+//!   the same resources the dimension read reports) is measured over each period of the
+//!   window, under the combination of the dimensions the request grouped by and only when
+//!   every filter condition holds for it. One datapoint per period and combination, carrying
+//!   the value of each named metric that the account's capacity measures
+//!   ([`crate::state::CapacityMeasurement`]), paged in that order.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -171,10 +183,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use std::time::Instant;
+        use std::collections::BTreeMap;
+        use std::time::{Instant, SystemTime};
 
         use crate::state;
-        use crate::state::MAX_FILTER_VALUES;
+        use crate::state::{MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES, MatchBudget};
 
         // Capacity Manager is enabled "for your account" and aggregates the ACCOUNT's
         // capacity, so the Region the request was signed for narrows nothing here and `ctx` —
@@ -212,6 +225,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "EndTime must be later than StartTime",
             ));
         }
+        // The same two ends as whole seconds, which is the granularity a period of at least
+        // an hour divides the window into and the one every datapoint below is dated by.
+        let (start_secs, end_secs) = (input.start_time.secs(), input.end_time.secs());
 
         // "The granularity, in seconds, of the returned data points" (`Period`), whose floor
         // the model publishes as `@range(min: 3600)` and the boundary has already enforced;
@@ -220,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // number of periods has no last datapoint to report, so it is refused rather than
         // silently truncated.
         let period = i64::from(input.period);
-        let span = input.end_time.secs().saturating_sub(input.start_time.secs());
+        let span = end_secs.saturating_sub(start_secs);
         if period <= 0 || span % period != 0 {
             return Err(state::invalid_parameter_value(format!(
                 "The time range between StartTime and EndTime must be a multiple of Period \
@@ -233,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read's, because a request that groups by nothing asks for the metrics over the whole
         // account. Which dimensions are namable is the model's own `GroupBy` catalog, already
         // enforced before this handler runs.
-        let _group_by: &[String] = input.group_by.as_deref().unwrap_or_default();
+        let group_by: &[String] = input.group_by.as_deref().unwrap_or_default();
 
         // "Conditions to filter the metric data. Each filter specifies a dimension, comparison
         // operator ('equals', 'in'), and values to match against" (`FilterBy`) — so a
@@ -244,22 +260,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // may ask to be compared against.
         let conditions: &[CapacityManagerCondition] =
             input.filter_by.as_deref().unwrap_or_default();
+        let mut compiled: Vec<(&str, &str, &[String])> = Vec::with_capacity(conditions.len());
         for condition in conditions {
             let Some(dimension_condition) = condition.dimension_condition.as_ref() else {
                 return Err(state::missing_parameter(
                     "Each FilterBy entry must contain the parameter DimensionCondition",
                 ));
             };
-            if dimension_condition.dimension.is_none() {
+            let Some(dimension) = dimension_condition.dimension.as_deref() else {
                 return Err(state::missing_parameter(
                     "Each DimensionCondition must contain the parameter Dimension",
                 ));
-            }
-            if dimension_condition.comparison.is_none() {
+            };
+            let Some(comparison) = dimension_condition.comparison.as_deref() else {
                 return Err(state::missing_parameter(
                     "Each DimensionCondition must contain the parameter Comparison",
                 ));
-            }
+            };
             let values: &[String] = dimension_condition.values.as_deref().unwrap_or_default();
             if values.is_empty() {
                 return Err(state::missing_parameter(
@@ -273,28 +290,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     values.len()
                 )));
             }
+            compiled.push((dimension, comparison, values));
         }
 
         // "The maximum number of data points to return. Valid range is 1 to 100,000"
         // (`MaxResults`). The model publishes no `@range` for this member, so the published
-        // bounds are enforced here.
-        if let Some(max_results) = input.max_results {
-            if !(MIN_RESULTS_PER_PAGE..=MAX_RESULTS_PER_PAGE).contains(&max_results) {
-                return Err(state::max_results_outside_published_range(
-                    MIN_RESULTS_PER_PAGE,
-                    MAX_RESULTS_PER_PAGE,
-                ));
+        // bounds are enforced here, and a request naming none is served every datapoint its
+        // query holds — up to the same published ceiling.
+        let limit = match input.max_results {
+            None => usize::try_from(MAX_RESULTS_PER_PAGE).unwrap_or(usize::MAX),
+            Some(max_results) => {
+                if !(MIN_RESULTS_PER_PAGE..=MAX_RESULTS_PER_PAGE).contains(&max_results) {
+                    return Err(state::max_results_outside_published_range(
+                        MIN_RESULTS_PER_PAGE,
+                        MAX_RESULTS_PER_PAGE,
+                    ));
+                }
+                usize::try_from(max_results).unwrap_or(usize::MAX)
             }
-        }
+        };
 
         // "The token for the next page of results" (`NextToken`) — a token this service did
         // not mint names no position in any walk, so it is refused rather than read as one,
-        // and it is refused before the account's state is read.
-        if let Some(token) = input.next_token.as_deref() {
-            if state::decode_scoped_page_token(token, PAGE_SCOPE).is_none() {
-                return Err(state::invalid_pagination_token_for(token));
-            }
-        }
+        // and it is refused before the account's state is read. The token is SCOPED to the
+        // query it was minted for: each query has its own datapoints in their own order, and
+        // a token must not resume inside another's walk.
+        let scope = page_scope(metric_names, group_by, &compiled, &input);
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_scoped_page_token(token, &scope)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
 
         // The permission question, answered after every parameter has been read and before
         // the account's state is: the flag asks whether the CALLER MAY make the request. "If
@@ -305,35 +333,277 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let store = state::require_service_state(&*self.engine)?;
-        let store = store.lock();
+        let mut store = store.lock();
 
         // Capacity Manager off means there are no capacity analytics to measure at all, read
         // through the ONE reading of the account's settings, so this and every other operation
         // of the surface cannot disagree about whether the account has it on.
-        if store.capacity_manager_at(Instant::now()).status != state::CAPACITY_MANAGER_ENABLED {
+        let now = Instant::now();
+        if store.capacity_manager_at(now).status != state::CAPACITY_MANAGER_ENABLED {
             return Err(state::capacity_manager_disabled());
         }
 
-        // The datapoints the account HOLDS decide the rest: a metric read answers from
-        // ingested data, so a window holding none has no datapoint to report and is refused
-        // with EC2's own code for exactly that — "Capacity Manager data isn't available yet.
-        // Try again later." — rather than answered 200 with an empty `MetricDataResults`,
-        // which would claim the account has data of which none fell in the window asked
-        // about. Which datapoints the account holds is read through the one place this crate
-        // holds that window, the same one `GetCapacityManagerAttributes` reports as the
-        // account's earliest and latest datapoint, so a caller polling that report and this
-        // read are told the same thing.
-        match store.capacity_manager_datapoint_window() {
-            // Nothing in this emulator ingests a Capacity Manager datapoint, so this is the
-            // answer every enabled account gets, for every window.
-            None => Err(state::capacity_manager_data_not_available()),
-            // An account whose Capacity Manager HAS ingested data: its datapoints are
-            // reported by the component that ingested them, out of that same one place. None
-            // exists yet, so no request reaches this arm — and until one does it answers the
-            // same refusal rather than a datapoint no ingestion measured.
-            Some(_window) => Err(state::capacity_manager_data_not_available()),
+        // The moves the clock already owed the account's capacity — the Spot Instance request
+        // whose fulfillment launched its instance, the reservation whose capacity was
+        // delivered — are observed here, not caused: each fell due at this instant whether or
+        // not anybody called, so this changes nothing a later caller would otherwise have
+        // seen, and the capacity measured below is the capacity the account has by now.
+        store.materialize_due_transitions();
+
+        // The window the account HOLDS data in, read through the one place this crate holds
+        // it — the same one `GetCapacityManagerAttributes` reports as the account's earliest
+        // and latest datapoint, so a caller reading that report and this read are told the
+        // same thing. An account that holds no datapoint at all has nothing to measure, so
+        // the read is refused with EC2's own code for exactly that — "Capacity Manager data
+        // isn't available yet. Try again later." — rather than answered 200 with an empty
+        // `MetricDataResults`, which would claim the account has data of which none fell in
+        // the window asked about.
+        let wall_clock = SystemTime::now();
+        let Some((_earliest, latest)) = store.capacity_manager_datapoint_window(now, wall_clock)
+        else {
+            return Err(state::capacity_manager_data_not_available());
+        };
+
+        // "If the end time is beyond the latest ingested data, it will be automatically
+        // adjusted to the latest available data point" (`EndTime`): the capacity of a period
+        // nothing has been measured over yet is not reported as a datapoint of zero, and a
+        // period that straddles the end of the data is measured only as far as the data goes.
+        // A window lying entirely past it holds no datapoint at all.
+        let measured_end = end_secs.min(state::date_time_key(latest).0);
+        if measured_end <= start_secs {
+            return Err(state::capacity_manager_data_not_available());
         }
+
+        // How many periods the request asked about: "the granularity, in seconds, of the
+        // returned data points", so one datapoint per period and per dimension combination.
+        // A query spanning more periods than the largest page this operation serves asks for
+        // more datapoints than one call reports, and is told so rather than served a silently
+        // narrowed answer.
+        let periods = span / period;
+        let datapoint_ceiling = usize::try_from(MAX_RESULTS_PER_PAGE).unwrap_or(usize::MAX);
+        let period_ceiling = u64::try_from(MAX_RESULTS_PER_PAGE).unwrap_or(u64::MAX);
+        if periods.unsigned_abs() > period_ceiling {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(format!(
+                "The query spans {periods} periods of {period} seconds, more than the \
+                 {MAX_RESULTS_PER_PAGE} data points one call reports; narrow the window or \
+                 widen Period"
+            )));
+        }
+
+        // Which capacity each named metric measures, and so which resources of the account
+        // can carry a value for this request. A metric whose subject the catalog does not
+        // name measures none of the account's capacity, so it contributes no resource — and
+        // reports no value below.
+        let mut subjects: Vec<state::CapacityMetricSubject> = metric_names
+            .iter()
+            .filter_map(|metric| state::capacity_metric_subject(metric))
+            .collect();
+        subjects.sort_unstable();
+        subjects.dedup();
+
+        // Every comparison and every period of every resource is charged to ONE budget, so
+        // the product of the stored capacity resources, the conditions, the values per
+        // condition and the periods asked about is bounded however the caller combines them —
+        // which is also what bounds how long this holds the store's lock.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut datapoints: BTreeMap<String, Datapoint> = BTreeMap::new();
+        for subject in subjects {
+            // The resources of this subject that the request's conditions select, each with
+            // the combination it belongs to: read and filtered ONCE for the whole walk over
+            // the periods, since neither the resource nor the condition depends on the period.
+            let mut selected: Vec<(String, CapacityManagerDimension, _)> = Vec::new();
+            for resource in store.capacity_manager_capacity_resources(
+                subject,
+                input.start_time,
+                input.end_time,
+                wall_clock,
+            ) {
+                if budget.exhausted() {
+                    break;
+                }
+                // "If you specify multiple filters, the filters are joined with an AND": a
+                // resource is measured only when EVERY condition holds for it, judged on the
+                // whole resource rather than on the dimensions it is grouped by.
+                if !compiled.iter().all(|(dimension, comparison, values)| {
+                    state::capacity_manager_condition_holds(
+                        &resource.dimensions,
+                        dimension,
+                        comparison,
+                        values,
+                        &mut budget,
+                    )
+                }) {
+                    continue;
+                }
+                // A resource carrying no value for one of the grouped dimensions has no
+                // combination of them, so none of its capacity is reported under one.
+                let Some(projected) =
+                    state::capacity_manager_dimension_projection(&resource.dimensions, group_by)
+                else {
+                    continue;
+                };
+                let key =
+                    state::capacity_manager_dimension_key(&resource.dimensions, group_by);
+                selected.push((key, projected, resource));
+            }
+            if selected.is_empty() {
+                continue;
+            }
+            // The work the walk over the periods will do, charged before it is done: a period
+            // of every selected resource.
+            let steps = periods
+                .unsigned_abs()
+                .saturating_mul(selected.len().try_into().unwrap_or(u64::MAX));
+            if !budget.spend_steps(steps) {
+                break;
+            }
+            for index in 0..periods {
+                let period_start = start_secs.saturating_add(index.saturating_mul(period));
+                let period_end = period_start.saturating_add(period).min(measured_end);
+                if period_start >= measured_end {
+                    break;
+                }
+                for (key, projected, resource) in &selected {
+                    let seconds = resource.seconds_in_period(period_start, period_end);
+                    if seconds <= 0 {
+                        continue;
+                    }
+                    let datapoint = datapoints
+                        .entry(datapoint_key(index, key))
+                        .or_insert_with(|| Datapoint {
+                            timestamp: period_start,
+                            dimensions: projected.clone(),
+                            measured: BTreeMap::new(),
+                        });
+                    datapoint
+                        .measured
+                        .entry(subject)
+                        .or_default()
+                        .add(resource, seconds);
+                    // The datapoints one query computes are held while it is answered, so
+                    // their NUMBER — the product of the periods asked about and the
+                    // combinations the account's capacity falls into — is capped as well as
+                    // the work of measuring them: a query holding more of them than one call
+                    // reports is told so rather than measured into memory.
+                    if datapoints.len() > datapoint_ceiling {
+                        return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                            format!(
+                                "The query holds more than {MAX_RESULTS_PER_PAGE} data points; \
+                                 narrow the window, the grouping or the filters, or widen Period"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as
+        // a result: the request asked for more measuring than one call will do, and is told so
+        // rather than given a silently narrowed report.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(format!(
+                "The request's filters and periods would take more than \
+                 {MAX_FILTER_MATCH_STEPS} comparisons to measure; narrow them or page with \
+                 MaxResults"
+            )));
+        }
+
+        // Each datapoint reports the metrics the request named that the account's capacity
+        // MEASURES: a metric is read off the measurement of its own subject
+        // ([`crate::state::CapacityMeasurement::metric_value`]), in the order the request
+        // named it, and one whose quantity this store holds nothing to measure reports no
+        // value rather than a zero. A combination and period that measured none of the named
+        // metrics is no datapoint at all.
+        let ordered: Vec<(String, MetricDataResult)> = datapoints
+            .into_iter()
+            .filter_map(|(key, datapoint)| {
+                let metric_values: Vec<MetricValue> = metric_names
+                    .iter()
+                    .filter_map(|metric| {
+                        let subject = state::capacity_metric_subject(metric)?;
+                        let value = datapoint.measured.get(&subject)?.metric_value(metric)?;
+                        Some(MetricValue {
+                            metric: Some(metric.clone()),
+                            value: Some(value),
+                        })
+                    })
+                    .collect();
+                if metric_values.is_empty() {
+                    return None;
+                }
+                Some((
+                    key,
+                    MetricDataResult {
+                        // "The dimension values that identify this specific data point"
+                        // (`MetricDataResult$Dimension`): the combination the request grouped
+                        // by, and nothing at all for a request that grouped by nothing —
+                        // there is then no dimension value identifying the datapoint.
+                        dimension: (!group_by.is_empty()).then(|| datapoint.dimensions.clone()),
+                        // "The timestamp for this data point, indicating when the capacity
+                        // usage occurred": the start of the period it measures.
+                        timestamp: Some(::aws_smithy_types::DateTime::from_secs(
+                            datapoint.timestamp,
+                        )),
+                        metric_values: Some(metric_values),
+                    },
+                ))
+            })
+            .collect();
+
+        // An enabled account whose capacity measured nothing in the window: the same refusal
+        // as one holding no datapoint at all, rather than a 200 claiming data the window has
+        // none of.
+        if ordered.is_empty() {
+            return Err(state::capacity_manager_data_not_available());
+        }
+
+        // The datapoints are ordered by period and then by combination, which is both the
+        // paging order and the cursor, so a token names the datapoint the next page resumes
+        // after and a walk always advances. "This value is null when there are no more results
+        // to return" (`NextToken`) — a token only when a datapoint follows this page.
+        let (page, next_token) = state::scoped_page_from_cursor(
+            &scope,
+            &ordered,
+            cursor.as_deref(),
+            Some(limit),
+            state::PageTokenRule::WhenAnotherItemFollows,
+            |(key, _)| key.as_str(),
+        );
+
+        Ok(GetCapacityManagerMetricDataOutput {
+            // "The metric data points returned by the query" (`MetricDataResults`).
+            metric_data_results: Some(page.iter().map(|(_, result)| result.clone()).collect()),
+            next_token,
+        })
     }
+}
+
+/// One datapoint under construction: one period of one dimension combination, with the
+/// capacity each metric subject measured in it.
+///
+/// The measurements are kept PER SUBJECT because the metrics of one subject measure different
+/// resources from another's — a reservation's reserved capacity is not the usage of a Spot
+/// instance — so one datapoint can report both without either reading the other's capacity.
+struct Datapoint {
+    /// The start of the period the datapoint measures, in whole seconds since the epoch.
+    timestamp: i64,
+    /// The combination the datapoint belongs to: the request's grouped dimensions.
+    dimensions: CapacityManagerDimension,
+    /// What each subject's resources measured in that period.
+    measured: ::std::collections::BTreeMap<crate::state::CapacityMetricSubject, crate::state::CapacityMeasurement>,
+}
+
+/// The key the datapoint of the `index`-th period of the combination `combination` is folded
+/// and ordered by.
+///
+/// The period comes FIRST and is written to a fixed width, so the order is by time and then by
+/// combination — a time series — and the key of a later period always sorts after an earlier
+/// one. It is also the pagination cursor, which is why it has to be a total order over the
+/// datapoints rather than just an identity.
+fn datapoint_key(index: i64, combination: &str) -> String {
+    format!(
+        "{index:020}{}{combination}",
+        crate::state::DIMENSION_KEY_SEPARATOR
+    )
 }
 
 /// The largest number of metric names one request may name: "Maximum of 10 metrics per
@@ -349,10 +619,59 @@ const MIN_RESULTS_PER_PAGE: i32 = 1;
 /// (`MaxResults`).
 const MAX_RESULTS_PER_PAGE: i32 = 100_000;
 
-/// What a pagination token presented to this operation would be valid FOR.
+/// What a pagination token minted by this operation is valid FOR: the query whose datapoints
+/// it names a position in.
 ///
-/// This operation mints none — no page of datapoints is served while the account holds no
-/// datapoint — so every token presented to it is one it did not issue, and naming the scope
-/// here keeps the check ([`crate::state::decode_scoped_page_token`]) in the one form the rest
-/// of this crate uses rather than hand-rolling a refusal of its own.
-const PAGE_SCOPE: &str = "GetCapacityManagerMetricData";
+/// The datapoints of a query, their order and their membership are facts of the metrics asked
+/// for, the grouping, the FILTER CONDITIONS, the window and the granularity — a condition
+/// decides which combinations exist at all, and the period decides which datapoints do — so
+/// all five are named here, and a token minted while paging one query is refused for any other
+/// ([`crate::state::decode_scoped_page_token`] checks it back against this text). The window
+/// is rendered in the wire's own timestamp format, so two requests asking the same question
+/// scope the same.
+///
+/// The conditions are named by a FINGERPRINT rather than by their text: their values are
+/// caller-supplied, so embedding them would both grow the token with the request and let a
+/// value carrying the scope separator break the scope apart.
+fn page_scope(
+    metric_names: &[String],
+    group_by: &[String],
+    conditions: &[(&str, &str, &[String])],
+    input: &GetCapacityManagerMetricDataInput,
+) -> String {
+    let window = |at: ::aws_smithy_types::DateTime| {
+        crate::state::filter_timestamp_values(Some(at))
+            .into_iter()
+            .next()
+            .map(|value| value.into_owned())
+            .unwrap_or_default()
+    };
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        metric_names.join(","),
+        group_by.join(","),
+        conditions_fingerprint(conditions),
+        window(input.start_time),
+        window(input.end_time),
+        input.period
+    )
+}
+
+/// The conditions of one query, as a fixed-size word that names them and nothing else.
+///
+/// Only ever compared against itself, inside the process that minted it — a page token is
+/// presented back to the operation that issued it — so the standard library's hasher is
+/// enough to tell one set of conditions from another, which is all [`page_scope`] asks of it.
+/// It is not a secret and nothing depends on it being unforgeable: a token that does not
+/// verify is refused, and the conditions it would name are the caller's own.
+fn conditions_fingerprint(conditions: &[(&str, &str, &[String])]) -> String {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = ::std::hash::DefaultHasher::new();
+    for (dimension, comparison, values) in conditions {
+        dimension.hash(&mut hasher);
+        comparison.hash(&mut hasher);
+        values.hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
+}

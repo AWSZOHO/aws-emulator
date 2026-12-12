@@ -694,20 +694,71 @@ impl ComAmazonawsEc2Amazonec2State {
     /// pair `GetCapacityManagerAttributes` bounds its data with — or `None` when the account
     /// holds no datapoint at all.
     ///
-    /// NOTHING in this emulator ingests a Capacity Manager datapoint: no operation writes one
-    /// and no clock-owed move produces one, so the account holds none however long Capacity
-    /// Manager has been enabled, and this answers `None`. That is the ONE place the fact
-    /// lives: the report that bounds the data ([`crate::ops::get_capacity_manager_attributes`])
-    /// and the read that answers FROM the data
-    /// ([`crate::ops::get_capacity_manager_metric_data`], which refuses a window it holds no
-    /// datapoint in) both read it here, so they cannot disagree about whether the account has
-    /// data — and a component that later ingests one has a single place to report it from.
+    /// DERIVED from the capacity the account holds, because that capacity IS what Capacity
+    /// Manager has data about ([`Self::capacity_manager_capacity_resources`] is the one place
+    /// this crate reads it): the earliest datapoint is the earliest instant any capacity
+    /// resource of the account started holding capacity, and the latest is the instant of the
+    /// read, since the account's capacity is measured up to now. That is the ONE place the
+    /// fact lives: the report that bounds the data
+    /// ([`crate::ops::get_capacity_manager_attributes`]) and the read that answers FROM the
+    /// data ([`crate::ops::get_capacity_manager_metric_data`], which measures that capacity
+    /// over the window a request asks about) both read it here, so they cannot disagree about
+    /// whether the account has data.
     ///
-    /// A READ: it derives from what the store holds and writes nothing.
+    /// `None` — no datapoint at all — for each of the three ways an account has no capacity
+    /// analytics to read:
+    ///
+    /// * Capacity Manager is off, so nothing is being analysed;
+    /// * the ingestion an enable started has not completed yet, which is what "initial
+    ///   ingestion may take several hours after enabling Capacity Manager"
+    ///   (`GetCapacityManagerAttributesResult$IngestionStatus`) describes;
+    /// * the account holds no capacity resource whose capacity has started, so there is
+    ///   nothing to have measured.
+    ///
+    /// A READ: it derives from what the store holds and the clock, and writes nothing.
     pub fn capacity_manager_datapoint_window(
         &self,
+        now: Instant,
+        wall_clock: SystemTime,
     ) -> Option<(::aws_smithy_types::DateTime, ::aws_smithy_types::DateTime)> {
-        None
+        let settings = self.capacity_manager_at(now);
+        if settings.status != CAPACITY_MANAGER_ENABLED
+            || settings.ingestion_status != Some(INGESTION_STATUS_COMPLETE)
+        {
+            return None;
+        }
+        let latest = system_time_to_date_time(wall_clock);
+        // Every capacity resource whose capacity has started by now, over every subject
+        // Capacity Manager measures: the epoch is before every instant this store can date a
+        // resource from, so the window read below is "all the capacity the account has ever
+        // held".
+        let resources: Vec<CapacityManagerCapacityResource> = [
+            CapacityMetricSubject::Reservations,
+            CapacityMetricSubject::SpotInstances,
+            CapacityMetricSubject::UnreservedInstances,
+        ]
+        .into_iter()
+        .flat_map(|subject| {
+            self.capacity_manager_capacity_resources(
+                subject,
+                ::aws_smithy_types::DateTime::from_secs(0),
+                latest,
+                wall_clock,
+            )
+        })
+        .collect();
+        if resources.is_empty() {
+            return None;
+        }
+        // Capacity whose start this store does not date is capacity held for as long as the
+        // account has been measured, so it bounds the window at the read's own instant rather
+        // than widening it to an instant nothing happened at.
+        let earliest = resources
+            .iter()
+            .filter_map(|resource| resource.starts)
+            .min_by_key(|at| date_time_key(*at))
+            .unwrap_or(latest);
+        Some((earliest, latest))
     }
 
     /// The account's Capacity Manager settings as of `now`.

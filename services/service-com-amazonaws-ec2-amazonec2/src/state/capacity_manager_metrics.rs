@@ -9,8 +9,8 @@
 //! grouping" (`GetCapacityManagerMetricDimensions`). So this module holds the one reading
 //! of "which capacity resource carries which dimension value", which the operation that
 //! reports the available dimensions answers from — and which the operation that reports the
-//! metric data itself (`GetCapacityManagerMetricData`, still a scaffold) asks the same way
-//! when it is written, so the two cannot disagree about what the account has data for.
+//! metric data itself (`GetCapacityManagerMetricData`) asks the same way, so the two cannot
+//! disagree about what the account has data for.
 //!
 //! Three things live here:
 //!
@@ -19,9 +19,12 @@
 //!   "only dimensions that have data for these metrics will be returned"
 //!   (`GetCapacityManagerMetricDimensionsRequest$MetricNames`) is a question about that
 //!   subject's resources;
-//! * [`ComAmazonawsEc2Amazonec2State::capacity_manager_dimension_rows`], the dimension
-//!   values each such resource of the account carries — a REPORTING read, derived from the
-//!   stored resources and the clock, so asking writes nothing;
+//! * [`ComAmazonawsEc2Amazonec2State::capacity_manager_capacity_resources`], the capacity
+//!   each such resource of the account holds and the dimension values it carries — a
+//!   REPORTING read, derived from the stored resources and the clock, so asking writes
+//!   nothing — and
+//!   [`ComAmazonawsEc2Amazonec2State::capacity_manager_dimension_rows`], those same
+//!   resources read for their dimension values alone;
 //! * the readings of ONE dimension of a row ([`capacity_manager_dimension_value`]), of a
 //!   row narrowed to the dimensions a request groups by
 //!   ([`capacity_manager_dimension_projection`]) and of the filter conditions a request
@@ -221,21 +224,47 @@ impl ComAmazonawsEc2Amazonec2State {
         query_end: ::aws_smithy_types::DateTime,
         now: SystemTime,
     ) -> Vec<CapacityManagerDimension> {
+        self.capacity_manager_capacity_resources(subject, query_start, query_end, now)
+            .into_iter()
+            .map(|resource| resource.dimensions)
+            .collect()
+    }
+
+    /// Every capacity resource of `subject` with data in `[query_start, query_end]`, as of
+    /// `now`: the dimension values it carries AND the capacity it measures
+    /// ([`CapacityManagerCapacityResource`]).
+    ///
+    /// The ONE reading of "which capacity resource of the account has data in this window",
+    /// which the report of the available dimensions
+    /// ([`Self::capacity_manager_dimension_rows`]) and the read of the metric data itself
+    /// ([`crate::ops::get_capacity_manager_metric_data`]) both answer from — so the two
+    /// cannot disagree about what the account has data for.
+    ///
+    /// REPORTING ONLY: every resource is derived from a stored resource and the clock, so two
+    /// reads at one instant answer the same resources and a read changes nothing a later
+    /// caller sees.
+    pub fn capacity_manager_capacity_resources(
+        &self,
+        subject: CapacityMetricSubject,
+        query_start: ::aws_smithy_types::DateTime,
+        query_end: ::aws_smithy_types::DateTime,
+        now: SystemTime,
+    ) -> Vec<CapacityManagerCapacityResource> {
         match subject {
             CapacityMetricSubject::Reservations => {
-                self.reserved_capacity_dimension_rows(query_start, query_end, now)
+                self.reserved_capacity_resources(query_start, query_end, now)
             }
             CapacityMetricSubject::SpotInstances => {
-                self.instance_capacity_dimension_rows(true, query_start, query_end)
+                self.instance_capacity_resources(true, query_start, query_end, now)
             }
             CapacityMetricSubject::UnreservedInstances => {
-                self.instance_capacity_dimension_rows(false, query_start, query_end)
+                self.instance_capacity_resources(false, query_start, query_end, now)
             }
         }
     }
 
-    /// The dimension values of the account's Capacity Reservations with capacity in the
-    /// window — the rows the `reservation-…` and `reserved-…` metrics are measured along.
+    /// The account's Capacity Reservations with capacity in the window — the resources the
+    /// `reservation-…` and `reserved-…` metrics are measured over.
     ///
     /// A reservation's own window runs from when its capacity starts ("the timestamp when
     /// the capacity reservation becomes active and available for use" — its `StartDate`,
@@ -244,12 +273,17 @@ impl ComAmazonawsEc2Amazonec2State {
     /// reservation record's own [`CapacityReservationRecord::view_at`], so the state a
     /// dimension reports is the state `DescribeCapacityReservations` reports at the same
     /// instant.
-    fn reserved_capacity_dimension_rows(
+    ///
+    /// The capacity it measures is the reservation's own: the instances it holds
+    /// (`TotalInstanceCount`) and the ones of those still unused (`AvailableInstanceCount`),
+    /// read at the same instant through that same view, so the capacity a metric is measured
+    /// from and the capacity `DescribeCapacityReservations` reports are one reading.
+    fn reserved_capacity_resources(
         &self,
         query_start: ::aws_smithy_types::DateTime,
         query_end: ::aws_smithy_types::DateTime,
         now: SystemTime,
-    ) -> Vec<CapacityManagerDimension> {
+    ) -> Vec<CapacityManagerCapacityResource> {
         self.capacity_reservations
             .values()
             .filter_map(|record| {
@@ -258,7 +292,11 @@ impl ComAmazonawsEc2Amazonec2State {
                 if !capacity_window_overlaps(starts, reservation.end_date, query_start, query_end) {
                     return None;
                 }
-                Some(CapacityManagerDimension {
+                let instance_type = reservation.instance_type.clone().unwrap_or_default();
+                let platform = reservation.instance_platform.clone().unwrap_or_default();
+                let total = i64::from(reservation.total_instance_count.unwrap_or_default());
+                let available = i64::from(reservation.available_instance_count.unwrap_or_default());
+                let dimensions = CapacityManagerDimension {
                     resource_region: reservation
                         .availability_zone
                         .as_deref()
@@ -301,14 +339,27 @@ impl ComAmazonawsEc2Amazonec2State {
                     // than this reporting every tag a resource happens to have, monitored
                     // or not.
                     tags: None,
+                };
+                Some(CapacityManagerCapacityResource {
+                    dimensions,
+                    starts,
+                    ends: reservation.end_date,
+                    // The reserved capacity, and the part of it instances are using: an
+                    // `AvailableInstanceCount` above the total would measure more unused
+                    // capacity than the reservation holds, so the used part is read as what
+                    // the total leaves.
+                    capacity_instances: total.max(0),
+                    used_instances: total.saturating_sub(available).max(0),
+                    vcpus_per_instance: default_vcpus_of(&instance_type),
+                    hourly_rate_micros: on_demand_rate_micros(&instance_type, &platform),
                 })
             })
             .collect()
     }
 
-    /// The dimension values of the account's INSTANCE capacity in the window: the Spot
-    /// instances when `spot` is set, and the instances no Spot request launched otherwise —
-    /// the rows the `spot-…` and `unreserved-…` metrics are measured along.
+    /// The account's INSTANCE capacity in the window: the Spot instances when `spot` is set,
+    /// and the instances no Spot request launched otherwise — the resources the `spot-…` and
+    /// `unreserved-…` metrics are measured over.
     ///
     /// An instance carries the placement and machine dimensions of the capacity it uses and
     /// NO reservation identity — the modelled dimension shape's reservation members are
@@ -323,12 +374,18 @@ impl ComAmazonawsEc2Amazonec2State {
     /// skipped entirely — it holds no capacity at all any more, and the store cannot date the
     /// capacity it once held, so reporting its dimensions would claim capacity the account no
     /// longer has.
-    fn instance_capacity_dimension_rows(
+    ///
+    /// The capacity ONE instance measures is one instance, all of it in use — an instance is
+    /// capacity the account is using for as long as it holds it — priced at the market its
+    /// capacity came from: a Spot instance at the Spot price in force for its zone, type and
+    /// platform, and every other instance at the On-Demand rate for that type and platform.
+    fn instance_capacity_resources(
         &self,
         spot: bool,
         query_start: ::aws_smithy_types::DateTime,
         query_end: ::aws_smithy_types::DateTime,
-    ) -> Vec<CapacityManagerDimension> {
+        now: SystemTime,
+    ) -> Vec<CapacityManagerCapacityResource> {
         self.instances
             .values()
             .filter_map(|instance| {
@@ -346,10 +403,10 @@ impl ComAmazonawsEc2Amazonec2State {
                 // a dimension reports are the ones `DescribeInstances` reports.
                 let view = self.instance_view(instance);
                 let placement = view.placement.as_ref();
-                Some(CapacityManagerDimension {
-                    resource_region: Some(
-                        region_of_zone_name(&instance.placement_az).to_string(),
-                    ),
+                let region = region_of_zone_name(&instance.placement_az).to_string();
+                let platform = view.platform_details.clone().unwrap_or_default();
+                let dimensions = CapacityManagerDimension {
+                    resource_region: Some(region.clone()),
                     availability_zone_id: placement
                         .and_then(|placement| placement.availability_zone_id.clone()),
                     account_id: Some(
@@ -365,6 +422,38 @@ impl ComAmazonawsEc2Amazonec2State {
                     instance_platform: view.platform_details.clone(),
                     tenancy: placement.and_then(|placement| placement.tenancy.clone()),
                     ..CapacityManagerDimension::default()
+                };
+                let hourly_rate_micros = if spot {
+                    spot_market_price_micros(
+                        &region,
+                        &instance.placement_az,
+                        &instance.instance_type,
+                        &platform,
+                        now,
+                    )
+                    .unwrap_or_else(|| on_demand_rate_micros(&instance.instance_type, &platform))
+                } else {
+                    on_demand_rate_micros(&instance.instance_type, &platform)
+                };
+                Some(CapacityManagerCapacityResource {
+                    dimensions,
+                    starts: Some(launched),
+                    ends: None,
+                    capacity_instances: 1,
+                    used_instances: 1,
+                    // The vCPUs the instance actually runs on, which an instance launched
+                    // with `CpuOptions` has fewer of than its type's default.
+                    vcpus_per_instance: view
+                        .cpu_options
+                        .as_ref()
+                        .and_then(|options| {
+                            let cores = i64::from(options.core_count?);
+                            let threads = i64::from(options.threads_per_core?);
+                            Some(cores * threads)
+                        })
+                        .filter(|vcpus| *vcpus > 0)
+                        .unwrap_or_else(|| default_vcpus_of(&instance.instance_type)),
+                    hourly_rate_micros,
                 })
             })
             .collect()

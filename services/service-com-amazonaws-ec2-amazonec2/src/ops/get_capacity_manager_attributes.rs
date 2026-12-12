@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
-        use std::time::Instant;
+        use std::time::{Instant, SystemTime};
 
         // `ctx` carries request metadata only, and this operation reads none of it: the
         // settings it reports are "for your account", which names no Region.
@@ -173,7 +173,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = store.lock();
         // REPORTING ONLY: the settings as of this instant, derived rather than written, so
         // two reads in a row report the same thing.
-        let settings = store.capacity_manager_at(Instant::now());
+        let now = Instant::now();
+        let settings = store.capacity_manager_at(now);
 
         // An account with Capacity Manager OFF has no configuration or status of it to
         // retrieve, so the read is refused with EC2's own code for that condition — read
@@ -187,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The window the account's ingested datapoints lie in, read through the one place this
         // crate holds it, so the two members below bound exactly the data a metric read
         // answers from.
-        let window = store.capacity_manager_datapoint_window();
+        let window = store.capacity_manager_datapoint_window(now, SystemTime::now());
 
         Ok(GetCapacityManagerAttributesOutput {
             capacity_manager_status: Some(settings.status.to_string()),
