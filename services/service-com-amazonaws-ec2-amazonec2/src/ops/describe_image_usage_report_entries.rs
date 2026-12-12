@@ -1,15 +1,44 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeImageUsageReportEntries
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeImageUsageReportEntries`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the ENTRIES of the AMI usage reports [`crate::state`] holds — one per
+//! (report, account, resource type), carrying the number of that account's resources of that
+//! type that reference the report's image — narrowed by the `ReportIds`, `ImageIds` and
+//! `Filters` the request names and cut into `MaxResults`-sized pages. This is the ONLY file to
+//! touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeImageUsageReportEntries::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An entry is COMPUTED, never stored: `CreateImageUsageReport` stores the SCOPE of a report
+//! (its image, its resource types with their scope options, and the accounts to include), and
+//! the `UsageCount` is counted off the resources the store holds for that scope — "the number
+//! of times resources of this type reference this image in the account"
+//! (`ImageUsageReportEntry$UsageCount`) — so an entry exists only where resources backing it
+//! exist, and a resource created or deleted after the report is reflected the next time the
+//! entries are read. The two resource types a report may be created over
+//! (`crate::state::IMAGE_USAGE_RESOURCE_TYPE_NAMES`) are the two this service holds: an
+//! instance references the image it was launched from, and a launch template references the
+//! image any of its `version-depth` most recent versions names — the same reading of those two
+//! types `DescribeImageReferences` takes of its own. Resources belong to the one account this
+//! emulator serves ([`::engine::emulator_account_id`]), so a report that names other accounts
+//! only has entries for that one when it names it too.
+//!
+//! A report that has not reached `available` has no entries: "`pending` - The report is being
+//! created and not available to view" (`ImageUsageReport$State`), and an `error` report "could
+//! not be created". A report past its `ExpirationTime` is gone altogether, and a `pending` one
+//! whose due instant has passed has reached `available`, so this read materialises both moves
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::expire_due_image_usage_reports`] and
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::materialize_due_image_usage_reports`])
+//! before it answers: each was owed at this instant whether or not anybody called, so it
+//! changes nothing a later caller would otherwise have seen.
+//!
+//! `ReportIds` names this operation's own resource, so something that is not a report id at
+//! all is refused with `InvalidImageUsageReportId.Malformed` before any lookup and a
+//! well-formed id the account holds no report for with `InvalidImageUsageReportId.NotFound` —
+//! the two answers `DeleteImageUsageReport` and the report describe give the same id; `ImageIds`
+//! only NARROWS ("if specified, only report entries containing these images are returned"), so
+//! a well-formed AMI id no report names selects nothing, while something that is not an AMI id
+//! at all is refused with `InvalidAMIID.Malformed`, the way this service answers every
+//! malformed resource id. A filter name this operation documents none of is answered with the
+//! server fault AWS itself answers it with ([`unreadable_filter_name`]).
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +180,508 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeImageUsageReportEntries` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeImageUsageReportEntriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
+            MAX_FILTERS, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, MatchBudget, decode_page_token,
+            encode_page_token, image_id_is_well_formed, image_usage_report_id_is_well_formed,
+            invalid_ami_id_malformed, invalid_image_usage_report_id_malformed,
+            invalid_image_usage_report_id_not_found, invalid_pagination_token_for,
+            require_service_state,
+        };
+
+        // An entry carries no Region member of its own — the report it belongs to does not
+        // either — so nothing here depends on the Region the request was signed for; `ctx`
+        // carries request metadata only, and the store is reached through the engine held on
+        // `self`.
+        let _ = ctx;
+
+        let requested_reports = input.report_ids.clone().unwrap_or_default();
+        let requested_images = input.image_ids.clone().unwrap_or_default();
+        // `ReportIds` and `ImageIds` each carry the modelled `length 0..200`, so a longer
+        // list is refused by the boundary validator before this handler runs. The check
+        // below is the service-wide id-list ceiling ([`MAX_RESOURCE_IDS`], looser than the
+        // modelled bound, so it is what still bounds the narrowing should the model's own
+        // bound go away), not a restatement of the modelled 200.
+        for (member, ids) in [
+            ("ReportIds", &requested_reports),
+            ("ImageIds", &requested_images),
+        ] {
+            if ids.len() > MAX_RESOURCE_IDS {
+                return Err(Scaffolded::invalid_parameter_value(format!(
+                    "{member} carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
+                    ids.len()
+                )));
+            }
+        }
+
+        // Matching cost is filters x values x held values x entries and the model bounds none
+        // of them, so the request-controlled factors are capped here, before any work
+        // proportional to them is done — and their PRODUCT is charged to one [`MatchBudget`]
+        // below, which is the bound the per-factor caps cannot give.
+        let supplied_filters = input.filters.as_ref().map_or(0, Vec::len);
+        if supplied_filters > MAX_FILTERS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "The request carries {supplied_filters} filters, above the maximum \
+                 of {MAX_FILTERS}"
+            )));
+        }
+
+        // A filter name this operation does not document is REFUSED whether or not any entry
+        // would have matched it, so an unsupported filter can never read as "no results" —
+        // with the server fault AWS itself answers it with ([`unreadable_filter_name`]).
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            let canonical = canonical_filter_name(name).ok_or_else(unreadable_filter_name)?;
+            let values = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(Scaffolded::filter_limit_exceeded());
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so each value's size is
+            // bounded too, before any matching runs under the lock.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(Scaffolded::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            selectors.push(CompiledFilter::new(canonical.to_string(), values.to_vec()));
+        }
+
+        // "The token returned from a previous paginated request" (`NextToken`) — anything
+        // else is refused rather than read as a position, and it is refused before any other
+        // member is looked at, so whether a bogus token is caught never depends on the rest
+        // of the request.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                Some(decode_page_token(token).ok_or_else(|| invalid_pagination_token_for(token))?)
+            }
+        };
+
+        // "The IDs of the images for filtering the report entries" (`ImageIds`): something
+        // that is not an AMI id at all is refused before any lookup, the way this service
+        // answers every malformed resource id. A well-formed id the account can see no image
+        // for is NOT refused — the member only narrows the entries, and a report outlives the
+        // image it was created for.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeImageUsageReportEntries"))
+        // Both id lists go into SETS, so narrowing one stored report is a logarithmic lookup
+        // rather than a scan of up to `MAX_RESOURCE_IDS` ids per report under the state lock.
+        let mut named_images: ::std::collections::BTreeSet<&str> =
+            ::std::collections::BTreeSet::new();
+        for image_id in &requested_images {
+            if !image_id_is_well_formed(image_id) {
+                return Err(invalid_ami_id_malformed(image_id));
+            }
+            named_images.insert(image_id.as_str());
+        }
+        // "The IDs of the usage reports" (`ReportIds`): something that is not a report id at
+        // all is refused as malformed before any lookup, the same way this operation answers
+        // a malformed AMI id above and `DeleteImageUsageReport` answers a malformed report id
+        // — one id space, one reading of it.
+        let mut named_reports: ::std::collections::BTreeSet<&str> =
+            ::std::collections::BTreeSet::new();
+        for report_id in &requested_reports {
+            if !image_usage_report_id_is_well_formed(report_id) {
+                return Err(invalid_image_usage_report_id_malformed(report_id));
+            }
+            named_reports.insert(report_id.as_str());
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // A report EC2 has already deleted is not reported, and is not held either: the
+        // deletion fell due at its `ExpirationTime`, whether or not anybody called (see the
+        // module docs), so this is observed here rather than caused — as is the `available`
+        // state a `pending` report reached when its own due instant passed, which is what
+        // makes a report's entries viewable.
+        store.expire_due_image_usage_reports(::std::time::SystemTime::now());
+        store.materialize_due_image_usage_reports(::std::time::Instant::now());
+
+        // "The IDs of the usage reports" (`ReportIds`) name this operation's own resource, so
+        // one the account holds no report for is an error rather than an absent row — the
+        // answer `DeleteImageUsageReport` gives the same id.
+        for report_id in &named_reports {
+            if !store.image_usage_reports.contains_key(*report_id) {
+                return Err(invalid_image_usage_report_id_not_found(report_id));
+            }
+        }
+
+        // DryRun sits AFTER every parameter has been validated and every named report
+        // resolved: the flag asks whether the request WOULD have succeeded, so one that would
+        // have been refused is refused with that reason instead.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // What the account's resources reference, counted ONCE for every report below rather
+        // than per report, so the scan costs one pass over the instances and the launch
+        // template versions the store holds however many reports were created over them.
+        let referencing = ImageUsage::of(&store);
+        // Every resource this emulator holds belongs to the one account it serves, so that is
+        // the account an entry can report usage for.
+        let account_id = ::engine::emulator_account_id();
+
+        // Every comparison is charged to ONE budget, so the PRODUCT of entries, filters,
+        // values, held values and value length is bounded however the caller combines them,
+        // which is also what bounds how long this holds the state lock.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<ImageUsageReportEntry> = Vec::new();
+        // Whether the scan stopped before it had looked at every report. Checked together
+        // with the budget after the loop, so neither an early stop nor a comparison aborted
+        // on the last report can be answered as a complete page.
+        let mut stopped_early = false;
+        for report in store.image_usage_reports.values() {
+            if budget.exhausted() {
+                stopped_early = true;
+                break;
+            }
+            // The id narrowing is read off the stored report, so one the request did not name
+            // costs no comparison at all.
+            if !named_reports.is_empty()
+                && !report
+                    .report_id
+                    .as_deref()
+                    .is_some_and(|report_id| named_reports.contains(report_id))
+            {
+                continue;
+            }
+            // "If specified, only report entries containing these images are returned"
+            // (`ImageIds`): the image a report was created for is the one its entries carry.
+            if !named_images.is_empty()
+                && !report
+                    .image_id
+                    .as_deref()
+                    .is_some_and(|image_id| named_images.contains(image_id))
+            {
+                continue;
+            }
+            for entry in report_entries(report, account_id, &referencing) {
+                if matches_every_filter(&entry, &selectors, &mut budget) {
+                    selected.push(entry);
+                }
+            }
+        }
+        // A scan that stopped early, or a budget spent while the last report was being
+        // compared, answers an INCOMPLETE set, which is not something to report as a result:
+        // the request asked for more filtering than one call will do, and is told so rather
+        // than given a silently truncated page.
+        if stopped_early || budget.exhausted() {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                 comparisons to evaluate; narrow them or page with MaxResults"
+            )));
+        }
+
+        // Page in (report id, account id, resource type) order, which [`page_cursor`] names a
+        // position in: the entries of one report are built per resource type, so the order a
+        // page is cut at is established here rather than taken from that construction.
+        selected.sort_by_cached_key(page_cursor);
+
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => {
+                selected.partition_point(|entry| page_cursor(entry).as_str() < cursor)
+            }
+        };
+        let page = selected.get(from..).unwrap_or_default();
+
+        // `MaxResults` carries the modelled `range 1..`
+        // (`smithy_query(query="operation",operation="DescribeImageUsageReportEntries")`) — a
+        // MINIMUM only, so the boundary validator has already refused anything below it and
+        // the ceiling is the largest page this service serves. A request that names no page
+        // size gets one of that size too, so the `NextToken` path behaves the same whether or
+        // not a page size was asked for.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(MAX_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE);
+
+        // "The token to include in another request to get the next page of items. This value
+        // is null when there are no more items to return" (`NextToken`): a token only when an
+        // entry follows this page.
+        let next_token = page
+            .get(limit)
+            .map(|entry| encode_page_token(&page_cursor(entry)));
+
+        Ok(DescribeImageUsageReportEntriesOutput {
+            image_usage_report_entries: Some(page.iter().take(limit).cloned().collect()),
+            next_token,
+        })
     }
+}
+
+/// The filter names this operation documents, from
+/// `DescribeImageUsageReportEntriesRequest$Filters`:
+///
+/// ```text
+/// smithy_query(query="doc",shape="DescribeImageUsageReportEntriesRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+///
+/// "`account-id` - A 12-digit Amazon Web Services account ID", "`creation-time` - The time
+/// when the report was created" and "`resource-type` - The resource type". Every entry must be
+/// answered by [`filter_values`]; the report describe's own filters are a DIFFERENT list (it
+/// documents `state` and the tag filters, which an entry carries nothing for), so the two are
+/// named per operation rather than shared.
+const IMAGE_USAGE_REPORT_ENTRY_FILTERS: [&str; 3] = ["account-id", "creation-time", "resource-type"];
+
+/// The name [`filter_values`] answers for the filter the request called `name`, or `None` when
+/// this operation documents no such filter.
+///
+/// "Filter names are case-sensitive" (`Filter$Name`), so every comparison is exact.
+fn canonical_filter_name(name: &str) -> Option<&str> {
+    IMAGE_USAGE_REPORT_ENTRY_FILTERS
+        .contains(&name)
+        .then_some(name)
+}
+
+/// Refuse a filter name this operation documents none of: HTTP 500 `InternalError`, carrying
+/// EC2's one fixed sentence for that code ([`crate::state::INTERNAL_ERROR_MESSAGE`]).
+///
+/// RECORDED behaviour of THIS operation rather than a class chosen here: the corpus unit
+/// `ec2.op-contract-describe-image-usage-report-entries` sends a filter name this operation
+/// documents none of and asserts the answer is HTTP 500 with the error code `InternalError`
+/// (`assert code == "InternalError"`), which is the signature of a name reaching the backend
+/// unvalidated rather than a result or a parameter-class refusal. It is the ONE request-carried
+/// cause this crate answers as a server fault
+/// ([`crate::state::internal_error`] states that rule and this exception to it); which refusal
+/// an unreadable filter name draws is a fact of the operation that answers it, the way the
+/// several `InvalidAMIID` sentences of this crate are, so it is worded here rather than in the
+/// shared filter layer. The sentence has no variable part at all, so nothing of one run or one
+/// request is written into it.
+fn unreadable_filter_name<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::state::internal_error(crate::state::INTERNAL_ERROR_MESSAGE)
+}
+
+/// The values the EC2 filter `name` compares against this entry.
+///
+/// A filter naming an attribute this entry does not carry compares against NO values, so it
+/// selects nothing. `name` is a name [`canonical_filter_name`] resolved.
+fn filter_values<'a>(
+    entry: &'a ImageUsageReportEntry,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    match name {
+        "account-id" => entry
+            .account_id
+            .as_deref()
+            .map(Cow::Borrowed)
+            .into_iter()
+            .collect(),
+        // The creation instant of the report this entry belongs to, in both the renderings
+        // the member's own documentation and the wire give it — the one place this crate
+        // renders a report's creation time for a filter.
+        "creation-time" => {
+            crate::state::image_usage_report_creation_time_values(entry.report_creation_time)
+        }
+        "resource-type" => entry
+            .resource_type
+            .as_deref()
+            .map(Cow::Borrowed)
+            .into_iter()
+            .collect(),
+        // Unreachable: `canonical_filter_name` has already refused every other name. An
+        // undefined name compares against nothing, so it could never widen a result even if
+        // that check were bypassed.
+        _ => Vec::new(),
+    }
+}
+
+/// Does `entry` satisfy every filter?
+///
+/// The AND/OR evaluation, the wildcard matching and the budget charging all live in
+/// [`crate::state::matches_every_filter`], so this operation only says WHERE a filter's values
+/// come from.
+fn matches_every_filter(
+    entry: &ImageUsageReportEntry,
+    selectors: &[crate::state::CompiledFilter],
+    budget: &mut crate::state::MatchBudget,
+) -> bool {
+    crate::state::matches_every_filter(selectors, budget, &|name| filter_values(entry, name))
+}
+
+/// The position of one entry in the order this operation pages in: its report, then the
+/// account it reports usage for, then the resource type it counts.
+///
+/// The separator sorts ahead of every character a report id, an account id or a resource type
+/// name can carry, so one id being a prefix of another cannot reorder two entries — which is
+/// what lets a cursor be compared against this string directly, the same cursor
+/// `DescribeImageReferences` pages its own report with.
+fn page_cursor(entry: &ImageUsageReportEntry) -> String {
+    format!(
+        "{} {} {}",
+        entry.report_id.as_deref().unwrap_or_default(),
+        entry.account_id.as_deref().unwrap_or_default(),
+        entry.resource_type.as_deref().unwrap_or_default()
+    )
+}
+
+/// What the account's resources reference, as the entries of every report read it.
+///
+/// Built once per call off the store ([`Self::of`]) and asked per report, so the cost of
+/// answering is one pass over the instances and the launch template versions the store holds
+/// rather than one pass per report.
+#[derive(Debug, Default)]
+struct ImageUsage {
+    /// How many instances reference each image id: "an instance references the image it was
+    /// launched from" — every instance the store holds, whatever state it is in, since a usage
+    /// report's resource types document no state narrowing of their own.
+    instances: ::std::collections::HashMap<String, i64>,
+    /// For each image id, one entry per launch template that references it, holding HOW FAR
+    /// BACK from the template's newest version that image first appears. A report counts the
+    /// template when that distance is inside the `version-depth` its own scope options name,
+    /// so one index serves every depth a report may have been created with.
+    launch_templates: ::std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl ImageUsage {
+    /// Index what `store` holds.
+    fn of(store: &crate::state::ComAmazonawsEc2Amazonec2State) -> Self {
+        let mut usage = Self::default();
+        for instance in store.instances.values() {
+            if let Some(image_id) = instance.image_id.as_deref() {
+                *usage.instances.entry(image_id.to_string()).or_default() += 1;
+            }
+        }
+        for record in store.launch_templates.values() {
+            // How far back from the template's newest version each image it names first
+            // appears is the crate's one reading of that question
+            // ([`crate::state::launch_template_image_distances`]), shared with
+            // `DescribeImageReferences`, so the two cannot drift on what a version depth
+            // means.
+            for (image_id, distance) in crate::state::launch_template_image_distances(record) {
+                usage
+                    .launch_templates
+                    .entry(image_id.to_string())
+                    .or_default()
+                    .push(distance);
+            }
+        }
+        usage
+    }
+
+    /// How many instances reference `image_id`.
+    fn instances(&self, image_id: &str) -> i64 {
+        self.instances.get(image_id).copied().unwrap_or_default()
+    }
+
+    /// How many launch templates reference `image_id` within their `depth` most recent
+    /// versions.
+    fn launch_templates(&self, image_id: &str, depth: usize) -> i64 {
+        let within = self
+            .launch_templates
+            .get(image_id)
+            .map(|distances| {
+                distances
+                    .iter()
+                    .filter(|distance| **distance < depth)
+                    .count()
+            })
+            .unwrap_or_default();
+        i64::try_from(within).unwrap_or(i64::MAX)
+    }
+}
+
+/// The entries one stored report has right now: one per resource type of its scope that the
+/// account actually uses the report's image for.
+///
+/// "A single entry in an image usage report, detailing how an image is being used by a specific
+/// Amazon Web Services account and resource type" (`ImageUsageReportEntry`), whose
+/// `UsageCount` is "the number of times resources of this type reference this image in the
+/// account" — so a resource type nothing of the account references the image for has no entry,
+/// the way an account that references it through nothing has none.
+///
+/// A report that is not `available` has NO entries at all: "`pending` - The report is being
+/// created and not available to view" and "`error` - The report could not be created"
+/// (`ImageUsageReport$State`).
+fn report_entries(
+    report: &ImageUsageReport,
+    account_id: &str,
+    referencing: &ImageUsage,
+) -> Vec<ImageUsageReportEntry> {
+    use crate::state::{
+        IMAGE_USAGE_REPORT_STATE_AVAILABLE, IMAGE_USAGE_RESOURCE_TYPE_INSTANCE,
+        IMAGE_USAGE_RESOURCE_TYPE_LAUNCH_TEMPLATE,
+    };
+
+    if report.state.as_deref() != Some(IMAGE_USAGE_REPORT_STATE_AVAILABLE) {
+        return Vec::new();
+    }
+    // "The IDs of the Amazon Web Services accounts that were specified when the report was
+    // created" (`ImageUsageReport$AccountIds`), where "to include all accounts, omit this
+    // parameter" (`CreateImageUsageReportRequest$AccountIds`): a report that named accounts
+    // reports only those, and one that named none reports every account — of which this
+    // emulator holds resources for exactly one.
+    let scoped_accounts = report.account_ids.as_deref().unwrap_or_default();
+    if !scoped_accounts.is_empty() && !scoped_accounts.iter().any(|named| named == account_id) {
+        return Vec::new();
+    }
+    let Some(image_id) = report.image_id.as_deref() else {
+        return Vec::new();
+    };
+
+    let mut entries: Vec<ImageUsageReportEntry> = Vec::new();
+    for resource_type in report.resource_types.iter().flatten() {
+        let name = resource_type.resource_type.as_deref().unwrap_or_default();
+        let usage_count = match name {
+            IMAGE_USAGE_RESOURCE_TYPE_INSTANCE => referencing.instances(image_id),
+            IMAGE_USAGE_RESOURCE_TYPE_LAUNCH_TEMPLATE => {
+                referencing.launch_templates(image_id, version_depth(resource_type))
+            }
+            // A resource type outside the catalog a create accepts
+            // (`crate::state::IMAGE_USAGE_RESOURCE_TYPE_NAMES`) names resources this service
+            // does not hold, so the account references the image through none of them.
+            _ => 0,
+        };
+        if usage_count == 0 {
+            continue;
+        }
+        entries.push(ImageUsageReportEntry {
+            resource_type: Some(name.to_string()),
+            report_id: report.report_id.clone(),
+            usage_count: Some(usage_count),
+            account_id: Some(account_id.to_string()),
+            image_id: Some(image_id.to_string()),
+            // "The date and time the report creation was initiated"
+            // (`ImageUsageReportEntry$ReportCreationTime`) is the report's own creation
+            // instant, read off the report rather than off this call's clock.
+            report_creation_time: report.creation_time,
+        });
+    }
+    entries
+}
+
+/// How many of a launch template's most recent versions one resource type of a report's scope
+/// covers: the `version-depth` the create stored for it
+/// (`crate::state::IMAGE_USAGE_VERSION_DEPTH_OPTION`), or the documented default
+/// (`crate::state::DEFAULT_IMAGE_USAGE_VERSION_DEPTH`) for a scope that names no depth at all.
+fn version_depth(resource_type: &ImageUsageResourceType) -> usize {
+    use crate::state::{DEFAULT_IMAGE_USAGE_VERSION_DEPTH, IMAGE_USAGE_VERSION_DEPTH_OPTION};
+
+    resource_type
+        .resource_type_options
+        .iter()
+        .flatten()
+        .filter(|option| option.option_name.as_deref() == Some(IMAGE_USAGE_VERSION_DEPTH_OPTION))
+        .filter_map(|option| {
+            option
+                .option_values
+                .iter()
+                .flatten()
+                .filter_map(|value| value.parse::<usize>().ok())
+                .next_back()
+        })
+        .next_back()
+        .unwrap_or(DEFAULT_IMAGE_USAGE_VERSION_DEPTH as usize)
 }

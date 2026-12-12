@@ -265,26 +265,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "ec2:LaunchTemplate": a template references the image any of its versions names,
         // over "the number of launch template versions to check, starting from the most
-        // recent version" (`ResourceTypeOption$OptionName`). The store keys versions by
-        // their number, so the reverse iteration order IS newest first. Two versions
+        // recent version" (`ResourceTypeOption$OptionName`). How far back each image a
+        // template names first appears is the crate's one reading of that question
+        // ([`crate::state::launch_template_image_distances`]), shared with the entries of an
+        // AMI usage report, so the two cannot drift on what a depth means: two versions
         // within that depth naming the same image are one reference of that template.
         if let Some(depth) = scope.launch_template_depth {
             for record in store.launch_templates.values() {
-                let mut referenced: ::std::collections::BTreeSet<&str> =
-                    ::std::collections::BTreeSet::new();
-                for version in record.versions.values().rev().take(depth) {
-                    if let Some(image_id) = version.data.image_id.as_deref() {
-                        if wanted.contains(image_id) {
-                            referenced.insert(image_id);
-                        }
-                    }
-                }
                 let arn = ::engine::emulator_arn(
                     "ec2",
                     &region,
                     &format!("launch-template/{}", record.launch_template_id()),
                 );
-                for image_id in referenced {
+                for (image_id, distance) in crate::state::launch_template_image_distances(record) {
+                    if distance >= depth || !wanted.contains(image_id) {
+                        continue;
+                    }
                     references.push(ImageReference {
                         image_id: Some(image_id.to_string()),
                         resource_type: Some(RESOURCE_TYPE_LAUNCH_TEMPLATE.to_string()),

@@ -442,40 +442,6 @@ fn canonical_filter_name(name: &str) -> Option<&str> {
     IMAGE_USAGE_REPORT_FILTERS.contains(&name).then_some(name)
 }
 
-/// A modelled timestamp as the `creation-time` filter compares against it.
-///
-/// The member documents the value as "the ISO 8601 format in the UTC time zone
-/// (YYYY-MM-DDThh:mm:ss.sssZ), for example, 2025-11-29T11:04:43.305Z", and the response
-/// carries the same instant in the rendering the wire uses, which drops a zero fraction. So
-/// an instant holds BOTH renderings for the filter to match: the millisecond form the
-/// member documents, and the form the caller was shown. A member that is not set carries no
-/// value for the filter to match, like any other absent attribute.
-fn creation_time_values(
-    at: Option<::aws_smithy_types::DateTime>,
-) -> Vec<::std::borrow::Cow<'static, str>> {
-    use ::std::borrow::Cow;
-
-    let Some(at) = at else {
-        return Vec::new();
-    };
-    let Ok(on_the_wire) = at.fmt(::aws_smithy_types::date_time::Format::DateTime) else {
-        return Vec::new();
-    };
-    let to_the_second = on_the_wire
-        .strip_suffix('Z')
-        .unwrap_or(&on_the_wire)
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    let milliseconds = at.subsec_nanos() / 1_000_000;
-    let documented = format!("{to_the_second}.{milliseconds:03}Z");
-    if documented == on_the_wire {
-        return vec![Cow::Owned(documented)];
-    }
-    vec![Cow::Owned(documented), Cow::Owned(on_the_wire)]
-}
-
 /// The values the EC2 filter `name` compares against this report.
 ///
 /// A filter naming an attribute this report does not carry compares against NO values, so
@@ -495,7 +461,13 @@ fn filter_values<'a>(report: &'a ImageUsageReport, name: &str) -> Vec<::std::bor
     }
 
     match name {
-        "creation-time" => creation_time_values(report.creation_time),
+        // The report's creation instant, in both the renderings the member's own
+        // documentation and the wire give it
+        // (`crate::state::image_usage_report_creation_time_values`, shared with the entries
+        // describe, which documents this filter the same way).
+        "creation-time" => {
+            crate::state::image_usage_report_creation_time_values(report.creation_time)
+        }
         "state" => report
             .state
             .as_deref()

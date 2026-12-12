@@ -20,13 +20,42 @@
 //! two cannot judge one launch parameter differently, the same way the findings they report
 //! and the `resolve:ssm:` reference they resolve are read once
 //! ([`super::launch_template_warnings`], [`super::ssm_image_aliases`]).
+//!
+//! And the READERS of those stored references ask one question of a stored template — WHICH
+//! images its versions name, and how far back from its newest version each one first appears
+//! ([`launch_template_image_distances`]) — so the describes that report a template as
+//! referencing an image cannot drift on what a version DEPTH means.
+
+use std::collections::BTreeMap;
 
 use crate::scaffolded::Scaffolded;
 
 use super::{
-    echoed_resource_id, image_id_is_well_formed, ssm_image_alias_parameter,
+    echoed_resource_id, image_id_is_well_formed, ssm_image_alias_parameter, LaunchTemplateRecord,
     INVALID_AMI_ID_MALFORMED,
 };
+
+/// For one stored launch template, how far back from its NEWEST version each image id its
+/// versions name first appears: `0` for the newest version, `1` for the version before it, and
+/// so on.
+///
+/// The ONE reading of "which images does this template reference, and how deep", so every
+/// reader that asks it over a DEPTH — "the number of launch template versions to check,
+/// starting from the most recent version" (`ResourceTypeOption$OptionName`, and the
+/// `version-depth` option of an AMI usage report's scope) — compares against the same
+/// distance: a template references an image within a depth when the image first appears inside
+/// it. Two versions within that depth naming one image are ONE reference of that template,
+/// which is what the FIRST appearance answers. The store keys versions by their number, so the
+/// reverse iteration order IS newest first.
+pub fn launch_template_image_distances(record: &LaunchTemplateRecord) -> BTreeMap<&str, usize> {
+    let mut nearest: BTreeMap<&str, usize> = BTreeMap::new();
+    for (distance, version) in record.versions.values().rev().enumerate() {
+        if let Some(image_id) = version.data.image_id.as_deref() {
+            nearest.entry(image_id).or_insert(distance);
+        }
+    }
+    nearest
+}
 
 /// Refuse an `ImageId` a launch-template write cannot read as an AMI id: HTTP 400
 /// `InvalidAMIID.Malformed`, `The image ID '<the value sent>' is not valid. The expected

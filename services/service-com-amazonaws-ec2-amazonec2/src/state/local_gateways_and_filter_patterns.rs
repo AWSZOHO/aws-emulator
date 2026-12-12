@@ -1811,8 +1811,22 @@ pub fn unparsable_pagination_token<E>() -> crate::scaffolded::Scaffolded<E> {
     invalid_parameter_value(UNPARSABLE_PAGINATION_TOKEN_MESSAGE)
 }
 
+/// EC2's one sentence for [`INTERNAL_ERROR`]: fixed text, naming nothing of the request and
+/// nothing of any one run.
+///
+/// The ONE wording of that answer in this crate, so an operation whose recorded refusal of a
+/// cause IS a server fault ([`crate::ops::enable_volume_io`], and the filter name
+/// `DescribeImageUsageReportEntries` cannot read) words it the one way.
+pub const INTERNAL_ERROR_MESSAGE: &str = "An internal error has occurred";
+
 /// Report that the emulator itself could not serve the request: HTTP 500
-/// `InternalError`. Never for anything a request carries.
+/// `InternalError`.
+///
+/// Never for anything a request carries, with the one exception a RECORDING establishes: a
+/// filter name `DescribeImageUsageReportEntries` documents none of is answered this way by AWS
+/// itself, so that operation words that one cause through here
+/// ([`crate::ops::describe_image_usage_report_entries`] states the evidence). Every other
+/// request-carried fault of this crate is a 4xx of its own class.
 pub fn internal_error<E>(message: impl Into<String>) -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::service_error(INTERNAL_ERROR, 500, message)
 }

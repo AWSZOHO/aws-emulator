@@ -72,17 +72,24 @@ pub const IMAGE_USAGE_REPORT_TAGGABLE_RESOURCE: &str = "image-usage-report";
 /// duration, so it keeps its published value rather than a span this emulator chose.
 pub const IMAGE_USAGE_REPORT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// The one resource type whose scope options are meaningful: "the options that affect the
+/// scope of the report. Valid only when `ResourceType` is `ec2:LaunchTemplate`"
+/// (`ImageUsageResourceTypeRequest$ResourceTypeOptions`).
+pub const IMAGE_USAGE_RESOURCE_TYPE_LAUNCH_TEMPLATE: &str = "ec2:LaunchTemplate";
+
+/// The other resource type a report may be created for: `ec2:Instance`, from the same
+/// sentence as [`IMAGE_USAGE_RESOURCE_TYPE_LAUNCH_TEMPLATE`].
+pub const IMAGE_USAGE_RESOURCE_TYPE_INSTANCE: &str = "ec2:Instance";
+
 /// The resource types a report may be created for: "Valid values: `ec2:Instance` |
 /// `ec2:LaunchTemplate`" (`ImageUsageResourceTypeRequest$ResourceType`).
 /// `ImageUsageResourceTypeName` is a plain string in the model
 /// (`smithy_query(query="shape",shape="ImageUsageResourceTypeName")`), so the catalog is named
 /// here from that member's documentation.
-pub const IMAGE_USAGE_RESOURCE_TYPE_NAMES: &[&str] = &["ec2:Instance", "ec2:LaunchTemplate"];
-
-/// The one resource type whose scope options are meaningful: "the options that affect the
-/// scope of the report. Valid only when `ResourceType` is `ec2:LaunchTemplate`"
-/// (`ImageUsageResourceTypeRequest$ResourceTypeOptions`).
-pub const IMAGE_USAGE_RESOURCE_TYPE_LAUNCH_TEMPLATE: &str = "ec2:LaunchTemplate";
+pub const IMAGE_USAGE_RESOURCE_TYPE_NAMES: &[&str] = &[
+    IMAGE_USAGE_RESOURCE_TYPE_INSTANCE,
+    IMAGE_USAGE_RESOURCE_TYPE_LAUNCH_TEMPLATE,
+];
 
 /// The one scope option a resource type may carry: "Valid value: `version-depth` - The number
 /// of launch template versions to check"
@@ -229,6 +236,46 @@ fn same_resource_types(stored: &[ImageUsageResourceType], asked: &[ImageUsageRes
                             && stored.option_values == asked.option_values
                     })
         })
+}
+
+/// The creation instant of a report as the `creation-time` filter of the report describes
+/// compares against it.
+///
+/// Both operations that filter on it document the value the same way — "the time when the
+/// report was created, in the ISO 8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ)"
+/// (`DescribeImageUsageReportsRequest$Filters`,
+/// `DescribeImageUsageReportEntriesRequest$Filters`) — while the response carries the same
+/// instant in the rendering the wire uses, which drops a zero fraction. So an instant holds
+/// BOTH renderings for the filter to match: the millisecond form the member documents, and the
+/// form the caller was shown. A member that is not set carries no value for the filter to
+/// match, like any other absent attribute.
+///
+/// Beside the reports themselves, because two copies of this rendering — one per describe —
+/// could drift, and the instant they render is the same report's.
+pub fn image_usage_report_creation_time_values(
+    at: Option<::aws_smithy_types::DateTime>,
+) -> Vec<::std::borrow::Cow<'static, str>> {
+    use ::std::borrow::Cow;
+
+    let Some(at) = at else {
+        return Vec::new();
+    };
+    let Ok(on_the_wire) = at.fmt(::aws_smithy_types::date_time::Format::DateTime) else {
+        return Vec::new();
+    };
+    let to_the_second = on_the_wire
+        .strip_suffix('Z')
+        .unwrap_or(&on_the_wire)
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let milliseconds = at.subsec_nanos() / 1_000_000;
+    let documented = format!("{to_the_second}.{milliseconds:03}Z");
+    if documented == on_the_wire {
+        return vec![Cow::Owned(documented)];
+    }
+    vec![Cow::Owned(documented), Cow::Owned(on_the_wire)]
 }
 
 /// What one AMI usage report is created from: the members the request chooses, every documented

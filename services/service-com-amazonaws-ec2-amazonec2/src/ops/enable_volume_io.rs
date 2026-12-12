@@ -124,13 +124,14 @@ impl From<EnableVolumeIOErrorModeled> for EnableVolumeIOError {
 /// it READ that names no volume of the account.
 ///
 /// FIXED text, naming neither the id the request sent nor anything of this run: it is the whole
-/// message rather than one call's sample of a varying one. The operations that resolve a volume
+/// message rather than one call's sample of a varying one — the crate's one wording of that
+/// answer ([`crate::state::INTERNAL_ERROR_MESSAGE`]). The operations that resolve a volume
 /// as the SUBJECT of a read or a change answer the volume kind's `InvalidVolume.NotFound` for
 /// the same cause ([`crate::state::invalid_volume_id_not_found`]); which refusal a cause carries
 /// is a fact of the operation that answers it, and this one's is what makes its two input
 /// faults — a value that is no volume id, and one that is but resolves to nothing — two
 /// distinguishable classes.
-const UNRESOLVED_VOLUME_MESSAGE: &str = "An internal error has occurred";
+const UNRESOLVED_VOLUME_MESSAGE: &str = crate::state::INTERNAL_ERROR_MESSAGE;
 
 /// The `EnableVolumeIO` operation.
 ///
