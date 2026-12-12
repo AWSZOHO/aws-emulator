@@ -746,23 +746,27 @@ async fn an_external_secret_that_is_not_there_is_refused() {
 
 /// The two rules the model states in prose: an external provider needs the
 /// reference it is external to, and a managed one needs the key the service stores.
+///
+/// Each is refused with the sentence alone: this plane states the member its source
+/// needs and the source that needs it, and the body carries no `reason` and no
+/// `fieldList` beside it.
 #[tokio::test]
 async fn a_request_missing_what_its_source_needs_is_refused() {
     let emulator = Emulator::with_secrets_manager();
-    for (case, member, request) in [
+    for (case, states, request) in [
         (
             "EXTERNAL with no secret reference",
-            "apiKeySecretConfig",
+            "ApiKeySecretConfig is required when secret source is EXTERNAL",
             json!({"name": "no_reference", "apiKeySecretSource": "EXTERNAL"}),
         ),
         (
             "MANAGED with no API key at all",
-            "apiKey",
+            "ApiKey is required when secret source is MANAGED",
             json!({"name": "no_key", "apiKeySecretSource": "MANAGED"}),
         ),
         (
             "the default source with an empty API key",
-            "apiKey",
+            "ApiKey is required when secret source is MANAGED",
             json!({"name": "empty_key", "apiKey": ""}),
         ),
     ] {
@@ -775,10 +779,18 @@ async fn a_request_missing_what_its_source_needs_is_refused() {
             refused.body
         );
         let message = refused.message();
-        assert!(
-            message.contains(member),
-            "case {case:?}: the refusal must name {member:?}, got {message:?}"
+        assert_eq!(
+            message, states,
+            "case {case:?}: expected {states:?}, got {message:?}"
         );
+        for member in ["reason", "fieldList"] {
+            assert!(
+                refused.body.get(member).is_none(),
+                "case {case:?}: this plane states the sentence alone, yet the body carries \
+                 {member:?}: {}",
+                refused.body
+            );
+        }
         // Nothing is recorded for a refused create.
         let name = request["name"].as_str().unwrap_or_default();
         let read = emulator.get_provider(REGION, name).await;

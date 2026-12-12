@@ -745,23 +745,27 @@ async fn an_update_of_an_unknown_name_is_not_found() {
 /// create — an external provider needs the reference it is external to, and a
 /// managed one needs the key the service stores — and a refused update leaves the
 /// provider exactly as it was.
+///
+/// The refusal is the sentence alone, as the create beside it states one: the
+/// member its source needs and the source that needs it, with no `reason` and no
+/// `fieldList` in the body.
 #[tokio::test]
 async fn an_update_missing_what_its_source_needs_is_refused() {
     let name = "guarded_provider";
-    for (case, member, request) in [
+    for (case, states, request) in [
         (
             "EXTERNAL with no secret reference",
-            "apiKeySecretConfig",
+            "ApiKeySecretConfig is required when secret source is EXTERNAL",
             json!({"name": name, "apiKeySecretSource": "EXTERNAL"}),
         ),
         (
             "MANAGED with no API key at all",
-            "apiKey",
+            "ApiKey is required when secret source is MANAGED",
             json!({"name": name, "apiKeySecretSource": "MANAGED"}),
         ),
         (
             "the default source with an empty API key",
-            "apiKey",
+            "ApiKey is required when secret source is MANAGED",
             json!({"name": name, "apiKey": ""}),
         ),
     ] {
@@ -785,10 +789,18 @@ async fn an_update_missing_what_its_source_needs_is_refused() {
             refused.body
         );
         let message = refused.message();
-        assert!(
-            message.contains(member),
-            "case {case:?}: the refusal must name {member:?}, got {message:?}"
+        assert_eq!(
+            message, states,
+            "case {case:?}: expected {states:?}, got {message:?}"
         );
+        for member in ["reason", "fieldList"] {
+            assert!(
+                refused.body.get(member).is_none(),
+                "case {case:?}: this plane states the sentence alone, yet the body carries \
+                 {member:?}: {}",
+                refused.body
+            );
+        }
 
         // Nothing changed: the provider reads back exactly as it was, and its
         // secret still holds the key the create stored.

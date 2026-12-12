@@ -48,8 +48,8 @@
 //! operation, no request:
 //!
 //! * WHICH BACKEND answered. This endpoint fronts several AgentCore services, one per
-//!   resource family, and the recorded refusals of the `/memories`,
-//!   `/configuration-bundles` and `/identities` families quote no value while every other
+//!   resource family, and the recorded refusals of the families listed in
+//!   [`validation::VALUE_LESS_FAMILIES`] quote no value while every other
 //!   family quotes the one the request carried — for violations that are otherwise
 //!   identical (the same member path, the same `@pattern`). The family is a property of the
 //!   OPERATION, read off the `@http` URI its input schema declares.

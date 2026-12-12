@@ -197,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.api_key_secret_source.as_deref(),
             input.api_key_secret_config.as_ref(),
         )
-        .map_err(UpdateApiKeyCredentialProviderErrorModeled::ValidationException)?;
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // This operation "Updates an existing API key credential provider", and
         // the store is keyed by the `name` every credential-provider route

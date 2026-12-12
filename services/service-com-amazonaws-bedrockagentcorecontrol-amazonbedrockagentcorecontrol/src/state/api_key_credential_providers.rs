@@ -42,10 +42,9 @@ use std::time::SystemTime;
 use crate::ops::types::{
     CreateApiKeyCredentialProviderOutput, GetApiKeyCredentialProviderOutput,
     ResourceNotFoundException, Secret, SecretReference, UpdateApiKeyCredentialProviderOutput,
-    ValidationException,
 };
 
-use super::{field_validation_failed, timestamp, DEFAULT_REGION};
+use super::{timestamp, DEFAULT_REGION};
 
 /// The ARN path segment an API key credential provider of a token vault is
 /// addressed under: `ApiKeyCredentialProviderArnType` nests the provider under
@@ -128,10 +127,57 @@ pub fn credential_provider_name_taken(name: &str) -> String {
 pub const SECRET_SOURCE_MANAGED: &str = "MANAGED";
 pub const SECRET_SOURCE_EXTERNAL: &str = "EXTERNAL";
 
+/// The `SecretSourceType` value set this plane's refusal of a value outside the type
+/// ENUMERATES, in the order this endpoint lists it.
+///
+/// This is the endpoint's OWN datum, not the shipped snapshot's: the set a refusal
+/// enumerates is the one the service publishes to a caller correcting its request, and this
+/// endpoint lists the two values the type declares in an order of its own — the shipped
+/// snapshot declares them `[MANAGED, EXTERNAL]`
+/// (`smithy_query(query="shape",shape="SecretSourceType")`), and the recorded refusal of an
+/// `apiKeySecretSource` outside the type enumerates `[EXTERNAL, MANAGED]`.
+///
+/// Only the SENTENCE is this set's. What ADMITS a value is still the model, walked by the
+/// framework: both values name a source this plane serves ([`RequestedApiKeySecret`]). It is
+/// stated once here and read by the one place each refusal is worded
+/// (`crate::service::validation`).
+pub const PUBLISHED_SECRET_SOURCES: &[&str] = &[SECRET_SOURCE_EXTERNAL, SECRET_SOURCE_MANAGED];
+
 /// The request members whose rules the model states in prose, so the framework's
 /// constraint walk cannot refuse them and a handler must.
 pub const API_KEY_MEMBER: &str = "apiKey";
 pub const API_KEY_SECRET_CONFIG_MEMBER: &str = "apiKeySecretConfig";
+
+/// The sentence a request is refused with when the member its secret source
+/// NEEDS is not there ("ApiKeySecretConfig is required when secret source is
+/// EXTERNAL").
+///
+/// The text around the two names is fixed; the variable parts are the member the
+/// source needs and the source that needs it. The member is named as this
+/// plane's prose names it — the wire's own spelling with its first letter
+/// capitalised ([`member_in_prose`]) — rather than as the camelCase token the
+/// request carried, and the source is the `SecretSourceType` value in effect.
+///
+/// Shared by both halves of the rule and by both operations that enforce it, so
+/// one missing member cannot be refused in two different sentences.
+pub fn secret_member_required(member: &str, source: &str) -> String {
+    format!(
+        "{} is required when secret source is {source}",
+        member_in_prose(member)
+    )
+}
+
+/// A request member's name as this plane's prose spells it: the wire spelling
+/// with its first character upper-cased (`apiKeySecretConfig` ->
+/// `ApiKeySecretConfig`), the rest of the camelCase name left as the model
+/// declares it.
+fn member_in_prose(member: &str) -> String {
+    let mut characters = member.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+        None => String::new(),
+    }
+}
 
 /// How many API key credential providers this emulator will hold.
 ///
@@ -318,8 +364,8 @@ pub enum RequestedApiKeySecret {
 }
 
 impl RequestedApiKeySecret {
-    /// What the request asks for the provider's secret, or the modelled
-    /// validation failure its members are refused for.
+    /// What the request asks for the provider's secret, or the sentence its
+    /// members are refused with.
     ///
     /// Two rules the model states in PROSE on the members themselves, so the
     /// framework's constraint walk cannot refuse them and this must: the secret
@@ -330,18 +376,22 @@ impl RequestedApiKeySecret {
     /// modelled default of `""`, so a request that leaves it out is
     /// indistinguishable from one that sends it empty, and either way there is
     /// nothing to store.
+    ///
+    /// The refusal is the SENTENCE alone ([`secret_member_required`]), which is
+    /// what the caller of either operation answers with: the identity plane
+    /// reports a validation failure of its own as the message and nothing
+    /// besides, the way a taken provider name is reported
+    /// ([`credential_provider_name_taken`]), so the modelled shape's `reason` and
+    /// `fieldList` — members that plane does not report — are not filled in.
     pub fn from_input(
         api_key: Option<&str>,
         requested_source: Option<&str>,
         config: Option<&SecretReference>,
-    ) -> Result<Self, ValidationException> {
+    ) -> Result<Self, String> {
         let source = effective_secret_source(requested_source, config.is_some());
         if source == SECRET_SOURCE_EXTERNAL {
             let reference = config.ok_or_else(|| {
-                field_validation_failed(
-                    API_KEY_SECRET_CONFIG_MEMBER,
-                    &format!("is required when apiKeySecretSource is {SECRET_SOURCE_EXTERNAL}"),
-                )
+                secret_member_required(API_KEY_SECRET_CONFIG_MEMBER, SECRET_SOURCE_EXTERNAL)
             })?;
             return Ok(Self::External {
                 secret_id: reference.secret_id.clone(),
@@ -350,10 +400,7 @@ impl RequestedApiKeySecret {
         }
         let api_key = api_key.unwrap_or_default();
         if api_key.is_empty() {
-            return Err(field_validation_failed(
-                API_KEY_MEMBER,
-                &format!("is required when apiKeySecretSource is {SECRET_SOURCE_MANAGED}"),
-            ));
+            return Err(secret_member_required(API_KEY_MEMBER, SECRET_SOURCE_MANAGED));
         }
         Ok(Self::Managed(api_key.to_string()))
     }

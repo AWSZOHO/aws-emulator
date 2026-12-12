@@ -202,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.api_key_secret_source.as_deref(),
             input.api_key_secret_config.as_ref(),
         )
-        .map_err(CreateApiKeyCredentialProviderErrorModeled::ValidationException)?;
+        .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // The name this account already holds a provider under, and this
         // emulator's own ceiling, are both decided before anything is minted:

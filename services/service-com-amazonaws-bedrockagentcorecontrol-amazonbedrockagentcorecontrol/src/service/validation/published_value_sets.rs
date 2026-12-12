@@ -80,6 +80,14 @@ static PUBLISHED: LazyLock<HashMap<String, &'static [&'static str]>> = LazyLock:
 /// `smithy_query(query="shape",shape="CreatePaymentCredentialProviderRequest,\
 /// UpdatePaymentCredentialProviderRequest")` — the two requests of this model that carry
 /// `credentialProviderVendor`, which is the only member targeting that type.
+///
+/// Source for the member list of `SecretSourceType`:
+/// `smithy_query(query="shape",shape="CreateApiKeyCredentialProviderRequest,\
+/// UpdateApiKeyCredentialProviderRequest")` — the two requests that carry
+/// `apiKeySecretSource` as a member of their own. Every other member of this model that
+/// targets the type is declared inside a UNION (the payment and OAuth2 provider
+/// configurations), which the boundary walk does not reach at all — the handler enforcing
+/// such a member words its own refusal — so there is no clause of theirs to restate.
 static PUBLISHED_MEMBERS: &[(&Schema, &str, &[&str])] = &[
     (
         crate::ops::types::CREATE_PAYMENT_CREDENTIAL_PROVIDER_INPUT_SCHEMA,
@@ -90,6 +98,16 @@ static PUBLISHED_MEMBERS: &[(&Schema, &str, &[&str])] = &[
         crate::ops::types::UPDATE_PAYMENT_CREDENTIAL_PROVIDER_INPUT_SCHEMA,
         "credentialProviderVendor",
         crate::state::PUBLISHED_PAYMENT_VENDORS,
+    ),
+    (
+        crate::ops::types::CREATE_API_KEY_CREDENTIAL_PROVIDER_INPUT_SCHEMA,
+        "apiKeySecretSource",
+        crate::state::PUBLISHED_SECRET_SOURCES,
+    ),
+    (
+        crate::ops::types::UPDATE_API_KEY_CREDENTIAL_PROVIDER_INPUT_SCHEMA,
+        "apiKeySecretSource",
+        crate::state::PUBLISHED_SECRET_SOURCES,
     ),
 ];
 

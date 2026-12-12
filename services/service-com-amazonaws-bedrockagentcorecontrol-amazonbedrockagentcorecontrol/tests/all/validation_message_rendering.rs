@@ -12,11 +12,13 @@
 //! 1. STATUS AND CODE. Every refusal is `400` with `x-amzn-errortype:
 //!    ValidationException`, the shape every operation of this service declares for input
 //!    outside its constraints.
-//! 2. THE VALUE. The families reached under `/memories`, `/configuration-bundles` and
-//!    `/identities` state the member and the requirement ALONE; every other family quotes
-//!    the value the request carried. The rows span all three value-less families and four
-//!    of the others, with the same violation classes on both sides — so what differs is the
-//!    family, not the member, the constraint or where the value travelled.
+//! 2. THE VALUE. The families listed in `src/service/validation.rs`'s `VALUE_LESS_FAMILIES`
+//!    — `/memories`, `/configuration-bundles`, `/identities`, `/evaluators`,
+//!    `/online-evaluation-configs` and `/datasets` — state the member and the requirement
+//!    ALONE; every other family quotes the value the request carried. The rows span all six
+//!    value-less families and four of the others, with the same violation classes on both
+//!    sides — so what differs is the family, not the member, the constraint, the kind of
+//!    value or where it travelled.
 //! 3. THE PATTERN. A `@pattern` requirement is quoted without the `^` / `$` anchors the
 //!    model spells it with. Each row carries the modelled expression and the clause is
 //!    checked against the unanchored form, so the row cannot pass by quoting the model's.
@@ -49,6 +51,28 @@ const VALID_IDENTITY_NAME: &str = "probe.identity-1";
 
 /// A `ResourceOauth2ReturnUrlType` inside its `@pattern` and its 1..2048 `@length`.
 const VALID_RETURN_URL: &str = "https://example.com/oauth2/callback";
+
+/// A `DatasetId` inside its `@pattern` `^[a-zA-Z0-9_-]{1,110}$`, for the dataset rows whose
+/// offending member is somewhere else.
+const VALID_DATASET_ID: &str = "probe_dataset-1";
+
+/// A `description` ONE character past `UpdateDataset`'s 200-character `@length`
+/// (`smithy_query(query="operation", operation="UpdateDataset")`), whose whole text the
+/// clause must not carry. Five runs of forty digits and one more character; the row that
+/// sends it asserts that length, so the literal cannot drift inside the bound.
+const OVER_LONG_DESCRIPTION: &str = concat!(
+    "0123456789012345678901234567890123456789",
+    "0123456789012345678901234567890123456789",
+    "0123456789012345678901234567890123456789",
+    "0123456789012345678901234567890123456789",
+    "0123456789012345678901234567890123456789",
+    "0",
+);
+
+/// The echo the framework's walk stores for a list it length-checked: the SIZE it counted,
+/// which is no value any caller sent — so a value-less family's clause states neither it nor
+/// anything else.
+const EMPTY_LIST_ECHO: &str = "0 items";
 
 /// The element constraint set `ResourceOauth2ReturnUrlListType`'s member declares, in the
 /// order a clause states it.
@@ -280,7 +304,88 @@ async fn a_value_less_family_states_the_member_and_the_requirement_alone() {
             requirement: pattern_requirement("^[a-zA-Z0-9\\-_]+$"),
             submitted: "bad vault!",
         },
+        Row {
+            // A fourth family, and a @range rather than a @length or a @pattern: the value
+            // policy is the family's, whatever class of constraint the value broke.
+            case: "ListEvaluators maxResults, a query member's @range maximum",
+            method: "POST",
+            uri: "/evaluators?maxResults=101".to_string(),
+            body: Some(json!({})),
+            member: "maxResults",
+            requirement: "Member must have value less than or equal to 100".to_string(),
+            submitted: "101",
+        },
+        Row {
+            case: "GetEvaluator evaluatorId, that family's URI label",
+            method: "GET",
+            uri: "/evaluators/9evaluator".to_string(),
+            body: None,
+            member: "evaluatorId",
+            requirement: pattern_requirement(
+                "^(Builtin\\.[a-zA-Z0-9._-]+|ThirdParty\\.[a-zA-Z0-9_-]+\\.[a-zA-Z0-9_-]+|\
+                 [a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10})$",
+            ),
+            submitted: "9evaluator",
+        },
+        Row {
+            // The other bound of the same class, in a fifth family.
+            case: "ListOnlineEvaluationConfigs maxResults, a query member's @range minimum",
+            method: "POST",
+            uri: "/online-evaluation-configs?maxResults=0".to_string(),
+            body: Some(json!({})),
+            member: "maxResults",
+            requirement: "Member must have value greater than or equal to 1".to_string(),
+            submitted: "0",
+        },
+        Row {
+            // A sixth family, and a @length maximum whose value is the whole oversized
+            // string: what this family's clause would leak most of.
+            case: "UpdateDataset description, a body member's @length maximum",
+            method: "PUT",
+            uri: format!("/datasets/{VALID_DATASET_ID}"),
+            body: Some(json!({"description": OVER_LONG_DESCRIPTION})),
+            member: "description",
+            requirement: "Member must have length less than or equal to 200".to_string(),
+            submitted: OVER_LONG_DESCRIPTION,
+        },
+        Row {
+            // A COLLECTION's own @length, whose echo is the walk's size summary rather than
+            // anything the caller sent.
+            case: "DeleteDatasetExamples exampleIds, an empty list below its @length minimum",
+            method: "POST",
+            uri: format!("/datasets/{VALID_DATASET_ID}/examples/delete"),
+            body: Some(json!({"exampleIds": []})),
+            member: "exampleIds",
+            requirement: "Member must have length greater than or equal to 1".to_string(),
+            submitted: EMPTY_LIST_ECHO,
+        },
+        Row {
+            case: "UpdateDatasetExamples examples, the same bound in another operation",
+            method: "POST",
+            uri: format!("/datasets/{VALID_DATASET_ID}/examples/update"),
+            body: Some(json!({"examples": []})),
+            member: "examples",
+            requirement: "Member must have length greater than or equal to 1".to_string(),
+            submitted: EMPTY_LIST_ECHO,
+        },
+        Row {
+            case: "GetDataset datasetId, that family's URI label",
+            method: "GET",
+            uri: "/datasets/bad.dataset".to_string(),
+            body: None,
+            member: "datasetId",
+            requirement: pattern_requirement("^[a-zA-Z0-9_-]{1,110}$"),
+            submitted: "bad.dataset",
+        },
     ];
+
+    assert_eq!(
+        OVER_LONG_DESCRIPTION.len(),
+        201,
+        "case \"the over-long description\": the row sends one character past the modelled \
+         200, got {}",
+        OVER_LONG_DESCRIPTION.len()
+    );
 
     for row in rows {
         let case = row.case;

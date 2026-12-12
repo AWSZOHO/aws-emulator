@@ -98,19 +98,37 @@ pub(super) const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// alike. The recordings show the SAME violation — member path `name`, `@pattern`
 /// `^[a-zA-Z][a-zA-Z0-9_]{0,47}$` — quoted with the value under `/browser-profiles` and
 /// without it under `/memories`, so no rule over the member, its target shape or the
-/// constraint it broke can produce both: what differs is which backend answered. The
+/// constraint it broke can produce both: what differs is which backend answered — as it
+/// does for `maxResults`, whose `@range` refusal is recorded with the value under one
+/// family and without it under another. The
 /// family is read off the first segment of the `@http` URI the operation's own model
 /// declares ([`echo_of`]), so every operation of a listed family is worded alike and an
 /// operation added to one later needs no change here.
 ///
 /// Attested, family by family, by the recorded refusals this wording was derived from:
 /// `/memories` (`CreateMemory`), `/configuration-bundles`
-/// (`CreateConfigurationBundle`) and `/identities` (`CreateConsentPortal`,
-/// `CreateWorkloadIdentity`, `UpdateWorkloadIdentity`). Every other family echoes the
-/// value, which is equally attested: `/runtimes` (`CreateAgentRuntime`),
+/// (`CreateConfigurationBundle`), `/identities` (`CreateConsentPortal`,
+/// `CreateWorkloadIdentity`, `UpdateWorkloadIdentity`), `/evaluators` (`ListEvaluators`),
+/// `/online-evaluation-configs` (`ListOnlineEvaluationConfigs`) and `/datasets`
+/// (`UpdateDataset`, `UpdateDatasetExamples`, `DeleteDatasetExamples`). Every other family
+/// echoes the value, which is equally attested: `/runtimes` (`CreateAgentRuntime`),
 /// `/browser-profiles` (`ListBrowserProfiles`), `/payments` (`CreatePaymentManager`), and
 /// `/harnesses` + `/gateways` through this crate's own suite.
-pub(super) const VALUE_LESS_FAMILIES: &[&str] = &["memories", "configuration-bundles", "identities"];
+///
+/// A listed family suppresses the value for EVERY violation class, which those recordings
+/// show too: the three families added last state a `@range` bound (a page size past its
+/// ceiling and one below its floor) and a `@length` bound (an over-long description, an
+/// empty `@length`-bounded list) with the member and the requirement alone — so neither the
+/// constraint class nor the kind of value the member holds decides, only which backend
+/// answered.
+pub(super) const VALUE_LESS_FAMILIES: &[&str] = &[
+    "memories",
+    "configuration-bundles",
+    "identities",
+    "evaluators",
+    "online-evaluation-configs",
+    "datasets",
+];
 
 /// The clause a collection states around its element shape's constraint set (rule 4).
 const ELEMENT_SET_OPEN: &str = "Member must satisfy constraint: [";
