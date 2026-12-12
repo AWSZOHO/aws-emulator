@@ -403,7 +403,9 @@ struct OptionRow {
     ///
     /// Source: "Improving write performance with Amazon RDS Optimized Writes", which
     /// publishes the feature for RDS for MySQL version 8.0.30 and higher and RDS for MariaDB
-    /// version 10.6 and higher, on the class families whose host carries it.
+    /// version 10.6 and higher, on the class families its supported-class list names — every
+    /// memory-optimized family, and of the general-purpose ones the local-NVMe `m5d` line and
+    /// the sixth generation and later — and on no other family.
     optimized_writes: bool,
 }
 
@@ -442,6 +444,32 @@ const OPTIONS: &[OptionRow] = &[
         class: "db.r5.12xlarge",
         optimized_reads: false,
         optimized_writes: true,
+    },
+    OptionRow {
+        case: "a general-purpose class of the same generation, which the published write list \
+               does not name",
+        engine: "mysql",
+        version: "8.0.39",
+        class: "db.m5.12xlarge",
+        optimized_reads: false,
+        optimized_writes: false,
+    },
+    OptionRow {
+        case: "the general-purpose line one generation later, which it does name",
+        engine: "mysql",
+        version: "8.0.39",
+        class: "db.m6i.4xlarge",
+        optimized_reads: false,
+        optimized_writes: true,
+    },
+    OptionRow {
+        case: "that unnamed general-purpose line on the other engine that publishes the \
+               feature",
+        engine: "mariadb",
+        version: "10.6.20",
+        class: "db.m5.large",
+        optimized_reads: false,
+        optimized_writes: false,
     },
     OptionRow {
         case: "a burstable class",

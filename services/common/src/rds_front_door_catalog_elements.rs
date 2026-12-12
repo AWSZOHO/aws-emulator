@@ -995,13 +995,13 @@ pub fn offers_change_data_capture_streams(engine: &str, version: &str) -> bool {
 /// Server, RDS Custom, document and graph engines publish no such feature.
 const OPTIMIZED_READS_ENGINES: [&str; 3] = ["mysql", "mariadb", "postgres"];
 
-/// The family-purpose letters of the classes this door reports Amazon RDS Optimized Reads and
-/// Optimized Writes on: GENERAL PURPOSE (`m`) and MEMORY OPTIMIZED (`r`, `x`, `z`).
+/// The family-purpose letters of the classes this door reports Amazon RDS Optimized Reads on:
+/// GENERAL PURPOSE (`m`) and MEMORY OPTIMIZED (`r`, `x`, `z`).
 ///
-/// Both features need a host whose hardware carries them, and the published class lists state
-/// those as whole families of those purposes (`db.m5d`, `db.m6gd`, `db.m6i`, `db.r5d`,
-/// `db.r6gd`, `db.x2iedn`); the recorded wire answers both false on the compute-optimized and
-/// burstable classes of an engine version that otherwise offers them.
+/// The feature needs a host whose hardware carries it, and the published class list states
+/// those as whole families of those purposes (`db.m5d`, `db.m6gd`, `db.r5d`, `db.r6gd`,
+/// `db.x2iedn`); the recorded wire answers it false on the compute-optimized and burstable
+/// classes of an engine version that otherwise offers it.
 const OPTIMIZED_CLASS_PURPOSES: [&str; 4] = ["m", "r", "x", "z"];
 
 /// Whether an option of `engine` on the DB instance class `class` reports Optimized Reads
@@ -1030,6 +1030,46 @@ const FIRST_MYSQL_OPTIMIZED_WRITES_VERSION: &str = "8.0.30";
 /// documentation: MariaDB version 10.6 and higher).
 const FIRST_MARIADB_OPTIMIZED_WRITES_VERSION: &str = "10.6";
 
+/// The family-purpose letters of the GENERAL PURPOSE classes, the one purpose the published
+/// Optimized Writes class list does not name whole ([`class_backs_optimized_writes`]).
+const GENERAL_PURPOSE: &str = "m";
+
+/// The first GENERAL PURPOSE generation the published Optimized Writes class list names
+/// without qualification.
+///
+/// Source: the supported DB instance classes of "Improving write performance with Amazon RDS
+/// Optimized Writes". Of the general-purpose lines it names the sixth generation and later
+/// (`m6g`, `m6gd`, `m6i`, `m6id`, `m7g`, `m8g`) and, of the earlier generations, only the
+/// fifth-generation line with local NVMe SSD storage (`m5d`) — so the plain fifth-generation
+/// line is NOT named, which is what the recorded report answers for `db.m5` while answering
+/// the same generation's memory-optimized `db.r5` supported.
+const FIRST_OPTIMIZED_WRITES_GENERAL_PURPOSE_GENERATION: u32 = 6;
+
+/// Whether the DB instance class `class` belongs to a family the published Optimized Writes
+/// class list names.
+///
+/// The list is read as whole families of a PURPOSE, the way it publishes them
+/// ([`OPTIMIZED_CLASS_PURPOSES`]): every memory-optimized family it names, and no
+/// compute-optimized or burstable family at all. The one purpose it does not name whole is
+/// GENERAL PURPOSE, where it names the generations from
+/// [`FIRST_OPTIMIZED_WRITES_GENERAL_PURPOSE_GENERATION`] on and, below them, only the line
+/// that carries LOCAL NVMe SSD storage.
+fn class_backs_optimized_writes(class: &str) -> bool {
+    let purpose = instance_class_purpose(class);
+    if !OPTIMIZED_CLASS_PURPOSES.contains(&purpose) {
+        return false;
+    }
+    if purpose != GENERAL_PURPOSE {
+        return true;
+    }
+    instance_class_has_local_nvme_storage(class)
+        // A family whose generation the published naming does not state is a line of its own
+        // rather than one of the early general-purpose generations, so it is not excluded by a
+        // number that cannot be read.
+        || instance_class_generation(class)
+            .is_none_or(|generation| generation >= FIRST_OPTIMIZED_WRITES_GENERAL_PURPOSE_GENERATION)
+}
+
 /// Whether an option of `engine` version `version` on the class `class` reports Optimized
 /// Writes (`SupportsOptimizedWrites`).
 ///
@@ -1037,8 +1077,8 @@ const FIRST_MARIADB_OPTIMIZED_WRITES_VERSION: &str = "10.6";
 /// three parts, all read here: the ENGINE and its VERSION — RDS for MySQL from
 /// [`FIRST_MYSQL_OPTIMIZED_WRITES_VERSION`] and RDS for MariaDB from
 /// [`FIRST_MARIADB_OPTIMIZED_WRITES_VERSION`], the two engines whose instance owns the
-/// storage a page is written to — and the CLASS, the families whose host carries the feature
-/// ([`OPTIMIZED_CLASS_PURPOSES`]).
+/// storage a page is written to — and the CLASS, which has to belong to a family the
+/// published supported-class list names ([`class_backs_optimized_writes`]).
 #[must_use]
 pub fn offers_optimized_writes(engine: &str, version: &str, class: &str) -> bool {
     let published_from = if engine.eq_ignore_ascii_case("mysql") {
@@ -1049,7 +1089,7 @@ pub fn offers_optimized_writes(engine: &str, version: &str, class: &str) -> bool
         return false;
     };
     !crate::rds_cluster_parameters::engine_version_precedes(version, published_from)
-        && OPTIMIZED_CLASS_PURPOSES.contains(&instance_class_purpose(class))
+        && class_backs_optimized_writes(class)
 }
 
 /// Whether an order of a combination this door offers must SUPPLY processor features
@@ -1084,6 +1124,24 @@ pub fn instance_class_purpose(name: &str) -> &str {
         .find(|character: char| !character.is_ascii_alphabetic())
         .unwrap_or(family.len());
     &family[..letters]
+}
+
+/// The GENERATION number of the DB instance class `name`'s family: the `5` of `db.m5.large`,
+/// the `6` of `db.m6gd.2xlarge`, the `2` of `db.x2iedn.xlarge`. `None` for a family whose
+/// published name states none.
+///
+/// The published `db.<family>.<size>` naming writes a family as its purpose letters, then its
+/// generation number, then its attribute letters, so the number is the run of digits that
+/// follows the purpose ([`instance_class_purpose`]).
+#[must_use]
+pub fn instance_class_generation(name: &str) -> Option<u32> {
+    let family = instance_class_family(name);
+    let digits: String = family
+        .trim_start_matches(|character: char| character.is_ascii_alphabetic())
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
 }
 
 /// Whether the DB instance class `name` has LOCAL NVMe SSD storage, which is what Amazon RDS
@@ -1604,11 +1662,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        instance_class_family, instance_class_has_local_nvme_storage, instance_class_purpose,
-        is_deployed_as_a_cluster, minor_release, offers_change_data_capture_streams,
-        offers_enhanced_binlog, offers_optimized_reads, offers_optimized_writes,
-        offers_rds_proxy, storage_is_managed_by_a_cluster, DoorRecord, DoorRecordState,
-        PublishedElement, RecordIdentity, RecordScope, ACTIVITY_STREAM_STOPPED,
+        instance_class_family, instance_class_generation, instance_class_has_local_nvme_storage,
+        instance_class_purpose, is_deployed_as_a_cluster, minor_release,
+        offers_change_data_capture_streams, offers_enhanced_binlog, offers_optimized_reads,
+        offers_optimized_writes, offers_rds_proxy, storage_is_managed_by_a_cluster, DoorRecord,
+        DoorRecordState, PublishedElement, RecordIdentity, RecordScope, ACTIVITY_STREAM_STOPPED,
     };
 
     /// One stand-in for a serving service's store, holding ONE global database owned by one
@@ -2100,6 +2158,32 @@ mod tests {
                 true,
             ),
             (
+                "its fifth-generation sibling without local NVMe, which the published write \
+                 list does not name",
+                "mysql",
+                "8.0.39",
+                "db.m5.12xlarge",
+                false,
+                false,
+            ),
+            (
+                "the general-purpose line one generation later, which it does name",
+                "mysql",
+                "8.0.39",
+                "db.m6i.large",
+                false,
+                true,
+            ),
+            (
+                "a fifth-generation memory-optimized class without local NVMe, which the list \
+                 also names",
+                "mysql",
+                "8.0.39",
+                "db.r5.12xlarge",
+                false,
+                true,
+            ),
+            (
                 "the same class one release below the published write floor",
                 "mysql",
                 "8.0.28",
@@ -2244,6 +2328,35 @@ mod tests {
                 instance_class_has_local_nvme_storage(class),
                 nvme,
                 "case {case:?}: expected local NVMe storage {nvme} for {class}"
+            );
+        }
+    }
+
+    /// The GENERATION a family's published name states, read for the same spread of class
+    /// names: a plain line, its local-NVMe sibling, a Graviton line, a line whose generation
+    /// number sits inside its own naming, a burstable line, and two names that state none.
+    #[test]
+    fn a_class_family_states_its_own_generation() {
+        for (case, class, generation) in [
+            ("an Intel general-purpose class", "db.m5.large", Some(5)),
+            ("its local-NVMe sibling", "db.m5d.large", Some(5)),
+            ("the next general-purpose generation", "db.m6i.large", Some(6)),
+            ("a Graviton general-purpose line", "db.m7g.2xlarge", Some(7)),
+            ("the current Graviton generation", "db.r8g.large", Some(8)),
+            ("a Graviton compute class", "db.c6gd.12xlarge", Some(6)),
+            (
+                "a memory-optimized line with a generation of its own",
+                "db.x2iedn.xlarge",
+                Some(2),
+            ),
+            ("a burstable Graviton class", "db.t4g.micro", Some(4)),
+            ("the serverless capacity class", "db.serverless", None),
+            ("a value not written that way", "m5.large", None),
+        ] {
+            assert_eq!(
+                instance_class_generation(class),
+                generation,
+                "case {case:?}: expected generation {generation:?} of {class}"
             );
         }
     }

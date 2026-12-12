@@ -677,10 +677,11 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
     parameter(
         // The machine-learning, Lambda, CloudWatch Logs and S3 integrations of the whole
         // cluster are configured with the role ARNs of the `aws_default_` set, as the engine's
-        // own S3 statements above are with the `aurora_` pair. The published sentence of each
-        // names the integration the role is the DEFAULT one for: the two MACHINE-LEARNING
-        // entries are written as the integration they take part in, and the three service
-        // entries as the service they reach.
+        // own S3 statements above are with the `aurora_` pair. Each entry's OWN published
+        // sentence is what the API reports byte for byte, and the set is not written to one
+        // template: the two MACHINE-LEARNING entries name the integration the role takes part
+        // in, the Lambda and S3 entries the service the role reaches, and the CloudWatch Logs
+        // entry the data the role uploads. A neighbour's wording is not this entry's record.
         "aws_default_comprehend_role",
         crate::state::APPLY_TYPE_DYNAMIC,
         "string",
@@ -708,7 +709,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "Default IAM role ARN used to access AWS CloudWatch Logs Service",
+        "Arn for the role used to upload data to CloudWatch Logs",
     ),
     parameter(
         "aws_default_s3_role",
@@ -718,7 +719,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "Default IAM role ARN used to access AWS S3 Service",
+        "Default IAM role ARN used to access AWS S3",
     ),
     parameter(
         "aws_default_sagemaker_role",
@@ -728,7 +729,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "Default IAM role ARN used for integration with AWS Sagemaker",
+        "Default IAM role ARN used for integration with AWS SageMaker",
     ),
     parameter(
         // Whether the cluster's backups carry its binary log, one of the pair the enhanced
