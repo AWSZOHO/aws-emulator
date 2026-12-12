@@ -111,6 +111,11 @@ const ALLOWED_TOKEN: &str = "allow-me";
 /// The line the backend prints, which is what a run of it leaves in its own log group.
 const BACKEND_MARKER: &str = "BACKEND-INVOKED";
 
+/// What opens the record of ONE run of a function in its log group: Lambda's own platform frame
+/// for the run it served. It is how a run of the AUTHORIZER's function is counted, whose handler
+/// prints nothing of its own.
+const RUN_OPENED: &str = "START RequestId: ";
+
 /// What a refused request is answered: `403` with API Gateway's explicit-deny sentence and the
 /// class it names in `x-amzn-errortype`.
 const FORBIDDEN: u16 = 403;
@@ -700,6 +705,44 @@ fn awaited_markers(emulator: &Started, owed: usize) -> (u16, String, Vec<String>
     }
 }
 
+/// How many runs the AUTHORIZER's own function has left in its own log group: the group a
+/// function logs to by default is `/aws/lambda/<function name>`, and each run opens its record
+/// with the platform's own frame ([`RUN_OPENED`]).
+///
+/// A group no run has created is refused rather than answered, which counts as no run.
+fn searched_authorizer_runs(emulator: &Started) -> usize {
+    let group = format!("/aws/lambda/{AUTHORIZER_FUNCTION}");
+    let (status, text) = logs(emulator, "FilterLogEvents", &json!({ "logGroupName": group }));
+    if status != 200 {
+        return 0;
+    }
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    body["events"]
+        .as_array()
+        .map(|events| {
+            events
+                .iter()
+                .filter_map(|event| event["message"].as_str())
+                .filter(|message| message.starts_with(RUN_OPENED))
+                .count()
+        })
+        .unwrap_or_default()
+}
+
+/// Look at the authorizer's own group until it holds `owed` runs, or until the budget passes, and
+/// answer what it held last — a wait on the CONDITION, on the same terms as
+/// [`awaited_markers`].
+fn awaited_authorizer_runs(emulator: &Started, owed: usize) -> usize {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let held = searched_authorizer_runs(emulator);
+        if held >= owed || Instant::now() >= deadline {
+            return held;
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    }
+}
+
 /// RULE: on the started emulator, a `TOKEN` authorizer's `Deny` answers `403` at the edge with
 /// nothing of the backend run, the token it allows is served the integration's own answer and
 /// leaves exactly that one run in the backend's log group, and the stage records every one of
@@ -777,6 +820,19 @@ fn a_started_emulator_decides_a_token_authorized_stage_and_shows_whether_the_bac
                 emulator.log()
             );
         }
+        // And the AUTHORIZER's own function ran for this request, whichever way it decided: its
+        // own group holds one run per request that reached it — this authorizer caches nothing,
+        // so that is every row — which is the evidence that tells a refusal the authorizer MADE
+        // from a request that never reached it at all.
+        let asked = awaited_authorizer_runs(&emulator, index + 1);
+        assert_eq!(
+            asked,
+            index + 1,
+            "case {case:?}: expected the authorizer's own function to have run once per request \
+             that reached it, so {} of them, got {asked}; the log:\n{}",
+            index + 1,
+            emulator.log()
+        );
         // However it was answered, the stage wrote ONE record for this request into the
         // destination its `accessLogSettings` name: this answer's own status, the id the answer
         // reported the request under, and the path the client addressed, stage-qualified.

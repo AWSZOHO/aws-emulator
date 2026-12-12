@@ -66,7 +66,11 @@ pub(crate) const RESOURCE_PATH: &str = "secure";
 /// asserts WHEN this stage's evidence becomes readable
 /// ([`crate::stage_authorizer_evidence_is_complete_when_the_client_is_answered`]) reads the
 /// function's own log group, which is named after it.
-const AUTHORIZER_FUNCTION: &str = "token-authorizer";
+/// The authorizer's own name is `pub(crate)` for the reason the backend's is: the sibling suite
+/// that asserts how often the FUNCTION of a held authorizer result is asked
+/// ([`crate::stage_authorizer_held_default_result_ttl_spares_the_backend`]) reads that function's
+/// own log group, which is named after it.
+pub(crate) const AUTHORIZER_FUNCTION: &str = "token-authorizer";
 pub(crate) const BACKEND_FUNCTION: &str = "secured-backend";
 
 /// The role a created function names: a role of ANOTHER account, which this emulator's IAM is
@@ -267,7 +271,11 @@ async fn dispatch(
 }
 
 /// One API Gateway control-plane call that has to be accepted with `expected`.
-async fn apigw(
+///
+/// `pub(crate)` for the reason [`REGION`] states: the sibling suite that drives this same wiring
+/// with the result TTL left out ([`crate::stage_authorizer_held_default_result_ttl_spares_the_backend`])
+/// reads the authorizer back through it rather than through a second control-plane harness.
+pub(crate) async fn apigw(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -504,10 +512,26 @@ async fn grant(router: &MultiServiceRouter, name: &str, statement: &str, source_
     );
 }
 
+/// The whole wiring with authorization caching disabled, which is what every row of this suite
+/// and of its neighbours is driven against: "if it equals 0, authorization caching is disabled".
+pub(crate) async fn deployed(router: &MultiServiceRouter) -> String {
+    deployed_with_result_ttl(router, Some(0)).await
+}
+
 /// The whole wiring: both functions, the api with one `CUSTOM`-authorized `GET` behind an
 /// `AWS_PROXY` integration, the grants, the deployment, the account's CloudWatch role and the
 /// stage's access logging. Answers the api id.
-pub(crate) async fn deployed(router: &MultiServiceRouter) -> String {
+///
+/// `result_ttl_seconds` is what the `CreateAuthorizer` request states for
+/// `Authorizer$authorizerResultTtlInSeconds`, and `None` is a request that states NOTHING for it —
+/// the configuration the sibling suite
+/// ([`crate::stage_authorizer_held_default_result_ttl_spares_the_backend`]) drives, where the
+/// documented default of 300 seconds is in force. One wiring rather than a copy per TTL, so no
+/// suite can disagree with another about the stage under test.
+pub(crate) async fn deployed_with_result_ttl(
+    router: &MultiServiceRouter,
+    result_ttl_seconds: Option<i32>,
+) -> String {
     let authorizer_arn = function(router, AUTHORIZER_FUNCTION, AUTHORIZER_SOURCE).await;
     let backend_arn = function(router, BACKEND_FUNCTION, BACKEND_SOURCE).await;
 
@@ -537,25 +561,30 @@ pub(crate) async fn deployed(router: &MultiServiceRouter) -> String {
         .map(|item| member("GetResources", item, "id"))
         .expect("the api's root resource");
 
+    let mut declared = json!({
+        "name": "token-authorizer",
+        "type": "TOKEN",
+        "authorizerUri": format!(
+            "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/\
+             {authorizer_arn}/invocations"
+        ),
+        // The documented spelling of the header source, whose case the lookup of the
+        // presented value does not depend on.
+        "identitySource": "method.request.header.Authorization",
+    });
+    // What the create states for the TTL, if anything: "if it equals 0, authorization caching is
+    // disabled", so a `0` makes every row's own token reach the function and one row cannot be
+    // decided by another's held result; a create that states nothing has the documented default in
+    // force instead.
+    if let Some(ttl) = result_ttl_seconds {
+        declared["authorizerResultTtlInSeconds"] = json!(ttl);
+    }
     let authorizer = apigw(
         router,
         "CreateAuthorizer",
         "POST",
         &format!("/restapis/{api}/authorizers"),
-        Some(json!({
-            "name": "token-authorizer",
-            "type": "TOKEN",
-            "authorizerUri": format!(
-                "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/\
-                 {authorizer_arn}/invocations"
-            ),
-            // The documented spelling of the header source, whose case the lookup of the
-            // presented value does not depend on.
-            "identitySource": "method.request.header.Authorization",
-            // "If it equals 0, authorization caching is disabled": every row's own token
-            // reaches the function, so one row cannot be decided by another's held result.
-            "authorizerResultTtlInSeconds": 0,
-        })),
+        Some(declared),
         201,
     )
     .await;
