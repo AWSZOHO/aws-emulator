@@ -54,6 +54,22 @@ impl Answer {
 }
 
 impl Harness {
+    /// One emulator whose account has ENABLED the Security Hub V2 service, which is what
+    /// lets a V2 row read that operation's own answer: the authorization decision in front
+    /// of the V2 surface is settled before anything the request carries is looked at, so a
+    /// V2 call from an account that never enabled the service is refused for THAT and never
+    /// reaches the refusal this suite is about.
+    async fn subscribed() -> Self {
+        let harness = Self::new();
+        let answer = harness.call("POST", "/hubv2", Some(json!({}))).await;
+        assert_eq!(
+            answer.status, 200,
+            "case enabling the V2 service: expected 200, got {} with {}",
+            answer.status, answer.body
+        );
+        harness
+    }
+
     fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
@@ -345,7 +361,7 @@ fn assert_refused(case: &str, answer: &Answer, exception: &str, message: &str) -
 /// past it, well past it, and the largest value the member's integer type can carry.
 #[tokio::test]
 async fn a_page_size_above_its_ceiling_is_refused_naming_the_value_and_the_ceiling() {
-    let harness = Harness::new();
+    let harness = Harness::subscribed().await;
     let mut request_ids: BTreeSet<String> = BTreeSet::new();
     for addressed in ADDRESSED {
         for value in [
@@ -379,7 +395,7 @@ async fn a_page_size_above_its_ceiling_is_refused_naming_the_value_and_the_ceili
 /// carry.
 #[tokio::test]
 async fn a_page_size_below_its_floor_is_refused_naming_the_value_and_the_floor() {
-    let harness = Harness::new();
+    let harness = Harness::subscribed().await;
     for addressed in ADDRESSED {
         for value in [addressed.minimum - 1, 0, -7, i64::from(i32::MIN)] {
             let case = format!("{} with MaxResults={value}", addressed.operation);
@@ -403,7 +419,7 @@ async fn a_page_size_below_its_floor_is_refused_naming_the_value_and_the_floor()
 /// them is refused for its page size.
 #[tokio::test]
 async fn a_page_size_within_its_published_range_is_not_refused_for_it() {
-    let harness = Harness::new();
+    let harness = Harness::subscribed().await;
     for addressed in ADDRESSED {
         for value in [
             addressed.minimum,
@@ -436,7 +452,7 @@ async fn an_unsupported_cspm_provider_is_refused_naming_the_supported_providers(
     /// layer and the expectation cannot drift together.
     const EXPECTED: &str = "Unsupported CSPM provider type. Supported types are: Azure and GCP";
 
-    let harness = Harness::new();
+    let harness = Harness::subscribed().await;
     for sent in ["JIRA_CLOUD", "SERVICENOW", "azure", "AWS", "OracleCloud"] {
         let case = format!("ListConnectors with ProviderName={sent}");
         let answer = harness
@@ -477,7 +493,7 @@ async fn an_unsupported_cspm_provider_is_refused_naming_the_supported_providers(
 /// body, and a value outside a `@length` bound.
 #[tokio::test]
 async fn every_other_constraint_class_keeps_its_own_wording() {
-    let harness = Harness::new();
+    let harness = Harness::subscribed().await;
 
     // (case, method, path, body)
     let cases: Vec<(&str, &str, &str, Option<Value>)> = vec![

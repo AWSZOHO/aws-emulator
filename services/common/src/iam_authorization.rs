@@ -1142,6 +1142,24 @@ pub fn not_authorized_to_perform(principal: &str, action: &str, resource: &str) 
     format!("User: {principal} is not authorized to perform: {action} on resource: {resource}")
 }
 
+/// The same sentence for a call that addresses NO resource of its own: the principal that
+/// signed and the action it asked for, and nothing further.
+///
+/// Stated beside [`not_authorized_to_perform`] so the family of this refusal's wordings stays
+/// in one place rather than being spelled again in each gate. A request that addresses no
+/// single resource has nothing to name in a resource clause, so the sentence closes after the
+/// action; a gate reaches for this form only where a recording of its own service's refusal
+/// shows it, and every request that DOES address a resource takes
+/// [`not_authorized_to_perform`] or [`not_authorized_by_identity_policy`].
+///
+/// `action` is the fully qualified IAM action ([`iam_action`]), as in
+/// [`not_authorized_to_perform`]; it comes from the operation the request addressed, so this
+/// too can be stated before anything is resolved.
+#[must_use]
+pub fn not_authorized_to_perform_action(principal: &str, action: &str) -> String {
+    format!("User: {principal} is not authorized to perform: {action}")
+}
+
 /// The same sentence again with NO colon after `perform`, and no reason clause either.
 ///
 /// Stated beside [`not_authorized_to_perform`] rather than in the one gate that needs it, so

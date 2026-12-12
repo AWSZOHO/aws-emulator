@@ -57,6 +57,22 @@
 //! operation's own name and everything a request breaks is worded in one place. A request
 //! that breaks nothing the layer states reaches the very operation the generated table
 //! names, untouched.
+//!
+//! ## A caller that may not make the call at all
+//!
+//! In FRONT of that layer stands the one authorization decision this service takes
+//! ([`authorization`]): whether the caller may use the Security Hub V2 service at all. It
+//! wraps the validation layer rather than sitting behind it, because whether a call may be
+//! made is settled before anything the request carries is looked at — so a V2 call from an
+//! account that never enabled the service is refused the same way whatever its payload says,
+//! and a caller is never told its body is wrong about a call it may not make.
+
+/// Whether the caller may use the Security Hub V2 service at all — the decision taken in
+/// front of every V2 operation, before its payload is read for anything.
+///
+/// Public so the suite that holds the decision to the model's own V2 surface reads the gated
+/// set from here rather than keeping a second copy of it.
+pub mod authorization;
 
 /// How this service answers a request refused for a value outside a constraint its model
 /// declares.
@@ -81,6 +97,7 @@ macro_rules! serve_behind_the_validation_layer {
         $(
             serve(
                 &mut $table,
+                &$engine,
                 crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
             );
         )+
@@ -89,22 +106,31 @@ macro_rules! serve_behind_the_validation_layer {
 
 /// Add `operation` to `table` behind this service's validation layer, carrying the refusal
 /// that operation states ([`validation::refusal_of`], read once here rather than per
-/// request).
+/// request) — and, for an operation that requires one, behind the authorization decision in
+/// front of it ([`authorization::gate_of`], read once here too).
 ///
 /// Keyed by the operation's own [`Operation::NAME`] — the model-derived shape name the
 /// generated table is keyed by — so a wrapped operation cannot be filed under a key the
 /// protocol never resolves.
-fn serve<O: Operation + ErasedOperation + 'static>(
+fn serve<Eng: Send + Sync + 'static, O: Operation + ErasedOperation + 'static>(
     table: &mut OperationRoutingTable,
+    engine: &Arc<Eng>,
     operation: O,
 ) {
-    table.add_operation(
-        O::NAME,
-        Box::new(validation::Refusing::new(
-            operation,
-            validation::refusal_of(O::NAME),
-        )) as Box<dyn ErasedOperation>,
-    );
+    let validating = validation::Refusing::new(operation, validation::refusal_of(O::NAME));
+    // The AUTHORIZATION decision an operation stands behind, where it stands behind one
+    // ([`authorization::gate_of`]), wraps the validation layer rather than the other way
+    // round: whether the caller may use the V2 service at all is settled before anything the
+    // request carries is looked at, so one call is refused one way whatever its payload says.
+    let served: Box<dyn ErasedOperation> = match authorization::gate_of(O::NAME) {
+        Some(action) => Box::new(authorization::Authorizing::new(
+            validating,
+            action,
+            Arc::clone(engine),
+        )),
+        None => Box::new(validating),
+    };
+    table.add_operation(O::NAME, served);
 }
 
 /// The `com-amazonaws-securityhub-securityhubapiservice` emulated service: the generated [`ServiceDefinition`] plus
