@@ -99,6 +99,12 @@ pub(crate) const CERTIFICATE_IDS: [&str; 3] = [
     "cert-fffffffffffffffff",
 ];
 
+/// `CertificateUsageType`'s `SIGNING` (the enum is `[SIGNING, ENCRYPTION, TLS]`, from
+/// `smithy_query(query="shape",shape="CertificateUsageType")`): the usage
+/// [`Emulator::seed_certificates`] records, since a profile's attachments are the
+/// certificates an AS2 exchange signs with.
+pub(crate) const CERTIFICATE_USAGE_SIGNING: &str = "SIGNING";
+
 /// `ProfileType`'s whole modelled value set (`smithy_query(query="shape",
 /// shape="ProfileType")` reports `[LOCAL, PARTNER]`).
 pub(crate) const PROFILE_TYPES: [&str; 2] = ["LOCAL", "PARTNER"];
@@ -321,6 +327,33 @@ impl Emulator {
     /// scaffold stub; a suite whose write operation exists goes over the wire instead.
     pub(crate) fn store(&self) -> engine::ServiceState<TransferState> {
         self.engine.state()
+    }
+
+    /// Put one imported certificate into this emulator's store per entry of
+    /// `certificate_ids`, exactly where `ImportCertificate` writes the record it mints:
+    /// the id as given, the ARN the crate's own [`st::certificate_arn`] builds for it,
+    /// and the usage and type an import without a private key records.
+    ///
+    /// A profile write RESOLVES every `CertificateIds` entry it names against this map,
+    /// so a suite that attaches a catalog id rather than importing real material seeds
+    /// the certificates those ids name first. The material-derived members an import
+    /// reads out of the PEM body are left at the record's default: a suite about
+    /// attachments asserts on the id, and `certificate_import.rs` covers the material.
+    pub(crate) fn seed_certificates(&self, certificate_ids: &[&str]) {
+        let store = self.store();
+        let mut guard = store.lock();
+        for certificate_id in certificate_ids {
+            guard.certificates.insert(
+                (*certificate_id).to_string(),
+                st::Certificate {
+                    certificate_id: (*certificate_id).to_string(),
+                    arn: st::certificate_arn(REGION, certificate_id),
+                    usage: CERTIFICATE_USAGE_SIGNING.to_string(),
+                    certificate_type: st::CERTIFICATE_TYPE_CERTIFICATE.to_string(),
+                    ..st::Certificate::default()
+                },
+            );
+        }
     }
 
     /// The account's IAM store in this emulator's engine.

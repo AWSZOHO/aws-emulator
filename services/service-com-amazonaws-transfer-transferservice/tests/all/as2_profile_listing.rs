@@ -129,6 +129,9 @@ impl Created {
 
 /// Create every row of [`rows`] and assert each create minted a modelled, unique id.
 async fn create_table(emulator: &Emulator) -> Vec<Created> {
+    // A create RESOLVES the certificates its `CertificateIds` name, so the catalog ids
+    // the rows attach are imported into the store before the first create.
+    emulator.seed_certificates(&CERTIFICATE_IDS);
     let mut created: Vec<Created> = Vec::new();
     for row in rows() {
         let profile_id = emulator.create_profile(row.request.clone()).await;

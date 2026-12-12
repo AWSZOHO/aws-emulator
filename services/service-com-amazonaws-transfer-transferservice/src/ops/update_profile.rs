@@ -5,7 +5,9 @@
 //! Applies one write to a STORED AS2 profile: the `CertificateIds` the request names
 //! REPLACE that profile's certificate attachments in this service's state, so the
 //! existing `DescribeProfile` read reports them without this operation touching the
-//! read path.
+//! read path. Each named id is a REFERENCE to an imported certificate and is resolved
+//! against the certificate store first, so an id that resolves to nothing is refused
+//! rather than attached (`crate::state::certificate_references`).
 //!
 //! ## Shape of an operation
 //!
@@ -162,15 +164,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut guard = state.lock();
 
+        // Every `CertificateIds` entry is a REFERENCE to a certificate this service
+        // imported, so the write resolves each one against the certificate store before
+        // anything lands. The id a reference that resolves to nothing is reported with
+        // is read here, while the guard is held, and answered AFTER the addressed
+        // profile — the resource the request names is resolved first, as every write of
+        // this service resolves its own addressee first.
+        let unresolved_certificate = guard
+            .unresolved_certificate_id(input.certificate_ids.iter().flatten().map(String::as_str))
+            .map(str::to_string);
+
         // `ProfileId`'s modelled length and pattern are enforced before this handler
-        // runs, so an id reaching here is well-formed: the only way this write can fail
-        // is that the store holds no such profile — never created, or already deleted —
-        // which is this service's not-found refusal, and it changes nothing.
+        // runs, so an id reaching here is well-formed: either the store holds no such
+        // profile — never created, or already deleted — which is this service's
+        // not-found refusal, or it holds one and the references the write would attach
+        // decide whether it lands. Either refusal changes nothing.
         let stored = guard.profiles.get_mut(&input.profile_id).ok_or_else(|| {
             st::not_found(UpdateProfileErrorModeled::ResourceNotFoundException(
                 st::unknown_profile(&input.profile_id),
             ))
         })?;
+
+        if let Some(certificate_id) = unresolved_certificate {
+            return Err(st::not_found(
+                UpdateProfileErrorModeled::ResourceNotFoundException(st::unresolved_certificate(
+                    &certificate_id,
+                )),
+            ));
+        }
 
         // Nothing can be refused past here. The ONE attachment rule, in
         // `state::Profile`: the list this request names REPLACES the stored one, and a

@@ -15,6 +15,11 @@
 //! (attach, grow, shrink, reorder, detach every one), the id VALUES across the modelled
 //! `CertificateId` space, whether the write names the member at all, and whether the ids
 //! are catalog ids or ones this service MINTED for a real imported certificate.
+//!
+//! Every id a row attaches names a certificate the store HOLDS — the catalog ids are
+//! seeded as imported certificates before the first write — because a profile write
+//! resolves the references it names; `profile_certificate_references.rs` is the suite
+//! about an id that resolves to nothing.
 
 use serde_json::json;
 
@@ -32,6 +37,17 @@ const MORE_CERTIFICATE_IDS: [&str; 3] = [
     "cert-0a1b2c3d4e5f60718",
     "cert-fedcba98765432100",
 ];
+
+/// One emulator whose store already holds every catalog certificate this suite
+/// attaches, so each row is about the ATTACHMENT rule and not about reference
+/// resolution.
+fn emulator() -> Emulator {
+    let emulator = Emulator::new();
+    let mut imported = CERTIFICATE_IDS.to_vec();
+    imported.extend_from_slice(&MORE_CERTIFICATE_IDS);
+    emulator.seed_certificates(&imported);
+    emulator
+}
 
 /// Create one profile and hand back its `ProfileId`. `attached` is what the CREATE
 /// carries; an empty list sends no `CertificateIds` member at all, so the row starts
@@ -169,7 +185,7 @@ fn cases() -> Vec<Case> {
 /// that profile reports.
 #[tokio::test]
 async fn a_profile_write_establishes_what_the_profile_read_reports() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
 
     for (row, case) in cases().into_iter().enumerate() {
         // Alternate the profile type across the rows: the attachment rule is the same
@@ -236,7 +252,7 @@ async fn a_profile_write_establishes_what_the_profile_read_reports() {
 /// established, so a read reports the LAST write's list and not the union of them.
 #[tokio::test]
 async fn successive_writes_leave_the_last_ones_attachments() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
     let case = "three successive attachment writes";
 
     let profile_id = profile_with(&emulator, PROFILE_TYPES[0], &[CERTIFICATE_IDS[0]]).await;
@@ -281,7 +297,7 @@ async fn successive_writes_leave_the_last_ones_attachments() {
 /// read, under the id the import returned.
 #[tokio::test]
 async fn an_imported_certificate_attached_to_a_profile_is_reported_by_the_profile_read() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
     let case = "an imported certificate attached to a profile";
 
     // Two real certificates, generated here rather than pasted, so the ids under test
@@ -357,7 +373,7 @@ async fn an_imported_certificate_attached_to_a_profile_is_reported_by_the_profil
 /// other stored profile are untouched.
 #[tokio::test]
 async fn a_write_changes_only_the_addressed_profile() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
     let case = "one write beside two untouched profiles";
 
     let written = profile_with(&emulator, PROFILE_TYPES[0], &[CERTIFICATE_IDS[0]]).await;
@@ -395,7 +411,7 @@ async fn a_write_changes_only_the_addressed_profile() {
 /// is still a refusal.
 #[tokio::test]
 async fn writing_a_profile_the_store_does_not_hold_stores_nothing() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
 
     // Syntactically valid `ProfileId`s (`^p-([0-9a-f]{17})$`) that no create minted: the
     // low end of the id space, a mid value and the high end.
@@ -488,7 +504,7 @@ async fn writing_a_profile_the_store_does_not_hold_stores_nothing() {
 /// request, not a not-found.
 #[tokio::test]
 async fn a_malformed_profile_id_is_refused_as_a_bad_request() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
 
     // Rows: too short, too long, the wrong prefix, and upper-case hex the pattern
     // excludes.
@@ -517,7 +533,7 @@ async fn a_malformed_profile_id_is_refused_as_a_bad_request() {
 /// carries the addressed id and nothing derived from the request's list.
 #[tokio::test]
 async fn the_write_answers_the_addressed_profile_id_only() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
 
     for attached in [
         None,

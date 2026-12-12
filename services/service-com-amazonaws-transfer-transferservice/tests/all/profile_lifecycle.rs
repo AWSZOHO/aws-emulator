@@ -146,6 +146,9 @@ fn cases() -> Vec<Case> {
 /// The create-and-assert-200 walk itself is [`Emulator::create_profile`], shared with
 /// every other profile suite; this adds only the modelled-id check and names the case.
 async fn create_profile(emulator: &Emulator, case: &Case) -> String {
+    // A create RESOLVES the certificates its `CertificateIds` name, so the catalog ids
+    // the rows attach are imported into the store first.
+    emulator.seed_certificates(&CERTIFICATE_IDS);
     let profile_id = emulator.create_profile(case.request()).await;
     assert!(
         is_modelled_profile_id(&profile_id),

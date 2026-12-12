@@ -3,7 +3,11 @@
 //! @op CreateProfile
 //!
 //! Mints one AS2 profile from the request and PERSISTS it in this service's state, so
-//! `DescribeProfile` reports the stored record rather than replaying the request.
+//! `DescribeProfile` reports the stored record rather than replaying the request. Each
+//! `CertificateIds` entry is a REFERENCE to an imported certificate and is resolved
+//! against the certificate store before the profile is minted, so a profile is never
+//! created holding an attachment that resolves to nothing
+//! (`crate::state::certificate_references`).
 //!
 //! ## Shape of an operation
 //!
@@ -183,10 +187,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `ProfileType` is a modelled enum and `As2Id` a modelled pattern, so a value
-        // outside either is already refused before this handler runs: what reaches here
-        // is a profile the service would create. Every create mints a NEW
-        // system-assigned identifier: two creates carrying identical configuration are
-        // two independent profiles.
+        // outside either is already refused before this handler runs. What is left to
+        // resolve is the profile's REFERENCES: every `CertificateIds` entry names a
+        // certificate this service imported, so an entry the certificate store cannot
+        // resolve is refused with the modelled not-found instead of being written into a
+        // profile whose attachment resolves to nothing — the same rule the update path
+        // applies (`crate::state::certificate_references`).
+        if let Some(certificate_id) =
+            guard.unresolved_certificate_id(input.certificate_ids.iter().flatten().map(String::as_str))
+        {
+            return Err(st::not_found(
+                CreateProfileErrorModeled::ResourceNotFoundException(st::unresolved_certificate(
+                    certificate_id,
+                )),
+            ));
+        }
+
+        // Every create mints a NEW system-assigned identifier: two creates carrying
+        // identical configuration are two independent profiles.
         let profile_id = guard.mint_id("p");
         let profile = st::Profile {
             arn: st::profile_arn(&region, &profile_id),

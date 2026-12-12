@@ -132,6 +132,9 @@ fn requested_list(request: &Value, member: &str) -> Value {
 
 /// Create one profile from `request`, signed for `region`, and return its minted id.
 async fn create_profile_in(emulator: &Emulator, region: &str, case: &str, request: &Value) -> String {
+    // A create RESOLVES the certificates its `CertificateIds` name, so the catalog ids
+    // the rows attach are imported into the store first.
+    emulator.seed_certificates(&CERTIFICATE_IDS);
     let answer = emulator.call_in(region, "CreateProfile", request.clone()).await;
     assert_eq!(
         answer.status, 200,

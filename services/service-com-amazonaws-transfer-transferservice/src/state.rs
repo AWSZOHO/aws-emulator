@@ -60,6 +60,7 @@
 
 pub mod as2_connector_requirements;
 pub mod authorization;
+pub mod certificate_references;
 pub mod cloudwatch_logs;
 pub mod connector_delivery;
 pub mod home_directory_mappings;
@@ -92,6 +93,12 @@ pub use connector_endpoint_url::{endpoint_url_defect, URL_CARRIES_PATH_INFORMATI
 /// concern, in [`as2_connector_requirements`], re-exported here beside the other
 /// connector rules the write path reads.
 pub use as2_connector_requirements::as2_configuration_violation;
+
+/// How a write resolves the imported certificates its `CertificateIds` REFERENCE, and
+/// the refusal for one that resolves to nothing: their own concern, in
+/// [`certificate_references`], re-exported here beside the other not-found payloads a
+/// write path builds.
+pub use certificate_references::unresolved_certificate;
 pub use host_key_material::*;
 pub use security_policies::*;
 
@@ -1242,8 +1249,11 @@ pub struct Profile {
     /// `LOCAL` or `PARTNER` — the `ProfileType` enum, enforced before a handler runs.
     pub profile_type: String,
     /// The certificate identifiers a profile write named, stored as given: a profile
-    /// REFERENCES certificates by id, and no operation of this service resolves that
-    /// reference against the certificate map, so nothing here rewrites or drops an id.
+    /// REFERENCES certificates by id, and every write RESOLVES each id against the
+    /// certificate map before it lands
+    /// ([`ComAmazonawsTransferTransferserviceState::unresolved_certificate_id`]), so
+    /// what is stored here named an imported certificate when the write was accepted and
+    /// nothing rewrites or drops an id afterwards.
     pub certificate_ids: Vec<String>,
     pub tags: Vec<Tag>,
 }
