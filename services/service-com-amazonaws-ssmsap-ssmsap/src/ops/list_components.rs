@@ -227,6 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region: &region,
                 application_id: input.application_id.as_deref(),
             },
+            state.page_token_key(),
         )
         .map_err(|error| {
             ListComponentsErrorModeled::ValidationException(

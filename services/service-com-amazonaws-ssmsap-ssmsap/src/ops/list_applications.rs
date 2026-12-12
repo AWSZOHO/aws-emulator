@@ -186,6 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_results,
             input.next_token.as_deref(),
             crate::state::Listing::Applications { region: &region },
+            state.page_token_key(),
         )
         .map_err(|error| {
             ListApplicationsErrorModeled::ValidationException(

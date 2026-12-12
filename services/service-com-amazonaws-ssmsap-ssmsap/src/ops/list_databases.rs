@@ -198,6 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 application_id: input.application_id.as_deref(),
                 component_id: input.component_id.as_deref(),
             },
+            state.page_token_key(),
         )
         .map_err(|error| {
             ListDatabasesErrorModeled::ValidationException(

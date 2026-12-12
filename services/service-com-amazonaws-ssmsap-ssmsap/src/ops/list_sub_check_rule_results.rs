@@ -190,6 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region: &region,
                 sub_check_result_id: &input.sub_check_result_id,
             },
+            state.page_token_key(),
         )
         .map_err(|error| {
             ListSubCheckRuleResultsErrorModeled::ValidationException(

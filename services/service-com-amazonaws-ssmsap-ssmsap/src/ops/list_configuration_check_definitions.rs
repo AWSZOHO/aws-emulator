@@ -154,8 +154,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `StartConfigurationChecks` runs, so neither the store nor the Region the
         // request was signed for can narrow it — which is why this handler resolves
         // neither.
-        let _ = (ctx, &self.engine);
+        let _ = ctx;
         let definitions = crate::state::configuration_check_definitions();
+
+        // The one thing the store decides about this listing: the secret its continuation
+        // tokens are authenticated under, so a token names a position only in the store
+        // that handed it out. Nothing else is read, and nothing is written.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListConfigurationCheckDefinitionsErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+        })?;
+        let page_tokens = state.lock().page_token_key();
 
         // The page the request asked for, taken by the pager every listing of this
         // service shares: at most `MaxResults` definitions, with a `NextToken` only
@@ -166,6 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_results,
             input.next_token.as_deref(),
             crate::state::Listing::ConfigurationCheckDefinitions,
+            page_tokens,
         )
         .map_err(|error| {
             ListConfigurationCheckDefinitionsErrorModeled::ValidationException(

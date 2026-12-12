@@ -234,6 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 region: &region,
                 application_id: &input.application_id,
             },
+            state.page_token_key(),
         )
         .map_err(|error| {
             ListOperationsErrorModeled::ValidationException(

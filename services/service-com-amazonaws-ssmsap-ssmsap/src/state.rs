@@ -170,6 +170,12 @@ pub mod ec2_shutdown;
 mod configuration_checks;
 pub use configuration_checks::*;
 
+/// How every paged listing of this service takes one page out of an id-ordered set of
+/// items, and the opaque `NextToken` it hands out and reads back. Re-exported here, so
+/// every caller reaches them as `crate::state::<item>` exactly as before.
+mod page_token;
+pub use page_token::*;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
@@ -3104,6 +3110,11 @@ pub struct ComAmazonawsSsmsapSsmsapState {
     /// One partition per Region that holds something. Bounded by [`MAX_REGIONS`];
     /// written only through [`Self::region_entry`], so a READ never mints one.
     regions: BTreeMap<String, RegionState>,
+    /// The secret this store's continuation tokens are authenticated under, drawn from the
+    /// system's randomness when the store is created and reported to nobody. It belongs to
+    /// the store rather than to the process, so a token names a position only in the store
+    /// that handed it out ([`Self::page_token_key`]).
+    page_tokens: PageTokenKey,
 }
 
 impl ComAmazonawsSsmsapSsmsapState {
@@ -4645,279 +4656,6 @@ pub fn filter_matches_attribute(actual: Option<&str>, filter: &Filter) -> bool {
             // before any filter is applied, so no other value reaches here.
             _ => false,
         })
-}
-
-/// One page of a listing: the items on it, and the token that resumes after them.
-#[derive(Debug)]
-pub struct Page<T> {
-    pub items: Vec<T>,
-    pub next_token: Option<String>,
-}
-
-/// Why a listing refused its paging arguments.
-#[derive(Debug)]
-pub enum PageError {
-    /// `NextToken` was not a token this listing, over the scope the request named,
-    /// handed out.
-    InvalidToken(String),
-}
-
-/// Which listing, taken over which scope, a continuation token belongs to.
-///
-/// A token is opaque to a client, but it still names a position in ONE listing taken over
-/// ONE scope: its key is an item key of that listing, and it locates an item only among
-/// the items that scope reports. A token handed out by another listing, whose keys mean
-/// something else, or by the same listing over another scope, where the same key names a
-/// position among other items, must therefore be refused rather than resumed from — so
-/// the listing AND the values that narrow it are both part of what the token marks
-/// ([`Listing::token_prefix`]).
-///
-/// What narrows a listing is the regional endpoint it was taken at, since every record of
-/// this service belongs to one Region, plus the parent record or records the request
-/// named. A `Filters` member is NOT part of it: filtering drops items from a listing
-/// without changing the key order of the ones it keeps, so a key still names the same
-/// position and a walk that keeps its filters still reports every matching item exactly
-/// once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Listing<'a> {
-    /// `ListApplications`, whose keys are `ApplicationId`s, over one Region.
-    Applications { region: &'a str },
-    /// `ListComponents`, whose keys are (`ApplicationId`, `ComponentId`) pairs
-    /// ([`StoredComponent::page_key`]), over one Region and the one application the
-    /// request named, if any.
-    Components {
-        region: &'a str,
-        application_id: Option<&'a str>,
-    },
-    /// `ListDatabases`, whose keys are (`ApplicationId`, `DatabaseId`) pairs
-    /// ([`ApplicationDatabase::page_key`]), over one Region and the application and
-    /// component the request named, if any.
-    Databases {
-        region: &'a str,
-        application_id: Option<&'a str>,
-        component_id: Option<&'a str>,
-    },
-    /// `ListOperations`, whose keys are `OperationId`s, over the one application of one
-    /// Region the request named.
-    Operations {
-        region: &'a str,
-        application_id: &'a str,
-    },
-    /// `ListConfigurationCheckOperations`, whose keys are `OperationId`s, over the one
-    /// application of one Region the request named.
-    ConfigurationCheckOperations {
-        region: &'a str,
-        application_id: &'a str,
-    },
-    /// `ListConfigurationCheckDefinitions`, whose keys are `ConfigurationCheckType`s.
-    /// The catalogue is the service's own, which neither a Region nor a record narrows,
-    /// so this listing has one scope.
-    ConfigurationCheckDefinitions,
-    /// `ListOperationEvents`, whose keys are [`OperationEventRecord::page_key`]s, over
-    /// the one operation record of one Region the request named.
-    OperationEvents {
-        region: &'a str,
-        operation_id: &'a str,
-    },
-    /// `ListSubCheckResults`, whose keys are `SubCheckResultId`s, over the one
-    /// configuration check operation of one Region the request named.
-    SubCheckResults {
-        region: &'a str,
-        operation_id: &'a str,
-    },
-    /// `ListSubCheckRuleResults`, whose keys are `RuleResultId`s, over the one sub-check
-    /// result of one Region the request named.
-    SubCheckRuleResults {
-        region: &'a str,
-        sub_check_result_id: &'a str,
-    },
-}
-
-/// How [`Listing::token_prefix`] writes a narrowing value a request did NOT carry — an
-/// optional `ApplicationId` or `ComponentId` left out, which widens the listing to every
-/// record of its Region. It is distinct from every present value, which is written with
-/// its length first, because no id the model admits is empty.
-const ABSENT_SCOPE_VALUE: &str = "-";
-
-impl<'a> Listing<'a> {
-    /// Marks a continuation token as this listing KIND's, and at which version it was
-    /// issued.
-    ///
-    /// Long enough on its own that the hex rendering of any token always satisfies the
-    /// model's `NextToken` pattern (`^.{16,2048}$`, so at least 16 characters).
-    const fn kind_marker(self) -> &'static str {
-        match self {
-            Self::Applications { .. } => "ssmsap:applications:v1:",
-            Self::Components { .. } => "ssmsap:components:v1:",
-            Self::Databases { .. } => "ssmsap:databases:v1:",
-            Self::Operations { .. } => "ssmsap:operations:v1:",
-            Self::ConfigurationCheckOperations { .. } => "ssmsap:check-operations:v1:",
-            Self::ConfigurationCheckDefinitions => "ssmsap:check-definitions:v1:",
-            Self::OperationEvents { .. } => "ssmsap:operation-events:v1:",
-            Self::SubCheckResults { .. } => "ssmsap:sub-check-results:v1:",
-            Self::SubCheckRuleResults { .. } => "ssmsap:rule-results:v1:",
-        }
-    }
-
-    /// The values that narrow what this listing reports, in a fixed order per kind: the
-    /// Region the request was signed for and the parent record or records it named, each
-    /// `None` when the request carried none.
-    fn scope(self) -> Vec<Option<&'a str>> {
-        match self {
-            Self::Applications { region } => ::std::vec![Some(region)],
-            Self::Components {
-                region,
-                application_id,
-            } => ::std::vec![Some(region), application_id],
-            Self::Databases {
-                region,
-                application_id,
-                component_id,
-            } => ::std::vec![Some(region), application_id, component_id],
-            Self::Operations {
-                region,
-                application_id,
-            }
-            | Self::ConfigurationCheckOperations {
-                region,
-                application_id,
-            } => ::std::vec![Some(region), Some(application_id)],
-            Self::ConfigurationCheckDefinitions => Vec::new(),
-            Self::OperationEvents {
-                region,
-                operation_id,
-            }
-            | Self::SubCheckResults {
-                region,
-                operation_id,
-            } => ::std::vec![Some(region), Some(operation_id)],
-            Self::SubCheckRuleResults {
-                region,
-                sub_check_result_id,
-            } => ::std::vec![Some(region), Some(sub_check_result_id)],
-        }
-    }
-
-    /// What every token of this listing, over this scope, begins with: the kind's own
-    /// marker and then each of its narrowing values ([`Listing::scope`]).
-    ///
-    /// Each present value is written with its byte length first, so the sequence is
-    /// self-delimiting and two different scopes cannot spell the same prefix however
-    /// their values read — the Region comes from the request's own credential scope, so
-    /// it is a value a caller chooses.
-    fn token_prefix(self) -> String {
-        let mut prefix = self.kind_marker().to_string();
-        for value in self.scope() {
-            match value {
-                Some(value) => prefix.push_str(&format!("{}:{value}", value.len())),
-                None => prefix.push_str(ABSENT_SCOPE_VALUE),
-            }
-        }
-        prefix
-    }
-}
-
-/// Joins the two parts of a composite listing key; see [`composite_page_key`].
-///
-/// U+0001 is BELOW every byte the modelled id patterns of this service admit: the lowest
-/// character any of them allows is `-` (0x2D), in `ApplicationId` (`^[\w\d\.-]+$`) and
-/// `ComponentId` (`^[\w\d-]+$`), and `DatabaseId` (`[\w\d]+$`) allows nothing below a
-/// digit.
-const PAGE_KEY_SEPARATOR: char = '\u{1}';
-
-/// The key a listing ordered by a PAIR of ids is ordered and paged by: the id of the
-/// resource the items belong to, then the id of the item within it.
-///
-/// The two are joined by [`PAGE_KEY_SEPARATOR`], a byte lower than any the modelled id
-/// patterns admit, so ordering these keys as strings is the same as ordering by (outer
-/// id, inner id) for every pair of ids the model accepts. A separator a pattern DOES
-/// admit would not be: with one, an id another is a prefix of sorts AFTER that longer id
-/// whenever the longer one continues with a lower character, and the listing would then
-/// report the pairs in neither the order it documents nor the order its sibling listings
-/// use. That equality is also what makes a `NextToken` resume at the item the previous
-/// page stopped at.
-pub fn composite_page_key(outer: &str, inner: &str) -> String {
-    format!("{outer}{PAGE_KEY_SEPARATOR}{inner}")
-}
-
-/// Take one page out of an id-ordered listing.
-///
-/// `all` is every item that matches the request, paired with the key it is ordered by.
-/// The page holds at most `max_results` items starting at `next_token`, and carries a
-/// token only when further items remain — so a caller that follows tokens to exhaustion
-/// sees every item exactly once and the paging terminates. `listing` is which listing,
-/// over which scope, the token belongs to, so a token one listing issued is not resumed
-/// from by another, nor by the same listing over another scope, where its key would name
-/// a position among other items and silently drop every item sorting below it.
-pub fn page<T>(
-    all: Vec<(String, T)>,
-    max_results: Option<i32>,
-    next_token: Option<&str>,
-    listing: Listing<'_>,
-) -> Result<Page<T>, PageError> {
-    let start = match next_token {
-        None => None,
-        Some(token) => Some(
-            decode_page_token(token, listing)
-                .ok_or_else(|| PageError::InvalidToken(token.to_string()))?,
-        ),
-    };
-    // `MaxResults` carries `@range(1..50)`, so the boundary validator has already
-    // refused anything outside it; an absent `MaxResults` takes the largest page the
-    // range allows, and the `clamp` keeps that true however the range is read.
-    let limit = max_results.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize;
-
-    let mut rest = all
-        .into_iter()
-        .skip_while(|(key, _)| start.as_deref().is_some_and(|from| key.as_str() < from));
-    let items: Vec<T> = rest.by_ref().take(limit).map(|(_, item)| item).collect();
-    // The token names the first item NOT on this page, so the next call resumes at it.
-    let next_token = rest
-        .next()
-        .map(|(key, _)| encode_page_token(&key, listing));
-    Ok(Page { items, next_token })
-}
-
-/// Render a paging refusal as this service's modelled `ValidationException`, naming
-/// the member that was wrong so the caller can fix the request from the text alone.
-pub fn page_validation_exception(error: &PageError) -> ValidationException {
-    match error {
-        PageError::InvalidToken(token) => {
-            validation(format!("NextToken {token} is not a valid pagination token"))
-        }
-    }
-}
-
-/// Encode a listing key as the opaque `NextToken` that listing hands out.
-///
-/// The key is prefixed with the listing's own version marker and the scope the listing
-/// was taken over before hex-encoding, so the token is opaque to a client (it is not the
-/// resource id it was built from) AND a value this listing over this scope did not issue
-/// is refused rather than resumed from. It stays a pure function of the key and the
-/// scope, so the token is stable and carries no server-side cursor state.
-///
-/// One position has exactly ONE token: `::hex::encode` renders the body in lower-case hex
-/// and nothing else, so any other rendering of the same bytes is a value no caller was
-/// ever handed ([`decode_page_token`] refuses it).
-fn encode_page_token(key: &str, listing: Listing<'_>) -> String {
-    ::hex::encode(format!("{}{key}", listing.token_prefix()))
-}
-
-/// The inverse of [`encode_page_token`]; `None` for anything this listing, over this
-/// scope, did not issue.
-///
-/// Decoding the bytes is only the first half of reading a token: `::hex::decode` reads
-/// renderings [`encode_page_token`] never writes — the upper-case and mixed-case digits
-/// beside the lower-case ones `::hex::encode` emits — so a value whose bytes carry this
-/// listing's prefix is not yet a value this listing handed out. The read is finished by
-/// minting the token again from the key it understood and keeping that key only when the
-/// token it mints is the one it was given, character for character: a token is this
-/// service's own opaque value, so the one value that resumes a page is the value a caller
-/// was handed, and every other rendering of the same key is a token nothing issued.
-fn decode_page_token(token: &str, listing: Listing<'_>) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let key = decoded.strip_prefix(&listing.token_prefix())?;
-    (encode_page_token(key, listing) == token).then(|| key.to_string())
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

@@ -58,18 +58,21 @@ const RULE_RESULTS: &str = "/list-sub-check-rule-results";
 const PAGE_LIMIT: usize = 64;
 
 /// One paged listing, at one scope: the row the rule is driven on.
+///
+/// `pub(crate)` with [`fixture`], so a suite driven over the same nine listings pages them
+/// through this ONE row set rather than a second copy of it.
 #[derive(Debug)]
-struct Case {
-    label: String,
-    path: &'static str,
+pub(crate) struct Case {
+    pub(crate) label: String,
+    pub(crate) path: &'static str,
     /// The response member this listing reports its items in.
-    items: &'static str,
+    pub(crate) items: &'static str,
     /// The request body, without `MaxResults` and `NextToken`.
-    body: Value,
+    pub(crate) body: Value,
 }
 
 /// The items a listing reported, in the order it reported them.
-fn items(reply: &Reply, member: &str) -> Vec<Value> {
+pub(crate) fn items(reply: &Reply, member: &str) -> Vec<Value> {
     reply
         .member(member)
         .and_then(Value::as_array)
@@ -78,7 +81,7 @@ fn items(reply: &Reply, member: &str) -> Vec<Value> {
 }
 
 /// The `NextToken` a reply handed out, absent when it reported the last page.
-fn next_token(reply: &Reply) -> Option<String> {
+pub(crate) fn next_token(reply: &Reply) -> Option<String> {
     reply
         .member("NextToken")
         .and_then(Value::as_str)
@@ -86,7 +89,7 @@ fn next_token(reply: &Reply) -> Option<String> {
 }
 
 /// One request to a listing, carrying `MaxResults` and `NextToken` only when given.
-async fn request(
+pub(crate) async fn request(
     emulator: &Emulator,
     case: &Case,
     max_results: Option<i32>,
@@ -108,7 +111,7 @@ async fn request(
 
 /// Follow a listing's pages to exhaustion at `max_results` items per page, and return every
 /// item reported, in the order the pages reported them.
-async fn walk(emulator: &Emulator, case: &Case, max_results: Option<i32>) -> Vec<Value> {
+pub(crate) async fn walk(emulator: &Emulator, case: &Case, max_results: Option<i32>) -> Vec<Value> {
     let mut seen: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     for page in 0..PAGE_LIMIT {
@@ -245,7 +248,10 @@ async fn start_two_checks(emulator: &Emulator, application_id: &str) -> Vec<Stri
 /// Two applications, each with its components and databases; a second operation record per
 /// application (a start, beside the registration); two configuration check runs on the
 /// first; and placed sub-check results on one of those runs.
-async fn fixture() -> (Emulator, Vec<Case>) {
+///
+/// `pub(crate)` so `tests/all/page_token_integrity.rs`, whose rows are the same nine
+/// listings at the same scopes, drives them from this ONE fixture.
+pub(crate) async fn fixture() -> (Emulator, Vec<Case>) {
     let emulator = Emulator::new();
 
     let registration_a = register(&emulator, APPLICATION_A).await;
