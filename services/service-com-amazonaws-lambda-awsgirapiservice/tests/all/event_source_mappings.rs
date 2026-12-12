@@ -831,9 +831,8 @@ async fn dispatch_send(router: &MultiServiceRouter, case: &str, request: &Value)
 ///
 /// THE ONE reader of such a sink in these suites: a handler that forwards the record it was
 /// handed is how every suite over an event source makes a delivery observable, so the receive,
-/// its 200 and the parse of each forwarded record live here rather than in a copy per suite.
-/// Nothing is deleted and each receive hides what it hands over for long enough that this
-/// reader is not handed the same record twice while the rest arrive.
+/// its 200 and the parse of each forwarded record live here rather than in a copy per suite
+/// ([`receive_forwarded`], which the two readers beside this one share).
 pub(crate) async fn forwarded_records(
     router: &MultiServiceRouter,
     url: &str,
@@ -843,38 +842,94 @@ pub(crate) async fn forwarded_records(
     let mut records: BTreeMap<String, Value> = BTreeMap::new();
     let deadline = Instant::now() + budget;
     while records.len() < wanted && Instant::now() < deadline {
-        let (status, answered) = call_sqs(
-            router,
-            "ReceiveMessage",
-            &json!({
-                "QueueUrl": url,
-                "MaxNumberOfMessages": 10,
-                "VisibilityTimeout": 300,
-            }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "expected ReceiveMessage on the sink queue to answer 200, got {status} {answered}"
-        );
-        for message in answered["Messages"].as_array().cloned().unwrap_or_default() {
-            let text = message["Body"]
-                .as_str()
-                .unwrap_or_else(|| panic!("a forwarded message with no Body: {message}"));
-            let record: Value = serde_json::from_str(text).unwrap_or_else(|error| {
-                panic!("a forwarded record that is not JSON: {text} ({error})")
-            });
-            let body = record["body"]
-                .as_str()
-                .unwrap_or_else(|| panic!("a forwarded record carrying no body: {record}"))
-                .to_string();
-            records.insert(body, record);
-        }
+        receive_forwarded(router, url, &mut records).await;
         if records.len() < wanted {
             tokio::time::sleep(LOOK_AGAIN).await;
         }
     }
     records
+}
+
+/// The same reader, waiting on the records `wanted` NAMES rather than on a COUNT of them: read
+/// until every one of those bodies has arrived or `budget` is out, answering every record handed
+/// over meanwhile.
+///
+/// For a suite whose sink may be handed a record it is NOT waiting for — a record of an earlier
+/// arm, handed over again because the run it first reached was ended by a bound this whole test
+/// binary shares — so that what the wait ends on is the arrival of the records it is about
+/// instead of however many bodies arrive first.
+pub(crate) async fn forwarded_records_named(
+    router: &MultiServiceRouter,
+    url: &str,
+    wanted: &[String],
+    budget: Duration,
+) -> BTreeMap<String, Value> {
+    let mut records: BTreeMap<String, Value> = BTreeMap::new();
+    let deadline = Instant::now() + budget;
+    loop {
+        receive_forwarded(router, url, &mut records).await;
+        let held = wanted.iter().all(|body| records.contains_key(body));
+        if held || Instant::now() >= deadline {
+            return records;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// Every record the sink queue `url` addresses has been handed over BY NOW: ONE look, bounded by
+/// no span at all.
+///
+/// What a suite reads a sink with when it has already waited for the CONDITION that says the
+/// work it is about is done — a record forwarded, a position committed, a poller reporting a pass
+/// that handed nothing over — and what is left to read is whatever that work produced. A
+/// negative reading taken this way turns on the condition it was opened after and not on how
+/// fast the host ran a span of wall clock.
+pub(crate) async fn forwarded_so_far(
+    router: &MultiServiceRouter,
+    url: &str,
+) -> BTreeMap<String, Value> {
+    let mut records: BTreeMap<String, Value> = BTreeMap::new();
+    receive_forwarded(router, url, &mut records).await;
+    records
+}
+
+/// ONE `ReceiveMessage` on the sink queue `url` addresses, every record it handed over parsed
+/// into `records` under the `body` it reports.
+///
+/// The receive, its 200 and the parse the readers above share. Nothing is deleted and each
+/// receive hides what it hands over for long enough that no reader above is handed the same
+/// record twice while the rest arrive.
+async fn receive_forwarded(
+    router: &MultiServiceRouter,
+    url: &str,
+    records: &mut BTreeMap<String, Value>,
+) {
+    let (status, answered) = call_sqs(
+        router,
+        "ReceiveMessage",
+        &json!({
+            "QueueUrl": url,
+            "MaxNumberOfMessages": 10,
+            "VisibilityTimeout": 300,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected ReceiveMessage on the sink queue to answer 200, got {status} {answered}"
+    );
+    for message in answered["Messages"].as_array().cloned().unwrap_or_default() {
+        let text = message["Body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a forwarded message with no Body: {message}"));
+        let record: Value = serde_json::from_str(text)
+            .unwrap_or_else(|error| panic!("a forwarded record that is not JSON: {text} ({error})"));
+        let body = record["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a forwarded record carrying no body: {record}"))
+            .to_string();
+        records.insert(body, record);
+    }
 }
 
 /// How long a suite gives a mapping's own poller to finish with the messages its queue holds,

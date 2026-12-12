@@ -26,11 +26,14 @@
 //! positions are read back over the brokers' own `DescribeGroups` and `OffsetFetch`, and the log's
 //! own bounds over their `ListOffsets`.
 //!
-//! Every wait here is on a CONDITION — a state reported, a record forwarded, a position
-//! committed, a record in the log — looked at again until it holds or [`BUDGET`] passes, and that
-//! budget is taken from what the emulator ALLOWS the work rather than picked: nothing is waited
-//! out, no row reads an observation at an instant of its own choosing and no row's outcome
-//! depends on how fast the host runs.
+//! Every observation here is opened by a CONDITION — a state reported, a record forwarded, a
+//! position committed, a record in the log, a pass that handed nothing over — looked at again
+//! until it holds or [`BUDGET`] passes, and that budget is taken from what the emulator ALLOWS
+//! the work rather than picked. The NEGATIVE observations are opened the same way: what says a
+//! mapping handed nothing over is the state the emulator reports around the reading — the group
+//! holding no member of it, the position it committed staying where it was, a pass of its poller
+//! that found nothing left — and never a span of wall clock watched out, so no row's outcome
+//! turns on how much work the host got through in one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -48,10 +51,12 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::dynamodb_stream_event_source_delivery::results_until;
 use crate::event_source_mapping_pause_and_resume_delivery::set_enabled;
 use crate::event_source_mappings::{
-    await_mapping_state, call, create_queue, create_running_function, forwarded_records,
-    get_mapping, LOOK_AGAIN, MAPPINGS_URI, RESULTS_QUEUE_URL, STATE_DISABLED, STATE_ENABLED,
+    await_mapping_state, call, create_queue, create_running_function, forwarded_records_named,
+    forwarded_so_far, get_mapping, LOOK_AGAIN, MAPPINGS_URI, NO_RECORDS_PROCESSED,
+    RESULTS_QUEUE_URL, STATE_DISABLED, STATE_ENABLED,
 };
 use crate::msk_sasl_iam_event_source_mapping_delivery::{
     forwarding_handler, given_cluster, published_sasl_iam, Client, ClusterKind,
@@ -74,15 +79,17 @@ const BUDGET: Duration = PERMIT_WAIT
     .saturating_add(HOST_WAIT_CEILING)
     .saturating_add(Duration::from_secs(60));
 
-/// How long the PAUSED mapping is watched for a delivery it must not make, and for a committed
-/// position it must not move. A negative observation has no condition to wait for, so this is a
-/// bound rather than a wait on the emulator's behalf: the sink is read over this span and the
-/// first body that appears fails the row straight away. Well above the poller's own interval, so
-/// a mapping that kept polling is seen doing it. What makes the observation race-free is not its
-/// span but the conditions waited for BEFORE it opens — the mapping reporting `Disabled`
-/// ([`set_enabled`]) and the records themselves sitting in the log ([`await_log_latest`]) — so
-/// what is read is a mapping that could have delivered them and did not.
-const QUIET_WATCH: Duration = Duration::from_secs(3);
+/// What `LastProcessingResult` reports for an attempt that processed the batch it was handed
+/// (`EventSourceMappingConfiguration$LastProcessingResult`).
+const RESULT_OK: &str = "OK";
+
+/// What `LastProcessingResult` reports for an attempt whose FUNCTION CALL did not come back —
+/// a run one of the bounds this whole test binary shares ended (the run slots an invocation
+/// waits for, the memory read from the whole process, the host time one run may take), after
+/// which the records that attempt was handed are handed over again, since a batch is only
+/// committed once the invocation it went to has been answered
+/// (`EventSourceMappingConfiguration$LastProcessingResult`).
+const RESULT_FUNCTION_CALL_FAILED: &str = "PROBLEM: Function call failed";
 
 /// The `BatchSize` every mapping below reads with: "the maximum number of records in each batch
 /// that Lambda pulls from your stream or queue", well above the records any row produces, so a
@@ -393,14 +400,19 @@ async fn await_log_latest(
     }
 }
 
-/// The COORDINATE each record the handler was handed came from, as the handler reports it: the
+/// The COORDINATE each of the records `of` names came from, as the handler reports it: the
 /// partition the event keyed it by and its offset in that partition's log.
 ///
 /// Which coordinates reached a run is what "exactly the records produced while it was paused"
 /// means: a value alone would not tell a redelivery of the same record from a delivery of it.
-fn coordinates(delivered: &BTreeMap<String, Value>) -> BTreeSet<(String, i64)> {
-    delivered
-        .values()
+///
+/// Read over the records the arm is ABOUT rather than over every body the sink has handed over,
+/// so that a record of another arm handed over again — the sink's own account of a run one of
+/// this binary's shared bounds ended — is judged as the repeat it is ([`nothing_beside`]) instead
+/// of showing up as a coordinate this arm never produced.
+fn coordinates(delivered: &BTreeMap<String, Value>, of: &[String]) -> BTreeSet<(String, i64)> {
+    of.iter()
+        .filter_map(|body| delivered.get(body))
         .map(|record| {
             let key = record["partitionKey"]
                 .as_str()
@@ -412,6 +424,47 @@ fn coordinates(delivered: &BTreeMap<String, Value>) -> BTreeSet<(String, i64)> {
             (key, offset)
         })
         .collect()
+}
+
+/// Fail the row for every body `held` carries that is no record of `arm`: one the row never
+/// produced at all, and one the mapping has already handed over once.
+///
+/// `produced` is every record the row has produced so far and `results` every processing attempt
+/// the mapping reported over the span the reading covers. A body the row never produced is a
+/// failure whatever happened. A body it DID produce, arriving a second time, is a failure too —
+/// unless the mapping itself reported an attempt whose function call did not come back
+/// ([`RESULT_FUNCTION_CALL_FAILED`]): a batch is committed only once the invocation it went to
+/// has been answered, so the records of an attempt one of this test binary's shared bounds ended
+/// are handed over again, which is the emulator's own at-least-once reading of a run it could not
+/// finish rather than this mapping handing a record it had handled over again.
+fn nothing_beside(
+    case: &str,
+    arm: &str,
+    held: &BTreeMap<String, Value>,
+    expected: &[String],
+    produced: &[String],
+    results: &[String],
+) {
+    let beside: Vec<&String> = held
+        .keys()
+        .filter(|body| !expected.contains(body))
+        .collect();
+    let unknown: Vec<&&String> = beside
+        .iter()
+        .filter(|body| !produced.contains(**body))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "case {case:?}: {arm} must hand over no body this row never produced, got {unknown:?}"
+    );
+    let ended = results
+        .iter()
+        .any(|result| result == RESULT_FUNCTION_CALL_FAILED);
+    assert!(
+        beside.is_empty() || ended,
+        "case {case:?}: {arm} must hand each record over once, got {beside:?} beside the records \
+         it was about, while every attempt it reported came back ({results:?})"
+    );
 }
 
 /// The coordinates a row's records occupy over `offsets` of every partition of `topic`.
@@ -475,7 +528,9 @@ async fn pause_and_resume(row: &Row) {
         produce(&mut client, row, &topic, partition, &batch).await;
         landed.extend(batch);
     }
-    let delivered = forwarded_records(&router, &sink, landed.len(), BUDGET).await;
+    // The wait ends on the records NAMED arriving rather than on a count of bodies, so what it
+    // reads is the delivery of these records and not whatever reached the sink first.
+    let delivered = forwarded_records_named(&router, &sink, &landed, BUDGET).await;
     for value in &landed {
         assert!(
             delivered.contains_key(value),
@@ -485,11 +540,26 @@ async fn pause_and_resume(row: &Row) {
         );
     }
     let before_position = i64::try_from(row.before).unwrap_or_default();
-    let reached = coordinates(&delivered);
+    // Every processing attempt the mapping reports is collected as the row goes, for the one
+    // judgement that needs them ([`nothing_beside`]): pausing a mapping CLEARS the member, since
+    // `LastProcessingResult` is a reading of the poller that is making those attempts, so each
+    // arm's results are read while that arm is the one being made. Waiting for the result of the
+    // attempt that handed this batch over is a CONDITION, reached as soon as the invocation it
+    // was handed to has been answered.
+    let mut attempts = results_until(&router, case, &uuid, RESULT_OK, Instant::now() + BUDGET).await;
+    let reached = coordinates(&delivered, &landed);
     let wanted = expected_coordinates(&topic, row.partitions, 0..before_position);
     assert_eq!(
         reached, wanted,
         "case {case:?}: exactly the coordinates {wanted:?} must reach the function, got {reached:?}"
+    );
+    nothing_beside(
+        case,
+        &format!("a mapping that reports {STATE_ENABLED}"),
+        &delivered,
+        &landed,
+        &landed,
+        &attempts,
     );
     await_committed(
         &mut client,
@@ -521,11 +591,22 @@ async fn pause_and_resume(row: &Row) {
     // not have delivered is what a mapping reading that log would have found there.
     let total = before_position + i64::try_from(row.during).unwrap_or_default();
     await_log_latest(&mut client, case, &topic, row.partitions, total).await;
-    let while_paused = forwarded_records(&router, &sink, 1, QUIET_WATCH).await;
+    // The sink is read ONCE here, after the conditions that make the reading mean something: the
+    // group reports no member of this mapping — a poller leaves the group as the last thing it
+    // does before it ends — and the records it must not hand over are in the log for it to read.
+    // No span is watched out for them: a record this mapping did hand over while it was paused
+    // would leave the position it committed moved (asserted next) and, since that position stayed
+    // where it was, would be handed over a SECOND time once the mapping is enabled again, where
+    // the fenced reading at the end of the row catches it.
+    let while_paused = forwarded_so_far(&router, &sink).await;
+    let paused_again: Vec<&String> = while_paused
+        .keys()
+        .filter(|body| missed.contains(body))
+        .collect();
     assert!(
-        while_paused.is_empty(),
-        "case {case:?}: a mapping that reports {STATE_DISABLED} must deliver nothing, got {:?}",
-        while_paused.keys().collect::<Vec<&String>>()
+        paused_again.is_empty(),
+        "case {case:?}: a mapping that reports {STATE_DISABLED} must deliver nothing of what lands \
+         while it is paused, got {paused_again:?}"
     );
     let frozen = committed(&mut client, case, &group, &topic, row.partitions).await;
     assert!(
@@ -541,7 +622,22 @@ async fn pause_and_resume(row: &Row) {
     // ENABLED AGAIN: exactly the records produced during the pause are delivered, once each, and
     // the committed position moves past every record of the partition.
     set_enabled(&router, case, &uuid, true).await;
-    let caught_up = forwarded_records(&router, &sink, missed.len(), BUDGET).await;
+    // The FENCE every reading of this arm is opened by: the resumed poller comes to report a pass
+    // that found nothing past the position it has committed ([`NO_RECORDS_PROCESSED`]), which is
+    // a pass that has read the whole log and handed nothing over — so by then every record the
+    // catch-up delivered has reached the sink, and nothing is still on its way. The results it
+    // reported on the road there are read with it, since a batch whose invocation never came back
+    // is handed over again ([`nothing_beside`]).
+    let results = results_until(
+        &router,
+        case,
+        &uuid,
+        NO_RECORDS_PROCESSED,
+        Instant::now() + BUDGET,
+    )
+    .await;
+    attempts.extend(results);
+    let caught_up = forwarded_records_named(&router, &sink, &missed, BUDGET).await;
     for value in &missed {
         assert!(
             caught_up.contains_key(value),
@@ -550,7 +646,7 @@ async fn pause_and_resume(row: &Row) {
             caught_up.keys().collect::<Vec<&String>>()
         );
     }
-    let reached = coordinates(&caught_up);
+    let reached = coordinates(&caught_up, &missed);
     let wanted = expected_coordinates(&topic, row.partitions, before_position..total);
     assert_eq!(
         reached, wanted,
@@ -559,13 +655,20 @@ async fn pause_and_resume(row: &Row) {
     );
     await_committed(&mut client, case, &group, &topic, row.partitions, total).await;
     // And NOTHING else is handed over: a record the mapping had already handled is not delivered
-    // again, and neither is one it has just handled.
-    let again = forwarded_records(&router, &sink, 1, QUIET_WATCH).await;
-    assert!(
-        again.is_empty(),
-        "case {case:?}: a resumed mapping must deliver exactly the records it missed, got {:?} \
-         beside them",
-        again.keys().collect::<Vec<&String>>()
+    // again, and neither is one it has just handled. Read behind the fence above rather than over
+    // a span of wall clock — the pass that found nothing left has already been made, so whatever
+    // the mapping handed over is in the sink by now — and over both readings of this arm, since
+    // either of them would have taken a repeat off the queue.
+    let mut beside = caught_up;
+    beside.extend(forwarded_so_far(&router, &sink).await);
+    let produced: Vec<String> = landed.iter().chain(missed.iter()).cloned().collect();
+    nothing_beside(
+        case,
+        "a resumed mapping",
+        &beside,
+        &missed,
+        &produced,
+        &attempts,
     );
     let read = get_mapping(&router, &uuid).await;
     assert_eq!(
