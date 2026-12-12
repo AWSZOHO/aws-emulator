@@ -251,11 +251,15 @@ async fn a_scheduled_action_is_stored_read_back_modified_and_deleted() {
              {:?}",
             disabled.text("Schedule")
         );
-        // "If false, the scheduled action does not trigger", so a disabled
-        // action has no invocation ahead of it.
+        // "If false, the scheduled action does not trigger" says whether an
+        // invocation that falls due is ACTED on, not which instants the
+        // schedule states: the times the expression resolves to are reported
+        // whatever the action's state. The table for that rule lives in
+        // [`crate::scheduled_action_next_invocations`].
         assert!(
-            all_text(&disabled.body, "ScheduledActionTime").is_empty(),
-            "case {case}: expected a disabled action to report no upcoming invocation, got body {}",
+            !all_text(&disabled.body, "ScheduledActionTime").is_empty(),
+            "case {case}: expected a disabled action to report the times its schedule resolves \
+             to, got body {}",
             disabled.body
         );
         let after_modify = describe_one(&emulator, name).await;

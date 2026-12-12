@@ -244,10 +244,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     // "Only active scheduled actions that have invocations
                     // after this time are retrieved", and before `EndTime`:
-                    // both bounds are about the action's own upcoming
-                    // invocations, so an action with none matches neither.
+                    // both bounds are about the invocations that would
+                    // TRIGGER the action — the ones its state and its own
+                    // active window leave — so an action with none matches
+                    // neither. That is a different list from the one the
+                    // action REPORTS, which is its schedule's own times
+                    // (`st::StoredScheduledAction::next_invocations`).
                     && (input.start_time.is_none() && input.end_time.is_none()
-                        || action.next_invocations(now).iter().any(|at| {
+                        || action.triggering_invocations(now).iter().any(|at| {
                             input.start_time.is_none_or(|from| at.secs() >= from.secs())
                                 && input.end_time.is_none_or(|to| at.secs() <= to.secs())
                         }))
