@@ -4335,3 +4335,103 @@ async fn a_channel_name_identifies_one_record_per_region() {
         );
     }
 }
+
+/// The credential-scope regions the case below drives one create through, each with
+/// whether a create scoped to it is SERVED.
+///
+/// A create mints the channel's `ChannelARN` in the region its call is scoped to, and the
+/// modelled `ResourceARN` `@pattern` writes that field as `[a-z0-9-]+`
+/// (`smithy_query(query="shape", shape="ResourceARN")`), so a scope whose region carries a
+/// character outside that set names a channel the signaling data plane's registry cannot
+/// resolve — the registry answers the create unservable, which is the outcome this case is
+/// about. The rows differ in nothing but that region: two inside the pattern, and one per
+/// FORM of character outside it (upper case, underscore, dot).
+const REGISTRY_CASE_SCOPES: &[(&str, bool)] = &[
+    ("us-west-2", true),
+    ("ap-southeast-4", true),
+    ("US-WEST-2", false),
+    ("us_west_2", false),
+    ("us.west.2", false),
+];
+
+/// The sentence a create that could not reach a signaling-channel store carries, which is
+/// the one sentence this service states an unreachable channel store in.
+const CHANNEL_STORE_UNAVAILABLE: &str =
+    "The signaling channel store is unavailable. Try again later.";
+
+/// RULE: an implemented operation reports every outcome of its own work with an error its
+/// own model declares — HTTP 501 `NotImplemented` is the signal for an operation nobody
+/// has written, so no handler that ran may answer it — hence a create whose channel this
+/// emulator's signaling registry cannot take is undone and refused with the modelled
+/// `ClientLimitExceededException` (HTTP 400), and the store keeps no trace of the attempt.
+#[tokio::test]
+async fn a_create_the_signaling_registry_cannot_take_is_a_modeled_refusal() {
+    const NAME: &str = "registry-outcome";
+    let router = harness();
+
+    for (region, served) in REGISTRY_CASE_SCOPES {
+        let answer = call_in(
+            &router,
+            region,
+            "/createSignalingChannel",
+            serde_json::json!({ "ChannelName": NAME }),
+        )
+        .await;
+
+        if *served {
+            assert_eq!(
+                answer.status, 200,
+                "case {region:?}: a create this emulator serves must succeed, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                channel_names_in(&router, region).await,
+                vec![NAME.to_string()],
+                "case {region:?}: a served create is the record the region then holds"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code(),
+                answer.message(),
+                answer.error_type.clone()
+            ),
+            (
+                400,
+                "ClientLimitExceededException".to_string(),
+                CHANNEL_STORE_UNAVAILABLE.to_string(),
+                "ClientLimitExceededException".to_string()
+            ),
+            "case {region:?}: a create the signaling registry cannot take is the modeled \
+             ClientLimitExceededException, got {} {:?} with {:?}",
+            answer.status,
+            answer.error_type,
+            answer.body
+        );
+
+        // Nothing of the attempt is left behind: the name is in no listing of that region,
+        // and it resolves to no record.
+        assert_eq!(
+            channel_names_in(&router, region).await,
+            Vec::<String>::new(),
+            "case {region:?}: a refused create leaves the region holding nothing"
+        );
+        let described = call_in(
+            &router,
+            region,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": NAME }),
+        )
+        .await;
+        assert_eq!(
+            (described.status, described.error_code()),
+            (404, "ResourceNotFoundException".to_string()),
+            "case {region:?}: the undone create's name resolves to nothing, got {} with {:?}",
+            described.status,
+            described.body
+        );
+    }
+}

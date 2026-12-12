@@ -9,7 +9,12 @@
 //! `InvalidArgumentException`, a create under a name the store
 //! already holds is the modeled `ResourceInUseException`, and one past
 //! [`crate::state::MAX_SIGNALING_CHANNELS`] the modeled
-//! `AccountChannelLimitExceededException`.
+//! `AccountChannelLimitExceededException`. A create whose channel the signaling data
+//! plane's registry cannot take is UNDONE and answered with a modeled error too: the
+//! registry's own ceiling is that same `AccountChannelLimitExceededException`, and a
+//! registry this emulator cannot reach is the modeled `ClientLimitExceededException`
+//! ([`channel_store_unavailable`]) — never the scaffold's 501, which claims nobody has
+//! written this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -169,17 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(
-                CreateSignalingChannelErrorModeled::ClientLimitExceededException(
-                    ClientLimitExceededException {
-                        message: Some(
-                            "The signaling channel store is unavailable. Try again later."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into(),
-            );
+            return Err(channel_store_unavailable());
         };
         let region = crate::state::request_region(ctx.parts());
 
@@ -348,10 +343,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into()
                 }
-                // No signaling store on this engine at all: the channel's data plane is
-                // not something this emulator can serve here, which is the scaffold's
-                // answer rather than a modelled client error.
-                _ => CreateSignalingChannelError::not_implemented(Self::NAME),
+                // `Registered` is ruled out by the guard above, so this is the registry
+                // reporting itself unservable: this emulator carries no store for the
+                // signaling service, or the channel's ARN is not one that plane resolves.
+                // Either way the channel's data plane could not be reached, which is the
+                // SAME answer the unreachable store of this service's own records gets
+                // ([`channel_store_unavailable`]). An implemented handler never answers
+                // the scaffold's `NotImplemented`: that status says nobody has written
+                // this operation, which is a different claim about a handler that just
+                // ran, minted a record and undid it.
+                _ => channel_store_unavailable(),
             });
         }
 
@@ -360,3 +361,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// What a create that could not reach a signaling-channel store is answered with: the
+/// modelled `ClientLimitExceededException`, in the one sentence this crate states an
+/// unreachable channel store in.
+///
+/// Stated once for the two stores a create has to reach — this service's own records
+/// ([`crate::state::service_state`]) and the channel's data-plane registry
+/// ([`::service_com_amazonaws_kinesisvideosignaling_awsacuitysignalingservice::state::register_channel_of`])
+/// — because the condition is the same one: a store this emulator was assembled without,
+/// so no channel was created and nothing of the attempt is left behind. It is a MODELLED
+/// error, not the scaffold's `NotImplemented`, which claims nobody has written this
+/// operation.
+fn channel_store_unavailable() -> CreateSignalingChannelError {
+    CreateSignalingChannelErrorModeled::ClientLimitExceededException(ClientLimitExceededException {
+        message: Some(CHANNEL_STORE_UNAVAILABLE_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The sentence [`channel_store_unavailable`] carries, which is the sentence every
+/// operation of this crate that cannot reach the signaling-channel store states.
+const CHANNEL_STORE_UNAVAILABLE_MESSAGE: &str =
+    "The signaling channel store is unavailable. Try again later.";
