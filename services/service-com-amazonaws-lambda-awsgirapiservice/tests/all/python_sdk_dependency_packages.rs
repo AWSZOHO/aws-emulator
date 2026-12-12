@@ -22,7 +22,11 @@
 //! transfer that answered without moving any bytes fails here.
 //!
 //! The suite RUNS handlers, so it takes the target's one invocation stream
-//! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]).
+//! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]), and it reads one
+//! DISTRIBUTION — and one oversized expression — per invocation, so no single run of it
+//! carries the first import of the whole installation and every run stays a fraction of the
+//! span the emulator allows one (`state::execution::HOST_WAIT_CEILING`), however loaded the
+//! host it runs on is.
 
 use std::sync::Arc;
 
@@ -641,15 +645,28 @@ async fn given_function(
     await_function_active(router, case, name).await;
 }
 
+/// How many times a case drives its invocation again while the answer reports a bound of the
+/// HOST this test binary runs on rather than what the run came to
+/// ([`crate::invoke_request_id::is_host_bound`]).
+///
+/// Those bounds belong to no suite: the run slots an invocation waits for and the host time
+/// one run may take are shared by every suite of this binary, so a run of a row's own work
+/// that was given up for the CPU says nothing about the rule and is made again rather than
+/// read.
+const HOST_BOUND_ATTEMPTS: usize = 4;
+
 /// Invoke `name` with `event`, and answer what the handler returned.
+///
+/// An answer reporting one of this host's own bounds instead of a run is driven again
+/// ([`HOST_BOUND_ATTEMPTS`]), so a row is read from a run that really happened.
 async fn invoked(router: &MultiServiceRouter, case: &str, name: &str, event: &Value) -> Value {
-    let answered = call(
-        router,
-        "POST",
-        &format!("{FUNCTIONS_URI}/{name}/invocations"),
-        event,
-    )
-    .await;
+    let mut answered = invoked_once(router, name, event).await;
+    for _ in 1..HOST_BOUND_ATTEMPTS {
+        if !crate::invoke_request_id::is_host_bound(answered.status, &answered.text()) {
+            break;
+        }
+        answered = invoked_once(router, name, event).await;
+    }
     assert_eq!(
         answered.status,
         200,
@@ -665,6 +682,21 @@ async fn invoked(router: &MultiServiceRouter, case: &str, name: &str, event: &Va
         answered.text()
     );
     answered.json()
+}
+
+/// One `Invoke` request on the function `name` names.
+async fn invoked_once(
+    router: &MultiServiceRouter,
+    name: &str,
+    event: &Value,
+) -> crate::event_source_mappings::Answer {
+    call(
+        router,
+        "POST",
+        &format!("{FUNCTIONS_URI}/{name}/invocations"),
+        event,
+    )
+    .await
 }
 
 /// The whole rule, driven END TO END as one test: every table below is real `CreateRole`,
@@ -744,24 +776,23 @@ async fn every_construct_of_the_query_language_is_evaluated(
 /// One row per FORM a timestamp of the wire is written in: each is read into the datetime it
 /// states, with the offset the text itself states — and the zones and the deltas beside the
 /// parser answer what the library's own do.
+///
+/// One form per invocation, so no run carries the first read of every form of the table.
 async fn every_form_a_timestamp_is_written_in_is_read(
     router: &MultiServiceRouter,
     function: &str,
 ) {
     let case = "every form a timestamp is written in";
-    let texts: Vec<&str> = TIMESTAMPS
-        .iter()
-        .map(|(text, _)| *text)
-        .chain(["not a timestamp at all"])
-        .collect();
-    let read = invoked(
-        router,
-        case,
-        function,
-        &json!({ "case": "timestamps", "texts": texts }),
-    )
-    .await;
+    // ONE text per invocation: the first read of a form is the reader building that form's
+    // own matcher, so each run carries the forms of its own row rather than every row's.
     for (text, expected) in TIMESTAMPS {
+        let read = invoked(
+            router,
+            text,
+            function,
+            &json!({ "case": "timestamps", "texts": [text] }),
+        )
+        .await;
         assert_eq!(
             read[*text],
             json!(expected),
@@ -769,12 +800,21 @@ async fn every_form_a_timestamp_is_written_in_is_read(
             read[*text]
         );
     }
-    let refused = read["not a timestamp at all"].as_str().unwrap_or_default();
+    let no_timestamp = "not a timestamp at all";
+    let read = invoked(
+        router,
+        no_timestamp,
+        function,
+        &json!({ "case": "timestamps", "texts": [no_timestamp] }),
+    )
+    .await;
+    let refused = read[no_timestamp].as_str().unwrap_or_default();
     assert!(
         refused.starts_with("ParserError: "),
         "case {case:?}: expected a text that is no timestamp to be refused by the library's \
          own error, got {refused:?}"
     );
+    // The zones and the deltas beside the parser, which every answer of this case carries.
     let expected = json!({
         "isoparse": "2024-01-02T03:04:05.123456+00:00",
         "utc_offset": 0.0,
@@ -803,28 +843,30 @@ async fn every_form_a_timestamp_is_written_in_is_read(
 /// The depth a parse recurses on is the caller's own, so what bounds it is the interpreter's
 /// own recursion limit inside a run the host already bounds in time, steps and memory: a row
 /// that trips it reports the error, and one that does not reports what the expression reached.
+///
+/// One row per invocation: each of these expressions is far larger than any of the SDK's own,
+/// so a run that read them all would be one run carrying every one of their parses.
 async fn an_expression_larger_than_any_of_the_sdks_is_answered_or_refused(
     router: &MultiServiceRouter,
     function: &str,
 ) {
-    let rows = bounded_queries();
-    let expressions: serde_json::Map<String, Value> = rows
-        .iter()
-        .map(|(case, expression, _)| ((*case).to_string(), json!(expression)))
-        .collect();
-    let read = invoked(
-        router,
-        "an expression larger than any of the SDK's own",
-        function,
-        &json!({ "case": "bounds", "data": queried_document(), "expressions": expressions }),
-    )
-    .await;
-    for (case, _, length) in &rows {
-        let answered = &read[*case];
+    for (case, expression, length) in bounded_queries() {
+        let read = invoked(
+            router,
+            case,
+            function,
+            &json!({
+                "case": "bounds",
+                "data": queried_document(),
+                "expressions": { case: expression },
+            }),
+        )
+        .await;
+        let answered = &read[case];
         let reached = answered.get("length").and_then(Value::as_u64);
         let refused = answered.get("error").and_then(Value::as_str);
         assert!(
-            reached == Some(*length as u64) || refused.is_some(),
+            reached == Some(length as u64) || refused.is_some(),
             "case {case:?}: expected the expression to reach {length} values or to be refused \
              by name, got {answered}"
         );
@@ -866,26 +908,47 @@ async fn a_parsed_expression_is_searched_more_than_once(
 
 /// One row per module of the installation: each is importable and each reports its own file
 /// under the RUNTIME's directory, which is where a preinstalled distribution lives.
+///
+/// Read one DISTRIBUTION per invocation. Reading a distribution's modules for the first time
+/// is the work of importing them, so a run that carried the whole installation would be one
+/// run doing every import of the suite: a run per distribution leaves each of them a
+/// fraction of the span a run may take, whatever else the host is running beside it.
 async fn every_module_of_the_installation_is_the_runtimes_own(
     router: &MultiServiceRouter,
     function: &str,
 ) {
-    let names: Vec<&str> = INSTALLED_MODULES.iter().map(|(name, _)| *name).collect();
-    let read = invoked(
-        router,
-        "the installation's own modules",
-        function,
-        &json!({ "case": "where", "modules": names }),
-    )
-    .await;
-    for (name, path) in INSTALLED_MODULES {
-        let expected = json!(format!("{RUNTIME_ROOT}/{path}"));
-        assert_eq!(
-            read[*name], expected,
-            "case {name:?}: expected the module preinstalled at {expected}, got {}",
-            read[*name]
-        );
+    for (distribution, modules) in distributions() {
+        let names: Vec<&str> = modules.iter().map(|(name, _)| *name).collect();
+        let read = invoked(
+            router,
+            &format!("the modules of {distribution}"),
+            function,
+            &json!({ "case": "where", "modules": names }),
+        )
+        .await;
+        for (name, path) in modules {
+            let expected = json!(format!("{RUNTIME_ROOT}/{path}"));
+            assert_eq!(
+                read[name], expected,
+                "case {name:?}: expected the module preinstalled at {expected}, got {}",
+                read[name]
+            );
+        }
     }
+}
+
+/// [`INSTALLED_MODULES`] by the DISTRIBUTION each module belongs to, which is the part of its
+/// name before the first dot, in the order the table states them.
+fn distributions() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+    let mut held: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = Vec::new();
+    for (name, path) in INSTALLED_MODULES {
+        let distribution = name.split('.').next().unwrap_or(name);
+        match held.last_mut() {
+            Some((already, modules)) if *already == distribution => modules.push((name, path)),
+            _ => held.push((distribution, vec![(name, path)])),
+        }
+    }
+    held
 }
 
 /// One row per name the published SDK's own S3 customizations import out of the transfer

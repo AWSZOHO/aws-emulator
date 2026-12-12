@@ -527,6 +527,14 @@ wire: the ISO 8601 forms (with or without a zone, with `Z` or an offset, to any 
 the HTTP date and the two older forms beside it, and the date-only forms. The offset a text
 states is the offset of the answer; a text that states none is naive, or carries the zone the
 caller asked for.
+
+Every form is read by the STANDARD LIBRARY's own reader (`datetime.strptime`), and this module
+only narrows WHICH forms it is asked about: the reader matches each literal of a form against
+the text and leaves nothing of the text unread, so a text that does not carry a form's literals
+— or that carries a separator the form has no place for — is not written in that form and the
+reader is never asked about it. That is what keeps a read off the one-time cost of building a
+pattern matcher for each of the forms below: the reader builds one per form it is asked about,
+and the text's own separators say which those are.
 """
 
 import datetime
@@ -568,7 +576,9 @@ TZ_ABBREVIATIONS = {
     "PDT": -7 * 3600,
 }
 
-# The forms a timestamp is written in, each read with the standard library's own reader.
+# The forms a timestamp is written in, each read by the standard library's own reader
+# (`_read_form`), and asked about only where the text carries that form's own separators
+# (`_candidate_forms`).
 #
 # Source: the ISO 8601 forms AWS's protocols carry a timestamp in, the HTTP date of RFC 9110
 # ("Tue, 02 Jan 2024 03:04:05 GMT") and the two older forms it names (the RFC 850 date and the
@@ -601,6 +611,110 @@ _FORMATS = [
     "%H:%M:%S",
     "%H:%M",
 ]
+
+# The characters an OFFSET is written with, which a form that reads one takes beside the
+# literals of its own (`+02:00`, `-0500`, `+02:00:30`).
+_OFFSET_CHARACTERS = ("+", "-", ":")
+
+
+def _separators_of(form):
+    """What `form` is written of beside its directives: every literal character as a count
+    per character, the ones of them that SEPARATE its fields (the characters no field of a
+    form reads), whether it carries whitespace, and whether it reads an offset."""
+    literals = {}
+    separators = {}
+    spaced = False
+    offset = False
+    position = 0
+    while position < len(form):
+        if form[position] == "%" and position + 1 < len(form):
+            offset = offset or form[position + 1] == "z"
+            position += 2
+            continue
+        character = form[position]
+        position += 1
+        if character.isspace():
+            spaced = True
+            continue
+        # The reader matches a literal whatever case it is written in, so the counts are
+        # kept in one case and asked of the text in that same case.
+        character = character.lower()
+        literals[character] = literals.get(character, 0) + 1
+        if not character.isalnum():
+            separators[character] = separators.get(character, 0) + 1
+    return (literals, separators, spaced, offset)
+
+
+# Each form beside what it is written of, read once out of the forms above.
+_SEPARATORS = [(form, _separators_of(form)) for form in _FORMATS]
+
+
+def _separators_in(text):
+    """What `text` is written of: every character as a count per character, the ones of them
+    that no field of a form reads, and whether it carries whitespace."""
+    counted = {}
+    separators = {}
+    spaced = False
+    for character in text.lower():
+        if character.isspace():
+            spaced = True
+            continue
+        counted[character] = counted.get(character, 0) + 1
+        if not character.isalnum():
+            separators[character] = separators.get(character, 0) + 1
+    return (counted, separators, spaced)
+
+
+def _candidate_forms(text):
+    """The forms `text` could be written in: the ones whose literals it carries, and whose
+    own separators account for every separator the text carries.
+
+    The reader matches every literal of a form against the text and leaves nothing of the
+    text unread, and no FIELD of a form reads a separator — only an offset carries a sign and
+    colons of its own — so a text failing either test is not written in that form and the
+    reader is never asked about it, which is what keeps a read off the cost of building that
+    form's own matcher. A NARROWING and never a refusal: every form the two tests admit is
+    asked about, in the order the table above states them.
+    """
+    counted, separators, spaced = _separators_in(text)
+    read = []
+    for form, (literals, form_separators, needs_space, reads_offset) in _SEPARATORS:
+        if needs_space and not spaced:
+            continue
+        if not _carries(counted, separators, literals, form_separators, reads_offset):
+            continue
+        read.append(form)
+    return read
+
+
+def _carries(counted, separators, literals, form_separators, reads_offset):
+    """Whether a text written of `counted` and separated by `separators` could be written in
+    a form whose literals are `literals` and whose separators are `form_separators`."""
+    for character, times in literals.items():
+        if counted.get(character, 0) < times:
+            return False
+    for character, times in separators.items():
+        if form_separators.get(character, 0) >= times:
+            continue
+        if reads_offset and character in _OFFSET_CHARACTERS:
+            continue
+        return False
+    return True
+
+
+def _read_form(text, form):
+    """The datetime `text` states when it is written in `form`, or `None` when it is not.
+
+    The reading is the standard library's own (`datetime.strptime`), which is what decides
+    every field of every form — the directives, the names of the calendar, the ranges a field
+    may hold and the offset grammar. This module decides only WHICH forms it is asked about
+    (`_candidate_forms`).
+    """
+    try:
+        return datetime.datetime.strptime(text, form)
+    except ValueError:
+        return None
+
 
 # A trailing zone NAME rather than an offset, which the forms above do not carry.
 _TRAILING_ZONE = re.compile(r"\s*\(?\b([A-Za-z]{1,5})\b\)?$")
@@ -682,30 +796,20 @@ class parser:
             return (datetime.datetime.fromisoformat(candidate), None, True)
         except ValueError:
             pass
-        for form in _FORMATS:
-            try:
-                return (
-                    datetime.datetime.strptime(candidate, form),
-                    None,
-                    _states_date(form),
-                )
-            except ValueError:
-                continue
+        for form in _candidate_forms(candidate):
+            read = _read_form(candidate, form)
+            if read is not None:
+                return (read, None, _states_date(form))
         # A text whose zone is a NAME rather than an offset: the name is taken off, the rest
         # is read, and the name is resolved by the caller's own table or this module's.
         matched = _TRAILING_ZONE.search(text)
         if matched is not None:
             head = text[: matched.start()].strip()
             name = matched.group(1)
-            for form in _FORMATS:
-                try:
-                    return (
-                        datetime.datetime.strptime(head, form),
-                        name,
-                        _states_date(form),
-                    )
-                except ValueError:
-                    continue
+            for form in _candidate_forms(head):
+                read = _read_form(head, form)
+                if read is not None:
+                    return (read, name, _states_date(form))
             try:
                 return (datetime.datetime.fromisoformat(head), name, True)
             except ValueError:
@@ -905,14 +1009,30 @@ class relativedelta:
         self.leapdays = 0
 
     def _fix_months(self, dt1, dt2):
-        """The whole months between two datetimes, pulled back where the remainder would be
-        negative."""
-        while True:
-            moved = self._add_months(dt2, self.months)
-            if (self.months >= 0 and moved > dt1) or (self.months < 0 and moved < dt1):
-                self.months += -1 if self.months >= 0 else 1
-            else:
-                return
+        """The whole months between two datetimes, stepped in the ONE direction their
+        ordering states.
+
+        The direction is read once, from which of the two datetimes is the earlier, and the
+        step only ever goes that way: a correction that could step both ways would undo
+        itself and never settle. It is bounded besides, by the months the two are apart —
+        one step either way is all the count above is ever out by — and a bound that was
+        somehow reached is raised rather than answered, so no caller is handed a count the
+        two datetimes do not have.
+        """
+        taken = 0
+        most = abs(self.months) + 2
+        if dt1 < dt2:
+            while dt1 > self._add_months(dt2, self.months):
+                self.months += 1
+                taken += 1
+                if taken > most:
+                    raise ValueError("relativedelta: the months between %s and %s do not settle" % (dt1, dt2))
+        else:
+            while dt1 < self._add_months(dt2, self.months):
+                self.months -= 1
+                taken += 1
+                if taken > most:
+                    raise ValueError("relativedelta: the months between %s and %s do not settle" % (dt1, dt2))
 
     @staticmethod
     def _add_months(value, months):
@@ -924,8 +1044,8 @@ class relativedelta:
         return value.replace(year=year, month=month, day=day)
 
     def _normalize(self):
-        """The fields carried into one another, so a delta of 25 hours is a day and an
-        hour."""
+        """The months carried into the years they come to, so a delta of 13 months is a year
+        and a month."""
         total = self.months + self.years * 12
         self.years = int(total // 12)
         self.months = int(total - self.years * 12)
