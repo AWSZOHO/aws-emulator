@@ -168,8 +168,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let region = crate::state::request_region(ctx.parts());
-        // The one write this report makes, taken with no guard of this store held: the
-        // managed-node registrations the clock already owed.
+        // The writes this report makes are the ones the CLOCK already owed, the first of them
+        // taken with no guard of this store held: the managed-node registrations.
         crate::state::node_registration::settle_registrations(&*self.engine, &region);
 
         // The bounds are the modelled `MaxResults` (range 1..50), the shape the association
@@ -195,7 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let store = state.lock();
+        let mut store = state.lock();
+        // And the rest: the run State Manager owes an association a version was applied to,
+        // and the application an association owes a node that has registered since its
+        // current run was dispatched. They were owed at this instant whether or not anybody
+        // called, so this report reads the same association every other reader of one does
+        // ([`crate::state::ComAmazonawsSsmAmazonssmState::materialize_due`]).
+        store.materialize_due(now);
 
         // An association is created through, and reached through, the Systems Manager
         // endpoint of ONE Region, so what this report walks is the associations of the

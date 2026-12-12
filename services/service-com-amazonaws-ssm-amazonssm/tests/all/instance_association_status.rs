@@ -98,7 +98,7 @@ fn node(id: &str, resource_type: &str, tag_value: &str) -> ManagedNodeRecord {
 /// The inventory every suite below reports against: two EC2 nodes and one hybrid node in
 /// [`REGION`], spanning node kind and tag value, and one node registered only in
 /// [`OTHER_REGION`].
-fn seed_nodes(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn seed_nodes(engine: &Arc<engine::InMemoryEngine>) {
     register(engine, REGION, node(NODE, RESOURCE_TYPE_EC2_INSTANCE, PROD));
     register(
         engine,
@@ -443,6 +443,10 @@ struct Progress {
     case: &'static str,
     /// Whether the node is registered BEFORE the create, so the create's dispatch reaches it.
     registered_before_create: bool,
+    /// Whether the create asks for the association to run only on the schedule it carries, so
+    /// State Manager owes it no run at all
+    /// (`CreateAssociationRequest$ApplyOnlyAtCronInterval`).
+    applies_only_at_cron_interval: bool,
     /// Where the run that reached the node stands when the report is taken.
     clock: RunClock,
     status: Value,
@@ -457,6 +461,7 @@ fn progressions() -> Vec<Progress> {
         Progress {
             case: "a run the clock has not finished yet",
             registered_before_create: true,
+            applies_only_at_cron_interval: false,
             clock: RunClock::BeforeItsEnd,
             status: json!("Pending"),
             detailed_status: json!("InProgress"),
@@ -465,14 +470,33 @@ fn progressions() -> Vec<Progress> {
         Progress {
             case: "a run the clock has finished",
             registered_before_create: true,
+            applies_only_at_cron_interval: false,
             clock: RunClock::PastItsEnd,
             status: json!("Success"),
             detailed_status: json!("Success"),
             reports_execution_date: true,
         },
         Progress {
-            case: "an association no run has reached this node for",
+            // The node registers AFTER the dispatch, so the application State Manager owes it
+            // is one the report materialises — "a tag target automatically applies the
+            // association to new managed nodes that you add to the tag group" (`Target`) — and
+            // the run it reports is held before its own end, so the reading is the store's
+            // rather than the host's.
+            case: "a run the node registered since its dispatch has reached",
             registered_before_create: false,
+            applies_only_at_cron_interval: false,
+            clock: RunClock::BeforeItsEnd,
+            status: json!("Pending"),
+            detailed_status: json!("InProgress"),
+            reports_execution_date: true,
+        },
+        Progress {
+            // An association State Manager owes no run at all: nothing has executed it and
+            // nothing will outside the schedule it carries, so there is no run to report for
+            // this node at any instant.
+            case: "an association no run has reached this node for",
+            registered_before_create: true,
+            applies_only_at_cron_interval: true,
             clock: RunClock::NoRunReachedTheNode,
             status: json!("Pending"),
             detailed_status: Value::Null,
@@ -482,9 +506,10 @@ fn progressions() -> Vec<Progress> {
 }
 
 /// The status an entry reports is the run that reached the node: `Pending`/`InProgress` while
-/// the dispatched run is still being worked through, `Success` once the clock has finished it,
-/// and the status of an association nothing has run — with no execution date and no detail —
-/// for a node no run of it has reached.
+/// the dispatched run is still being worked through — including a run the node registered
+/// since its dispatch has reached — `Success` once the clock has finished it, and the status of
+/// an association nothing has run — with no execution date and no detail — for a node no run of
+/// it has reached.
 #[tokio::test]
 async fn the_status_an_entry_reports_is_the_run_that_reached_the_node() {
     for row in progressions() {
@@ -493,21 +518,20 @@ async fn the_status_an_entry_reports_is_the_run_that_reached_the_node() {
             seed_nodes(&engine);
         }
 
-        let id = association_id(
-            &created(
-                &router,
-                row.case,
-                &json!({
-                    "Name": AGENT,
-                    "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
-                }),
-            )
-            .await,
-        );
+        let mut request = json!({
+            "Name": AGENT,
+            "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
+        });
+        if row.applies_only_at_cron_interval {
+            request["ScheduleExpression"] = json!("cron(0 2 ? * SUN *)");
+            request["ApplyOnlyAtCronInterval"] = json!(true);
+        }
+        let id = association_id(&created(&router, row.case, &request).await);
         if !row.registered_before_create {
-            // The node registers only after the create, so the association's dispatch
-            // reached no node — the targets select it now, which is what makes it an
-            // association the node applies with no execution to report.
+            // The node registers only after the create, so the association's dispatch reached
+            // no node when it was made: the targets select the node now, and the application
+            // State Manager owes it is a write the report materialises rather than one a
+            // caller performs.
             seed_nodes(&engine);
         }
         // Where the run stands when the report is taken is DRIVEN through the store, the one

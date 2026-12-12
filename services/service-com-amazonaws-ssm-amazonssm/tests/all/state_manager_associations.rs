@@ -331,6 +331,37 @@ fn age_every_association(engine: &Arc<engine::InMemoryEngine>, span: Duration) {
     }
 }
 
+/// Make the run State Manager OWES every association the store holds DUE, WITHOUT dispatching
+/// it, and answer the instant it is now owed at.
+///
+/// A version applied to an association that was already there asks State Manager for a run, and
+/// WHEN that run is owed is all the call writes: the dispatch itself is the clock's
+/// ([`associations::ASSOCIATION_DISPATCH_DELAY`],
+/// `state::ComAmazonawsSsmAmazonssmState::dispatch_due_associations`). This drive moves that
+/// stored instant into the PAST and leaves the dispatch undone, so the next READ is what
+/// materialises it — which is the arrangement a case about what a reader reports for a
+/// transition the clock already owed needs, and the one thing [`dispatch_owed_runs`] (which
+/// performs the dispatch itself) cannot arrange.
+///
+/// The instant written is [`CLEAR_OF_THE_BOUNDARY`] past the one the run it starts is owed to
+/// finish at, so the run a read dispatches from it has finished by any instant that read can
+/// fall on, and nothing about the reading is decided by how fast the host runs. An association
+/// State Manager owes no run is left alone.
+pub(crate) fn make_owed_dispatches_due(engine: &Arc<engine::InMemoryEngine>) -> (usize, SystemTime) {
+    let owed_at =
+        SystemTime::now() - (associations::ASSOCIATION_EXECUTION_DELAY + CLEAR_OF_THE_BOUNDARY);
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    let mut owed = 0;
+    for held in store.associations.values_mut() {
+        if held.dispatch_due.is_some() {
+            held.dispatch_due = Some(owed_at);
+            owed += 1;
+        }
+    }
+    (owed, owed_at)
+}
+
 /// Hold the LATEST run of every association the store holds BEFORE the instant its completion
 /// is owed, by moving the dispatch instant that one is read from FORWARD through the store.
 ///

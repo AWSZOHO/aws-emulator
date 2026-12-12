@@ -208,7 +208,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        let store = state.lock();
+        // The managed-node registrations the clock already owed were due at the same instant
+        // whether or not anybody called, so they are materialised first — with no guard of
+        // this store held ([`crate::state::node_registration::settle_registrations`]).
+        crate::state::node_registration::settle_registrations(&*self.engine, &region);
+        let mut store = state.lock();
+        // And so were the run State Manager owes an association a version was applied to and
+        // the application an association owes a node that has registered since its current run
+        // was dispatched: this listing projects every association the same way the describe of
+        // one does ([`crate::state::ComAmazonawsSsmAmazonssmState::materialize_due`]), so the
+        // two cannot report one association differently for having been asked a moment apart.
+        store.materialize_due(now);
 
         let mut listed = Vec::new();
         let mut next_token = None;
