@@ -2036,36 +2036,10 @@ pub struct DistributionList {
     pub items: Option<Vec<DistributionSummary>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#DistributionSummary")]
-#[derive(Debug, Clone)]
-pub struct DistributionSummary {
-    pub id: String,
-    pub arn: String,
-    pub e_tag: Option<String>,
-    pub status: String,
-    pub last_modified_time: ::aws_smithy_types::DateTime,
-    pub domain_name: String,
-    pub aliases: Aliases,
-    pub origins: Origins,
-    pub origin_groups: Option<OriginGroups>,
-    pub default_cache_behavior: DefaultCacheBehavior,
-    pub cache_behaviors: CacheBehaviors,
-    pub custom_error_responses: CustomErrorResponses,
-    pub comment: String,
-    pub price_class: String,
-    pub enabled: bool,
-    pub viewer_certificate: ViewerCertificate,
-    pub restrictions: Restrictions,
-    pub web_acl_id: String,
-    pub http_version: String,
-    pub is_ipv6_enabled: bool,
-    pub alias_icp_recordals: Option<Vec<AliasICPRecordal>>,
-    pub staging: bool,
-    pub connection_mode: Option<String>,
-    pub anycast_ip_list_id: Option<String>,
-    pub viewer_mtls_config: Option<ViewerMtlsConfig>,
-    pub connection_function_association: Option<ConnectionFunctionAssociation>,
-}
+// `DistributionSummary` is declared in `super::distribution_summary_wire` instead of here:
+// AWS serializes two elements on it that this snapshot does not declare, so the shape is
+// generated from the overlay model beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`
+// states what and why). It is still the ONE declaration of that shape in this crate.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#DistributionIdList")]
 #[derive(Debug, Clone, Default)]

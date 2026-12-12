@@ -1243,6 +1243,21 @@ pub const DEFAULT_IS_IPV6_ENABLED: bool = true;
 /// deployment policy.
 pub const DEFAULT_STAGING: bool = false;
 
+/// `AdminEnabled` for a distribution this control plane holds.
+///
+/// A summary reports, beside the `Enabled` the distribution's own configuration carries,
+/// whether the distribution is enabled ADMINISTRATIVELY — the state decided for it from
+/// outside the account rather than by the configuration its owner submitted. Nothing in
+/// this API disables a distribution that way: no operation of the model asks for it, so no
+/// request can reach it and no stored record can be in that state. Every distribution this
+/// control plane holds is therefore administratively enabled for as long as it is held,
+/// which is exactly as long as a listing summarizes it.
+///
+/// Recorded behaviour: the model declares neither the element nor a value for it (see
+/// `smithy-model/LOCAL-ADDITIONS.md`).
+pub const ADMIN_ENABLED: bool = true;
+
+
 /// `Origin$ConnectionAttempts` for an origin that names none. `Origin$ConnectionAttempts`:
 /// "The minimum number is 1, the maximum is 3, and the default (if you don't specify
 /// otherwise) is 3."

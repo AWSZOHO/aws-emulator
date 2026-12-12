@@ -1,0 +1,128 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.cloudfront#DistributionSummary": {
+      "type": "structure",
+      "members": {
+        "Id": { "target": "com.amazonaws.cloudfront#string", "traits": { "smithy.api#required": {} } },
+        "ARN": { "target": "com.amazonaws.cloudfront#string", "traits": { "smithy.api#required": {} } },
+        "ETag": { "target": "com.amazonaws.cloudfront#string" },
+        "Status": { "target": "com.amazonaws.cloudfront#string", "traits": { "smithy.api#required": {} } },
+        "LastModifiedTime": { "target": "com.amazonaws.cloudfront#timestamp", "traits": { "smithy.api#required": {} } },
+        "DomainName": { "target": "com.amazonaws.cloudfront#string", "traits": { "smithy.api#required": {} } },
+        "Aliases": { "target": "com.amazonaws.cloudfront#Aliases", "traits": { "smithy.api#required": {} } },
+        "Origins": { "target": "com.amazonaws.cloudfront#Origins", "traits": { "smithy.api#required": {} } },
+        "OriginGroups": { "target": "com.amazonaws.cloudfront#OriginGroups" },
+        "DefaultCacheBehavior": { "target": "com.amazonaws.cloudfront#DefaultCacheBehavior", "traits": { "smithy.api#required": {} } },
+        "CacheBehaviors": { "target": "com.amazonaws.cloudfront#CacheBehaviors", "traits": { "smithy.api#required": {} } },
+        "CustomErrorResponses": { "target": "com.amazonaws.cloudfront#CustomErrorResponses", "traits": { "smithy.api#required": {} } },
+        "Comment": { "target": "com.amazonaws.cloudfront#sensitiveStringType", "traits": { "smithy.api#required": {} } },
+        "Logging": { "target": "com.amazonaws.cloudfront#LoggingConfig" },
+        "PriceClass": { "target": "com.amazonaws.cloudfront#PriceClass", "traits": { "smithy.api#required": {} } },
+        "Enabled": { "target": "com.amazonaws.cloudfront#boolean", "traits": { "smithy.api#required": {} } },
+        "AdminEnabled": { "target": "com.amazonaws.cloudfront#boolean" },
+        "ViewerCertificate": { "target": "com.amazonaws.cloudfront#ViewerCertificate", "traits": { "smithy.api#required": {} } },
+        "Restrictions": { "target": "com.amazonaws.cloudfront#Restrictions", "traits": { "smithy.api#required": {} } },
+        "WebACLId": { "target": "com.amazonaws.cloudfront#string", "traits": { "smithy.api#required": {} } },
+        "HttpVersion": { "target": "com.amazonaws.cloudfront#HttpVersion", "traits": { "smithy.api#required": {} } },
+        "IsIPV6Enabled": { "target": "com.amazonaws.cloudfront#boolean", "traits": { "smithy.api#required": {} } },
+        "AliasICPRecordals": { "target": "com.amazonaws.cloudfront#AliasICPRecordals" },
+        "Staging": { "target": "com.amazonaws.cloudfront#boolean", "traits": { "smithy.api#required": {} } },
+        "ConnectionMode": { "target": "com.amazonaws.cloudfront#ConnectionMode" },
+        "AnycastIpListId": { "target": "com.amazonaws.cloudfront#string" },
+        "ViewerMtlsConfig": { "target": "com.amazonaws.cloudfront#ViewerMtlsConfig" },
+        "ConnectionFunctionAssociation": { "target": "com.amazonaws.cloudfront#ConnectionFunctionAssociation" }
+      }
+    },
+    "com.amazonaws.cloudfront#string": {
+      "type": "string"
+    },
+    "com.amazonaws.cloudfront#boolean": {
+      "type": "boolean"
+    },
+    "com.amazonaws.cloudfront#timestamp": {
+      "type": "timestamp"
+    },
+    "com.amazonaws.cloudfront#sensitiveStringType": {
+      "type": "string",
+      "traits": { "smithy.api#sensitive": {} }
+    },
+    "com.amazonaws.cloudfront#PriceClass": {
+      "type": "enum",
+      "members": {
+        "PriceClass_100": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PriceClass_100" } },
+        "PriceClass_200": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PriceClass_200" } },
+        "PriceClass_All": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PriceClass_All" } },
+        "None": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "None" } }
+      }
+    },
+    "com.amazonaws.cloudfront#HttpVersion": {
+      "type": "enum",
+      "members": {
+        "http1_1": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "http1.1" } },
+        "http2": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "http2" } },
+        "http3": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "http3" } },
+        "http2and3": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "http2and3" } }
+      }
+    },
+    "com.amazonaws.cloudfront#ConnectionMode": {
+      "type": "enum",
+      "members": {
+        "direct": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "direct" } },
+        "tenant_only": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "tenant-only" } }
+      }
+    },
+    "com.amazonaws.cloudfront#AliasICPRecordals": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cloudfront#AliasICPRecordal", "traits": { "smithy.api#xmlName": "AliasICPRecordal" } }
+    },
+    "com.amazonaws.cloudfront#AliasICPRecordal": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#Aliases": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#Origins": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#OriginGroups": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#DefaultCacheBehavior": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#CacheBehaviors": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#CustomErrorResponses": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#LoggingConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#ViewerCertificate": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#Restrictions": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#ViewerMtlsConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#ConnectionFunctionAssociation": {
+      "type": "structure",
+      "members": {}
+    }
+  }
+}

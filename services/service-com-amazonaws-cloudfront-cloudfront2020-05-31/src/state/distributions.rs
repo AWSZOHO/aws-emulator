@@ -873,6 +873,12 @@ impl StoredDistribution {
     /// the stored configuration leaves out, the value reported is the one the absent
     /// configuration member means (see [`DEFAULT_PRICE_CLASS`],
     /// [`DEFAULT_HTTP_VERSION`], [`GEO_RESTRICTION_NONE`]).
+    ///
+    /// Two elements of the summary are not members of the published model's
+    /// `DistributionSummary` and are declared by this crate instead
+    /// (`smithy-model/LOCAL-ADDITIONS.md`): `Logging` and `AdminEnabled`. They are read
+    /// here from the same record as everything else, so they are elements a listing always
+    /// carries rather than ones a reader has to re-fetch the distribution for.
     pub fn to_summary(&self) -> DistributionSummary {
         let config = &self.config;
         DistributionSummary {
@@ -901,11 +907,21 @@ impl StoredDistribution {
                 },
             ),
             comment: config.comment.clone(),
+            // The access-logging configuration this distribution runs under, as the one
+            // stored record carries it. A configuration that states no `Logging` element
+            // enables no logging, which is the block every member of which the absent
+            // member means ([`resolve_logging`]) — so the summary states the same four
+            // elements for every distribution rather than leaving the block out for the
+            // ones whose logging is off.
+            logging: Some(config.logging.clone().unwrap_or_else(|| resolve_logging(None))),
             price_class: config
                 .price_class
                 .clone()
                 .unwrap_or_else(|| DEFAULT_PRICE_CLASS.to_string()),
             enabled: config.enabled,
+            // Whether this distribution is enabled ADMINISTRATIVELY, which is a fact about
+            // the record rather than about the configuration it runs ([`ADMIN_ENABLED`]).
+            admin_enabled: Some(ADMIN_ENABLED),
             // A configuration that names no certificate configures nothing about the
             // viewer certificate, so there is nothing to report under it.
             viewer_certificate: config.viewer_certificate.clone().unwrap_or_default(),
@@ -927,7 +943,13 @@ impl StoredDistribution {
             is_ipv6_enabled: config.is_ipv6_enabled.unwrap_or_default(),
             alias_icp_recordals: None,
             staging: config.staging.unwrap_or_default(),
-            connection_mode: config.connection_mode.clone(),
+            // The mode this distribution is SERVED under, which is what its stored
+            // configuration describes ([`connection_mode_of`]) and not only what that
+            // configuration spelled: a configuration naming no `ConnectionMode` is a
+            // standard distribution, and listing it with no mode at all would disagree
+            // with the listing that selects distributions BY mode, which reads the same
+            // rule.
+            connection_mode: Some(connection_mode_of(config).to_string()),
             anycast_ip_list_id: config.anycast_ip_list_id.clone(),
             viewer_mtls_config: config.viewer_mtls_config.clone(),
             connection_function_association: config.connection_function_association.clone(),

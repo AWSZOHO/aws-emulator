@@ -6,11 +6,15 @@ a third-party artefact consumed at build time by `#[smithy_macros::smithy]`, so
 an edit there would be invisible to a reader of the crate's source and lost on
 the next refresh.
 
-The service admits one origin type the snapshot does not declare. It is declared
-in this crate's own source instead, from the small overlay model
-`local-additions.json` beside the snapshot, so the declaration is generated the
-same way every modelled shape is — one member list, one set of constraint
-traits, no hand-written schema or serializer. The same mechanism is used by
+Two things the service's wire carries are not in the snapshot: one origin type it
+admits beyond the published value set, and two elements AWS serializes on every
+distribution summary. Each is declared in this crate's own source instead, from a
+small overlay model beside the snapshot — `local-additions.json` for the origin
+type and `local-additions-distribution-summary.json` for the summary — so the
+declaration is generated the same way every modelled shape is: one member list,
+one set of constraint traits, no hand-written schema or serializer. One file per
+concern, because the two overlays state different KINDS of difference and each
+one's suite holds it to its own rule. The same mechanism is used by
 `services/service-com-amazonaws-xray-awsxray`
 (`smithy-model/local-additions.json` +
 `src/ops/types/update_trace_segment_destination_types.rs`), by
@@ -55,3 +59,42 @@ origin type is configured and reported back and a value outside the set is
 refused stating the whole set. If the snapshot is ever refreshed with the API
 Gateway origin type, that suite fails — and the local declaration should then
 give way to the modelled shape.
+
+## `DistributionSummary$Logging` and `DistributionSummary$AdminEnabled`
+
+- **What AWS does**: every `DistributionSummary` in the `DistributionList` a
+  distribution listing answers with carries, beside the members the snapshot
+  declares, a `Logging` block — the four elements `Enabled`, `IncludeCookies`,
+  `Bucket` and `Prefix`, bucket and prefix empty while logging is off — and a
+  boolean `AdminEnabled`. Both are on every recorded summary, of a page of one
+  and of a page of several alike, and both hold the values of the distribution
+  being summarized.
+- **What the snapshot declares**: `DistributionSummary` with twenty-six members,
+  `Id` through `ConnectionFunctionAssociation`, neither `Logging` nor
+  `AdminEnabled` among them — so a client reading a listing to learn whether
+  access logging is on, or whether the distribution is administratively enabled,
+  finds no element and has to read every distribution individually. (The shape
+  the first of the two targets, `LoggingConfig`, IS declared: it is what
+  `DistributionConfig$Logging` targets.)
+- **Where it is declared**: `src/ops/types/distribution_summary_wire.rs` — the
+  one `DistributionSummary` type of this crate, the element of the
+  `DistributionList` that `ListDistributions` and every filtered distribution
+  listing serves, so one declaration decides what all of them carry. It is
+  generated from `local-additions-distribution-summary.json`, which restates the
+  twenty-six members against the snapshot's own target shapes — so every target
+  and `@required` trait is captured exactly as the snapshot spells it — and adds
+  the two. Both values are read off the one stored distribution record
+  (`crate::state::StoredDistribution::to_summary`), never from the request.
+- **What else is in the overlay**: only the shapes those members target, and only
+  as much of each as codegen reads — the strings, the booleans and the timestamp
+  their type, the enums their values, the one list its element name, and every
+  structure its type alone (codegen resolves a structure member through the Rust
+  field's type, which is the modelled shape in `src/ops/types/shared_types.rs`).
+
+`tests/all/distribution_summary_reported_members.rs` pins both halves: the
+overlay against the snapshot, shape by shape, so a restatement that drops a
+member or changes a target fails and nothing but those two elements may be added;
+and the wire, where distributions whose logging, tenancy and configuration differ
+are listed through more than one listing and every summary is read back. If the
+snapshot is ever refreshed with either element, that suite fails — and the local
+declaration should then give way to the modelled shape.

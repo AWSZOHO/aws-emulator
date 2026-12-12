@@ -68,6 +68,7 @@ pub mod delete_streaming_distribution_types;
 pub mod delete_trust_store_types;
 pub mod delete_vpc_origin_types;
 pub mod describe_connection_function_types;
+pub mod distribution_summary_wire;
 pub mod describe_function_types;
 pub mod describe_key_value_store_types;
 pub mod disassociate_distribution_tenant_web_acl_types;
@@ -301,6 +302,8 @@ pub use describe_key_value_store_types::*;
 pub use disassociate_distribution_tenant_web_acl_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_distribution_web_acl_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use distribution_summary_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_anycast_ip_list_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
