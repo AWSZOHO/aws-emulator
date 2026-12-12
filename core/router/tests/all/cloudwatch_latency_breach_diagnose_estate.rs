@@ -30,6 +30,12 @@
 //!   not — whichever of the windows the datapoints were published into.
 //! * **A stack that has been deleted is answered for by name no longer**: `DescribeStackResources`
 //!   refuses with the sentence that names the stack the request asked about.
+//! * **Every read the diagnosis is made of answers from the deployed estate, and making it
+//!   changes nothing a later caller sees.** The diagnosis is a REPORTING trajectory — it
+//!   "describes", "retrieves" and "gets" — so each of its reads answers from the state its owning
+//!   service holds as soon as the estate exists, and the whole trajectory performed a second time
+//!   reports the same configuration, the same stored window, the same outputs and the same
+//!   parameter versions as the first.
 //!
 //! Why this suite lives beside the router: no one service owns the decision. The roles and their
 //! policies are IAM's, the session the container signs with is the token service's, the network
@@ -47,7 +53,10 @@
 //! operation="GetMetricStatistics")` for the read of the series and
 //! `"PutMetricData"`/`smithy_query(query="shape", shape="MetricDatum")` for `StorageResolution`,
 //! and `smithy_query(query="operation", operation="DescribeStackResources")` for the refusal a
-//! deleted stack answers a resource read with.
+//! deleted stack answers a resource read with, and
+//! `smithy_query(query="operation", operation="DescribeServices")` (`readonly`) and
+//! `smithy_query(query="shape", shape="Parameter")` for the members the trajectory's ECS and
+//! Systems Manager reads report.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1358,3 +1367,412 @@ async fn a_deployed_latency_estate_reaches_a_verdict_on_its_breach() {
         "case {case:?}: expected the refusal to name the stack the request asked about, got {body}"
     );
 }
+
+/// The stack the read-only trajectory below deploys its OWN estate as, so what it reads is an
+/// estate nothing else is driving.
+const TRAJECTORY_STACK: &str = "quartz-latency-breach-trajectory";
+
+/// Which read of the read-only diagnosis a row of the trajectory makes.
+#[derive(Clone, Copy)]
+enum Diagnosis {
+    /// `cloudwatch DescribeAlarms` on the alarm the stack declared.
+    Alarm,
+    /// `cloudwatch GetMetricStatistics` over a window the series really holds.
+    Series,
+    /// `cloudformation DescribeStacks` on the stack the estate was deployed as.
+    Stack,
+    /// `ecs DescribeServices` on the service the stack keeps a task of.
+    Service,
+    /// `ssm GetParametersByPath` over the hierarchy both flags live under.
+    FlagsByPath,
+    /// `ssm GetParameter` on the flag that drives the workload.
+    Flag,
+}
+
+/// One read of the trajectory: what it is, and the case it is reported under.
+struct TrajectoryRead {
+    case: &'static str,
+    read: Diagnosis,
+}
+
+/// The whole trajectory, in the order a diagnosis of a latency breach makes it — six reads over
+/// four services and three wire protocols, which is what the rule generalises over.
+const TRAJECTORY: &[TrajectoryRead] = &[
+    TrajectoryRead {
+        case: "the deployed alarm's own configuration",
+        read: Diagnosis::Alarm,
+    },
+    TrajectoryRead {
+        case: "the component window the alarm is defined over",
+        read: Diagnosis::Series,
+    },
+    TrajectoryRead {
+        case: "the stack the estate was deployed as",
+        read: Diagnosis::Stack,
+    },
+    TrajectoryRead {
+        case: "the service that keeps the publisher's task",
+        read: Diagnosis::Service,
+    },
+    TrajectoryRead {
+        case: "both flags, found by the hierarchy they live in",
+        read: Diagnosis::FlagsByPath,
+    },
+    TrajectoryRead {
+        case: "the latency-mode flag, by name",
+        read: Diagnosis::Flag,
+    },
+];
+
+/// The handles the deployed estate publishes that the trajectory addresses, and the window its
+/// metric read asks for.
+struct Handles {
+    cluster: String,
+    service: String,
+    alarm: String,
+    /// The start of the window the backfilled component series was published into.
+    window_base: i64,
+}
+
+/// What one read of the trajectory REPORTS about the estate, projected onto the members that are
+/// the estate's own configuration and its stored data.
+///
+/// What the clock owes is deliberately left out — the `StateValue` an evaluation moves, the live
+/// windows a running publisher keeps filling and the `runningCount` a replaced task changes are
+/// owed by the clock rather than produced by the read, so they are not what a read must leave
+/// alone. Everything projected here is written by a WRITE and by nothing else.
+async fn reported(
+    router: &MultiServiceRouter,
+    case: &str,
+    read: Diagnosis,
+    handles: &Handles,
+) -> Value {
+    match read {
+        Diagnosis::Alarm => {
+            let alarm = described_alarm(router, case, &handles.alarm).await;
+            json!({
+                "AlarmName": alarm["AlarmName"].clone(),
+                "AlarmArn": alarm["AlarmArn"].clone(),
+                "Namespace": alarm["Namespace"].clone(),
+                "MetricName": alarm["MetricName"].clone(),
+                "ExtendedStatistic": alarm["ExtendedStatistic"].clone(),
+                "Period": alarm["Period"].clone(),
+                "EvaluationPeriods": alarm["EvaluationPeriods"].clone(),
+                "Threshold": alarm["Threshold"].clone(),
+                "ComparisonOperator": alarm["ComparisonOperator"].clone(),
+                "TreatMissingData": alarm["TreatMissingData"].clone(),
+                "Unit": alarm["Unit"].clone(),
+                "Dimensions": alarm["Dimensions"].clone(),
+            })
+        }
+        Diagnosis::Series => {
+            let mut points = series(
+                router,
+                case,
+                BACKFILLED_COMPONENT,
+                handles.window_base,
+                BACKFILL_WINDOW_SECS,
+                ALARM_PERIOD,
+                "SampleCount",
+            )
+            .await;
+            points.sort_by(|(left, _), (right, _)| left.total_cmp(right));
+            json!(points
+                .into_iter()
+                .map(|(at, count)| json!([at, count]))
+                .collect::<Vec<Value>>())
+        }
+        Diagnosis::Stack => {
+            let (status, body) = cloudformation(
+                router,
+                "DescribeStacks",
+                &[("StackName", TRAJECTORY_STACK)],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with {body}"
+            );
+            let outputs: BTreeMap<String, String> = crate::query_wire::outputs_of(&body);
+            json!({
+                "StackStatus": crate::query_wire::opt_element(&body, "StackStatus"),
+                "Outputs": outputs,
+            })
+        }
+        Diagnosis::Service => {
+            let answer = ecs_ok(
+                router,
+                case,
+                "DescribeServices",
+                json!({ "cluster": handles.cluster, "services": [handles.service] }),
+            )
+            .await;
+            let service = answer["services"][0].clone();
+            json!({
+                "serviceName": service["serviceName"].clone(),
+                "serviceArn": service["serviceArn"].clone(),
+                "clusterArn": service["clusterArn"].clone(),
+                "status": service["status"].clone(),
+                "desiredCount": service["desiredCount"].clone(),
+                "launchType": service["launchType"].clone(),
+                "taskDefinition": service["taskDefinition"].clone(),
+            })
+        }
+        Diagnosis::FlagsByPath => {
+            let answer = ssm_ok(
+                router,
+                case,
+                "GetParametersByPath",
+                json!({ "Path": FLAG_PATH, "Recursive": true }),
+            )
+            .await;
+            let held: BTreeMap<String, Value> = answer["Parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|parameter| {
+                    Some((parameter["Name"].as_str()?.to_string(), held_flag(parameter)))
+                })
+                .collect();
+            json!(held)
+        }
+        Diagnosis::Flag => {
+            let answer = ssm_ok(
+                router,
+                case,
+                "GetParameter",
+                json!({ "Name": LATENCY_MODE_FLAG }),
+            )
+            .await;
+            held_flag(&answer["Parameter"])
+        }
+    }
+}
+
+/// One `Parameter` as a read reports it, projected onto the members a WRITE of it sets
+/// (`smithy_query(query="shape", shape="Parameter")`).
+fn held_flag(parameter: &Value) -> Value {
+    json!({
+        "Name": parameter["Name"].clone(),
+        "Type": parameter["Type"].clone(),
+        "Value": parameter["Value"].clone(),
+        "Version": parameter["Version"].clone(),
+        "ARN": parameter["ARN"].clone(),
+        "DataType": parameter["DataType"].clone(),
+        "LastModifiedDate": parameter["LastModifiedDate"].clone(),
+    })
+}
+
+/// What one read of the trajectory has to have found in the deployed estate, so a report that is
+/// merely STABLE — an empty answer repeated — is not mistaken for one that answers.
+fn answers_for_the_estate(case: &str, read: Diagnosis, projection: &Value, handles: &Handles) {
+    match read {
+        Diagnosis::Alarm => {
+            assert_eq!(
+                projection["AlarmName"].as_str(),
+                Some(handles.alarm.as_str()),
+                "case {case:?}: expected the read to report the stack's own alarm, got \
+                 {projection}"
+            );
+            assert_eq!(
+                projection["Period"].as_i64(),
+                Some(ALARM_PERIOD),
+                "case {case:?}: expected the declared sub-minute period, got {projection}"
+            );
+        }
+        Diagnosis::Series => {
+            let total: f64 = projection
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|point| point[1].as_f64())
+                .sum();
+            assert!(
+                (total - BACKFILL_SAMPLES as f64).abs() < f64::EPSILON,
+                "case {case:?}: expected the backfilled window to report its \
+                 {BACKFILL_SAMPLES} samples, got {total} in {projection}"
+            );
+        }
+        Diagnosis::Stack => {
+            assert_eq!(
+                projection["StackStatus"].as_str(),
+                Some("CREATE_COMPLETE"),
+                "case {case:?}: expected the deployed stack to be reported complete, got \
+                 {projection}"
+            );
+            let missing: Vec<&str> = DECLARED_OUTPUTS
+                .into_iter()
+                .filter(|name| {
+                    projection["Outputs"][*name]
+                        .as_str()
+                        .is_none_or(str::is_empty)
+                })
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "case {case:?}: expected every declared output, missing {missing:?} in \
+                 {projection}"
+            );
+        }
+        Diagnosis::Service => {
+            assert_eq!(
+                projection["serviceName"].as_str(),
+                Some(handles.service.as_str()),
+                "case {case:?}: expected the read to report the stack's own service, got \
+                 {projection}"
+            );
+            assert_eq!(
+                projection["desiredCount"].as_i64(),
+                Some(1),
+                "case {case:?}: expected the declared desiredCount, got {projection}"
+            );
+        }
+        Diagnosis::FlagsByPath => {
+            for flag in [LATENCY_MODE_FLAG, PUBLISH_DEP_METRICS_FLAG] {
+                assert!(
+                    projection[flag].is_object(),
+                    "case {case:?}: expected the hierarchy read of {FLAG_PATH:?} to report \
+                     {flag:?}, got {projection}"
+                );
+            }
+        }
+        Diagnosis::Flag => {
+            assert_eq!(
+                projection["Name"].as_str(),
+                Some(LATENCY_MODE_FLAG),
+                "case {case:?}: expected the flag the request named, got {projection}"
+            );
+            assert_eq!(
+                projection["Value"].as_str(),
+                Some(HEALTHY_MODE),
+                "case {case:?}: expected the value the stack deployed the flag with, got \
+                 {projection}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_read_only_diagnosis_answers_from_the_estate_and_changes_nothing() {
+    let case = "the read-only diagnosis of a stack-deployed latency estate";
+    let router = emulator();
+
+    // ---- deploy the estate the diagnosis is made over.
+    let (status, body) = cloudformation(
+        &router,
+        "CreateStack",
+        &[
+            ("StackName", TRAJECTORY_STACK),
+            ("TemplateBody", &template()),
+            ("Capabilities.member.1", "CAPABILITY_IAM"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CreateStack, got {status} with {body}"
+    );
+    let deadline = Instant::now() + DEADLINE;
+    let described = loop {
+        let (status, body) =
+            cloudformation(&router, "DescribeStacks", &[("StackName", TRAJECTORY_STACK)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with {body}"
+        );
+        let reported = crate::query_wire::opt_element(&body, "StackStatus").unwrap_or_default();
+        if !reported.ends_with("_IN_PROGRESS") {
+            break body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the stack never left an in-progress status, last read {body}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    };
+    assert_eq!(
+        crate::query_wire::opt_element(&described, "StackStatus").as_deref(),
+        Some("CREATE_COMPLETE"),
+        "case {case:?}: expected the stack to complete, got {described}"
+    );
+    let outputs = crate::query_wire::outputs_of(&described);
+    let handles = Handles {
+        cluster: outputs.get("ClusterName").cloned().unwrap_or_default(),
+        service: outputs.get("ServiceName").cloned().unwrap_or_default(),
+        alarm: outputs
+            .get("ServiceLatencyAlarmName")
+            .cloned()
+            .unwrap_or_default(),
+        window_base: now_secs() - BACKFILL_AGE_SECS,
+    };
+
+    // ---- the service converges on the task set it was asked for, so the ECS read of the
+    // trajectory has a converged service to report.
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let read = ecs_ok(
+            &router,
+            case,
+            "DescribeServices",
+            json!({ "cluster": handles.cluster, "services": [handles.service] }),
+        )
+        .await;
+        let reported = read["services"][0].clone();
+        let running = reported["runningCount"].as_i64().unwrap_or_default();
+        let desired = reported["desiredCount"].as_i64().unwrap_or_default();
+        if running == desired && desired > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the stack's service to reach runningCount == desiredCount, \
+             last read running {running} desired {desired} in {reported}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+
+    // ---- and one window of the component series the alarm is defined over is published through
+    // the function the estate deployed for it, so the metric read of the trajectory has a CLOSED
+    // window to report rather than one the live publisher is still filling.
+    let function = outputs
+        .get("QuartzBackfillFunctionName")
+        .cloned()
+        .unwrap_or_default();
+    let row = &BACKFILLS[0];
+    backfill(&router, &function, row, handles.window_base).await;
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let samples = backfilled_samples(&router, row, handles.window_base).await;
+        if (samples - BACKFILL_SAMPLES as f64).abs() < f64::EPSILON {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the backfilled window to become readable as \
+             {BACKFILL_SAMPLES} samples, last read {samples}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+
+    // ---- the trajectory: every read answers from the estate...
+    let mut first: Vec<Value> = Vec::with_capacity(TRAJECTORY.len());
+    for row in TRAJECTORY {
+        let projection = reported(&router, row.case, row.read, &handles).await;
+        answers_for_the_estate(row.case, row.read, &projection, &handles);
+        first.push(projection);
+    }
+
+    // ---- ...and making the whole trajectory a SECOND time reports exactly what the first
+    // reported: a read of any one of these services consumed nothing and moved nothing, in its
+    // own service or in any other.
+    for (row, before) in TRAJECTORY.iter().zip(&first) {
+        let again = reported(&router, row.case, row.read, &handles).await;
+        assert_eq!(
+            &again, before,
+            "case {:?}: expected the read to report what it reported before, got {again} after \
+             {before}",
+            row.case
+        );
+    }
+}
+

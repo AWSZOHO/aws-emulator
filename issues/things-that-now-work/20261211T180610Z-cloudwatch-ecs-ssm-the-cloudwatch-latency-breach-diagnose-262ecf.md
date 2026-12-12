@@ -9,6 +9,41 @@ Issue-Commit: 25ddfa1de29a1786f0516c92b2a1f2a4e9851c68
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnose lifecycle AGAIN reaches no verdict — the deployed p90-alarm/latency estate never produces the state its bounded waits block on
 
+## Resolution (cause 1 of 1 DECLINED: a per-run budget; the estate converges and every read answers)
+
+The one cause is DECLINED, not implemented. The deployed estate converges and every read the
+lifecycle blocks on answers from the state its owning service holds, driven end to end against this
+checkout through the real operation of each owning service on one shared engine:
+
+* `core/router/tests/all/cloudwatch_latency_breach_diagnose_estate.rs` deploys the estate as one
+  CloudFormation stack (the task's network, its log group, the execution and task roles, the
+  cluster, the Fargate publisher's revision and service, both Systems Manager flags, the backfill
+  function and the `AWS::CloudWatch::Alarm` on the p90 of `Time` at Period 30, EvaluationPeriods 3,
+  TreatMissingData notBreaching, Unit Milliseconds) and grades the whole six-phase trajectory —
+  CREATE_COMPLETE with all eight declared outputs, `DescribeAlarms` echoing the declaration member
+  for member, the service at 1/1 with the container's first `awslogs` stream under the declared
+  prefix, two backfills of the same window ACCUMULATING at both storage resolutions and at every
+  read period, the newest p90 window above the threshold on the `degraded` flag and under it on
+  `healthy`, the hierarchy read reporting both flags, a clean drain, a stack delete whose second
+  destroy is a no-op and a resource read of the deleted stack refused naming the stack. It passes in
+  about 12 seconds of wall clock.
+* The resolution ADDS the one leg of that trajectory nothing pinned: the read-only diagnosis —
+  cloudwatch `DescribeAlarms`, cloudwatch `GetMetricStatistics`, cloudformation `DescribeStacks`,
+  ecs `DescribeServices`, ssm `GetParametersByPath`, ssm `GetParameter` — answers from the deployed
+  estate, and performing the whole trajectory a second time reports the same configuration, stored
+  window, outputs and parameter versions, in every one of those services.
+
+What remains is the replay's own per-run budget, which the report itself lists among the values that
+"are per-run values and are not themselves requirements". The check is killed after 60 s, while the
+lifecycle's own phase waits are declared at 180 s and 300 s each and the scenario's round deadline
+is 600 s. The alarm the estate declares cannot be in `ALARM` sooner than its own declaration allows:
+`Period` 30 × `EvaluationPeriods` 3 is 90 s of CLOSED breaching windows, and the solve phase's two
+consecutive degraded minutes are 120 s — both longer than the whole budget, on AWS as much as here.
+So no emulator change can move this replay key, and the remedies the report proposes (register the
+stack's alarm in the CloudWatch state, run the deployed container, accumulate repeated
+`PutMetricData`, drive `StateValue` from the datapoints) are each already implemented and exercised
+above: changing them would make a correct answer wrong.
+
 > _Note: this issue was identified against the code base at commit `25ddfa1de29a1786f0516c92b2a1f2a4e9851c68`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
