@@ -1250,6 +1250,31 @@ pub const APIS: &[Api] = &[
         },
         answer_model: Some(&COGNITO_IDP),
     },
+    // `services/service-com-amazonaws-verifiedpermissions-verifiedpermissions/smithy-model/
+    // com-amazonaws-verifiedpermissions-verifiedpermissions.json`: awsJson1_0, sigv4Name
+    // `verifiedpermissions`, endpointPrefix `verifiedpermissions`, sdkId `VerifiedPermissions`,
+    // service shape `VerifiedPermissions`.
+    //
+    // THE AUTHORIZATION DECISION is this service's to take, and a function is where AWS
+    // documents it being asked for: a Lambda authorizer of an API, or any handler that gates
+    // what it is about to do, hands the caller's identity token or its own entity triple to
+    // `IsAuthorizedWithToken`, `BatchIsAuthorizedWithToken`, `IsAuthorized` or
+    // `BatchIsAuthorized` and answers — or refuses — on the `decision` that comes back, and the
+    // store, schema, identity sources and policies that decision is computed from are read and
+    // written through the same API. A handler that cannot reach this service can obtain no
+    // decision at all, so an application whose front door asks for one cannot be driven past it.
+    Api {
+        sdk_token: "verifiedpermissions",
+        signing_name: "verifiedpermissions",
+        endpoint_prefix: "verifiedpermissions",
+        model: Some(VERIFIEDPERMISSIONS_MODEL),
+        protocol: Protocol::AwsJson {
+            target_prefix: "VerifiedPermissions",
+            json_version: "1.0",
+            query_compatible: false,
+        },
+        answer_model: Some(&VERIFIEDPERMISSIONS),
+    },
     // `services/service-com-amazonaws-iot-awsiotservice/smithy-model/
     // com-amazonaws-iot-awsiotservice.json`: restJson1, sigv4Name `iot`, endpointPrefix `iot`,
     // sdkId `IoT`. Its requests are bound per operation out of that same model ([`IOT`]).
@@ -1635,6 +1660,10 @@ static KINESIS: super::blob_members::ServiceModel = super::blob_members::Service
 };
 static COGNITO_IDP: super::blob_members::ServiceModel = super::blob_members::ServiceModel {
     source: COGNITO_IDP_MODEL,
+    plan: ::std::sync::OnceLock::new(),
+};
+static VERIFIEDPERMISSIONS: super::blob_members::ServiceModel = super::blob_members::ServiceModel {
+    source: VERIFIEDPERMISSIONS_MODEL,
     plan: ::std::sync::OnceLock::new(),
 };
 static IOT_ANSWERS: super::blob_members::ServiceModel = super::blob_members::ServiceModel {

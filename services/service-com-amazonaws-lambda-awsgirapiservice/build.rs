@@ -113,6 +113,10 @@ const SERVICE_MODELS: &[(&str, &str)] = &[
         "COGNITO_IDP_MODEL",
         "com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
     ),
+    (
+        "VERIFIEDPERMISSIONS_MODEL",
+        "com-amazonaws-verifiedpermissions-verifiedpermissions",
+    ),
     ("IOT_MODEL", "com-amazonaws-iot-awsiotservice"),
     (
         "IOT_DATA_MODEL",
