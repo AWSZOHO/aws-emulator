@@ -1841,6 +1841,12 @@ impl BillingGroupRecord {
     /// they are held — an absent `Description` or `AutoAssociate` as an absent member
     /// rather than as an empty string or `false` — so for those the held value IS the
     /// reported one.
+    ///
+    /// The group's MEMBERSHIP is not among them, and no write this comparison decides can
+    /// change it (`UpdateBillingGroupInput` carries no linked accounts): a write that
+    /// changes which accounts a group holds knows it changed the group and moves the
+    /// instant unconditionally, through the one writer every such write goes through
+    /// ([`ComAmazonawsBillingconductorAwsbillingconductorState::note_billing_group_membership_write`]).
     pub fn holds_same_members_as(&self, other: &Self) -> bool {
         self.name == other.name
             && self.description == other.description

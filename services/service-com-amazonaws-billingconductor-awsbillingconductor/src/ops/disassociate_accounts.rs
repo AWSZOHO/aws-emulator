@@ -246,19 +246,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `LastModifiedTime` exactly as they were — whichever account in the list is
         // at fault.
         //
-        // The write goes through the state method that keeps the generation it
-        // supersedes, because moving `LastModifiedTime` moves the billing period the
-        // group's current generation is in force FROM: a read scoped to a period the
-        // previous generation held must still report the group as it stood then
-        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::put_billing_group`).
+        // A read of the group reports the membership it holds, so a call that takes an
+        // account OUT leaves the group modified: its `LastModifiedTime` moves and the
+        // generation that move supersedes is frozen, through the one writer every
+        // membership write of a standing group goes through — `AssociateAccounts` and the
+        // automatic association included
+        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::note_billing_group_membership_write`).
         // The membership itself is not written here: the group's roster is the group
         // side of a membership, and the release below ends BOTH sides of it in one write
         // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::release_account`).
         if !input.account_ids.is_empty() {
-            if let Some(mut updated) = state.billing_groups.get(&group_arn).cloned() {
-                updated.last_modified_time_millis = crate::state::now_millis();
-                state.put_billing_group(updated);
-            }
+            state.note_billing_group_membership_write(&group_arn);
         }
         // A disassociated account stays in the consolidated billing family while
         // belonging to no billing group, which is what `ListAccountAssociations`

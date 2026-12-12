@@ -263,20 +263,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The write goes through the state method that keeps the generation it
-        // supersedes, because moving `LastModifiedTime` moves the billing period the
-        // group's current generation is in force FROM: a read scoped to a period the
-        // previous generation held must still report the group as it stood then
-        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::put_billing_group`).
+        // A read of the group reports the membership it holds, so a call that takes an
+        // account IN leaves the group modified: its `LastModifiedTime` moves and the
+        // generation that move supersedes is frozen. Both are the one writer every
+        // membership write of a standing group goes through — the automatic association
+        // included, so a listing cannot tell the two apart
+        // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::note_billing_group_membership_write`).
         // The membership itself is not written here: the group's roster is the group
         // side of a membership, recorded by the one write that records the account side
         // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associate_account`)
         // below.
         if !to_add.is_empty() {
-            if let Some(mut updated) = state.billing_groups.get(&group_arn).cloned() {
-                updated.last_modified_time_millis = crate::state::now_millis();
-                state.put_billing_group(updated);
-            }
+            state.note_billing_group_membership_write(&group_arn);
         }
         let added = to_add.len();
         for account_id in to_add {

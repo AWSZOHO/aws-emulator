@@ -159,6 +159,39 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
         self.note_unassociated_account(account_id);
     }
 
+    /// Record on the billing group `group_arn` ITSELF that a membership write changed it:
+    /// its `LastModifiedTime` becomes the instant of that write, and the generation the
+    /// move supersedes is frozen ([`Self::put_billing_group`]).
+    ///
+    /// A read of a billing group reports the membership the group holds — `Size` is "the
+    /// number of accounts in the particular billing group" — so a write that changes which
+    /// accounts it holds leaves the group MODIFIED, whatever asked for that write. This is
+    /// the one place that says so, and every writer of the membership of a STANDING group
+    /// goes through it (`AssociateAccounts`, `DisassociateAccounts`, and the automatic
+    /// association a newly joined family account makes due,
+    /// [`Self::associate_accounts_that_joined_the_family`]), so a listing cannot tell one
+    /// kind of membership write from another. A write that changes no membership calls
+    /// nothing here, so a group nothing happened to keeps the instant it had.
+    ///
+    /// Moving the instant moves the billing period the group's current generation is in
+    /// force FROM, which is why the generation it supersedes is kept: a read scoped to a
+    /// period the previous generation held must still report the group as it stood then.
+    /// The membership itself is not written here — it is written whole by
+    /// [`Self::associate_account`] and [`Self::release_account`] — because no generation
+    /// carries a group's roster: the membership a period reports is kept per period on the
+    /// memberships themselves ([`Self::billing_group_sizes_in`]).
+    ///
+    /// A group this store does not hold is nothing to write, the same no-op
+    /// [`Self::put_account_on_roster`] makes of the roster of a group that is gone, so the
+    /// release a delete performs cannot resurrect the record the delete just removed.
+    pub fn note_billing_group_membership_write(&mut self, group_arn: &str) {
+        let Some(mut updated) = self.billing_groups.get(group_arn).cloned() else {
+            return;
+        };
+        updated.last_modified_time_millis = now_millis();
+        self.put_billing_group(updated);
+    }
+
     /// The billing group `account_id` belongs to NOW, or `None` when it is in none —
     /// the decision "not associated with another billing group" is made from.
     pub fn account_billing_group(&self, account_id: &str) -> Option<&str> {

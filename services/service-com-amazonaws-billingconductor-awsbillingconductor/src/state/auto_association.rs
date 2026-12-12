@@ -52,9 +52,14 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     /// The membership is the one every other writer records
     /// ([`Self::associate_account`] beside the group's own account list), so a size, a
     /// listing, an exclusivity refusal and a `DisassociateAccounts` all answer for an
-    /// automatic member exactly as they do for one a request named. Neither the group's
-    /// generations nor its `LastModifiedTime` move: no generation carries a group's
-    /// membership ([`BillingGroupVersion`]), and nothing a caller asked for changed.
+    /// automatic member exactly as they do for one a request named — and so does the
+    /// GROUP the membership was written to: a listing reports the accounts a group holds,
+    /// so taking an account in leaves the group modified whoever asked for it, and its
+    /// `LastModifiedTime` and the generation that move supersedes go through the one
+    /// writer every membership write of a standing group goes through
+    /// ([`Self::note_billing_group_membership_write`]). A look that takes in no account
+    /// changes no membership and so writes nothing at all, which is what makes settling
+    /// the rule again — ahead of every operation — leave the group exactly as it stood.
     ///
     /// A store no roster is known for ([`Self::billing_family`]) knows of no account that
     /// joined, so it observes nothing and associates nothing — the same evidence
@@ -104,6 +109,10 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
             associated.push(account_id);
         }
         if !associated.is_empty() {
+            // The group now holds accounts it did not hold before, which is a
+            // modification of the group itself — recorded the way every other membership
+            // write records it.
+            self.note_billing_group_membership_write(&group_arn);
             // The audit record of a membership written without a caller asking for it:
             // the group that elected the flag and how many accounts joined it, never the
             // account ids themselves — the shape every other write of a membership logs
