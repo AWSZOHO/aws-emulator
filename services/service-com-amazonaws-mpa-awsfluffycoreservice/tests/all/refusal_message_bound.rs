@@ -11,8 +11,8 @@
 //! `ApprovalTeamArn` `@length(20..2048)`, and `ApprovalTeamRequestApprover$
 //! PrimaryIdentitySourceArn` and `Filter$Value` are `@length(max: 1000)`, the WHOLE
 //! length a message may have. So every message built by interpolating a value the request
-//! carried is held to the member's bound, and cut on a character boundary when it would
-//! pass it.
+//! carried is held to the member's bound, counted in CHARACTERS — the unit a modelled
+//! `@length` measures a string in — and cut to that many characters when it would pass it.
 //!
 //! The table spans the class the rule generalises over: which operation answers
 //! (`CreateApprovalTeam`, `UpdateApprovalTeam`, `ListSessions`, `DeleteIdentitySource`),
@@ -334,13 +334,15 @@ fn cases() -> Vec<(String, Probe)> {
     let around_the_bound = state::MAX_EXCEPTION_MESSAGE
         - Probe::UnattachablePolicy(String::new())
             .unbounded_message()
-            .len();
+            .chars()
+            .count();
     // The same derivation for the in-use conflict, whose sentence also carries the ARN of
     // the team the reference belongs to.
     let in_use_around_the_bound = state::MAX_EXCEPTION_MESSAGE
         - Probe::IdentitySourceInUse(String::new())
             .unbounded_message()
-            .len();
+            .chars()
+            .count();
 
     vec![
         (
@@ -464,22 +466,23 @@ async fn every_refusal_that_quotes_a_request_value_keeps_its_modelled_message_bo
 
         let message = text(&body, "Message");
         let full = probe.unbounded_message();
-        let expected = if full.len() <= state::MAX_EXCEPTION_MESSAGE {
+        // The bound a modelled `@length` states is counted in CHARACTERS.
+        let expected = if full.chars().count() <= state::MAX_EXCEPTION_MESSAGE {
             uncut += 1;
             full.clone()
         } else {
             cut += 1;
-            full[..state::MAX_EXCEPTION_MESSAGE].to_string()
+            full.chars().take(state::MAX_EXCEPTION_MESSAGE).collect()
         };
         assert_eq!(
             message, expected,
             "case {case:?}: expected the refusal {expected:?}, got {message:?}"
         );
         assert!(
-            message.len() <= state::MAX_EXCEPTION_MESSAGE,
+            message.chars().count() <= state::MAX_EXCEPTION_MESSAGE,
             "case {case:?}: the refusal is {} characters, past the modelled bound of {}: \
              {message:?}",
-            message.len(),
+            message.chars().count(),
             state::MAX_EXCEPTION_MESSAGE
         );
         assert!(
@@ -497,15 +500,18 @@ async fn every_refusal_that_quotes_a_request_value_keeps_its_modelled_message_bo
     );
 }
 
-/// The cut itself, over text the wire can carry: the bound holds whatever the value is
-/// made of, the result is always a whole-character prefix of the sentence, and a sentence
-/// already inside the bound is handed back untouched.
+/// The cut itself, over text the wire can carry: a modelled `@length` measures a string in
+/// CHARACTERS, so the bound is counted in characters whatever those characters weigh — a
+/// sentence of at most the bound's many characters is handed back untouched however many
+/// bytes it encodes to, and a longer one is cut to exactly that many characters, always a
+/// whole-character prefix of the sentence.
 ///
 /// `Filter$Value` and `PrimaryIdentitySourceArn` are plain strings with no `@pattern`, so
-/// a conforming request can carry any UTF-8 in them — including characters whose encoding
-/// straddles the byte the bound falls on.
+/// a conforming request can carry any UTF-8 in them — and a value of the same length in
+/// the unit the model measures must be cut at the same place whatever its characters are
+/// made of.
 #[test]
-fn the_bound_cuts_on_a_character_boundary_whatever_the_value_is_made_of() {
+fn the_bound_counts_characters_whatever_the_value_is_made_of() {
     let fillers = [
         ("ASCII", "a"),
         ("two-byte characters", "é"),
@@ -513,19 +519,21 @@ fn the_bound_cuts_on_a_character_boundary_whatever_the_value_is_made_of() {
         ("four-byte characters", "𝄞"),
         ("a mix of widths", "aé✓𝄞"),
     ];
-    // Lengths either side of the bound, in CHARACTERS, so the byte the cut falls on lands
-    // inside a character for the wider fillers.
+    // Lengths either side of the bound, in CHARACTERS: the byte count of the wider fillers
+    // crosses the bound long before their character count does.
     let repeats = [0, 1, 100, 249, 250, 333, 499, 500, 999, 1000, 1001, 2000];
 
     for (filler_case, filler) in fillers {
         for repeat in repeats {
             let case = format!("{filler_case} repeated {repeat} time(s)");
             let message = filler.repeat(repeat);
+            let characters = message.chars().count();
             let bounded = state::bounded_message(message.clone());
             assert!(
-                bounded.len() <= state::MAX_EXCEPTION_MESSAGE,
-                "case {case:?}: the bounded message is {} bytes, past the modelled bound of {}",
-                bounded.len(),
+                bounded.chars().count() <= state::MAX_EXCEPTION_MESSAGE,
+                "case {case:?}: the bounded message is {} characters, past the modelled bound \
+                 of {}",
+                bounded.chars().count(),
                 state::MAX_EXCEPTION_MESSAGE
             );
             assert!(
@@ -533,21 +541,22 @@ fn the_bound_cuts_on_a_character_boundary_whatever_the_value_is_made_of() {
                 "case {case:?}: the bounded message is not a prefix of the one built: \
                  {bounded:?}"
             );
-            if message.len() <= state::MAX_EXCEPTION_MESSAGE {
+            if characters <= state::MAX_EXCEPTION_MESSAGE {
                 assert_eq!(
                     bounded, message,
-                    "case {case:?}: a message inside the bound was shortened to {bounded:?}"
+                    "case {case:?}: a message of {characters} characters, inside the bound, \
+                     was shortened to {bounded:?}"
                 );
             } else {
-                // Cut on a character boundary, so at most the width of one character is
-                // given up: a cut that fell mid-character would not be valid UTF-8 at all,
-                // and one that gave up more would be cutting further than the bound asks.
-                let widest = filler.chars().map(char::len_utf8).max().unwrap_or(1);
-                assert!(
-                    bounded.len() > state::MAX_EXCEPTION_MESSAGE - widest,
-                    "case {case:?}: the cut gave up more than one character: {} bytes for a \
-                     bound of {}",
-                    bounded.len(),
+                // Past the bound the cut gives up nothing the bound does not ask for: the
+                // result is the sentence's first `MAX_EXCEPTION_MESSAGE` characters, which
+                // is a character boundary by construction.
+                assert_eq!(
+                    bounded.chars().count(),
+                    state::MAX_EXCEPTION_MESSAGE,
+                    "case {case:?}: the cut gave up more than the bound asks: {} characters \
+                     for a bound of {}",
+                    bounded.chars().count(),
                     state::MAX_EXCEPTION_MESSAGE
                 );
             }

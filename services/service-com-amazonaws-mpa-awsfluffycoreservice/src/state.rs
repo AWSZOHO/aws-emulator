@@ -294,7 +294,8 @@ pub const SERVICE_ACTION_PREFIX: &str = "mpa";
 /// `ConflictException`, `AccessDeniedException`, `ResourceNotFoundException`,
 /// `InvalidParameterException`, `ServiceQuotaExceededException`, `TooManyTagsException`,
 /// `ThrottlingException` and `InternalServerException` alike. It is the bound
-/// [`bounded_message`] holds every refusal to.
+/// [`bounded_message`] holds every refusal to, in CHARACTERS: a `@length` measures a
+/// string in characters, the unit every other bound of this service is read in.
 pub const MAX_EXCEPTION_MESSAGE: usize = 1000;
 
 /// The `UpdateAction` token that asks for every approver's MFA devices to be
@@ -4678,27 +4679,31 @@ pub fn foreign_next_token() -> ValidationException {
     }
 }
 
-/// `message` cut to the modelled message bound ([`MAX_EXCEPTION_MESSAGE`]) on a
-/// character boundary, so a long value quoted back — a resource ARN
-/// (`ApprovalTeamArn` is `length(20..2048)`), a qualified policy reference
-/// (`QualifiedPolicyArn` is `length(max: 1224)`), an identity source ARN or a `Region`
-/// (`length(max: 1000)`) — cannot push the refusal past the length its own member
-/// declares.
+/// `message` cut to the modelled message bound ([`MAX_EXCEPTION_MESSAGE`]), so a long
+/// value quoted back — a resource ARN (`ApprovalTeamArn` is `length(20..2048)`), a
+/// qualified policy reference (`QualifiedPolicyArn` is `length(max: 1224)`), an identity
+/// source ARN or a `Region` (`length(max: 1000)`) — cannot push the refusal past the
+/// length its own member declares.
 ///
 /// Every `Message` member of every error this service declares is `@length(max: 1000)`,
 /// so this is the one bound, and every refusal built by interpolating a value the
 /// REQUEST carried goes through here: a refusal is a modelled response shape, and a
 /// request within its own constraints can never make this service answer outside them.
+///
+/// A `@length` measures a string in CHARACTERS — the unit
+/// [`addressed_arn`](self::addressed_arn) reads every bound of this service in — so the
+/// bound is held against the message's character count and never against its byte
+/// length: a message of 1000 characters is inside `Message`'s own bound however wide
+/// those characters encode, and cutting it at 1000 BYTES would drop the clause naming
+/// the rule the request broke from any refusal that quotes a value outside ASCII. The
+/// cut therefore keeps the first [`MAX_EXCEPTION_MESSAGE`] characters, which is a
+/// character boundary by construction.
 #[must_use]
 pub fn bounded_message(message: String) -> String {
-    if message.len() <= MAX_EXCEPTION_MESSAGE {
-        return message;
+    match message.char_indices().nth(MAX_EXCEPTION_MESSAGE) {
+        Some((end, _)) => message[..end].to_string(),
+        None => message,
     }
-    let mut end = MAX_EXCEPTION_MESSAGE;
-    while end > 0 && !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message[..end].to_string()
 }
 
 /// The region to stamp into a minted ARN: the one this request's SigV4 credential

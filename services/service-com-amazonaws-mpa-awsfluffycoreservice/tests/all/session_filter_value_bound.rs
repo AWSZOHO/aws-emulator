@@ -7,8 +7,9 @@
 //! The rule: a refusal is a MODELLED response shape, so a request whose members all stay
 //! inside their own modelled constraints can never make this operation answer outside
 //! them — every refusal this operation builds by interpolating a value the request carried
-//! is therefore held to the bound its own `Message` member declares, and cut on a
-//! character boundary when the sentence would pass it.
+//! is therefore held to the bound its own `Message` member declares, counted in CHARACTERS
+//! — the unit a modelled `@length` measures a string in — and cut to that many characters
+//! when the sentence would pass it.
 //!
 //! `Filter$Value` is `@length(max: 1000)`
 //! (`smithy_query(query="shape",shape="Filter")`) and every error this model declares
@@ -26,8 +27,8 @@
 //! * how long the value is — one character, an ordinary token, the length that lands the
 //!   sentence exactly ON the bound, one character past it, and `Filter$Value`'s published
 //!   maximum;
-//! * what the value is made of — one-, two- and four-byte characters, so the byte the cut
-//!   falls on lands inside a character;
+//! * what the value is made of — one-, two- and four-byte characters, so a value inside the
+//!   bound in characters is well past it in bytes;
 //! * which operator the field was filtered with (`EQ`, `NE`);
 //! * where the filter sits in `Filters` (`@length(0..10)`), since the refusal names the
 //!   index: the first position and the last one a conforming request may use;
@@ -150,18 +151,18 @@ fn cases() -> Vec<Case> {
     // The value length that lands the catalog refusal exactly ON the bound, derived from
     // the sentence the rule words rather than written out, so the rows either side of the
     // bound cannot drift from the wording.
-    let on_the_bound = MAX_MESSAGE - unknown_status_sentence(0, "").len();
+    let on_the_bound = MAX_MESSAGE - unknown_status_sentence(0, "").chars().count();
     assert!(
         on_the_bound < MAX_FILTER_VALUE,
         "a value landing the refusal on the bound ({on_the_bound} characters) must itself fit \
          Filter$Value's maximum of {MAX_FILTER_VALUE}"
     );
 
-    // Values of equal BYTE length made of characters of different widths: 1000 bytes is
-    // Filter$Value's maximum however the bound is counted, and the byte the cut falls on
-    // lands inside a character for the wider two.
-    let two_byte = "é".repeat(MAX_FILTER_VALUE / "é".len());
-    let four_byte = "𝄞".repeat(MAX_FILTER_VALUE / "𝄞".len());
+    // Values at Filter$Value's maximum made of characters of different widths: 1000
+    // CHARACTERS is that member's maximum, the unit a modelled `@length` counts in, so each
+    // of these is a conforming value whose byte count is well past the message bound.
+    let two_byte = "é".repeat(MAX_FILTER_VALUE);
+    let four_byte = "𝄞".repeat(MAX_FILTER_VALUE);
 
     let mut cases = vec![
         single(
@@ -321,15 +322,9 @@ async fn a_filter_refusal_stays_inside_its_modelled_message_bound_however_long_t
             case.case
         );
         assert!(
-            actual.len() <= MAX_MESSAGE,
-            "case {:?}: the refusal is {} bytes, past the modelled bound of {MAX_MESSAGE}: \
-             {actual:?}",
-            case.case,
-            actual.len()
-        );
-        assert!(
             actual.chars().count() <= MAX_MESSAGE,
-            "case {:?}: the refusal is {} characters, past the modelled bound of {MAX_MESSAGE}",
+            "case {:?}: the refusal is {} characters, past the modelled bound of {MAX_MESSAGE}: \
+             {actual:?}",
             case.case,
             actual.chars().count()
         );
@@ -340,7 +335,7 @@ async fn a_filter_refusal_stays_inside_its_modelled_message_bound_however_long_t
             case.case,
             case.full
         );
-        if case.full.len() <= MAX_MESSAGE {
+        if case.full.chars().count() <= MAX_MESSAGE {
             uncut += 1;
             assert_eq!(
                 actual, case.full,
@@ -349,20 +344,15 @@ async fn a_filter_refusal_stays_inside_its_modelled_message_bound_however_long_t
             );
         } else {
             cut += 1;
-            // Cut on a character boundary, so at most the width of one character is given
-            // up: a cut giving up more would be cutting further than the bound asks.
-            let widest = case
-                .full
-                .chars()
-                .map(char::len_utf8)
-                .max()
-                .unwrap_or(1);
-            assert!(
-                actual.len() + widest > MAX_MESSAGE,
-                "case {:?}: the cut gave up more than one character: {} bytes for a bound of \
-                 {MAX_MESSAGE}",
+            // The cut gives up nothing the bound does not ask for: the sentence's first
+            // MAX_MESSAGE characters, whatever those characters weigh.
+            assert_eq!(
+                actual.chars().count(),
+                MAX_MESSAGE,
+                "case {:?}: the cut gave up more than the bound asks: {} characters for a \
+                 bound of {MAX_MESSAGE}",
                 case.case,
-                actual.len()
+                actual.chars().count()
             );
         }
     }
@@ -388,7 +378,7 @@ async fn a_long_filter_value_the_operation_can_apply_is_applied_rather_than_refu
     // The action the session reports, off the one record that fixes it.
     let action = state::SessionKind::Baseline.action_name().to_string();
     let maximal = "x".repeat(MAX_FILTER_VALUE);
-    let maximal_wide = "é".repeat(MAX_FILTER_VALUE / "é".len());
+    let maximal_wide = "é".repeat(MAX_FILTER_VALUE);
 
     // (case, operator, value, how many of the team's one session the filter admits)
     let rows = [
