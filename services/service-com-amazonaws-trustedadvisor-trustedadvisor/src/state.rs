@@ -149,6 +149,14 @@ use crate::ops::types::{
 /// token this service hands out.
 pub use ::service_common::page_tokens::{scope_digest, PageTokenKey};
 
+/// The workspace's one rendering of an authenticated cursor as the bytes of a
+/// `nextToken` and back, from that same module: what this service states for
+/// itself is the CURSOR — the digest of the read's scope, the separator and the
+/// stored key ([`encode_token`], [`decode_token`]) — while how that cursor
+/// becomes the opaque string on the wire is one rendering shared with every
+/// other paginated read of this workspace.
+use ::service_common::page_tokens::{page_cursor, page_token};
+
 /// What this service answers a caller whose account's support plan does not
 /// include the Trusted Advisor API: the support-level gate's refusal, carried by
 /// the modelled `AccessDeniedException` — HTTP 403, documented "Exception that
@@ -1957,10 +1965,10 @@ pub fn list_scope(list: &str, filters: &[(&str, Option<&str>)]) -> String {
     .to_string()
 }
 
-/// The cursor for a page of `scope` that ended on `last_key`: base64 of the
-/// scope's DIGEST and that key behind an AUTHENTICATOR this store computes under
-/// `token_key`, so the token is opaque to a caller and carries no state of its
-/// own.
+/// The cursor for a page of `scope` that ended on `last_key`: the scope's
+/// DIGEST and that key, rendered as a token under `token_key` by the workspace's
+/// one rendering of an authenticated cursor ([`page_token`]), so the token is
+/// opaque to a caller and carries no state of its own.
 ///
 /// The scope travels as the fixed-width [`scope_digest`] rather than verbatim,
 /// which is what bounds the length of every token this service hands out: a
@@ -1987,29 +1995,26 @@ pub fn list_scope(list: &str, filters: &[(&str, Option<&str>)]) -> String {
 /// authenticated together with the key, so a token cannot be replayed on a
 /// different list or filter set, where the same key would mean something else.
 pub fn encode_token(token_key: &PageTokenKey, scope: &str, last_key: &str) -> String {
-    ::aws_smithy_types::base64::encode(token_key.mint(&format!(
-        "{}{TOKEN_SEPARATOR}{last_key}",
-        scope_digest(scope)
-    )))
+    page_token(
+        token_key,
+        &format!("{}{TOKEN_SEPARATOR}{last_key}", scope_digest(scope)),
+    )
 }
 
 /// The key a cursor points at, or [`MalformedToken`] when the token is not one
-/// this service issued for `scope`: a value that is not the base64 of a minted
-/// token, one whose authenticator does not match the bytes it travels with (so
-/// one this store did not mint, a value a caller assembled and one another store
-/// minted alike), one that carries no cursor, and one minted for another list or
-/// another filter set.
+/// this service issued for `scope`: a value the workspace's one reading of an
+/// authenticated cursor ([`page_cursor`]) answers nothing for — not a rendered
+/// token, or one whose authenticator does not match the bytes it travels with,
+/// so one this store did not mint, a value a caller assembled and one another
+/// store minted alike — one that carries no cursor, and one minted for another
+/// list or another filter set.
 pub fn decode_token(
     token_key: &PageTokenKey,
     scope: &str,
     token: &str,
 ) -> Result<String, MalformedToken> {
-    let bytes =
-        ::aws_smithy_types::base64::decode(token).map_err(|_| MalformedToken::new(token))?;
-    let minted = token_key
-        .cursor_of(&bytes)
-        .ok_or_else(|| MalformedToken::new(token))?;
-    let (token_scope, key) = minted
+    let cursor = page_cursor(token_key, token).ok_or_else(|| MalformedToken::new(token))?;
+    let (token_scope, key) = cursor
         .split_once(TOKEN_SEPARATOR)
         .ok_or_else(|| MalformedToken::new(token))?;
     if token_scope != scope_digest(scope) {
