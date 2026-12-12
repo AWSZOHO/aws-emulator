@@ -354,8 +354,8 @@ async fn a_batch_item_reports_what_the_single_job_read_reports() {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "case {case:?}: expected CreateJob to answer 201, got {status} with {created}"
+            status, 200,
+            "case {case:?}: expected CreateJob to answer 200, got {status} with {created}"
         );
         let job_id = string_at(&created, "jobId");
         let one = identifier(&farm, &queue, &job_id);

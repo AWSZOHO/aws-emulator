@@ -4,6 +4,12 @@
 //! Creates a job under a farm's queue and persists it there under the `jobId` it mints,
 //! together with the steps and tasks its template declares, under ids of their own.
 //!
+//! The answer names the created job by its ARN as well as its id — a member the on-disk
+//! model does not declare on the response shape, so that shape is written out by hand
+//! (see [`super::types::CreateJobOutput`]) — and it is served with the status the recorded
+//! service answers rather than the one the model's `@http` binding declares (see
+//! `SUCCESS_STATUS` below).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -162,6 +168,19 @@ impl<Eng> CreateJob<Eng> {
     }
 }
 
+/// The answer a create that minted `job_id` under `farm_id`/`queue_id` is served: the id
+/// and the job's ARN in `region`.
+///
+/// Both success paths — the fresh create and the `@idempotencyToken` retry that answers the
+/// job the FIRST call made — go through here, so the two cannot report a resource
+/// differently.
+fn created(farm_id: &str, queue_id: &str, job_id: String, region: &str) -> CreateJobOutput {
+    CreateJobOutput {
+        arn: crate::state::job_arn(region, farm_id, queue_id, &job_id),
+        job_id,
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateJob<Eng>
 {
@@ -172,7 +191,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "CreateJob";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_JOB_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_JOB_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 201u16;
+    /// 200 OK: the status this service answers a create that minted a job with, which is
+    /// the status every other create of this API answers with as well
+    /// (`smithy_query(query="operation",operation="CreateFarm,CreateQueue,CreateFleet")`
+    /// reports `code: 200` for each).
+    ///
+    /// RECORDED behaviour: the on-disk model's `@http` binding for THIS operation says 201
+    /// (`smithy_query(query="operation",operation="CreateJob")` reports
+    /// `{uri:/2023-10-12/farms/{farmId}/queues/{queueId}/jobs, method:POST, code:201}`) and
+    /// the recorded wire answers 200 — the status a strict client, a recorded-contract test
+    /// or a proxy switching on the exact code reads. The model is stale here, so the wire
+    /// record decides.
+    const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
         &self,
@@ -243,6 +273,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // The Region this answer's ARN is scoped to, read off the request before the store
+        // is reached: the Region the request was signed for, which is the one every other
+        // ARN this service reports for the same resource carries
+        // (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // A job lives under a queue of a farm: either one missing is a 404, and nothing
@@ -275,7 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .queue(&input.farm_id, &input.queue_id)
                     .is_some_and(|queue| queue.jobs.contains_key(&job_id))
                 {
-                    return Ok(CreateJobOutput { job_id });
+                    return Ok(created(&input.farm_id, &input.queue_id, job_id, &region));
                 }
             }
         }
@@ -474,6 +509,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.remember_resource(key, &job_id);
         }
 
-        Ok(CreateJobOutput { job_id })
+        Ok(created(&input.farm_id, &input.queue_id, job_id, &region))
     }
 }

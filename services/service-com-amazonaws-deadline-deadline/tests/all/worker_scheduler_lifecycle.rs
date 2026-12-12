@@ -117,8 +117,8 @@ impl Scheduled {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "CreateJob: expected 201, got {status} with {created}"
+            status, 200,
+            "CreateJob: expected 200, got {status} with {created}"
         );
         string_at(&created, "jobId")
     }

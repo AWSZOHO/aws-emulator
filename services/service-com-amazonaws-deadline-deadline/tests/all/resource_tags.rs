@@ -53,22 +53,23 @@ fn deadline_arn(resource: &str) -> String {
 /// Percent-encode one path segment the way an AWS SDK encodes a NON-greedy `@httpLabel`:
 /// everything outside the RFC 3986 unreserved set, so the `:` and `/` of an ARN travel as
 /// `%3A` and `%2F` and the whole ARN stays ONE segment.
-fn encode_label(value: &str) -> String {
+pub(crate) fn encode_label(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 /// The one path all three tagging operations are bound to
 /// (`smithy_query(query="operation", operation="TagResource")`:
 /// `/2023-10-12/tags/{resourceArn}`).
-fn tags_path(resource_arn: &str) -> String {
+pub(crate) fn tags_path(resource_arn: &str) -> String {
     format!("/2023-10-12/tags/{}", encode_label(resource_arn))
 }
 
 /// `ListTagsForResource` for `resource_arn`.
 ///
-/// `pub(crate)` because the suite that proves the ARN a worker summary reports ADDRESSES
-/// that worker drives the tagging plane with it (`worker_summary_members`), through the
-/// same calls this suite owns the rules of.
+/// `pub(crate)` with the two path helpers above, because the suites that prove an ARN this
+/// service REPORTS is the ARN its tagging plane RESOLVES drive that plane with it — the
+/// worker summary's (`worker_summary_members`) and the created job's
+/// (`create_job_answer`) — through the same calls this suite owns the rules of.
 pub(crate) async fn list_tags(emulator: &Emulator, resource_arn: &str) -> (u16, Value) {
     emulator.get(&tags_path(resource_arn)).await
 }
@@ -343,8 +344,8 @@ async fn create_time_tags_are_the_tags_the_tag_read_reports() {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "CreateJob: expected 201, got {status} with {body}"
+            status, 200,
+            "CreateJob: expected 200, got {status} with {body}"
         );
         id_of(&body, "jobId")
     };

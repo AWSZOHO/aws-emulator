@@ -13,7 +13,9 @@
 //! The ARN itself is read by the workspace's one ARN parse, [`::service_common::arn`], so
 //! this service decides for itself only what is its own: which vendor its ARNs carry,
 //! which of the resources it stores a tagging call can reach, and how each refusal is
-//! worded.
+//! worded. BUILDING one is the same question the other way round and lives in
+//! `super::resource_arns`, which composes the very `RESOURCE_TYPE_*` segments this module
+//! matches on, so an ARN this service hands out is one it resolves back.
 //!
 //! The six fields of an ARN do not all identify a resource here: nothing in this store is
 //! scoped by partition, Region or account — a farm created through any endpoint of this

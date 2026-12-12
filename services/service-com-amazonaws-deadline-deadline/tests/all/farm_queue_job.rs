@@ -283,8 +283,8 @@ impl Emulator {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "CreateJob {name}: expected 201, got {status} with {body}"
+            status, 200,
+            "CreateJob {name}: expected 200, got {status} with {body}"
         );
         id_of(&body, "jobId")
     }
@@ -695,8 +695,8 @@ async fn create_job_then_get_job_returns_what_was_created() {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "case {case:?}: expected CreateJob to answer 201, got {status} with {created}"
+            status, 200,
+            "case {case:?}: expected CreateJob to answer 200, got {status} with {created}"
         );
         let job_id = id_of(&created, "jobId");
         assert!(
@@ -1282,8 +1282,8 @@ async fn a_yaml_templates_name_is_read_the_way_a_json_templates_is() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "a YAML template with no nameOverride: expected 201, got {status} with {created}"
+        status, 200,
+        "a YAML template with no nameOverride: expected 200, got {status} with {created}"
     );
     let from_template = id_of(&created, "jobId");
     let (status, job) = emulator.get(&format!("{path}/{from_template}")).await;
@@ -1308,8 +1308,8 @@ async fn a_yaml_templates_name_is_read_the_way_a_json_templates_is() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "a YAML template with nameOverride: expected 201, got {status} with {created}"
+        status, 200,
+        "a YAML template with nameOverride: expected 200, got {status} with {created}"
     );
     let job_id = id_of(&created, "jobId");
     let (status, job) = emulator.get(&format!("{path}/{job_id}")).await;
@@ -1344,8 +1344,8 @@ async fn a_yaml_templates_name_is_read_the_way_a_json_templates_is() {
         .post(&path, json!({"priority": 50, "sourceJobId": job_id}))
         .await;
     assert_eq!(
-        status, 201,
-        "a job copied from a YAML-templated job: expected 201, got {status} with {copied}"
+        status, 200,
+        "a job copied from a YAML-templated job: expected 200, got {status} with {copied}"
     );
     let copy_id = id_of(&copied, "jobId");
     let (_, copy) = emulator.get(&format!("{path}/{copy_id}")).await;
@@ -1507,8 +1507,8 @@ async fn a_queue_or_job_create_past_its_bound_is_refused() {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "job {index}: expected 201 below the bound, got {status} with {body}"
+            status, 200,
+            "job {index}: expected 200 below the bound, got {status} with {body}"
         );
     }
     let (status, body) = emulator
@@ -1561,7 +1561,7 @@ async fn stored_job_templates_share_a_byte_budget_that_a_delete_releases() {
                 }),
             )
             .await;
-        if status == 201 {
+        if status == 200 {
             accepted += 1;
             continue;
         }
@@ -1607,8 +1607,8 @@ async fn stored_job_templates_share_a_byte_budget_that_a_delete_releases() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "a template after the delete released the budget: expected 201, got {status} with {body}"
+        status, 200,
+        "a template after the delete released the budget: expected 200, got {status} with {body}"
     );
 }
 
@@ -1677,7 +1677,7 @@ async fn a_maximally_nested_megabyte_template_is_refused_not_fatal() {
         )
         .await;
     assert_eq!(
-        status, 201,
+        status, 200,
         "after the nested templates: expected the service to still create jobs, got {status} \
          with {body}"
     );
@@ -1697,8 +1697,8 @@ async fn a_job_created_from_another_job_inherits_its_template() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "CreateJob from a source job: expected 201, got {status} with {created}"
+        status, 200,
+        "CreateJob from a source job: expected 200, got {status} with {created}"
     );
     let job_id = id_of(&created, "jobId");
     assert_ne!(

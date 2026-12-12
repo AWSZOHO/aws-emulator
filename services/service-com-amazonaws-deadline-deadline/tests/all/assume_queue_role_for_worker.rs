@@ -201,8 +201,8 @@ impl Worker {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "case {case:?}: CreateJob expected 201, got {status} with {created}"
+            status, 200,
+            "case {case:?}: CreateJob expected 200, got {status} with {created}"
         );
         let deadline = Instant::now() + CONDITION_DEADLINE;
         loop {

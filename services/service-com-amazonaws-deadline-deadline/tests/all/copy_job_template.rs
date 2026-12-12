@@ -181,8 +181,8 @@ async fn job_from_template(
         )
         .await;
     assert_eq!(
-        status, 201,
-        "case {case:?}: CreateJob expected 201, got {status} with {body}"
+        status, 200,
+        "case {case:?}: CreateJob expected 200, got {status} with {body}"
     );
     id_of(&body, "jobId")
 }
@@ -414,8 +414,8 @@ async fn a_job_copied_from_another_copies_the_document_it_inherited() {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "case {case:?}: CreateJob from a source job expected 201, got {status} with {body}"
+            status, 200,
+            "case {case:?}: CreateJob from a source job expected 200, got {status} with {body}"
         );
         let derived = id_of(&body, "jobId");
 

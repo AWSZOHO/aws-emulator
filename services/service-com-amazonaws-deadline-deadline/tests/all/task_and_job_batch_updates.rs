@@ -136,8 +136,8 @@ impl Fixture {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "CreateJob {name}: expected 201, got {status} with {created}"
+            status, 200,
+            "CreateJob {name}: expected 200, got {status} with {created}"
         );
         string_at(&created, "jobId")
     }

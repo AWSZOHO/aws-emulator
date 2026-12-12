@@ -85,8 +85,8 @@ async fn create_job(emulator: &Emulator, farm_id: &str, queue_id: &str, extra: &
         )
         .await;
     assert_eq!(
-        status, 201,
-        "CreateJob {extra}: expected 201, got {status} with {created}"
+        status, 200,
+        "CreateJob {extra}: expected 200, got {status} with {created}"
     );
     string_at(&created, "jobId")
 }

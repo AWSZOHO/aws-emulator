@@ -4,9 +4,10 @@
 //!
 //! Every resource of this API is addressed by an ARN whose resource field is the
 //! hierarchical path the model's own URIs nest the resource under — `farm/<farmId>`,
-//! `farm/<farmId>/fleet/<fleetId>`, `farm/<farmId>/fleet/<fleetId>/worker/<workerId>` — so
-//! an answer that reports a resource reports that ARN, and a client can tag it, name it in a
-//! policy or cross-reference it without re-deriving one from the ids.
+//! `farm/<farmId>/fleet/<fleetId>`, `farm/<farmId>/fleet/<fleetId>/worker/<workerId>`,
+//! `farm/<farmId>/queue/<queueId>/job/<jobId>` — so an answer that reports a resource
+//! reports that ARN, and a client can tag it, name it in a policy or cross-reference it
+//! without re-deriving one from the ids.
 //!
 //! This is the WRITING side of the one ARN form this service has; the READING side — which
 //! resource an ARN a tagging call carries names — is `super::tags`. Both spell the vendor
@@ -75,6 +76,40 @@ impl super::Worker {
     }
 }
 
+/// The resource path of the job `job_id` of the queue `queue_id` of the farm `farm_id`, as
+/// the resource field of its ARN spells it.
+///
+/// The job nests under its queue and the queue under its farm, exactly as the model's path
+/// for the job does (`/2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}`), and each
+/// segment is named by the constant the rest of this service names that level with.
+pub fn job_resource_path(farm_id: &str, queue_id: &str, job_id: &str) -> String {
+    format!(
+        "{}/{farm_id}/{}/{queue_id}/{}/{job_id}",
+        super::RESOURCE_TYPE_FARM,
+        super::RESOURCE_TYPE_QUEUE,
+        super::RESOURCE_TYPE_JOB
+    )
+}
+
+/// The ARN of the job `job_id` of the queue `queue_id` of the farm `farm_id`, in `region`.
+///
+/// What [`super::Job::arn`] answers for a STORED job, reachable from the ids alone so that
+/// an answer about a job it does not hold a record in hand for — the create's own reply —
+/// names the same ARN every later read of that job will.
+pub fn job_arn(region: &str, farm_id: &str, queue_id: &str, job_id: &str) -> String {
+    resource_arn(region, &job_resource_path(farm_id, queue_id, job_id))
+}
+
+impl super::Job {
+    /// This job's own ARN, as an answer that reports the job reports it.
+    ///
+    /// Built from the ids the job is stored under and the Region the request naming it was
+    /// signed for, so every reader of one job reports one ARN for it.
+    pub fn arn(&self, region: &str) -> String {
+        job_arn(region, &self.farm_id, &self.queue_id, &self.job_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +145,40 @@ mod tests {
         assert_eq!(
             parsed.resource, resource,
             "expected the path the worker nests under in {arn}"
+        );
+    }
+
+    /// The same holds for a job, which nests one level deeper under its queue: the ARN
+    /// parses back into its own fields, and its resource field is the nesting the tagging
+    /// side matches a job on.
+    #[test]
+    fn a_job_arn_parses_back_into_its_own_fields() {
+        let region = "ap-southeast-2";
+        let farm_id = "farm-0123456789abcdef0123456789abcdef";
+        let queue_id = "queue-0123456789abcdef0123456789abcdef";
+        let job_id = "job-0123456789abcdef0123456789abcdef";
+        let arn = job_arn(region, farm_id, queue_id, job_id);
+        let parsed = ::service_common::arn::parse_of(&arn, crate::state::ARN_NAMESPACE)
+            .unwrap_or_else(|| panic!("expected {arn} to parse as an ARN of this service"));
+        assert_eq!(
+            (
+                parsed.partition,
+                parsed.region,
+                parsed.account,
+                parsed.resource
+            ),
+            (
+                ARN_PARTITION,
+                region,
+                ::engine::emulator_account_id(),
+                format!("farm/{farm_id}/queue/{queue_id}/job/{job_id}").as_str()
+            ),
+            "expected the ARN's own fields in {arn}"
+        );
+        assert_eq!(
+            parsed.resource,
+            job_resource_path(farm_id, queue_id, job_id),
+            "expected the path the job nests under in {arn}"
         );
     }
 }

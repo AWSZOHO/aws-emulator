@@ -43,13 +43,16 @@ use ::std::time::{SystemTime, UNIX_EPOCH};
 
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
 
-/// The Region to stamp into the ARN of the log group a request's queue publishes to: the
-/// SigV4 credential scope's Region, or the destination store's own default for a request
-/// that carries no credential scope to read one from.
+/// The Region a request's Region-stamped answers carry: the SigV4 credential scope's
+/// Region, or a default for a request that carries no credential scope to read one from.
 ///
-/// The fallback is the OWNING service's default ([`logs::DEFAULT_REGION`]) rather than a
-/// second constant here, so a group this service opens and a group a client opens
-/// through CloudWatch Logs itself land in the same Region.
+/// Read by every answer of this service that names a Region — the ARN of a resource it
+/// reports (`super::resource_arns`) and the ARN of the log group a request's queue
+/// publishes to alike — so one request cannot be answered about two Regions.
+///
+/// The fallback is the OWNING service's default for the log groups
+/// ([`logs::DEFAULT_REGION`]) rather than a second constant here, so a group this service
+/// opens and a group a client opens through CloudWatch Logs itself land in the same Region.
 pub fn request_region(parts: &::http::request::Parts) -> String {
     ::emulator_server::sigv4_credential_scope(&parts.headers)
         .map(|scope| scope.region)

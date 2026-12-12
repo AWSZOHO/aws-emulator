@@ -271,8 +271,8 @@ impl Fixture {
             .post(&jobs_path(&self.farm_id, queue_id), body)
             .await;
         assert_eq!(
-            status, 201,
-            "CreateJob: expected 201, got {status} with {created}"
+            status, 200,
+            "CreateJob: expected 200, got {status} with {created}"
         );
         id_of(&created, "jobId")
     }
