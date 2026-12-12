@@ -228,6 +228,35 @@ impl Emulator {
         );
     }
 
+    /// A data-integration flow of `instance_id`, created through
+    /// `CreateDataIntegrationFlow` with the smallest pipeline the model admits.
+    async fn given_flow(&self, instance_id: &str, name: &str) {
+        let (status, body) = self
+            .send(
+                "PUT",
+                &format!(
+                    "/api/data-integration/instance/{instance_id}/data-integration-flows/{name}"
+                ),
+                Some(json!({
+                    "sources": [{
+                        "sourceType": "S3",
+                        "sourceName": "orders",
+                        "s3Source": { "bucketName": "supply-landing", "prefix": "orders/" },
+                    }],
+                    "transformation": { "transformationType": "NONE" },
+                    "target": {
+                        "targetType": "S3",
+                        "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+                    },
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "CreateDataIntegrationFlow expected 200, got {status} with {body}"
+        );
+    }
+
     /// `TagResource` for `resource_arn`, signed with `access_key_id`.
     async fn tag_as(
         &self,
@@ -612,6 +641,7 @@ async fn tags_persist_on_every_kind_of_resource_an_arn_names() {
     emulator
         .given_dataset(&instance_id, "default", "shipments")
         .await;
+    emulator.given_flow(&instance_id, "orders-flow").await;
 
     // Rows: one per kind of resource an `AscResourceArn` of this service names, as the
     // helpers that mint them spell the resource portion.
@@ -625,6 +655,13 @@ async fn tags_persist_on_every_kind_of_resource_an_arn_names() {
             "a data lake dataset",
             format!(
                 "{}/namespaces/default/datasets/shipments",
+                instance_arn(&instance_id)
+            ),
+        ),
+        (
+            "a data integration flow",
+            format!(
+                "{}/data-integration-flows/orders-flow",
                 instance_arn(&instance_id)
             ),
         ),
@@ -742,6 +779,14 @@ async fn an_arn_naming_no_stored_resource_is_a_not_found() {
             "Dataset never_created not exist in namespace default".to_string(),
         ),
         (
+            "a flow that was never created",
+            format!(
+                "{}/data-integration-flows/never-created",
+                instance_arn(&instance_id)
+            ),
+            format!("Flow never-created does not exist in instance {instance_id}"),
+        ),
+        (
             "an instance ARN of another account",
             format!("arn:aws:{ACTION_PREFIX}:{REGION}:123456789012:instance/{instance_id}"),
             "Resource not found.".to_string(),
@@ -823,6 +868,7 @@ async fn a_tag_removal_takes_off_only_the_keys_it_names() {
     emulator
         .given_dataset(&instance_id, "default", "shipments")
         .await;
+    emulator.given_flow(&instance_id, "orders-flow").await;
 
     // One per kind of resource an `AscResourceArn` of this service names.
     let resources = [
@@ -835,6 +881,13 @@ async fn a_tag_removal_takes_off_only_the_keys_it_names() {
             "a data lake dataset",
             format!(
                 "{}/namespaces/default/datasets/shipments",
+                instance_arn(&instance_id)
+            ),
+        ),
+        (
+            "a data integration flow",
+            format!(
+                "{}/data-integration-flows/orders-flow",
                 instance_arn(&instance_id)
             ),
         ),

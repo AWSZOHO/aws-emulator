@@ -1028,6 +1028,24 @@ pub fn flow_key(instance_id: &str, name: &str) -> FlowKey {
     (instance_id.to_string(), name.to_string())
 }
 
+/// The ARN of one data-integration flow.
+///
+/// The same reading of `AscResourceArn` the sibling helpers mint from
+/// ([`namespace_arn`], [`dataset_arn`]): the region and account are the instance ARN's, the
+/// instance segment carries the `instanceId`, and everything after it is free
+/// `[-_./A-Za-z0-9]*`, so a resource WITHIN the instance extends the instance's resource
+/// portion along the same path segments its own operations' URIs use
+/// (`.../data-integration-flows/{name}`). `TagResource` documents a "data flow" as one of
+/// the resources of this service a caller tags, so a flow is addressed by this ARN there
+/// too — [`tagged_resource`] is this helper's inverse.
+pub fn flow_arn(region: &str, instance_id: &str, name: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("instance/{instance_id}/data-integration-flows/{name}"),
+    )
+}
+
 /// The `S3` value of both `DataIntegrationFlowSourceType` and
 /// `DataIntegrationFlowTargetType` (see
 /// [`crate::ops::types::DATA_INTEGRATION_FLOW_SOURCE_TYPE_VALUES`]): the end of a flow
@@ -1330,7 +1348,10 @@ pub struct DataIntegrationFlowRecord {
     pub trigger_type: String,
     /// The flow's tags. `tags` is `notProperty` on the create request and absent from the
     /// `DataIntegrationFlow` shape, so they are stored for the tagging operations to
-    /// report rather than projected onto the wire shape here.
+    /// report rather than projected onto the wire shape here: those operations reach this
+    /// map through the flow's own ARN ([`flow_arn`], whose inverse
+    /// [`tagged_resource`] reads), which is what makes what a create persisted here the
+    /// same tags a tag write changes and a tag read reports.
     pub tags: BTreeMap<String, String>,
 }
 
@@ -1520,8 +1541,8 @@ impl DataIntegrationFlowExecutionRecord {
 /// Which resource of this service one `AscResourceArn` names.
 ///
 /// The ARN's resource portion is the inverse of the helpers that MINT it
-/// ([`instance_arn`], [`namespace_arn`], [`dataset_arn`]), so a resource is addressed by
-/// exactly the path its own ARN spells and nothing else resolves.
+/// ([`instance_arn`], [`namespace_arn`], [`dataset_arn`], [`flow_arn`]), so a resource is
+/// addressed by exactly the path its own ARN spells and nothing else resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaggedResource {
     /// One AWS Supply Chain instance, by its `instanceId`.
@@ -1530,6 +1551,8 @@ pub enum TaggedResource {
     Namespace((String, String)),
     /// One data lake dataset, by its [`DatasetKey`].
     Dataset(DatasetKey),
+    /// One data-integration flow, by its [`FlowKey`].
+    Flow(FlowKey),
 }
 
 /// The ARN of one AWS Supply Chain instance.
@@ -1574,6 +1597,9 @@ pub fn tagged_resource(arn: &str) -> Option<TaggedResource> {
         [instance_id, "namespaces", namespace, "datasets", name] => Some(TaggedResource::Dataset(
             dataset_key(instance_id, namespace, name),
         )),
+        [instance_id, "data-integration-flows", name] => {
+            Some(TaggedResource::Flow(flow_key(instance_id, name)))
+        }
         _ => None,
     }
 }
@@ -1595,23 +1621,28 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 200;
 /// The sentence is the one this service answers a read of THAT KIND of resource with, so a
 /// tag call and a read of the same resource report one not-found rather than two: an
 /// instance ARN gets [`INSTANCE_NOT_FOUND_MESSAGE`], a namespace ARN
-/// [`namespace_not_found_message`], a dataset ARN [`dataset_not_found_message`]. An ARN
-/// whose resource portion names no resource kind this service mints
-/// ([`tagged_resource`] reads none) gets the same sentence stated for the resource it
-/// failed to name, which keeps the family's form — a fixed sentence naming the resource and
-/// echoing nothing from the request.
+/// [`namespace_not_found_message`], a dataset ARN [`dataset_not_found_message`], a flow ARN
+/// [`flow_not_found_message`]. An ARN whose resource portion names no resource kind this
+/// service mints ([`tagged_resource`] reads none) gets the same sentence stated for the
+/// resource it failed to name, which keeps the family's form — a fixed sentence naming the
+/// resource and echoing nothing from the request.
 ///
-/// Which is why the instance half of the key is not read here: a resource-WITHIN-an-instance
-/// ARN is reached only once the addressed instance is authorized
+/// Which is why the instance is not what the namespace and dataset sentences name: a
+/// resource-WITHIN-an-instance ARN is reached only once the addressed instance is authorized
 /// ([`crate::service::instance_authorization::arn_instance_refusal`]), exactly as a read of
 /// that resource is, so by the time this states a sentence the instance is one of this
-/// account's and what is missing is the namespace or the dataset the sentence names.
+/// account's and what is missing is the resource the sentence names. The flow sentence names
+/// it all the same, because the flow family's own not-found does
+/// ([`flow_not_found_message`]), and the id it names is that authorized instance.
 pub fn resource_not_found_message(arn: &str) -> String {
     match tagged_resource(arn) {
         Some(TaggedResource::Instance(_)) => INSTANCE_NOT_FOUND_MESSAGE.to_string(),
         Some(TaggedResource::Namespace((_, name))) => namespace_not_found_message(&name),
         Some(TaggedResource::Dataset((_, namespace, name))) => {
             dataset_not_found_message(&name, &namespace)
+        }
+        Some(TaggedResource::Flow((instance_id, name))) => {
+            flow_not_found_message(&name, &instance_id)
         }
         None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
@@ -2476,6 +2507,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             }
             TaggedResource::Namespace(key) => self.namespaces.get(&key).map(|record| &record.tags),
             TaggedResource::Dataset(key) => self.datasets.get(&key).map(|record| &record.tags),
+            TaggedResource::Flow(key) => self.flows.get(&key).map(|record| &record.tags),
         }
     }
 
@@ -2494,6 +2526,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             TaggedResource::Dataset(key) => {
                 self.datasets.get_mut(&key).map(|record| &mut record.tags)
             }
+            TaggedResource::Flow(key) => self.flows.get_mut(&key).map(|record| &mut record.tags),
         }
     }
 }
@@ -2579,4 +2612,115 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsSupplychainGalaxypublicapigatewayState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One instance id of the modelled `UUID` form, for the ARNs below.
+    const INSTANCE: &str = "11111111-2222-4333-8444-555555555555";
+
+    /// The region an ARN below names; which region it names is not part of the resolution.
+    const REGION: &str = "us-east-1";
+
+    /// RULE: reading an `AscResourceArn` is the inverse of minting one, so every kind of
+    /// resource this service mints an ARN for is the resource that ARN resolves to — in both
+    /// forms the modelled pattern admits (the full one an operation mints, and the
+    /// account-less one its optional group leaves out).
+    ///
+    /// Rows: one per kind of resource an ARN of this service names, each from the helper
+    /// that mints it.
+    #[test]
+    fn every_minted_arn_resolves_to_the_resource_it_names() {
+        let rows = [
+            (
+                "an instance",
+                instance_arn(REGION, INSTANCE),
+                TaggedResource::Instance(INSTANCE.to_string()),
+            ),
+            (
+                "a data lake namespace",
+                namespace_arn(REGION, INSTANCE, "orders"),
+                TaggedResource::Namespace(namespace_key(INSTANCE, "orders")),
+            ),
+            (
+                "a data lake dataset",
+                dataset_arn(REGION, INSTANCE, "default", "shipments"),
+                TaggedResource::Dataset(dataset_key(INSTANCE, "default", "shipments")),
+            ),
+            (
+                "a data integration flow",
+                flow_arn(REGION, INSTANCE, "orders-flow"),
+                TaggedResource::Flow(flow_key(INSTANCE, "orders-flow")),
+            ),
+        ];
+
+        for (case, arn, want) in rows {
+            let read = tagged_resource(&arn);
+            assert_eq!(
+                read,
+                Some(want.clone()),
+                "case {case:?}: expected {arn} to name {want:?}, got {read:?}"
+            );
+
+            // The same resource portion without the region, account and `instance`
+            // segments — the other form `AscResourceArn` admits.
+            let resource = arn
+                .split_once(":instance/")
+                .map(|(_, resource)| resource)
+                .unwrap_or_else(|| panic!("case {case:?}: {arn} carries no instance segment"));
+            let account_less = format!("arn:aws:{ARN_SERVICE}/{resource}");
+            let read = tagged_resource(&account_less);
+            assert_eq!(
+                read,
+                Some(want.clone()),
+                "case {case:?}: expected {account_less} to name {want:?}, got {read:?}"
+            );
+
+            // A region is not part of the resolution, while another ACCOUNT names no
+            // resource this emulator holds.
+            let other_region = arn.replace(REGION, "eu-west-1");
+            let read = tagged_resource(&other_region);
+            assert_eq!(
+                read,
+                Some(want.clone()),
+                "case {case:?}: expected {other_region} to name {want:?}, got {read:?}"
+            );
+            let other_account = arn.replace(::engine::emulator_account_id(), "123456789012");
+            let read = tagged_resource(&other_account);
+            assert_eq!(
+                read, None,
+                "case {case:?}: expected {other_account} to name nothing, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: a resource portion that is not the path some helper of this service spells
+    /// names no resource at all, so nothing resolves by accident.
+    #[test]
+    fn a_resource_portion_of_no_kind_names_nothing() {
+        let rows = [
+            (
+                "a path segment too many under a flow",
+                "data-integration-flows/orders-flow/executions",
+            ),
+            ("a flow path with no name", "data-integration-flows"),
+            ("a collection this service mints no ARN for", "events/0123456789"),
+            ("a namespace path with no name", "namespaces"),
+        ];
+
+        for (case, resource) in rows {
+            let arn = ::engine::emulator_arn(
+                ARN_SERVICE,
+                REGION,
+                &format!("instance/{INSTANCE}/{resource}"),
+            );
+            let read = tagged_resource(&arn);
+            assert_eq!(
+                read, None,
+                "case {case:?}: expected {arn} to name nothing, got {read:?}"
+            );
+        }
+    }
 }

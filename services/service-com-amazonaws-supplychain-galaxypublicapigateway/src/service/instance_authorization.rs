@@ -105,9 +105,9 @@ pub(crate) fn instance_refusal(
 /// ([`crate::state::tagged_resource`]), so a call carrying one is addressed to a resource
 /// inside an instance exactly as an instance-scoped route is, and the order above is the
 /// same: the instance is authorized before the resource within it is looked up. Which is
-/// why a namespace or dataset ARN under an instance the store does not hold is the
-/// authorization failure, not the namespace's or the dataset's own not-found — the refusal
-/// the read of that very resource answers with.
+/// why a namespace, dataset or flow ARN under an instance the store does not hold is the
+/// authorization failure, not the namespace's, the dataset's or the flow's own not-found —
+/// the refusal the read of that very resource answers with.
 ///
 /// An ARN naming the INSTANCE ITSELF addresses no resource inside an instance: the instance
 /// IS the resource the call addresses, and this service reports an id no instance of the
@@ -123,7 +123,8 @@ pub(crate) fn arn_instance_refusal(
     let instance_id = match crate::state::tagged_resource(resource_arn)? {
         crate::state::TaggedResource::Instance(_) => return None,
         crate::state::TaggedResource::Namespace((instance_id, _))
-        | crate::state::TaggedResource::Dataset((instance_id, _, _)) => instance_id,
+        | crate::state::TaggedResource::Dataset((instance_id, _, _))
+        | crate::state::TaggedResource::Flow((instance_id, _)) => instance_id,
     };
     instance_refusal(store, &instance_id)
 }
