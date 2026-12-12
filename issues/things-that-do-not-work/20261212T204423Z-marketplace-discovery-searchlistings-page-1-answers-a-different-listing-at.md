@@ -1,0 +1,55 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: marketplace-discovery-search-listings-pagination
+Issue-Step: task#1
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: marketplace-discovery-search-listings-pagination
+Issue-Shape-Id: com.amazonaws.marketplacediscovery#AWSMarketplaceDiscovery
+Issue-Key: marketplace-discovery|SearchListings|2xx->2xx|$.nextToken
+Issue-Related: 20261208T064955Z-marketplace-discovery-detail-and-search-responses-restate-a-substituted-catalog.md
+Issue-Finder-Service: com.amazonaws.marketplacediscovery#AWSMarketplaceDiscovery
+Issue-Trace-Services: com.amazonaws.marketplacediscovery#AWSMarketplaceDiscovery
+Issue-Commit: d91ac8772d66cd30193755912bd0d6468ffa99c1
+
+# SearchListings page 1 answers a different listing at the top-ranked position
+
+> _Note: this issue was identified against the code base at commit `d91ac8772d66cd30193755912bd0d6468ffa99c1`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+SearchListings
+
+## Description
+This issue carries ONE cause, in marketplace-discovery, answering 200 where 200 was expected, so it is not a status or error-shape divergence: the whole of it is in the response body. The replay of the current checkout reports this cluster with stub_path EMPTY and owned_by EMPTY, so no filed issue carries its replay key.
+
+OVERLAP, NOT COVERAGE - read before closing: open issue 20261208T064955Z-marketplace-discovery-detail-and-search-responses-restate-a-substituted-catalog.md describes this same step as its "Cause 4 of 4", and open issue 20261207T004759Z-marketplace-discovery-searchlistings-page-composition-announces-unreachable-review-urls-and.md names the same pagination fixture for a different key class. Neither BINDS this step: that issue's replay pointer lists its extra fixtures WITHOUT a step half (Issue-Trace-Ids: 'marketplace-discovery-search-listings-and-drill-into-listing marketplace-discovery-search-listings-pagination'), its Issue-Trace/Issue-Step name the GetListing step instead, and the replay consequently still reports this SearchListings cluster unowned. This issue exists so the divergence has a key a fixer actually re-replays; it does not restate the detail-read substitution those issues own.
+
+=== Cause 1 of 1: page 1 of a paginated SearchListings returns a different listing record at position 0 while the rest of the page matches ===
+AWS: Smithy model services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/smithy-model/com-amazonaws-marketplacediscovery-awsmarketplacediscovery.json. SearchListings is POST /2026-02-05/searchListings, @readonly, success 200, @paginated {inputToken nextToken, outputToken nextToken, pageSize maxResults, items listingSummaries}; input searchText (@length 1..512), filters (SearchFilterList @length 1..30), maxResults (MaxResults @range 1..100, default 25), sortBy (SearchListingsSortBy, default RELEVANCE), sortOrder (SearchListingsSortOrder, default DESCENDING), nextToken (NextToken @length 0..8192 @pattern ^[a-zA-Z0-9+/=]+$); output requires totalResults (NonNegativeCount @range min 0) and listingSummaries (ListingSummaryList), plus optional nextToken. ListingSummary requires listingId, listingName, publisher, fulfillmentOptionSummaries, catalog, shortDescription, logoThumbnailUrl, categories, badges, reviewSummary, pricingModels, pricingUnits and associatedEntities ("Summary information about a listing returned by search operations"). Modeled errors: ValidationException 400, AccessDeniedException 403, ThrottlingException 429, InternalServerException 500. The model fixes no ranking function, so the ordering is recorded behavior only: for the same request against the same catalog, the same match set comes back in the same stable relevance order, so position 0 of page 1 is the top-ranked match for that query and each later position holds the same record it held before. The recorded page's listingId, listingName, publisher/sellerProfileId, badge set, seven categories, SAAS fulfillmentOptionSummary, CONTRACT pricingModel, UNITS pricingUnit and three reviewSourceSummaries are VALUES of that one recording and are not asserted here.
+Emulator: 200, and every other element of the same page matches element for element, but $.listingSummaries[0] diverges as a WHOLE element (verdict value_mismatch): a different listing record occupies the top-ranked position. Hypothesis: the seeded catalog's relevance ordering ranks a different row first for this query, or the row projected at the head of the page is a substituted record the way the detail reads substitute one.
+Why: a client that pages a search treats position 0 as the top result - it is what a UI renders first and what a client drills into with GetListing/GetProduct - so the client exercises an entirely different listing while the remainder of the page is correct. Because only the head element differs, the fault reads to the caller as unstable ranking rather than as emulator infidelity, and any downstream drill-down is keyed off the wrong listingId.
+Fix: the SearchListings match-set ordering and the record projected at the head of page 1 - search_matches / matches_every_search_filter and the listing_summary projection over the seeded read-only catalog in this crate's state (services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/src/state.rs, module header lines 11-35 naming the projections and the match set). NOT the pagination cursor and not the serializer: maxResults is honoured, the following page replays, and the emitted nextToken satisfies NextToken's @length/@pattern.
+Traces: marketplace-discovery-search-listings-pagination#task#1 (SearchListings, expected 200 / got 200, diverging keys $.listingSummaries[0] and $.nextToken).
+
+NOT CLAIMED: $.nextToken, which also appears in this cluster's key set. The recorded value is a long AWS continuation blob (base64 of a {"version":"2.0",...,"cipherText":...} envelope) and the emulator serves its own 92-character token that satisfies NextToken @length(0..8192) @pattern ^[a-zA-Z0-9+/=]+$ and does continue the page; the literal token bytes are a per-run opaque value, not a requirement. Also not claimed: any recorded or generated id, name, host, port or timestamp on either side.
+
+## Evidence
+Replay of trace set simparity-wire-aws-v1 against the emulator built from this checkout: emulator_up=true, bootstrap_signal=false, emulator_detail "/__admin/health answered 200 and the :32833 data listener accepts". 8 fixtures replayed, 28 steps - 15 passed, 10 mismatched, 3 blocked, 0 errored, score_pct 53.6, 7 divergence clusters, not_implemented=0. marketplace-discovery is bootstrapped (crate service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery; the bootstrap tool reports nothing pending) and answers normally.
+
+CAUSE 1 - fixture_id marketplace-discovery-search-listings-pagination, step_key task#1, operation SearchListings, expected_status 200 / actual_status 200, verdict mismatch, affected_count 1, stub_path EMPTY, owned_by EMPTY. divergence_key: 'service=marketplace-discovery|SearchListings|status=200->200|keys=$.listingSummaries[0],$.nextToken'. Detail verbatim (the replay truncates before printing the actual element): "$.listingSummaries[0]: value_mismatch (expected {'associatedEntities': [{'product': {'manufacturer': {'displayName': 'Example Seller 43', 'sellerProfileId': '57f6e356-72c4-4540-a3a6-42399bfd2647'}, 'productId': 'fc9ecb41-af3a-4e4f-ae3d-36fb2f0405d3', 'productName': 'Example Seller 43'}}], 'badges': [{'badgeType': 'DEPLOYED_ON_AWS', 'displayName': 'Deployed on AWS'}], 'catalog': 'AWSMarketplace', 'categories': [{'categoryId': '44bf32d0-edc0-4357-b679-c608ac1227f9', 'displayName': 'IT Business Management'}, ... seven categories ...], 'fulfillmentOptionSummaries': [{'displayName': 'SaaS', 'fulfillmentOptionType': 'SAAS'}], 'listingId': 'prodview-03sau2czyekl7', 'listingName': 'Example Seller 43', 'logoThumbnailUrl': 'https://example.com/media/20', 'pricingModels': [{'displayName': 'Contract', 'pricingModelType': 'CONTRACT'}], 'pricingUnits': [{'displayName': 'Units', 'pricingUnitType': 'UNITS'}], 'publisher': {'displayName': 'Example Seller 43', 'sellerProfileId': '57f6e356-72c4-4540-a3a6-42399bfd2647'}, 'reviewSummary': {'reviewSourceSummaries': [AWS_MARKETPLACE 4.5/5 reviews, G2 4/19 reviews, PEERSPOT 3.8/...". Those field values are the recording's, not requirements.
+
+EXPECTED: status 200 with totalResults and listingSummaries, where position 0 of page 1 is the same top-ranked match as the recording's for that searchText/filters/maxResults and the remaining positions hold the same records in the same stable order.
+ACTUAL: status 200, every other element of the page matching, and $.listingSummaries[0] a different listing record (whole-element value_mismatch).
+
+No status, error code or error message diverges in this cluster (200 expected, 200 served), so no message text is asserted. The second key in the cluster, $.nextToken, is explicitly not claimed: the emulator's token conforms to NextToken @length(0..8192) @pattern ^[a-zA-Z0-9+/=]+$ and continues the page, so it is a per-run opaque value.
+
+Model references: smithy_query query='operation' operation='SearchListings' and query='shape' shape='ListingSummary,NextToken' on services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/smithy-model/com-amazonaws-marketplacediscovery-awsmarketplacediscovery.json. Code read: src/state.rs lines 1-70 (seeded read-only catalog built on Default, the shared opaque page cursor, listing_summary / search_matches / matches_every_search_filter).
+
+## Steps to Reproduce
+1. git clone the repository and build/boot the emulator from this checkout (this replay's data listener accepted on :32833).
+2. Call replay_wire_corpus (trace set simparity-wire-aws-v1). Confirm emulator_up=true and bootstrap_signal=false, then locate the cluster for fixture marketplace-discovery-search-listings-pagination, step task#1, operation SearchListings - reported stub_path EMPTY and owned_by EMPTY.
+3. Replay that step directly: POST /2026-02-05/searchListings with the fixture's searchText, filters and maxResults. Status is 200.
+4. Compare the returned page against the recording element by element. Elements [1] onward match; $.listingSummaries[0] is a different listing record (different listingId/listingName/publisher/categories/associatedEntities as a whole element), i.e. the top-ranked position of page 1 holds another catalog row.
+5. Request the following page with the returned nextToken: it is served, so the cursor itself round-trips - only the head of page 1 is wrong.
+
+To confirm a fix, re-replay marketplace-discovery-search-listings-pagination#task#1 and require that page 1 position 0 is the recorded top-ranked listing for that query, with the rest of the page and the following page unchanged. Do NOT treat $.nextToken, recorded or generated ids/names/hosts/ports/timestamps as part of this issue.
