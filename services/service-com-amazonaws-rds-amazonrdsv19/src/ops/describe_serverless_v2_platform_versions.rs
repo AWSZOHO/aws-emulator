@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeServerlessV2PlatformVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeServerlessV2PlatformVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation reports the Aurora Serverless v2 PLATFORM versions this
+//! service publishes — one entry per `(Engine, ServerlessV2PlatformVersion)` pair of the
+//! platform catalogue below — narrowed by the request's `Engine`,
+//! `ServerlessV2PlatformVersion`, `DefaultOnly` and `IncludeAll`, and paged by
+//! `MaxRecords` / `Marker`. This is the ONLY file to touch for it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeServerlessV2PlatformVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A platform version is reference data, not caller state: no request creates one, it
+//! exists for every caller, and it reads the same before and after one — so this handler
+//! reads no store and writes nothing.
+//!
+//! The platform is the service-managed infrastructure Aurora Serverless v2 capacity runs
+//! on, which is why `DBCluster$ServerlessV2PlatformVersion` reports "the version of the
+//! Aurora Serverless V2 platform used by the DB cluster" rather than anything a request
+//! names. It sits UNDER the database engine, so each Aurora engine of this front door
+//! publishes the same platform versions, and the one marked `IsDefault` here is the one a
+//! new cluster of that engine runs on — the same version the cluster envelope reports
+//! ([`crate::state::DEFAULT_SERVERLESS_V2_PLATFORM_VERSION`]), so the two reports cannot
+//! disagree about which platform version a new DB cluster gets.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +158,281 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeServerlessV2PlatformVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeServerlessV2PlatformVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeServerlessV2PlatformVersions"))
+        // This operation reports reference data: it holds no per-caller records, so it
+        // reads neither this service's store nor the request context. Both are bound so
+        // the generated signature stays as it is.
+        let _ = (ctx, &self.engine);
+
+        let page_size = page_size_of(input.max_records)
+            .map_err(DescribeServerlessV2PlatformVersionsError::invalid_parameter_value)?;
+        // `Filters`: "This parameter isn't currently supported." Refused rather than
+        // ignored: silently dropping a filter would report platform versions the caller
+        // excluded.
+        if input
+            .filters
+            .as_ref()
+            .is_some_and(|filters| !filters.is_empty())
+        {
+            return Err(DescribeServerlessV2PlatformVersionsError::validation(
+                "Filters isn't currently supported by DescribeServerlessV2PlatformVersions",
+            ));
+        }
+        // `Engine`: "The database engine to return platform version details for." The
+        // member RESOLVES an engine family rather than merely narrowing the rows, so a
+        // value that names no engine this front door publishes names no family at all and
+        // is refused — not answered with the empty report that would read as "this engine
+        // has no platform versions". It is the gate every catalogue read of this front
+        // door holds its own `Engine` to ([`crate::state::check_published_engine`]), so
+        // two catalogue reads cannot disagree about which names are engines. An engine the
+        // vocabulary DOES carry but that runs no Aurora Serverless v2 platform is narrowed
+        // for and reports nothing, the way the engine-version reports narrow for it.
+        if let Some(engine) = &input.engine {
+            crate::state::check_published_engine(engine)
+                .map_err(DescribeServerlessV2PlatformVersionsError::invalid_parameter_value)?;
+        }
+        // `catalogue()` yields the entries in catalogue order, so the keys below ascend
+        // and `paginate` can cut a page from them directly.
+        let matching: Vec<(String, ServerlessV2PlatformVersionInfo)> = catalogue()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, entry)| matches_request(entry, &input))
+            .map(|(index, entry)| (page_key(index), to_wire(&entry)))
+            .collect();
+        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
+        // token this codec could not have produced is refused: see `crate::state::paginate`.
+        let page = crate::state::paginate(matching, input.marker.as_deref(), page_size)
+            .map_err(DescribeServerlessV2PlatformVersionsError::invalid_parameter_value)?;
+        Ok(DescribeServerlessV2PlatformVersionsOutput {
+            marker: page.next_marker,
+            serverless_v2_platform_versions: Some(page.items),
+        })
     }
 }
+
+/// The page size THIS operation serves for a `MaxRecords`.
+///
+/// Its own member publishes a window and a default of its own — "Default: 20 Constraints:
+/// Minimum 1, maximum 200" — rather than the "Minimum 20, maximum 100" every other
+/// describe of this front door carries, and the member declares no modelled range, so the
+/// bound is enforced here. The CHECK and the refusal wording are the shared ones
+/// ([`crate::state::check_max_records_in`]), given this member's own window; only the
+/// default a request that names nothing takes is this operation's own.
+fn page_size_of(max_records: Option<i32>) -> Result<usize, String> {
+    match max_records {
+        None => Ok(DEFAULT_MAX_RECORDS),
+        Some(_) => crate::state::check_max_records_in(max_records, &MAX_RECORDS_RANGE),
+    }
+}
+
+/// The lowest and highest `MaxRecords` this operation's member documents ("Constraints:
+/// Minimum 1, maximum 200").
+const MAX_RECORDS_RANGE: std::ops::RangeInclusive<i32> = 1..=200;
+
+/// The page size this operation serves when the request names none (`MaxRecords`
+/// "Default: 20").
+const DEFAULT_MAX_RECORDS: usize = 20;
+
+/// The pagination key of the catalogue entry at `index`.
+///
+/// `Marker` is an opaque pagination token, so what it owes a caller is that it is STABLE
+/// and ORDERED: `paginate` resumes at the first key past it, so paging walks one total
+/// order and a page boundary cannot drift between calls. The catalogue POSITION of an entry
+/// is both, and it keeps this report in the catalogue's own order — grouped by engine,
+/// ascending by platform version — rather than in the lexicographic order of version
+/// strings, under which `10` would be reported before the EARLIER `2`. Zero-padded so that
+/// lexicographic key order is numeric position order.
+fn page_key(index: usize) -> String {
+    format!("{index:06}")
+}
+
+/// Whether `entry` is in the report this request asks for.
+///
+/// The four members compose: `Engine` and `ServerlessV2PlatformVersion` NARROW the report
+/// to the engine and the platform version "to return details for", matched
+/// case-insensitively the way every describe operation of this service matches a name — a
+/// fold that only the version can need, since `handle` has already refused an engine the
+/// published vocabulary does not carry in the case it publishes it;
+/// `DefaultOnly` keeps "only the default platform versions for each engine"; and a version
+/// that is no longer in use is reported only where `IncludeAll` asks for it ("specifies
+/// whether to ALSO include platform versions which are no longer in use" — so the report a
+/// request without it gets is the platform versions that ARE in use). An `Engine` that
+/// names no engine at all never reaches here: it resolves no family and is refused in
+/// `handle`.
+fn matches_request(
+    entry: &PlatformVersion,
+    input: &DescribeServerlessV2PlatformVersionsInput,
+) -> bool {
+    if let Some(engine) = &input.engine {
+        if !entry.engine.eq_ignore_ascii_case(engine) {
+            return false;
+        }
+    }
+    if let Some(version) = &input.serverless_v2_platform_version {
+        if !entry.version.eq_ignore_ascii_case(version) {
+            return false;
+        }
+    }
+    if input.default_only == Some(true) && !entry.is_default() {
+        return false;
+    }
+    if !entry.in_use && input.include_all != Some(true) {
+        return false;
+    }
+    true
+}
+
+/// One catalogue entry as the modelled `ServerlessV2PlatformVersionInfo`.
+fn to_wire(entry: &PlatformVersion) -> ServerlessV2PlatformVersionInfo {
+    ServerlessV2PlatformVersionInfo {
+        serverless_v2_platform_version: Some(entry.version.to_string()),
+        serverless_v2_platform_version_description: Some(entry.description()),
+        engine: Some(entry.engine.to_string()),
+        // `ServerlessV2FeaturesSupport` reports the Serverless v2 "properties or limits
+        // that differ" between versions: the capacity window this platform version scales
+        // a cluster in, whose floor is 0 ACUs exactly where the platform supports the
+        // automatic pause/resume feature.
+        serverless_v2_features_support: Some(ServerlessV2FeaturesSupport {
+            min_capacity: Some(entry.min_capacity),
+            max_capacity: Some(entry.max_capacity),
+        }),
+        status: Some(entry.status().to_string()),
+        is_default: Some(entry.is_default()),
+    }
+}
+
+/// `Status` for a platform version that "is in use".
+const STATUS_ENABLED: &str = "enabled";
+
+/// `Status` for a platform version that "is not in use" — one the service has moved past,
+/// which is what `IncludeAll` asks for.
+const STATUS_DISABLED: &str = "disabled";
+
+/// One Aurora Serverless v2 platform version of one engine.
+struct PlatformVersion {
+    /// The engine the entry is published for, one of [`SERVERLESS_V2_ENGINES`].
+    engine: &'static str,
+    /// `ServerlessV2PlatformVersion`: the platform version, a whole number written as a
+    /// string ("Example: 3").
+    version: &'static str,
+    /// The smallest capacity, in Aurora Capacity Units, a cluster on this platform version
+    /// can be configured with — 0 for a platform that supports automatic pause/resume.
+    min_capacity: f64,
+    /// The largest capacity, in Aurora Capacity Units, a cluster on this platform version
+    /// can be configured with.
+    max_capacity: f64,
+    /// Whether the platform version is still in use, which is what its `Status` reports.
+    in_use: bool,
+}
+
+impl PlatformVersion {
+    /// Whether this is the default platform version of its engine: `IsDefault` "indicates
+    /// whether this platform version is the default version for the engine. The default
+    /// platform version is the version used for new DB clusters" — so the default is the
+    /// version a cluster created now runs on, which is the one the cluster envelope
+    /// reports ([`crate::state::DEFAULT_SERVERLESS_V2_PLATFORM_VERSION`]).
+    fn is_default(&self) -> bool {
+        self.version == crate::state::DEFAULT_SERVERLESS_V2_PLATFORM_VERSION
+    }
+
+    /// `Status`: "`enabled` - The platform version is in use. `disabled` - The platform
+    /// version is not in use."
+    fn status(&self) -> &'static str {
+        if self.in_use {
+            STATUS_ENABLED
+        } else {
+            STATUS_DISABLED
+        }
+    }
+
+    /// `ServerlessV2PlatformVersionDescription`, documented only as "the description of the
+    /// serverless platform": the platform this entry reports, named the way the platform's
+    /// own documentation names it, rather than a per-entry sentence nothing publishes.
+    fn description(&self) -> String {
+        format!("Aurora Serverless v2 platform version {}", self.version)
+    }
+}
+
+/// The engines that run on the Aurora Serverless v2 platform, as this operation's `Engine`
+/// member publishes them ("Valid Values: aurora-mysql, aurora-postgresql").
+const SERVERLESS_V2_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
+
+/// The platform versions this service publishes, grouped by engine and ascending by
+/// version — the order this report serves them in, and the order its `Marker` walks.
+///
+/// The platform sits under the database engine rather than inside it, so every engine that
+/// runs Aurora Serverless v2 publishes the same platform versions
+/// ([`SERVERLESS_V2_ENGINES`] by [`PLATFORM_GENERATIONS`]) and the same default.
+fn catalogue() -> Vec<PlatformVersion> {
+    SERVERLESS_V2_ENGINES
+        .iter()
+        .flat_map(|engine| {
+            PLATFORM_GENERATIONS.iter().map(
+                move |(version, min_capacity, max_capacity, in_use)| PlatformVersion {
+                    engine,
+                    version,
+                    min_capacity: *min_capacity,
+                    max_capacity: *max_capacity,
+                    in_use: *in_use,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The Aurora Serverless v2 platform versions this service publishes for each engine, as
+/// `(version, minimum capacity, maximum capacity, still in use)`.
+///
+/// Source: the facts this operation's own members publish about a platform version — it is
+/// a whole number (`ServerlessV2PlatformVersion` "Example: 3"); the capacity ceiling it
+/// reaches "might be `256` or `128`" depending on the version
+/// (`ServerlessV2FeaturesSupport$MaxCapacity`); its floor is 0 ACUs exactly where it
+/// "supports the automatic pause/resume feature of Aurora Serverless v2"
+/// (`ServerlessV2FeaturesSupport$MinCapacity`), and half an Aurora Capacity Unit where it
+/// does not; and a version the service has moved past is reported only to a request that
+/// asks to "also include platform versions which are no longer in use" (`IncludeAll`), so
+/// the catalogue carries retired versions as well as current ones. Each row is therefore a
+/// published difference between platform versions: the earlier ceiling, the raised one, the
+/// floor that reaches zero, and the version new clusters run on
+/// ([`crate::state::DEFAULT_SERVERLESS_V2_PLATFORM_VERSION`]) — not every platform release
+/// moves a published limit, so the current default carries the limits of the version before
+/// it. The capacity figures are the ones the engine-version catalogue publishes for the
+/// same limits, so the two reports cannot disagree about the window Serverless v2 scales in.
+///
+/// Like that catalogue, this is NOT the real service's live, per-Region platform list, which
+/// moves with every platform release. What a caller can rely on is that every entry is a
+/// whole-number version, that exactly one version per engine is the default, that the
+/// default is in use and is the version a new DB cluster reports, that the capacity window
+/// of a later version is no narrower than an earlier one's, and that a retired version is
+/// reported only under `IncludeAll`.
+const PLATFORM_GENERATIONS: [(&str, f64, f64, bool); 4] = [
+    // The original Serverless v2 platform: half an ACU at the floor and the earlier
+    // ceiling, and no longer in use.
+    (
+        "1",
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MIN_CAPACITY,
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_EARLIER_MAX_CAPACITY,
+        false,
+    ),
+    // The ceiling raised to the current maximum.
+    (
+        "2",
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MIN_CAPACITY,
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
+        true,
+    ),
+    // The floor reaching zero, which is how a platform version reports that it supports
+    // automatic pause and resume.
+    (
+        "3",
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_PAUSE_MIN_CAPACITY,
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
+        true,
+    ),
+    // The platform version a new DB cluster of either engine runs on.
+    (
+        "4",
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_PAUSE_MIN_CAPACITY,
+        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
+        true,
+    ),
+];

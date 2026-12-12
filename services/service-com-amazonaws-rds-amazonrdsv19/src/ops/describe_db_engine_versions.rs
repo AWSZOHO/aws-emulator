@@ -849,7 +849,12 @@ const NEPTUNE_WITHOUT_GLOBAL_DATABASE: VersionProfile = VersionProfile::provisio
 /// The lower Serverless v2 bound of an Aurora version that does NOT scale to zero: half
 /// an Aurora Capacity Unit, the smallest capacity a cluster of such a version can be
 /// configured with.
-const SERVERLESS_V2_MIN_CAPACITY: f64 = 0.5;
+///
+/// This and the three bounds below are `pub(crate)` because the Serverless v2 PLATFORM
+/// report publishes the same four published limits for a platform version
+/// (`crate::ops::describe_serverless_v2_platform_versions`), and the two reports must not
+/// disagree about what the window is.
+pub(crate) const SERVERLESS_V2_MIN_CAPACITY: f64 = 0.5;
 
 /// The lower Serverless v2 bound of an Aurora version that scales to ZERO capacity.
 ///
@@ -858,19 +863,19 @@ const SERVERLESS_V2_MIN_CAPACITY: f64 = 0.5;
 /// feature of Aurora Serverless v2." A version that supports pause/resume therefore
 /// reports 0, and one that does not reports [`SERVERLESS_V2_MIN_CAPACITY`] — which is
 /// exactly the kind of per-version difference this member exists to report.
-const SERVERLESS_V2_PAUSE_MIN_CAPACITY: f64 = 0.0;
+pub(crate) const SERVERLESS_V2_PAUSE_MIN_CAPACITY: f64 = 0.0;
 
 /// The upper Serverless v2 bound of a current Aurora version.
 ///
 /// `ServerlessV2FeaturesSupport$MaxCapacity`: "Depending on the engine version, the
 /// maximum capacity for an Aurora Serverless v2 cluster might be `256` or `128`."
-const SERVERLESS_V2_MAX_CAPACITY: f64 = 256.0;
+pub(crate) const SERVERLESS_V2_MAX_CAPACITY: f64 = 256.0;
 
 /// The upper Serverless v2 bound of an earlier Aurora version, before the maximum was
 /// raised: a difference between versions is exactly what `ServerlessV2FeaturesSupport`
 /// exists to report ("any Aurora Serverless v2 properties or limits that differ between
 /// Aurora engine versions").
-const SERVERLESS_V2_EARLIER_MAX_CAPACITY: f64 = 128.0;
+pub(crate) const SERVERLESS_V2_EARLIER_MAX_CAPACITY: f64 = 128.0;
 
 /// Aurora MySQL 2 (MySQL 5.7 compatible): a cluster engine, so it serves cluster readers
 /// rather than RDS read replicas, with global databases and parallel query, and without
