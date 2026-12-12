@@ -333,6 +333,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `CreateDatasetImportJob`, and until one runs the dataset holds no
                 // records of its own.
                 imported: Vec::new(),
+                // Nothing has replaced this dataset's schema yet, so there is no latest
+                // update for `DescribeDataset` to describe.
+                latest_update: None,
             },
         );
 

@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     Dataset, DatasetGroup, DatasetGroupSummary, DatasetSchema, DatasetSchemaSummary,
-    DatasetSummary, Tag,
+    DatasetSummary, DatasetUpdateSummary, Tag,
 };
 
 /// What `CreateSchema` persists, and what `DescribeSchema` reconstructs a
@@ -103,6 +103,27 @@ pub struct DatasetRecord {
     /// solution version is later trained on ([`training::train`]), so no campaign ever
     /// recommends an item no import and no ingestion put there.
     pub imported: Vec<import::Row>,
+    /// The latest schema replacement `UpdateDataset` applied to this dataset, or `None`
+    /// for a dataset whose schema has never been replaced — "Describes the latest update
+    /// to the dataset" (`smithy_query(query="shape", shape="Dataset")`), so a dataset no
+    /// update was ever asked for describes none.
+    pub latest_update: Option<DatasetUpdateRecord>,
+}
+
+/// What `UpdateDataset` records about the schema replacement it applied, and what
+/// `DescribeDataset` reconstructs a [`DatasetUpdateSummary`] from.
+///
+/// `status` is NOT stored: like a create's, the update's status is a function of the clock
+/// and is derived from `active_at` on every read ([`creation_status`]).
+#[derive(Debug, Clone)]
+pub struct DatasetUpdateRecord {
+    /// "The Amazon Resource Name (ARN) of the schema that replaced the previous schema of
+    /// the dataset" (`smithy_query(query="shape", shape="DatasetUpdateSummary")`).
+    pub schema_arn: String,
+    pub creation_date_time: SystemTime,
+    pub last_updated_date_time: SystemTime,
+    /// The instant the clock owes this update its terminal status.
+    pub active_at: SystemTime,
 }
 
 /// Per-service state for com-amazonaws-personalize-amazonpersonalize. A handler reaches it through [`service_state`].
@@ -545,11 +566,28 @@ pub fn dataset_of(record: &DatasetRecord) -> Dataset {
         status: Some(creation_status(record.active_at).to_string()),
         creation_date_time: Some(timestamp_of(record.creation_date_time)),
         last_updated_date_time: Some(timestamp_of(record.last_updated_date_time)),
-        // `UpdateDataset` is not implemented, so no dataset has been updated and there
-        // is no latest update to describe.
-        latest_dataset_update: None,
+        // Present only for a dataset whose schema a replacement really did replace; a
+        // dataset no `UpdateDataset` ever named has no latest update to describe.
+        latest_dataset_update: record
+            .latest_update
+            .as_ref()
+            .map(dataset_update_summary_of),
         // Only an Action interactions dataset has a tracking id, minted with it.
         tracking_id: record.tracking_id.clone(),
+    }
+}
+
+/// The `DatasetUpdateSummary` `DescribeDataset` returns for a recorded schema replacement.
+pub fn dataset_update_summary_of(record: &DatasetUpdateRecord) -> DatasetUpdateSummary {
+    DatasetUpdateSummary {
+        schema_arn: Some(record.schema_arn.clone()),
+        status: Some(creation_status(record.active_at).to_string()),
+        // The replacement is carried out in full by the call that asks for it, so no
+        // update of this emulator fails: the member that "provides the reason why" an
+        // update failed has no reason to provide.
+        failure_reason: None,
+        creation_date_time: Some(timestamp_of(record.creation_date_time)),
+        last_updated_date_time: Some(timestamp_of(record.last_updated_date_time)),
     }
 }
 

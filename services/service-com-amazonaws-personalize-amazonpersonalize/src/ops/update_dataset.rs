@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDataset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDataset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDataset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -141,20 +132,162 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDataset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDatasetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::state::{active_at, creation_status, DatasetUpdateRecord, STATUS_ACTIVE};
+        use std::time::SystemTime;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "UpdateDataset",
+            ));
+        };
+
+        let mut state = state.lock();
+
+        let Some(dataset) = state.datasets.get(&input.dataset_arn) else {
+            return Err(not_found(
+                crate::state::MissingResource::Dataset,
+                &input.dataset_arn,
+            ));
+        };
+        // A dataset whose own create has not finished is in use by that create: its
+        // schema is what that create is still associating, so a replacement cannot be
+        // applied on top of it. Worded by the sentence the whole service words the
+        // not-yet-active class with ([`crate::state::pipeline::not_active_yet_message`]).
+        let dataset_status = creation_status(dataset.active_at);
+        if dataset_status != STATUS_ACTIVE {
+            return Err(UpdateDatasetErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::pipeline::not_active_yet_message(
+                        "Dataset",
+                        &input.dataset_arn,
+                        dataset_status,
+                    )),
+                },
+            )
+            .into());
+        }
+        let current_schema_arn = dataset.schema_arn.clone();
+
+        let Some(replacement) = state.schemas.get(&input.schema_arn) else {
+            return Err(not_found(
+                crate::state::MissingResource::Schema,
+                &input.schema_arn,
+            ));
+        };
+        let replacement_document = replacement.schema.clone();
+
+        // "Update a dataset to REPLACE ITS SCHEMA with a new or existing one": the
+        // dataset's records keep their columns across the replacement, so the new
+        // document has to go on declaring every field the dataset's current schema
+        // declares — a replacement may ADD fields, it may not drop (or rename) one. The
+        // fields the current schema declares are therefore the ones the replacement is
+        // required to carry, and a document that leaves any out is refused naming exactly
+        // those, in the sentence this service words a schema missing required fields with
+        // ([`crate::state::missing_schema_fields_message`]).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDataset"))
+        // Both field lists are read off stored documents, each at most the 20 000
+        // characters the model allows an `AvroSchema`
+        // (`smithy_query(query="shape", shape="AvroSchema")`), so both the comparison and
+        // the sentence it may build are bounded by that length. The replacement's names go
+        // into a SET first, so the comparison is one pass over each list rather than the
+        // product of the two.
+        let current_fields = state
+            .schemas
+            .get(&current_schema_arn)
+            .map(|schema| crate::state::declared_schema_fields(&schema.schema))
+            .unwrap_or_default();
+        // A declared field counts whatever case its name is written in, exactly as
+        // `CreateSchema` counts one against the fields a dataset type requires, so the set
+        // holds one case-folded name per declared field.
+        let declared: ::std::collections::BTreeSet<String> =
+            crate::state::declared_schema_fields(&replacement_document)
+                .iter()
+                .map(|field| field.to_ascii_lowercase())
+                .collect();
+        let dropped: Vec<&str> = current_fields
+            .iter()
+            .map(String::as_str)
+            .filter(|field| !declared.contains(&field.to_ascii_lowercase()))
+            .collect();
+        if !dropped.is_empty() {
+            return Err(invalid_input(crate::state::missing_schema_fields_message(
+                &dropped,
+            )));
+        }
+
+        let now = SystemTime::now();
+        // The replacement is carried out HERE, by this call: the dataset's schema is the
+        // one just named, and the update it records is due its terminal status the instant
+        // this call answers (`crate::state::CREATE_SPAN`), so the first `DescribeDataset`
+        // after it reports the new `schemaArn` and a `latestDatasetUpdate` for it.
+        let Some(dataset) = state.datasets.get_mut(&input.dataset_arn) else {
+            return Err(not_found(
+                crate::state::MissingResource::Dataset,
+                &input.dataset_arn,
+            ));
+        };
+        dataset.schema_arn = input.schema_arn.clone();
+        dataset.last_updated_date_time = now;
+        dataset.latest_update = Some(DatasetUpdateRecord {
+            schema_arn: input.schema_arn.clone(),
+            creation_date_time: now,
+            last_updated_date_time: now,
+            active_at: active_at(now),
+        });
+
+        // "The schema defines the dataset fields", and those fields are what the INGESTION
+        // plane validates a record's `properties` against — a `PutUsers` names an ARN and
+        // nothing else — so the dataset's columns over there become the replacement's too:
+        // a put naming a field only the new schema declares is accepted from now on, and
+        // the control plane never reports a schema the data plane is not validating
+        // against. A dataset the registry does not hold is left alone; registering one is
+        // `CreateDataset`'s job.
+        if let Some(registry) = crate::state::ingestion_registry(&*self.engine) {
+            if let Some(target) = registry.lock().dataset_mut(&input.dataset_arn) {
+                target.schema = Some(replacement_document);
+            }
+        }
+
+        Ok(UpdateDatasetOutput {
+            // "The Amazon Resource Name (ARN) of the dataset you updated": the dataset
+            // this call named.
+            dataset_arn: Some(input.dataset_arn.clone()),
+        })
     }
+}
+
+/// The rule this operation implements, driven end to end over the wire.
+///
+/// `ops/mod.rs` includes a generated module table that declares this file with a
+/// `#[path]`, so a child module of it resolves beside THIS file rather than in a
+/// directory named after it: the `#[path]` below is what puts the suite in one.
+#[cfg(test)]
+#[path = "update_dataset/schema_replacement.rs"]
+mod schema_replacement;
+
+/// This operation's modelled `InvalidInputException`, carrying `message`.
+fn invalid_input(message: impl Into<String>) -> UpdateDatasetError {
+    UpdateDatasetErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// This operation's modelled `ResourceNotFoundException` for an ARN this service holds no
+/// resource for — the `datasetArn` being updated, or the `schemaArn` naming the
+/// replacement.
+///
+/// Worded the way every lookup in this service words the class for that KIND of resource
+/// ([`crate::state::resource_not_found_message`]), so the two lookups this update makes
+/// are told apart and each reads the same as it does from the operation that owns the
+/// resource.
+fn not_found(resource: crate::state::MissingResource, arn: &str) -> UpdateDatasetError {
+    UpdateDatasetErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(resource, arn)),
+    })
+    .into()
 }
