@@ -56,10 +56,12 @@ fn text(body: &Value, member: &str) -> String {
     body[member].as_str().unwrap_or_default().to_string()
 }
 
-/// The ARN of an attachable version of a module this emulator's catalog holds,
-/// which is what a flow's module names. Read out of the catalog the module reads
-/// answer from, so a flow states a version that really exists.
-fn attachable_module_version_arn(at: usize) -> String {
+/// An attachable version of a module this emulator's catalog holds, which is
+/// what a flow's module names: its ARN and the capabilities that version
+/// exposes. Read out of the catalog the module reads answer from, so a flow
+/// states a version that really exists and chooses its capabilities from the
+/// ones that version admits.
+fn attachable_module_version(at: usize) -> (String, Vec<String>) {
     let modules = listed_modules();
     let module = modules[at % modules.len()];
     let version = module
@@ -67,18 +69,26 @@ fn attachable_module_version_arn(at: usize) -> String {
         .into_iter()
         .next()
         .expect("a catalog module has a listed version");
-    format!(
-        "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
-        module.module_id, version.version
+    (
+        format!(
+            "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
+            module.module_id, version.version
+        ),
+        version
+            .configurable_actions
+            .iter()
+            .map(|action| (*action).to_string())
+            .collect(),
     )
 }
 
 /// One module of a flow's pipeline.
 fn flow_module(name: &str, at: usize) -> Value {
+    let (module_version_arn, selected_actions) = attachable_module_version(at);
     json!({
         "name": name,
-        "moduleVersionArn": attachable_module_version_arn(at),
-        "selectedActions": ["OBSERVE"],
+        "moduleVersionArn": module_version_arn,
+        "selectedActions": selected_actions,
         "failureMode": "OPEN",
     })
 }

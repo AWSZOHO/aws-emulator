@@ -70,10 +70,12 @@ fn text(body: &Value, member: &str) -> String {
     body[member].as_str().unwrap_or_default().to_string()
 }
 
-/// The ARN of an attachable version of a module this emulator's catalog holds,
-/// which is what a pipeline's module names. Read out of the catalog the module
-/// reads answer from, so a flow states a version that really exists.
-fn attachable_module_version_arn(at: usize) -> String {
+/// An attachable version of a module this emulator's catalog holds, which is
+/// what a pipeline's module names: its ARN and the capabilities that version
+/// exposes. Read out of the catalog the module reads answer from, so a flow
+/// states a version that really exists and chooses its capabilities from the
+/// ones that version admits.
+fn attachable_module_version(at: usize) -> (String, Vec<String>) {
     let modules = listed_modules();
     let module = modules[at % modules.len()];
     let version = module
@@ -81,20 +83,30 @@ fn attachable_module_version_arn(at: usize) -> String {
         .into_iter()
         .next()
         .expect("a catalog module has a listed version");
-    format!(
-        "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
-        module.module_id, version.version
+    (
+        format!(
+            "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
+            module.module_id, version.version
+        ),
+        version
+            .configurable_actions
+            .iter()
+            .map(|action| (*action).to_string())
+            .collect(),
     )
 }
 
 /// `count` modules of a pipeline, each with the two members `FlowModule` requires
-/// (`smithy_query(query="shape", shape="FlowModule")`).
+/// (`smithy_query(query="shape", shape="FlowModule")`) and the capabilities the
+/// version it attaches exposes.
 fn pipeline_modules(from: usize, count: usize) -> Vec<Value> {
     (0..count)
         .map(|at| {
+            let (module_version_arn, selected_actions) = attachable_module_version(from + at);
             json!({
                 "name": format!("Module-{}", from + at),
-                "moduleVersionArn": attachable_module_version_arn(from + at),
+                "moduleVersionArn": module_version_arn,
+                "selectedActions": selected_actions,
             })
         })
         .collect()

@@ -29,6 +29,10 @@ hex = { workspace = true }
 # SHA-256 for the fixed-size digests the idempotency store is keyed and compared
 # by, so a caller-chosen clientToken cannot grow the bytes retained per record.
 sha2 = { workspace = true }
+# JSON Schema evaluator: the verdict a module version's `configurationSchema`
+# gives about the `configurationValues` a flow's module states for it
+# (`state::attachable_versions`).
+boon = "0.6"
 tracing = { workspace = true }
 # `validation_message`: the cross-service home for the words AWS states a boundary
 # refusal with — the `N validation error(s) detected:` envelope, the requirement

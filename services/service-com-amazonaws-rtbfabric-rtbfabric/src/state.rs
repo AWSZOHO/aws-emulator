@@ -19,6 +19,9 @@ mod accepted_updates;
 /// The one resolution of a link through the gateway it is on, and the rules every
 /// change to a link follows.
 mod addressed_link;
+/// Which module version a flow may attach, and with what settings: the one
+/// application of the catalog rule a flow-configuration change is held to.
+mod attachable_versions;
 /// The `/responder-gateway/{gatewayId}/certificate` surface's record.
 mod certificates;
 /// The two external-link surfaces' records: the outbound links a requester gateway
@@ -58,6 +61,7 @@ mod updates;
 // Named rather than glob, so this module's public surface stays explicit, and every
 // path a handler uses (`crate::state::…`) keeps resolving.
 pub use accepted_updates::{AcceptedUpdates, Retry, ACCEPTED_UPDATES_RETAINED};
+pub use attachable_versions::refuse_unattachable_modules;
 pub use certificates::{
     CertificateAssociation, CERTIFICATE_ASSOCIATIONS_PER_GATEWAY_QUOTA,
     CERTIFICATE_EXTERNAL_ONLY_MESSAGE, CERTIFICATE_STATUS_ASSOCIATED,

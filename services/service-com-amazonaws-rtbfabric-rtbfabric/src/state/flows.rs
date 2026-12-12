@@ -49,6 +49,19 @@ impl Flows {
         self.pending = Some(flows);
     }
 
+    /// The configuration the link holds: the one it has taken and not yet put in
+    /// service while a change is awaiting it, and otherwise the one it serves.
+    ///
+    /// What "already in the link's flows" means for a module version a later
+    /// change keeps ([`refuse_unattachable_modules`](super::refuse_unattachable_modules)):
+    /// the most recent configuration the link has taken is what its flows are
+    /// about to be, so a change accepted after another and before it commits is
+    /// measured against that one rather than against the configuration it has
+    /// already replaced.
+    pub fn held(&self) -> &[Flow] {
+        self.pending.as_deref().unwrap_or(&self.in_service)
+    }
+
     /// Put the configuration awaiting the link in service, if one is: the change
     /// commits as the link reaches service.
     pub fn commit(&mut self) {

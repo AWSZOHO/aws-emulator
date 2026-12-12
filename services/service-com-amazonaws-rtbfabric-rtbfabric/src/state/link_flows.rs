@@ -9,8 +9,12 @@
 //! follows those rules: the precondition the caller presents has to be the link's
 //! current one, a link that has stopped where nothing moves it from has no flows
 //! left to configure, the whole configuration is replaced, and the link serves its
-//! prior flows until the change commits. So the application lives here once, and
-//! the handler states the rules rather than repeating them three times.
+//! prior flows until the change commits. What the configuration STATES is held to
+//! one rule of its own: every module attaches a version the catalog reports as
+//! attachable, with the settings that version admits
+//! ([`refuse_unattachable_modules`](super::refuse_unattachable_modules)). So the
+//! application lives here once, and the handler states the rules rather than
+//! repeating them three times.
 
 use std::time::SystemTime;
 
@@ -34,6 +38,10 @@ pub struct FlowsAccepted {
 pub enum FlowsRefused {
     /// The addressed gateway holds no link of that id, of any kind.
     NotFound,
+    /// A module of the stated configuration attaches a module version the
+    /// catalog does not report as attachable, or attaches it with settings that
+    /// version does not admit: carries the words the refusal states.
+    Unattachable(String),
     /// The link has stopped where nothing moves it from, so it has no flows left
     /// to configure: carries the words the refusal states.
     Terminal(String),
@@ -70,6 +78,15 @@ impl ComAmazonawsRtbfabricRtbfabricState {
         let mut addressed = self
             .addressed_link(gateway_id, link_id)
             .ok_or(FlowsRefused::NotFound)?;
+        // What the configuration states is validated before any precondition is
+        // weighed and before anything is written: a module attaches a version
+        // the catalog reports as attachable, with the capabilities and the
+        // parameters that version admits. The configuration the link HOLDS is
+        // what decides the one case a version in a terminal status may still be
+        // attached, so the comparison is made here, where that configuration is
+        // in hand.
+        super::refuse_unattachable_modules(&flows, addressed.flows.held())
+            .map_err(FlowsRefused::Unattachable)?;
         addressed
             .refuse_if_terminal(gateway_id)
             .map_err(FlowsRefused::Terminal)?;

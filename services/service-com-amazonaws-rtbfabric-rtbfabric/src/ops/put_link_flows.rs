@@ -283,6 +283,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into())
             }
+            Err(crate::state::FlowsRefused::Unattachable(message)) => {
+                // The configuration states a module version the catalog does not
+                // report as attachable, or attaches one with settings that
+                // version does not admit. The member's own documentation names
+                // this refusal: a version a flow attaches "must be ACTIVE and
+                // available to you", and a `configurationValues` the version's
+                // schema rejects fails with `ValidationException` (400), which
+                // this operation declares.
+                return Err(
+                    PutLinkFlowsErrorModeled::ValidationException(ValidationException { message })
+                        .into(),
+                )
+            }
             // Nothing moves a link out of a terminal status, so it has no flows
             // left to configure and no later state of the store gives it any: an
             // invalid request (400) rather than a conflict (409), which is what a

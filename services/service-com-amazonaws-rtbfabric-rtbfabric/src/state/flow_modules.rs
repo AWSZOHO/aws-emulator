@@ -18,7 +18,7 @@
 //! anything is written, so the store never holds more than this many modules for
 //! a link and a refused call leaves the record as it was.
 
-use crate::ops::types::{Flow, FlowPipeline};
+use crate::ops::types::Flow;
 
 /// How many modules one link's flow holds before the write that fills it refuses
 /// with the modelled `ServiceQuotaExceededException` (HTTP 402).
@@ -54,17 +54,12 @@ pub fn flow_modules_within_quota(stated: usize) -> Result<(), String> {
 /// Every module of every pipeline counts, whichever shape the pipeline has: a
 /// sequential pipeline runs the modules it lists, and a phased one runs the
 /// modules of each of its phases, so what the link would hold is the modules of
-/// all of them together.
+/// all of them together. Counted over the ONE walk of a stated configuration
+/// ([`super::attachable_versions::stated_modules`]), so this bound and the rule
+/// each of those modules is held to cannot come to disagree about which modules
+/// a configuration states.
 pub fn modules_in_flows(flows: &[Flow]) -> usize {
-    flows
-        .iter()
-        .map(|flow| match &flow.pipeline {
-            FlowPipeline::Sequential(pipeline) => pipeline.modules.len(),
-            FlowPipeline::Phased(pipeline) => {
-                pipeline.phases.iter().map(|phase| phase.modules.len()).sum()
-            }
-        })
-        .sum()
+    super::attachable_versions::stated_modules(flows).count()
 }
 
 #[cfg(test)]
