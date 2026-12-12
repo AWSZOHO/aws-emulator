@@ -317,3 +317,564 @@ impl super::ComAmazonawsCloudformationCloudformationState {
         owed
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ::std::time::{Duration, SystemTime};
+
+    use super::super::{
+        resource_status, status, ComAmazonawsCloudformationCloudformationState, StoredStack,
+        CONFIGURATION_COMPLETE, DEFAULT_REGION, STACK_RESOURCE_TYPE,
+    };
+    use super::{body_of, owed_by, topics_digest, NOTIFICATION_KEYS};
+
+    /// The Region the stacks below belong to, and so the Region a claim is made for.
+    const REGION: &str = DEFAULT_REGION;
+
+    /// The type of the resource every per-resource event below is about.
+    const RESOURCE_TYPE: &str = "AWS::SQS::Queue";
+
+    /// The logical id those events name.
+    const PROBE: &str = "Probe";
+
+    /// The topics one row gives a stack: `count` distinct ARNs.
+    ///
+    /// The most a row asks for is the most the member admits — `NotificationARNs` is a list of
+    /// length 0..5 (`smithy_query(query="shape",shape="NotificationARNs")`).
+    fn topics(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("arn:aws:sns:{REGION}:000000000000:stack-events-{index}"))
+            .collect()
+    }
+
+    /// A stack of [`REGION`] carrying `named` topics, with nothing recorded on it yet.
+    fn stack(name: &str, named: Vec<String>) -> StoredStack {
+        let mut stack = StoredStack::new(
+            format!("arn:aws:cloudformation:{REGION}:000000000000:stack/{name}/0001"),
+            name.to_string(),
+            None,
+            SystemTime::UNIX_EPOCH,
+        );
+        stack.region = REGION.to_string();
+        stack.notification_arns = named;
+        stack
+    }
+
+    /// The store a claim is made against, holding `stacks`.
+    fn store(stacks: Vec<StoredStack>) -> ComAmazonawsCloudformationCloudformationState {
+        ComAmazonawsCloudformationCloudformationState {
+            stacks,
+            ..Default::default()
+        }
+    }
+
+    /// The instant the events of one row are recorded at.
+    fn recorded_at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1)
+    }
+
+    /// One message body parsed back into the `Key='value'` pairs it states, in the order it
+    /// states them.
+    ///
+    /// A line that is not one such pair is kept as a key of its own with no value, so a
+    /// malformed line fails the row it belongs to rather than being passed over.
+    fn pairs(body: &str) -> Vec<(String, String)> {
+        body.lines()
+            .map(|line| match line.split_once("='") {
+                Some((key, rest)) => (
+                    key.to_string(),
+                    rest.strip_suffix('\'').unwrap_or(rest).to_string(),
+                ),
+                None => (line.to_string(), String::new()),
+            })
+            .collect()
+    }
+
+    /// What one body states for `key`, or `None` where it states no line for it.
+    fn value_of(body: &str, key: &str) -> Option<String> {
+        pairs(body)
+            .into_iter()
+            .find(|(stated, _)| stated == key)
+            .map(|(_, value)| value)
+    }
+
+    /// Every event a stack records owes ONE message per event, published to EACH topic the
+    /// stack names — and a stack naming no topic owes nothing at all.
+    #[test]
+    fn every_recorded_event_owes_one_message_to_each_topic() {
+        struct Row {
+            case: &'static str,
+            /// How many topics the stack names.
+            topics: usize,
+            /// How many per-resource transitions are recorded beside the stack's own event.
+            resource_events: usize,
+        }
+        let rows = [
+            Row {
+                case: "a stack naming no topic",
+                topics: 0,
+                resource_events: 2,
+            },
+            Row {
+                case: "one topic and one resource transition",
+                topics: 1,
+                resource_events: 1,
+            },
+            Row {
+                case: "two topics and three resource transitions",
+                topics: 2,
+                resource_events: 3,
+            },
+            Row {
+                case: "the five topics the member admits, and no resource at all",
+                topics: 5,
+                resource_events: 0,
+            },
+        ];
+
+        for row in rows {
+            let named = topics(row.topics);
+            let mut recorded = stack("notified", named.clone());
+            let at = recorded_at();
+            recorded.record_event(at, status::CREATE_IN_PROGRESS, None, None, None);
+            for index in 0..row.resource_events {
+                recorded.record_resource_event(
+                    at,
+                    &format!("{PROBE}{index}"),
+                    None,
+                    RESOURCE_TYPE,
+                    resource_status::CREATE_IN_PROGRESS,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+            }
+            let mut store = store(vec![recorded]);
+
+            let claimed = store.claim_owed_notifications(REGION);
+            if row.topics == 0 {
+                assert!(
+                    claimed.is_empty(),
+                    "case {:?}: a stack naming no topic owes nothing, got {claimed:?}",
+                    row.case
+                );
+            } else {
+                assert_eq!(
+                    claimed.len(),
+                    1,
+                    "case {:?}: expected the one stack's notifications, got {claimed:?}",
+                    row.case
+                );
+                assert_eq!(
+                    claimed[0].topics, named,
+                    "case {:?}: expected the messages to go to {named:?}, got {:?}",
+                    row.case, claimed[0].topics
+                );
+                assert_eq!(
+                    claimed[0].messages.len(),
+                    row.resource_events + 1,
+                    "case {:?}: expected one message per recorded event, got {:?}",
+                    row.case,
+                    claimed[0].messages
+                );
+            }
+
+            // Claiming is TAKING: nothing recorded is owed twice, however many callers claim.
+            let again = store.claim_owed_notifications(REGION);
+            assert!(
+                again.is_empty(),
+                "case {:?}: a claimed notification is not owed a second time, got {again:?}",
+                row.case
+            );
+        }
+    }
+
+    /// One message states the event as `Key='value'` lines, in the fixed order, with each
+    /// member's own form for an event that carries no value for it.
+    #[test]
+    fn each_message_states_its_event_as_quoted_lines() {
+        struct Row {
+            case: &'static str,
+            /// Whether the event is the STACK's own transition or one of a resource.
+            stack_level: bool,
+            /// The physical resource the event names, for a resource-level row.
+            physical: Option<&'static str>,
+            reason: Option<&'static str>,
+            detailed: Option<&'static str>,
+            properties: Option<&'static str>,
+            token: Option<&'static str>,
+        }
+        let rows = [
+            Row {
+                case: "the stack's own transition, with a reason and a client request token",
+                stack_level: true,
+                physical: None,
+                reason: Some("User Initiated"),
+                detailed: None,
+                properties: None,
+                token: Some("token-1"),
+            },
+            Row {
+                case: "a resource nothing has created yet, under no token",
+                stack_level: false,
+                physical: None,
+                reason: None,
+                detailed: None,
+                properties: None,
+                token: None,
+            },
+            Row {
+                case: "a created resource whose configuration has been applied",
+                stack_level: false,
+                physical: Some("probe-queue"),
+                reason: Some("Resource creation Initiated"),
+                detailed: Some(CONFIGURATION_COMPLETE),
+                properties: Some(r#"{"QueueName":"probe-queue"}"#),
+                token: Some("token-2"),
+            },
+            Row {
+                case: "a failure whose reason carries punctuation and a multi-byte character",
+                stack_level: false,
+                physical: Some("probe-queue"),
+                reason: Some("Resource handler returned message: \"Queue 'probé' exists\""),
+                detailed: None,
+                properties: None,
+                token: None,
+            },
+        ];
+
+        let named = topics(1);
+        for row in rows {
+            let name = "stated";
+            let mut recorded = stack(name, named.clone());
+            let stack_id = recorded.stack_id.clone();
+            let at = recorded_at();
+            let reported_status = match row.stack_level {
+                true => status::CREATE_IN_PROGRESS,
+                false => resource_status::CREATE_IN_PROGRESS,
+            };
+            if row.stack_level {
+                recorded.record_event(
+                    at,
+                    reported_status,
+                    row.reason.map(ToString::to_string),
+                    None,
+                    row.token.map(ToString::to_string),
+                );
+            } else {
+                recorded.record_resource_event(
+                    at,
+                    PROBE,
+                    row.physical.map(ToString::to_string),
+                    RESOURCE_TYPE,
+                    reported_status,
+                    row.reason.map(ToString::to_string),
+                    row.detailed,
+                    row.properties.map(ToString::to_string),
+                    None,
+                    row.token.map(ToString::to_string),
+                );
+            }
+            let event = recorded
+                .events
+                .back()
+                .expect("the event just recorded is the last one")
+                .clone();
+            let body = body_of(&event);
+
+            // The keys, in the order the body fixes: every one of them, less the two a body
+            // states only for an event that HAS them — the physical resource an event about a
+            // resource nothing has created yet does not name, and the principal, which only
+            // the stack's own event carries.
+            //
+            // The order is written out here rather than read off the module's own constant, so
+            // a reordering of that constant is caught by this row. Thirteen of these keys are
+            // the recorded line set of a stack-event notification, in the order it carries
+            // them; `DetailedStatus` is the one line beside them that is not claimed as
+            // recorded — it is `StackEvent$DetailedStatus`, which this service reports to every
+            // reader of an event through one reading ([`super::super::detailed_status_of`]), and
+            // it is stated here so this row pins WHERE in the order it lands.
+            const STATED_ORDER: [&str; 14] = [
+                "StackId",
+                "Timestamp",
+                "EventId",
+                "LogicalResourceId",
+                "Namespace",
+                "PhysicalResourceId",
+                "PrincipalId",
+                "ResourceProperties",
+                "ResourceStatus",
+                "ResourceStatusReason",
+                "DetailedStatus",
+                "ResourceType",
+                "StackName",
+                "ClientRequestToken",
+            ];
+            assert_eq!(
+                NOTIFICATION_KEYS, STATED_ORDER,
+                "the keys a notification carries are {STATED_ORDER:?}, got {NOTIFICATION_KEYS:?}"
+            );
+            // The form a member the event carries no value for is published as, written out for
+            // the same reason the order above is.
+            const ABSENT: &str = "null";
+            assert_eq!(
+                super::ABSENT_VALUE, ABSENT,
+                "a member the event carries nothing for is published as {ABSENT:?}, got {:?}",
+                super::ABSENT_VALUE
+            );
+            let physical = match row.stack_level {
+                true => Some(stack_id.clone()),
+                false => row.physical.map(ToString::to_string),
+            };
+            let expected_keys: Vec<&str> = STATED_ORDER
+                .iter()
+                .copied()
+                .filter(|key| match *key {
+                    "PhysicalResourceId" => physical.is_some(),
+                    "PrincipalId" => row.stack_level,
+                    _ => true,
+                })
+                .collect();
+            let stated_keys: Vec<String> =
+                pairs(&body).into_iter().map(|(key, _)| key).collect();
+            assert_eq!(
+                stated_keys, expected_keys,
+                "case {:?}: expected the body to state {expected_keys:?} in that order, got \
+                 {stated_keys:?} from {body:?}",
+                row.case
+            );
+
+            // ...and the value of each member whose value the event itself fixes, with the
+            // absent form of each member the event carries nothing for.
+            let expected: Vec<(&str, String)> = vec![
+                ("StackId", stack_id.clone()),
+                (
+                    "LogicalResourceId",
+                    match row.stack_level {
+                        true => name.to_string(),
+                        false => PROBE.to_string(),
+                    },
+                ),
+                (
+                    "ResourceProperties",
+                    match row.stack_level {
+                        true => ABSENT.to_string(),
+                        false => row
+                            .properties
+                            .unwrap_or(ABSENT)
+                            .to_string(),
+                    },
+                ),
+                ("ResourceStatus", reported_status.to_string()),
+                (
+                    "ResourceStatusReason",
+                    row.reason.unwrap_or_default().to_string(),
+                ),
+                (
+                    "DetailedStatus",
+                    match row.stack_level {
+                        true => String::new(),
+                        false => row.detailed.unwrap_or_default().to_string(),
+                    },
+                ),
+                (
+                    "ResourceType",
+                    match row.stack_level {
+                        true => STACK_RESOURCE_TYPE.to_string(),
+                        false => RESOURCE_TYPE.to_string(),
+                    },
+                ),
+                ("StackName", name.to_string()),
+                ("ClientRequestToken", row.token.unwrap_or(ABSENT).to_string()),
+            ];
+            for (key, want) in expected {
+                let stated = value_of(&body, key);
+                assert_eq!(
+                    stated.as_deref(),
+                    Some(want.as_str()),
+                    "case {:?}: expected {key}='{want}', got {stated:?} from {body:?}",
+                    row.case
+                );
+            }
+            if let Some(physical) = &physical {
+                assert_eq!(
+                    value_of(&body, "PhysicalResourceId").as_deref(),
+                    Some(physical.as_str()),
+                    "case {:?}: expected the physical resource the event names, got {body:?}",
+                    row.case
+                );
+            }
+
+            // The three members this service itself fills: the event's own id, the account the
+            // stack belongs to and — on the stack's own event — the principal that operated
+            // it. Each is stated, and none of them empty.
+            for key in ["EventId", "Namespace"] {
+                let stated = value_of(&body, key).unwrap_or_default();
+                assert!(
+                    !stated.is_empty(),
+                    "case {:?}: expected {key} to be stated, got {body:?}",
+                    row.case
+                );
+            }
+            if row.stack_level {
+                let principal = value_of(&body, "PrincipalId").unwrap_or_default();
+                assert!(
+                    !principal.is_empty(),
+                    "case {:?}: expected the operating principal to be stated, got {body:?}",
+                    row.case
+                );
+            }
+
+            // The instant, to the millisecond, which is the precision a notification carries.
+            let timestamp = value_of(&body, "Timestamp").unwrap_or_default();
+            let fraction = timestamp
+                .strip_suffix('Z')
+                .and_then(|instant| instant.split_once('.'))
+                .map(|(_, fraction)| fraction.to_string())
+                .unwrap_or_default();
+            assert!(
+                timestamp.contains('T')
+                    && fraction.len() == 3
+                    && fraction.chars().all(|digit| digit.is_ascii_digit()),
+                "case {:?}: expected a UTC instant with three fractional digits, got \
+                 {timestamp:?}",
+                row.case
+            );
+        }
+    }
+
+    /// An event is published to the topics in force WHEN IT WAS RECORDED: clearing the list
+    /// stops the stream, and naming a topic again resumes it from the events recorded after.
+    #[test]
+    fn an_event_owes_only_the_topics_in_force_when_it_was_recorded() {
+        let named = topics(1);
+        let other = vec![format!("arn:aws:sns:{REGION}:000000000000:stack-events-other")];
+        let at = recorded_at();
+
+        let mut recorded = stack("switched", named.clone());
+        recorded.record_event(at, status::UPDATE_IN_PROGRESS, None, None, None);
+        let mut store = store(vec![recorded]);
+
+        let claimed = store.claim_owed_notifications(REGION);
+        assert_eq!(
+            claimed.len(),
+            1,
+            "a stack naming a topic owes its recorded event, got {claimed:?}"
+        );
+        assert_eq!(
+            claimed[0].topics, named,
+            "expected the message to go to {named:?}, got {:?}",
+            claimed[0].topics
+        );
+
+        // Cleared: what is recorded under no topic owes nothing, so the stream stops.
+        let held = &mut store.stacks[0];
+        held.notification_arns.clear();
+        held.record_event(at, status::UPDATE_COMPLETE, None, None, None);
+        let silent = store.claim_owed_notifications(REGION);
+        assert!(
+            silent.is_empty(),
+            "an explicitly cleared list stops the stream, got {silent:?}"
+        );
+
+        // Named again: the stream resumes with the events recorded from then on, and the
+        // window in which the stack named nothing is not delivered as a backlog.
+        let held = &mut store.stacks[0];
+        held.notification_arns = other.clone();
+        held.record_event(at, status::DELETE_IN_PROGRESS, None, None, None);
+        let resumed = store.claim_owed_notifications(REGION);
+        assert_eq!(
+            resumed.len(),
+            1,
+            "naming a topic again resumes the stream, got {resumed:?}"
+        );
+        assert_eq!(
+            resumed[0].topics, other,
+            "expected the resumed stream to go to {other:?}, got {:?}",
+            resumed[0].topics
+        );
+        assert_eq!(
+            resumed[0].messages.len(),
+            1,
+            "expected only the event recorded under the list in force, got {:?}",
+            resumed[0].messages
+        );
+        assert_eq!(
+            value_of(&resumed[0].messages[0], "ResourceStatus").as_deref(),
+            Some(status::DELETE_IN_PROGRESS),
+            "expected the event recorded after the topic was named again, got {:?}",
+            resumed[0].messages
+        );
+    }
+
+    /// A claim takes the notifications of the stacks of the Region it is made for, and of no
+    /// other Region's.
+    #[test]
+    fn a_claim_takes_only_the_stacks_of_its_own_region() {
+        let elsewhere = "us-west-2";
+        let named = topics(1);
+        let mut recorded = stack("elsewhere", named.clone());
+        recorded.region = elsewhere.to_string();
+        recorded.record_event(recorded_at(), status::CREATE_COMPLETE, None, None, None);
+        let mut store = store(vec![recorded]);
+
+        let claimed = store.claim_owed_notifications(REGION);
+        assert!(
+            claimed.is_empty(),
+            "case {REGION:?}: a stack of another Region owes this one nothing, got {claimed:?}"
+        );
+        let claimed = store.claim_owed_notifications(elsewhere);
+        assert_eq!(
+            claimed.len(),
+            1,
+            "case {elsewhere:?}: expected the stack of that Region to owe its event, got \
+             {claimed:?}"
+        );
+    }
+
+    /// The digest an event carries tells its topic list apart from every other list, and a
+    /// stack naming none owes nothing to digest.
+    #[test]
+    fn a_topic_lists_digest_tells_it_apart_from_every_other_list() {
+        assert!(
+            owed_by(&[]).is_none(),
+            "a stack naming no topic owes no notification"
+        );
+        assert!(
+            owed_by(&topics(1)).is_some(),
+            "a stack naming a topic owes a notification for what it records"
+        );
+
+        let entry = |text: &str| text.to_string();
+        for (case, left, right) in [
+            (
+                "the same characters split differently",
+                vec![entry("ab"), entry("c")],
+                vec![entry("a"), entry("bc")],
+            ),
+            (
+                "the same entries in the other order",
+                vec![entry("a"), entry("b")],
+                vec![entry("b"), entry("a")],
+            ),
+            (
+                "one entry more",
+                vec![entry("a")],
+                vec![entry("a"), entry("b")],
+            ),
+            ("an entry renamed", topics(2), {
+                let mut renamed = topics(2);
+                renamed[1].push('x');
+                renamed
+            }),
+        ] {
+            assert_ne!(
+                topics_digest(&left),
+                topics_digest(&right),
+                "case {case:?}: {left:?} and {right:?} must not digest alike"
+            );
+        }
+    }
+}
