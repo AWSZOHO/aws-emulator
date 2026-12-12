@@ -552,10 +552,19 @@ struct Refusal {
 }
 
 /// The one-clause refusal this family words a broken constraint with: `/policy-engines` is
-/// not one of the value-less families, so the clause quotes the value the member held.
-fn one_clause(value: &str, member: &str, requirement: &str) -> String {
+/// served by the POLICY backend of this endpoint, whose clause addresses the offending member
+/// as the JSON pointer that names it in the request, quotes no value of the caller's, states
+/// the LENGTH a `@length` check counted in front of the member, and sits inside an envelope
+/// whose violation count is followed by a full stop
+/// (`src/service/validation/policy_form.rs`; `tests/all/policy_refusal_wording.rs` asserts
+/// that form over the whole family).
+fn one_clause(length: Option<usize>, pointer: &str, requirement: &str) -> String {
+    let subject = match length {
+        Some(length) => format!("Value with length {length} "),
+        None => "Value ".to_string(),
+    };
     format!(
-        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+        "1 validation error detected. {subject}at '{pointer}' failed to satisfy \
          constraint: {requirement}"
     )
 }
@@ -579,42 +588,40 @@ async fn a_request_outside_the_modelled_constraints_is_refused() {
         Refusal {
             case: "a name that does not start with a letter",
             body: json!({"name": "9Engine"}),
-            message: one_clause("9Engine", "name", name_pattern),
+            message: one_clause(None, "/name", name_pattern),
         },
         Refusal {
             case: "a name carrying a character the pattern excludes",
             body: json!({"name": "Engine-with-hyphens"}),
-            message: one_clause("Engine-with-hyphens", "name", name_pattern),
+            message: one_clause(None, "/name", name_pattern),
         },
         Refusal {
             case: "a name one character past the length maximum",
             body: json!({"name": too_long_name.clone()}),
             message: one_clause(
-                &too_long_name,
-                "name",
-                &format!("Member must have length less than or equal to {MAX_NAME_LENGTH}"),
+                Some(too_long_name.chars().count()),
+                "/name",
+                &format!("Member must have length between 1 and {MAX_NAME_LENGTH}, inclusive"),
             ),
         },
         Refusal {
             case: "a client token below the length minimum",
             body: json!({"name": "Valid_engine", "clientToken": short_token}),
             message: one_clause(
-                short_token,
-                "clientToken",
-                "Member must have length greater than or equal to 33",
+                Some(short_token.chars().count()),
+                "/clientToken",
+                "Member must have length between 33 and 256, inclusive",
             ),
         },
         Refusal {
             case: "a key ARN outside the KMS key pattern",
             body: json!({"name": "Valid_engine", "encryptionKeyArn": malformed_key}),
-            message: one_clause(malformed_key, "encryptionKeyArn", key_pattern),
+            message: one_clause(None, "/encryptionKeyArn", key_pattern),
         },
         Refusal {
             case: "no name at all",
             body: json!({}),
-            message: "1 validation error detected: Value null at 'name' failed to satisfy \
-                      constraint: Member must not be null"
-                .to_string(),
+            message: one_clause(None, "/name", "Member must not be null"),
         },
     ];
 

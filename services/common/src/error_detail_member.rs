@@ -88,7 +88,9 @@
 //! pre-handler renderer does not know and its synthetic shape has no member for. It owns the
 //! same response-level rewrite as the renames above (the same bodies left alone, the same
 //! `content-length` correction), so a service states only which members its wire carries and
-//! what class they hold.
+//! what class they hold. [`with_error_body_list_member`] is that same writer for a member
+//! holding a LIST OF STRUCTURES rather than one string — the per-field list a validation
+//! refusal states its member complaints in, which that renderer has no channel for either.
 //!
 //! # The shape a NESTED structure names
 //!
@@ -314,6 +316,74 @@ pub fn with_restated_detail_member(
 ) -> RtResponse {
     with_rewritten_body(resp, |body| {
         restated_detail_member(body, modelled_shapes, from, to, restated)
+    })
+}
+
+/// `body` with the LIST member `list_member` WRITTEN as one JSON object per entry of
+/// `entries`, or `None` when there is nothing to write: the body is not a JSON object, its
+/// `__type` names no shape in `modelled_shapes`, `entries` is empty, or it already carries
+/// that member.
+///
+/// For a service whose error body carries a LIST OF STRUCTURES the layer that rendered one
+/// could not write — the per-field list a `ValidationException` states a member complaint in,
+/// where the framework's pre-handler refusal renderer has an error code and a message and
+/// nothing else ([`smithy_server_runtime::Refused`]) while the model declares that list
+/// beside them. [`error_body_with_members`] is the same rule for a member holding one STRING;
+/// this one is its list form, and each entry is `(member name, value)` pairs written as JSON
+/// strings.
+///
+/// PRECONDITION, as for [`renamed_detail_member_always_present`]: `modelled_shapes` are
+/// shapes whose model DECLARES `list_member`, since that is what makes writing it faithful.
+///
+/// Idempotent and non-destructive: a body that already carries `list_member` keeps the list IT
+/// holds — so a body a handler serialized from the model's own shape keeps its own entries,
+/// and writing twice writes once.
+pub fn error_body_with_list_member(
+    body: &[u8],
+    modelled_shapes: &[&str],
+    list_member: &str,
+    entries: &[&[(&str, &str)]],
+) -> Option<Vec<u8>> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut document = modelled_error_document(body, modelled_shapes)?;
+    let object: &mut Map<String, Value> = document.as_object_mut()?;
+    if object.contains_key(list_member) {
+        return None;
+    }
+    let written: Vec<Value> = entries
+        .iter()
+        .map(|entry| {
+            Value::Object(
+                entry
+                    .iter()
+                    .map(|(member, value)| {
+                        ((*member).to_string(), Value::String((*value).to_string()))
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    object.insert(list_member.to_string(), Value::Array(written));
+    serde_json::to_vec(&document).ok()
+}
+
+/// `resp` with the LIST member `list_member` present on its error body
+/// ([`error_body_with_list_member`]).
+///
+/// The same responses are left untouched, byte for byte, as by every other rewrite here: a
+/// success, a streamed body, a body whose `__type` names no shape of the serving service's
+/// model, and one that already carries that member.
+#[must_use]
+pub fn with_error_body_list_member(
+    resp: RtResponse,
+    modelled_shapes: &[&str],
+    list_member: &str,
+    entries: &[&[(&str, &str)]],
+) -> RtResponse {
+    with_rewritten_body(resp, |body| {
+        error_body_with_list_member(body, modelled_shapes, list_member, entries)
     })
 }
 
@@ -833,5 +903,88 @@ mod tests {
                 "case {case:?}: expected {expected:?} under the modelled member, got {object:?}"
             );
         }
+    }
+
+    /// A list member the rendering layer had no channel for is written as one JSON object per
+    /// entry, and the same bodies are left alone as by every other rewrite here.
+    #[test]
+    fn a_list_member_is_written_as_one_object_per_entry() {
+        const LIST: &str = "fieldList";
+        let entries: [&[(&str, &str)]; 2] = [
+            &[("path", "/maxResults"), ("message", "out of range")],
+            &[("path", "/name"), ("message", "too long")],
+        ];
+
+        let written = error_body_with_list_member(
+            br#"{"__type":"BadRequestException","message":"two broken rules"}"#,
+            &SHAPES,
+            LIST,
+            &entries,
+        )
+        .expect("the list is written");
+        let object = decoded(written);
+        assert_eq!(
+            object.get("message").and_then(Value::as_str),
+            Some("two broken rules"),
+            "case \"the rendered body\": the renderer's own members are untouched, got {object:?}"
+        );
+        let listed = object
+            .get(LIST)
+            .and_then(Value::as_array)
+            .expect("the list is an array");
+        assert_eq!(
+            listed.len(),
+            2,
+            "case \"two entries\": one object per entry, got {listed:?}"
+        );
+        for (entry, written) in entries.iter().zip(listed) {
+            for (member, value) in entry.iter() {
+                assert_eq!(
+                    written.get(*member).and_then(Value::as_str),
+                    Some(*value),
+                    "case {member:?}: expected {value:?}, got {written:?}"
+                );
+            }
+        }
+
+        for (case, body) in [
+            (
+                "a body already carrying the list",
+                r#"{"__type":"BadRequestException","fieldList":[{"path":"/own"}]}"#,
+            ),
+            (
+                "a shape the model does not declare",
+                r#"{"__type":"NotImplemented","message":"no"}"#,
+            ),
+            ("not JSON", "<Error/>"),
+        ] {
+            assert!(
+                error_body_with_list_member(body.as_bytes(), &SHAPES, LIST, &entries).is_none(),
+                "case {case:?}: expected no rewrite"
+            );
+        }
+        assert!(
+            error_body_with_list_member(
+                br#"{"__type":"BadRequestException","message":"nothing broke"}"#,
+                &SHAPES,
+                LIST,
+                &[],
+            )
+            .is_none(),
+            "case \"no entries\": expected no rewrite"
+        );
+
+        // A success is not an error body, so no list is written onto one.
+        let body = r#"{"__type":"BadRequestException","message":"no"}"#;
+        let resp = RtResponse::new(
+            aws_smithy_runtime_api::http::StatusCode::try_from(200u16).expect("200"),
+            SdkBody::from(body),
+        );
+        let answered = with_error_body_list_member(resp, &SHAPES, LIST, &entries);
+        assert_eq!(
+            answered.body().bytes().expect("bytes"),
+            body.as_bytes(),
+            "a success body must be byte-identical"
+        );
     }
 }

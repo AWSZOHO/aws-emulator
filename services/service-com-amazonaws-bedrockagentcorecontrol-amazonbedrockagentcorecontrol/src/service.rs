@@ -470,8 +470,10 @@ enum PreHandler {
     /// account is not entitled to the feature the request addresses (see [`entitlement`]).
     /// Rendered at the 403 the protocol gives an authorization refusal.
     Denied(Refused),
-    /// It breaks modelled constraints, worded as [`validation`] states them.
-    Invalid(Vec<Violation>, Refused),
+    /// It breaks modelled constraints, worded as [`validation`] states them — the code and
+    /// the message, plus the per-field entries the serving backend's form carries beside
+    /// them, which are written onto the rendered body.
+    Invalid(Vec<Violation>, validation::StatedRefusal),
 }
 
 /// This service's pre-handler answer to `req` for the operation `O`: the authorization
@@ -562,12 +564,17 @@ where
                         req,
                     )
                 }
+                // The per-field list travels beside the words because the framework's
+                // refusal renderer has no channel for it, so it is written onto the body
+                // that renderer produced ([`validation::with_field_list`]) — which leaves
+                // the status, the headers and the message with the renderer that owns them.
                 Some(PreHandler::Invalid(violations, stated)) => {
-                    return svc.definition().refusal_response(
+                    let rendered = svc.definition().refusal_response(
                         ProtocolError::Invalid(violations),
-                        Some(stated),
+                        Some(stated.refused),
                         req,
-                    )
+                    );
+                    return validation::with_field_list(rendered, &stated.fields);
                 }
                 None => {}
             }
@@ -734,12 +741,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
+        // A refusal that reaches this seam carries the words alone: the per-field list the
+        // policy backend's form states (rule 9 of [`validation`]) is written onto the
+        // RENDERED response, which this seam never sees, and the operation it would be
+        // about is exactly what is unknown here.
         validation::refusal(
             violations,
             None,
             validation::Echo::Submitted,
             &HashMap::new(),
         )
+        .map(|stated| stated.refused)
     }
 
     fn override_routing_error(

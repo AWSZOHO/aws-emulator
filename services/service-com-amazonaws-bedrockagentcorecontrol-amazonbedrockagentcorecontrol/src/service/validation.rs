@@ -39,12 +39,16 @@
 //!    by one of the backends listed in [`VALUE_LESS_FAMILIES`], whose clause states the
 //!    member and the requirement alone. See that constant for the evidence and for why the
 //!    family, not the member, decides.
-//! 6. the FORM: rules 1, 2 and 5 are the form all but one of this endpoint's backends state
-//!    a refusal in. The family served by the backend listed in [`pointer_form::FAMILIES`]
-//!    states the other one: no violation count, the member addressed as the JSON pointer
-//!    that names it in the request, no value at all, and a `@range` or `@length` violation
-//!    stated as the WINDOW the model declares rather than the single bound the value fell
-//!    outside ([`pointer_form`]). Which of the two an operation is worded in is read off
+//! 6. the FORM: rules 1, 2 and 5 are the form most of this endpoint's backends state a
+//!    refusal in. Two of them state a POINTER form instead — the member addressed as the
+//!    JSON pointer that names it in the request, no value of the caller's at all, and a
+//!    `@range` or `@length` violation stated as the WINDOW the model declares rather than
+//!    the single bound the value fell outside ([`windows`]) — and those two differ from each
+//!    other in the envelope and in one half of the clause: the family served by the backend
+//!    listed in [`pointer_form::FAMILIES`] prefixes no violation count ([`pointer_form`]),
+//!    while the families served by the one listed in [`policy_form::FAMILIES`] keep rule 1's
+//!    count with a full stop after it and state the LENGTH a `@length` check counted in
+//!    front of the member ([`policy_form`]). Which form an operation is worded in is read off
 //!    the same modelled `@http` URI rule 5's policy is.
 //! 7. the VALUE SET an enum clause enumerates is the one this endpoint PUBLISHES for the
 //!    type, which for a type the shipped model's snapshot does not agree with is a set — and
@@ -63,6 +67,16 @@
 //! [`ElementConstraintsTrait`](aws_smithy_schema_server::constraints::ElementConstraintsTrait),
 //! which is why [`refusal`] takes the operation's input schema.
 //!
+//! 9. the FIELD LIST: the refusal of a [`policy_form::FAMILIES`] operation also carries the
+//!    modelled `ValidationException.fieldList`, one entry per clause, naming the member by
+//!    the same pointer its clause does and restating that clause as its own message. A
+//!    [`Refused`] carries an error code and a message and nothing else, so the entries
+//!    travel beside it ([`StatedRefusal`]) and the seam that renders the response writes
+//!    them onto the rendered body ([`with_field_list`]). The entry names its member under
+//!    `path`: that is the member the recorded refusals of that backend carry, while the
+//!    snapshot of this endpoint's model declares `ValidationExceptionField` with `name`
+//!    instead, and a client of the policy surface reads the one the wire carries.
+//!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are what the framework
 //! already answers a constraint failure with on this `restJson1` service, and what every
 //! operation of this service models for one; they are restated, not changed, because a
@@ -76,12 +90,15 @@ use aws_smithy_schema_server::constraints::{
     self, ElementConstraintsTrait, EnumTrait, LengthTrait, PatternTrait, RangeTrait, Violation,
     ViolationKind,
 };
+use aws_smithy_runtime_api::http::Response as RtResponse;
 use service_common::validation::{list_of_element, unanchored};
 use smithy_server_runtime::Refused;
 
 mod float_values;
 pub(super) mod pointer_form;
+pub(super) mod policy_form;
 mod published_value_sets;
+mod windows;
 
 /// The error code a constraint failure is named by: the shape
 /// `com.amazonaws.bedrockagentcorecontrol#ValidationException`, which every operation of
@@ -137,13 +154,16 @@ const ELEMENT_SET_OPEN: &str = "Member must satisfy constraint: [";
 const CLAUSE_MARKER: &str = "failed to satisfy constraint: ";
 
 /// Whether the backend serving an operation states its refusals in the counted clause rules
-/// 1, 2 and 5 state, or in the pointer form [`pointer_form`] states (rule 6).
+/// 1, 2 and 5 state, or in one of the two pointer forms (rule 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
     /// `N validation error(s) detected: ` over clauses naming a dotted member path.
     Counted,
     /// `validation error detected. ` over clauses naming a JSON pointer.
     Pointer,
+    /// `N validation error(s) detected. ` over clauses naming a JSON pointer, with a
+    /// `fieldList` beside them.
+    Policy,
 }
 
 /// The clause form the operation whose input is `input_schema` is worded in (rule 6):
@@ -152,6 +172,7 @@ enum Form {
 fn form_of(input_schema: &Schema) -> Form {
     match family_of(input_schema) {
         Some(family) if pointer_form::FAMILIES.contains(&family) => Form::Pointer,
+        Some(family) if policy_form::FAMILIES.contains(&family) => Form::Policy,
         _ => Form::Counted,
     }
 }
@@ -206,12 +227,81 @@ pub(super) fn refusal(
     input_schema: Option<&Schema>,
     echo: Echo,
     lists: &HashMap<String, String>,
-) -> Option<Refused> {
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message: message(violations, input_schema, echo, lists)?,
+) -> Option<StatedRefusal> {
+    let stated = stated(violations, input_schema, echo, lists)?;
+    Some(StatedRefusal {
+        refused: Refused {
+            code: VALIDATION_EXCEPTION.to_string(),
+            message: stated.message,
+        },
+        fields: stated.fields,
     })
 }
+
+/// How this service states one refusal: the code and the message a [`Refused`] carries, and
+/// the `fieldList` entries the form that states it carries BESIDE one (rule 9) — empty for
+/// every form that carries none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StatedRefusal {
+    pub(super) refused: Refused,
+    pub(super) fields: Vec<StatedField>,
+}
+
+/// One `ValidationException.fieldList` entry: the member a clause is about, and that clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StatedField {
+    /// The member, as the pointer that names it in the request.
+    pub(super) path: String,
+    /// The clause stated about it, as the message the entry carries.
+    pub(super) message: String,
+}
+
+/// `resp`, the refusal a renderer answered this request with, carrying `fields` as its
+/// `ValidationException.fieldList` (rule 9).
+///
+/// The framework's refusal renderer writes an error code and a message and nothing else
+/// ([`Refused`]), so the list is written onto the body it rendered rather than beside it —
+/// through the tree's one writer of a member that renderer has no channel for
+/// ([`service_common::error_detail_member::with_error_body_list_member`]), so the status, the
+/// `content-type`, the `x-amzn-errortype` header, the `__type` discriminator, the message and
+/// the advertised length all stay where they are owned. Nothing is written when there are no
+/// entries, when the body is not one this service's model declares the member on, or when it
+/// already carries a list — a body a HANDLER serialized states its own.
+pub(super) fn with_field_list(resp: RtResponse, fields: &[StatedField]) -> RtResponse {
+    let entries: Vec<[(&str, &str); 2]> = fields
+        .iter()
+        .map(|field| {
+            [
+                (FIELD_PATH_MEMBER, field.path.as_str()),
+                (FIELD_MESSAGE_MEMBER, field.message.as_str()),
+            ]
+        })
+        .collect();
+    let entries: Vec<&[(&str, &str)]> = entries.iter().map(|entry| &entry[..]).collect();
+    service_common::error_detail_member::with_error_body_list_member(
+        resp,
+        FIELD_LIST_SHAPES,
+        FIELD_LIST_MEMBER,
+        &entries,
+    )
+}
+
+/// The error shapes of this model that declare [`FIELD_LIST_MEMBER`] — the precondition the
+/// shared writer states, and what keeps the list off any other error body this service
+/// renders.
+const FIELD_LIST_SHAPES: &[&str] = &[VALIDATION_EXCEPTION];
+
+/// The member `ValidationException` carries its per-field list in
+/// (`smithy_query(query="shape",shape="ValidationException")`).
+const FIELD_LIST_MEMBER: &str = "fieldList";
+
+/// The member one entry of that list names its field by, as the recorded refusals of the
+/// policy backend spell it (rule 9).
+const FIELD_PATH_MEMBER: &str = "path";
+
+/// The member one entry of that list carries its clause in
+/// (`smithy_query(query="shape",shape="ValidationExceptionField")`).
+const FIELD_MESSAGE_MEMBER: &str = "message";
 
 /// This service's wording for a constraint violation a HANDLER found, as the `message` of
 /// the modelled `ValidationException` it answers with.
@@ -239,14 +329,34 @@ pub(crate) fn handler_refusal_message(
     )
 }
 
-/// The `message` for a set of violations: one clause per failing (member, requirement) in
-/// the order the walk found them, inside the envelope the serving backend states (rule 6).
+/// The `message` alone for a set of violations, for a caller that states the rest of the
+/// refusal itself ([`handler_refusal_message`] and this module's own tests).
 fn message(
     violations: &[Violation],
     input_schema: Option<&Schema>,
     echo: Echo,
     lists: &HashMap<String, String>,
 ) -> Option<String> {
+    stated(violations, input_schema, echo, lists).map(|stated| stated.message)
+}
+
+/// What one refusal states: the message, and the `fieldList` entries the serving backend's
+/// form carries beside it (rule 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stated {
+    message: String,
+    fields: Vec<StatedField>,
+}
+
+/// The `message` for a set of violations — one clause per failing (member, requirement) in
+/// the order the walk found them, inside the envelope the serving backend states (rule 6) —
+/// and the per-field entries that backend's refusal carries.
+fn stated(
+    violations: &[Violation],
+    input_schema: Option<&Schema>,
+    echo: Echo,
+    lists: &HashMap<String, String>,
+) -> Option<Stated> {
     if violations.is_empty() {
         return None;
     }
@@ -271,6 +381,7 @@ fn message(
     let element_sets = element_sets(violations, input_schema)?;
     let mut stated: HashSet<(String, String)> = HashSet::new();
     let mut clauses: Vec<String> = Vec::new();
+    let mut fields: Vec<StatedField> = Vec::new();
     for violation in violations {
         let element = list_of_element(&violation.path);
         let path = element.unwrap_or(violation.path.as_str());
@@ -280,22 +391,40 @@ fn message(
             (Some(_), _) => nested(element_sets.get(path)?),
             (None, Form::Counted) => requirement_of(&violation.kind)?,
             (None, Form::Pointer) => pointer_form::requirement(path, &violation.kind)?,
+            (None, Form::Policy) => policy_form::requirement(path, &violation.kind)?,
         };
         if !stated.insert((path.to_string(), requirement.clone())) {
             continue;
         }
-        clauses.push(match form {
+        let clause = match form {
             Form::Counted => {
                 let subject = subject(echo, violation, element.and_then(|list| lists.get(list)));
                 format!("{subject} at '{path}' {CLAUSE_MARKER}{requirement}")
             }
             Form::Pointer => pointer_form::clause(path, &requirement),
-        });
+            Form::Policy => policy_form::clause(
+                path,
+                &requirement,
+                // A clause stated at a COLLECTION because one of its ELEMENTS failed is
+                // about the collection, whose own length nothing here counted: the length
+                // an element's value measures is not the one that clause is about.
+                element.map_or_else(|| policy_form::stated_length(violation), |_| None),
+            ),
+        };
+        if form == Form::Policy {
+            fields.push(StatedField {
+                path: policy_form::pointer(path),
+                message: clause.clone(),
+            });
+        }
+        clauses.push(clause);
     }
-    match form {
+    let message = match form {
         Form::Counted => envelope(&clauses),
         Form::Pointer => pointer_form::envelope(&clauses),
-    }
+        Form::Policy => policy_form::envelope(&clauses),
+    }?;
+    Some(Stated { message, fields })
 }
 
 /// AWS's envelope over the clauses of one refusal: `1 validation error detected: <clause>`

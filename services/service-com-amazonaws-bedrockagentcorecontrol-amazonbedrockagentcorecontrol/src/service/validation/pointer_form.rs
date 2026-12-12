@@ -17,26 +17,25 @@
 //! BOTH modelled bounds — none of which the counted clause the other families state can
 //! produce.
 //!
-//! A violation carries only the bound that failed
-//! ([`ViolationKind::MaxValue`] holds the maximum alone), so the window a clause states is
-//! read off the MODEL: [`WINDOWS`] is built once from the generated schemas of the shapes
-//! this family's inputs reach.
+//! The WINDOW half of the requirement is read off the MODEL, because a violation carries only
+//! the bound that failed, and that reading is [`super::windows`]'s: the policy backend states
+//! the same window ([`super::policy_form`]), so neither form holds a catalog builder of its
+//! own. [`WINDOWS`] is this family's catalog, built once from the generated schemas of the
+//! shapes its inputs reach.
 //!
 //! The sentences themselves are the Smithy framework's, so other services of this tree whose
-//! backends state this form render the same ones; they are spelled here rather than shared
-//! because the WINDOW half of them is this service's model, read off this family's own
-//! schemas, and lifting the renderer into `services/common` would edit another service's
-//! refusal path, which this change does not own.
+//! backends state this form render the same ones; they are spelled in [`super::windows`]
+//! rather than shared across services because the WINDOW half of them is this service's
+//! model, read off this family's own schemas, and lifting the renderer into `services/common`
+//! would edit another service's refusal path, which this change does not own.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::constraints::{
-    self, LengthTrait, RangeTrait, ViolationKind,
-};
+use aws_smithy_schema_server::constraints::ViolationKind;
 
-use super::{constraint_trait, render_bound, CLAUSE_MARKER};
+use super::windows::{At, Catalog};
+use super::{windows, CLAUSE_MARKER};
 
 /// The first URI segment of every resource family whose backend states a constraint refusal
 /// in this form.
@@ -79,113 +78,20 @@ pub(super) fn clause(path: &str, requirement: &str) -> String {
 }
 
 /// The requirement this form states for one violation at `path`, or `None` for a class
-/// [`super`] has no wording for.
-///
-/// A `@range` or `@length` violation states the WINDOW the model declares at that member —
-/// both bounds, as one inclusive interval — when the model declares both; everything else is
-/// the requirement every other backend of this endpoint states, so one service does not word
-/// the same constraint two ways.
+/// [`super`] has no wording for — the window this family's model declares at that member,
+/// through the reading both window forms share ([`super::windows::requirement`]).
 pub(super) fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
-    let windows = path.rsplit('.').next().and_then(|leaf| WINDOWS.get(leaf));
-    match kind {
-        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => {
-            value_requirement(windows.and_then(|windows| windows.range), kind)
-        }
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => {
-            length_requirement(windows.and_then(|windows| windows.length), kind)
-        }
-        other => super::requirement_of(other),
-    }
+    windows::requirement(WINDOWS.at(path), kind)
 }
 
-/// A `@range` violation as this form states it: the declared interval when the model bounds
-/// the member on both sides, and otherwise the one bound it declares.
-///
-/// The one-sided sentences drop the counted clause's `have value` infix, in the same phrase
-/// family as the two-sided one the recording fixes (`Member must be between …, inclusive`
-/// carries no such infix either) — which is how the other services of this tree that render
-/// this form word them too. That is why this one does not delegate to
-/// [`super::requirement_of`] the way [`length_requirement`] does: the counted form's `@length`
-/// sentences already read the way this form states them, and its `@range` sentences do not.
-fn value_requirement(range: Option<RangeTrait>, kind: &ViolationKind) -> Option<String> {
-    if let Some(RangeTrait {
-        min: Some(min),
-        max: Some(max),
-    }) = range
-    {
-        return Some(format!(
-            "Member must be between {} and {}, inclusive",
-            render_bound(min),
-            render_bound(max)
-        ));
-    }
-    match kind {
-        ViolationKind::MinValue(min) => {
-            Some(format!("Member must be greater than or equal to {min}"))
-        }
-        ViolationKind::MaxValue(max) => Some(format!("Member must be less than or equal to {max}")),
-        _ => None,
-    }
-}
-
-/// A `@length` violation as this form states it, on the same rule as [`value_requirement`]:
-/// the declared interval, or the one bound the model declares.
-fn length_requirement(length: Option<LengthTrait>, kind: &ViolationKind) -> Option<String> {
-    if let Some(LengthTrait {
-        min: Some(min),
-        max: Some(max),
-    }) = length
-    {
-        return Some(format!(
-            "Member must have length between {min} and {max}, inclusive"
-        ));
-    }
-    super::requirement_of(kind)
-}
-
-/// The `@range` and `@length` windows the model declares at one member.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Windows {
-    range: Option<RangeTrait>,
-    length: Option<LengthTrait>,
-}
-
-/// Every bounded member of the shapes a [`FAMILIES`] operation's input reaches, keyed by the
-/// member path the framework's walk reports it under.
+/// Every bounded member of the shapes a [`FAMILIES`] operation's input reaches, under the
+/// member path the framework's walk reports it at.
 ///
 /// Built once off the generated schemas, so a bound that changes in the model changes here
-/// with it rather than being restated. A member NAME two of those shapes declare with
-/// DIFFERENT windows is left out: a violation's path leaf cannot tell them apart, and the
-/// single bound that failed is a smaller statement, never a wrong one.
-static WINDOWS: LazyLock<HashMap<String, Windows>> = LazyLock::new(|| {
-    let mut declared: HashMap<String, Windows> = HashMap::new();
-    let mut ambiguous: HashSet<String> = HashSet::new();
-    for schema in shapes() {
-        for member in schema.members() {
-            let (Some(name), Some(traits)) = (member.member_name(), member.traits()) else {
-                continue;
-            };
-            let windows = Windows {
-                range: constraint_trait::<RangeTrait>(traits, &RangeTrait::TRAIT_ID).copied(),
-                length: constraint_trait::<LengthTrait>(traits, &LengthTrait::TRAIT_ID).copied(),
-            };
-            if windows.range.is_none() && windows.length.is_none() {
-                continue;
-            }
-            let path = constraints::path::member(name);
-            match declared.get(&path) {
-                Some(already) if *already != windows => {
-                    ambiguous.insert(path);
-                }
-                _ => {
-                    declared.insert(path, windows);
-                }
-            }
-        }
-    }
-    declared.retain(|path, _| !ambiguous.contains(path));
-    declared
-});
+/// with it rather than being restated, and
+/// [`tests::every_bounded_member_of_the_family_keeps_its_window`] pins that every bounded
+/// member of the shapes listed below reaches it.
+static WINDOWS: LazyLock<Catalog> = LazyLock::new(|| Catalog::of(&shapes()));
 
 /// Every shape a [`FAMILIES`] operation's input reaches, as the generated schema statics:
 /// the operations' own input shapes, and the structures nested under them.
@@ -195,21 +101,17 @@ static WINDOWS: LazyLock<HashMap<String, Windows>> = LazyLock::new(|| {
 /// wrong clause, only a clause that states the bound that failed rather than the whole
 /// window.
 ///
-/// ENUMERATED rather than walked: codegen attaches a member's own constraint traits to its
-/// member schema, but a member schema carries no link to the schema of the shape it TARGETS
-/// (only a collection member's element traits travel with it), so the closure cannot be
-/// reached at runtime from the six input schemas. The list is therefore maintained the way
-/// the sibling services maintain their `input_schemas()` lists, and
-/// [`tests::every_bounded_member_of_the_family_keeps_its_window`] pins that every bounded
-/// member of the shapes listed here reaches the catalog.
+/// Every one is listed [`At::Member`]: this family's nested shapes declare no member name
+/// another of them bounds differently, so a violation inside one is reached by the member's
+/// own name, which is all its path's leaf carries.
 ///
 /// Source: `smithy_query(query="closure",
 /// operation="CreateCapacityProvider,UpdateCapacityProvider,GetCapacityProvider,\
 /// DeleteCapacityProvider,ListCapacityProviders,\
 /// ListAgentRuntimeVersionsByCapacityProvider")`, whose structure shapes these are.
-fn shapes() -> Vec<&'static Schema> {
+fn shapes() -> Vec<(At, &'static Schema)> {
     use crate::ops::types as t;
-    vec![
+    [
         t::CREATE_CAPACITY_PROVIDER_INPUT_SCHEMA,
         t::UPDATE_CAPACITY_PROVIDER_INPUT_SCHEMA,
         t::GET_CAPACITY_PROVIDER_INPUT_SCHEMA,
@@ -231,6 +133,9 @@ fn shapes() -> Vec<&'static Schema> {
         t::CAPACITY_RESERVATION_TARGET_SCHEMA,
         t::UPDATED_DESCRIPTION_SCHEMA,
     ]
+    .into_iter()
+    .map(|schema| (At::Member, schema))
+    .collect()
 }
 
 #[cfg(test)]
@@ -362,39 +267,16 @@ mod tests {
     /// Every bounded member of the family's shapes keeps its window: no two of them declare
     /// one member name with DIFFERENT bounds, which [`WINDOWS`] would drop as ambiguous.
     ///
-    /// The catalog is keyed by the member path the walk reports, whose leaf is the member's
-    /// own name, so this is what makes a window clause reachable for every bounded member of
-    /// the family rather than only for the ones a suite happens to name. A model change that
-    /// re-used a name with other bounds would fail here instead of silently degrading that
-    /// member's clause to the one bound that failed.
+    /// The check itself is [`windows::unlisted`], shared with the other form that states a
+    /// window, so neither form holds its own copy of the walk over its shape list.
     #[test]
     fn every_bounded_member_of_the_family_keeps_its_window() {
-        let mut bounded: Vec<String> = Vec::new();
-        for schema in shapes() {
-            for member in schema.members() {
-                let (Some(name), Some(traits)) = (member.member_name(), member.traits()) else {
-                    continue;
-                };
-                let has_window = constraint_trait::<RangeTrait>(traits, &RangeTrait::TRAIT_ID)
-                    .is_some()
-                    || constraint_trait::<LengthTrait>(traits, &LengthTrait::TRAIT_ID).is_some();
-                if has_window {
-                    bounded.push(constraints::path::member(name));
-                }
-            }
-        }
+        let shapes = shapes();
+        let unlisted = windows::unlisted(&shapes, &WINDOWS);
         assert!(
-            !bounded.is_empty(),
-            "case \"the family's shapes\": the listed shapes declare bounded members, got none"
-        );
-        let dropped: Vec<&String> = bounded
-            .iter()
-            .filter(|name| !WINDOWS.contains_key(*name))
-            .collect();
-        assert!(
-            dropped.is_empty(),
+            unlisted.is_empty(),
             "case \"an ambiguous member name\": every bounded member of the family's shapes \
-             keeps its window, yet {dropped:?} declare one name with different bounds"
+             keeps its window, yet {unlisted:?} declare one name with different bounds"
         );
     }
 
