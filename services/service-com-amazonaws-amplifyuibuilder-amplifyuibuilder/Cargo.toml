@@ -34,6 +34,9 @@ hex = { workspace = true }
 [dev-dependencies]
 # Declares one suite module per `tests/all/<name>.rs` for the `tests/all/main.rs` target.
 automod = { workspace = true }
+# Writes a whole ARN into one path segment the way an SDK writes a non-greedy
+# `@httpLabel`, for the suites that address a resource through the tag routes.
+percent-encoding = "2.3"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
