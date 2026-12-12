@@ -122,7 +122,8 @@ use super::types::*;
 use crate::state::{
     ComAmazonawsEc2Amazonec2State, EXECUTABLE_BY_ALL, IMAGE_OWNER_ALIASES,
     IMAGE_STATE_DISABLED, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES, MAX_FILTERS, MAX_PAGE_SIZE,
-    MAX_RESOURCE_IDS, OWNER_SELF, aws_account_id_is_well_formed,
+    MAX_RESOURCE_IDS, OWNER_SELF, associated_public_ssm_parameter_names,
+    aws_account_id_is_well_formed,
     decode_page_token, dry_run_operation, encode_page_token, filter_value_matches,
     image_id_is_well_formed, image_is_deprecated, image_is_visible, invalid_ami_id_malformed,
     invalid_ami_id_not_found, invalid_pagination_token_for, invalid_parameter_value,
@@ -664,7 +665,18 @@ fn filter_values(image: &Image, name: &str) -> Vec<String> {
             .filter_map(|code| code.product_code_type.as_deref())
             .map(ToString::to_string)
             .collect(),
-        "public-ssm-parameter-name" => text(image.public_ssm_parameter_name.as_deref()),
+        // "The name of a public Systems Manager parameter ASSOCIATED WITH the AMI. The
+        // parameter must be in a trusted Amazon Web Services namespace under `aws/service/`"
+        // (`DescribeImagesRequest$Filters`): every name that resolves to this image, as the
+        // member spells them, not only the one the member reports — a family's
+        // version-independent name and the kernel-pinned name published beside it are two
+        // ways of asking for one AMI
+        // ([`crate::state::associated_public_ssm_parameter_names`]).
+        "public-ssm-parameter-name" => image
+            .public_ssm_parameter_name
+            .as_deref()
+            .map(associated_public_ssm_parameter_names)
+            .unwrap_or_default(),
         "ramdisk-id" => text(image.ramdisk_id.as_deref()),
         "root-device-name" => text(image.root_device_name.as_deref()),
         "root-device-type" => text(image.root_device_type.as_deref()),

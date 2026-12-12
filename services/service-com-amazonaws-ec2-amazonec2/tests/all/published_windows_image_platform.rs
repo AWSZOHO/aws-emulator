@@ -46,9 +46,10 @@ const REPORTED_WINDOWS: &str = "windows";
 /// reports.
 const MODELLED_WINDOWS: &str = "Windows";
 
-/// The namespace Amazon publishes its Windows AMI aliases under
-/// (`Image$PublicSsmParameterName`).
-const WINDOWS_NAMESPACE: &str = "/aws/service/ami-windows-latest";
+/// The namespace Amazon publishes its Windows AMI aliases under, as the member reports a
+/// name in it: "under the `aws/service/` namespace" (`Image$PublicSsmParameterName`), so
+/// without the leading separator the parameter's own name carries.
+const WINDOWS_NAMESPACE: &str = "aws/service/ami-windows-latest";
 
 /// One image row of a `DescribeImages` response: the members this suite reads.
 #[derive(Debug, Clone, PartialEq, Eq)]

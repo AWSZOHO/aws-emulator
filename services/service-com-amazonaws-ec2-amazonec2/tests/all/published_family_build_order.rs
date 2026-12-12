@@ -31,7 +31,10 @@ use super::wire::{child, child_text, document, param, Param};
 const REGION: &str = "us-east-1";
 
 /// One published family to read: the name pattern a client resolving it writes, and the
-/// public parameter the family's current build is published under.
+/// public parameter the family's current build is published under, as the image reports it
+/// ("under the `aws/service/` namespace", `Image$PublicSsmParameterName`) — the
+/// version-independent name of the family where Amazon publishes the build under both that
+/// and a kernel-pinned name.
 struct Family {
     case: &'static str,
     pattern: &'static str,
@@ -46,13 +49,13 @@ const FAMILIES: &[Family] = &[
     Family {
         case: "Amazon Linux 2 x86_64 gp2, a family the catalog publishes superseded builds of",
         pattern: "amzn2-ami-hvm-2.0.*-x86_64-gp2",
-        parameter: "/aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2",
+        parameter: "aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2",
         supersedes: true,
     },
     Family {
         case: "Amazon Linux 2023 arm64, a family the catalog publishes none of",
         pattern: "al2023-ami-2023.*-kernel-6.18-arm64",
-        parameter: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.18-arm64",
+        parameter: "aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64",
         supersedes: false,
     },
 ];

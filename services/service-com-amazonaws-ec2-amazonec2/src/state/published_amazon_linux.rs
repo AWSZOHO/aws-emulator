@@ -519,9 +519,9 @@ pub fn published_amazon_linux_specs() -> Vec<ImageSpec> {
     specs
 }
 
-/// The public Systems Manager parameter names Amazon publishes as a SECOND name for an image
-/// [`published_amazon_linux_specs`] already publishes under one: `(the other name, the
-/// published name that names the same AMI)`.
+/// The public Systems Manager parameter names Amazon publishes ONE image of
+/// [`published_amazon_linux_specs`] under a SECOND time: `(the family's version-independent
+/// name, the kernel-pinned name of the build it currently resolves to)`.
 ///
 /// Amazon publishes the current build of a family both under a KERNEL-VERSION-PINNED name
 /// and under a `kernel-default` name, and while that kernel is the family's default the two
@@ -529,10 +529,12 @@ pub fn published_amazon_linux_specs() -> Vec<ImageSpec> {
 /// of an AMI ID", which lists the `/aws/service/ami-amazon-linux-latest/` names). The
 /// default is the newest kernel each family publishes
 /// ([`AL2023_RELEASES`], [`AL2027_RELEASES`], [`AL2_DEFAULT_KERNEL`]).
-/// `Image$PublicSsmParameterName` carries one name per image, so the second name of an image
-/// is recorded here and resolved to the same id by
-/// [`super::ComAmazonawsEc2Amazonec2State::public_ssm_parameter_image_ids`] — rather than as
-/// a second image record, which would make one AMI resolve to two ids.
+/// `Image$PublicSsmParameterName` carries one name per image, so the image REPORTS the
+/// version-independent name of its pair — the first element, the name that goes on resolving
+/// to the family's current build whichever kernel that build is on
+/// ([`super::reported_public_ssm_parameter_name`]) — while BOTH names resolve to that one id
+/// through [`super::ComAmazonawsEc2Amazonec2State::public_ssm_parameter_image_ids`], rather
+/// than a second image record, which would make one AMI resolve to two ids.
 pub const PUBLIC_SSM_PARAMETER_ALIASES: &[(&str, &str)] = &[
     (
         "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",

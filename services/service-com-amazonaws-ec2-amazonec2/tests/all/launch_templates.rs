@@ -2064,8 +2064,9 @@ mod describe_launch_template_versions {
     /// otherwise.
     ///
     /// Every public parameter the image store publishes is a row — the catalog comes from
-    /// `Image$PublicSsmParameterName`, read out of the store rather than written here — and a
-    /// parameter no image publishes resolves to nothing.
+    /// `Image$PublicSsmParameterName`, read out of the store rather than written here, as the
+    /// PARAMETER name a reference carries ("under the `aws/service/` namespace" is how the
+    /// member reports it) — and a parameter no image publishes resolves to nothing.
     #[tokio::test]
     async fn an_ssm_parameter_image_id_resolves_only_when_resolve_alias_asks() {
         let (router, engine) = crate::ec2_query::emulator();
@@ -2077,7 +2078,9 @@ mod describe_launch_template_versions {
             .values()
             .filter_map(|image| {
                 Some((
-                    image.public_ssm_parameter_name.clone()?,
+                    ec2::state::public_ssm_parameter_name_of(
+                        image.public_ssm_parameter_name.as_deref()?,
+                    ),
                     image.image_id.clone()?,
                 ))
             })

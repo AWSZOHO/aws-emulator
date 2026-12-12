@@ -922,7 +922,7 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
             // Amazon publishes a parameter per Windows AMI family, the NitroTPM-preconfigured
             // builds included.
             "public-ssm-parameter-name",
-            vec!["/aws/service/ami-windows-latest/*".into()],
+            vec!["aws/service/ami-windows-latest/*".into()],
             borrowed(&windows_catalog),
         ),
         (

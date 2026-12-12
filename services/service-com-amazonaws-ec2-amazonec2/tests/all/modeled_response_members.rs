@@ -75,7 +75,7 @@ async fn catalog_image(router: &MultiServiceRouter) -> String {
         "DescribeImages",
         &filters(&[(
             "public-ssm-parameter-name",
-            &["/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64"],
+            &["aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64"],
         )]),
     )
     .await;

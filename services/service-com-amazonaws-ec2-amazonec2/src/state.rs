@@ -3521,6 +3521,12 @@ mod images_and_zone_facts;
 /// declares is re-exported below.
 mod published_amazon_linux;
 pub use published_amazon_linux::*;
+/// The two readings of ONE public Systems Manager parameter name: the name an image's
+/// `Image$PublicSsmParameterName` reports it under and the parameter name Parameter Store
+/// resolves it by — in a file of its own rather than as more lines here. Everything it
+/// declares is re-exported below.
+mod public_ssm_parameter_names;
+pub use public_ssm_parameter_names::*;
 /// The Windows Server images Amazon publishes and the public Systems Manager parameter name
 /// each one's id is published under — the POPULATION of the `ami-windows-latest` alias
 /// namespace, in a file of its own rather than as more rows of `images_and_zone_facts`.

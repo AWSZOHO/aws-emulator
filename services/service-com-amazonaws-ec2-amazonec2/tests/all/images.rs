@@ -108,7 +108,7 @@ async fn an_image_id_discovered_any_way_is_accepted_as_a_launch_template_image_i
             "the public Systems Manager parameter",
             filters(&[(
                 "public-ssm-parameter-name",
-                &["/aws/service/ami-amazon-linux-latest/*"],
+                &["aws/service/ami-amazon-linux-latest/*"],
             )]),
         ),
     ];

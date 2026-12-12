@@ -2035,7 +2035,16 @@ impl ComAmazonawsEc2Amazonec2State {
             // ([`image_is_free_tier_eligible`]) rather than taken from the writer, so the
             // answer is the image's own billing.
             free_tier_eligible: Some(image_is_free_tier_eligible(&spec.product_codes)),
-            public_ssm_parameter_name: spec.public_ssm_parameter_name,
+            public_ssm_parameter_name: spec
+                .public_ssm_parameter_name
+                .as_deref()
+                // "The name of the public Systems Manager parameter that resolves to this
+                // AMI, UNDER THE `aws/service/` namespace" (`Image$PublicSsmParameterName`):
+                // the ONE reading of the parameter name a writer supplies
+                // ([`super::reported_public_ssm_parameter_name`]), so the member reports the
+                // name as it lies in that namespace and the parameter name itself stays what
+                // Parameter Store resolves it by.
+                .map(super::reported_public_ssm_parameter_name),
             // No watermark is attached until something attaches one.
             image_watermarks: Some(Vec::new()),
             // An image whose owner published no instance-type specification is
@@ -2550,9 +2559,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// that resolves to this AMI, under the `aws/service/` namespace", so the stored images
     /// are what a `resolve:ssm:` value is resolved against — the one place this emulator
     /// records which AMI a parameter names, rather than a second table of ids that could
-    /// disagree with the catalog. The member holds ONE name per image while AWS publishes
-    /// some images under more than one name, so the names that share an image's entry
-    /// ([`super::PUBLIC_SSM_PARAMETER_ALIASES`]) are resolved to the same id here.
+    /// disagree with the catalog. The KEYS are parameter names, which is the member read as
+    /// Parameter Store spells it ([`super::public_ssm_parameter_name_of`]), and the member
+    /// holds ONE name per image while AWS publishes some images under more than one, so both
+    /// names of a published pair ([`super::PUBLIC_SSM_PARAMETER_ALIASES`]) resolve to that
+    /// image's id here.
     ///
     /// Only an image `account` can see resolves: a parameter whose image has been
     /// deregistered or recycled names no AMI, the same way the describe reports none.
@@ -2563,15 +2574,29 @@ impl ComAmazonawsEc2Amazonec2State {
             .filter(|image| image_is_visible(image, account))
             .filter_map(|image| {
                 Some((
-                    image.public_ssm_parameter_name.clone()?,
+                    // The member carries the name as it lies in the public namespace, so what
+                    // a read resolves BY is the parameter's own name
+                    // ([`super::public_ssm_parameter_name_of`]).
+                    super::public_ssm_parameter_name_of(
+                        image.public_ssm_parameter_name.as_deref()?,
+                    ),
                     image.image_id.clone()?,
                 ))
             })
             .collect();
-        for (alias, published_as) in super::PUBLIC_SSM_PARAMETER_ALIASES {
-            if let Some(image_id) = resolved.get(*published_as).cloned() {
-                resolved.insert((*alias).to_string(), image_id);
-            }
+        // Both names of a published pair resolve to the one AMI they name, whichever of them
+        // the image's own member reports: the version-independent name the member carries and
+        // the kernel-pinned name published beside it are two ways of asking for that build.
+        for (version_independent, published_as) in super::PUBLIC_SSM_PARAMETER_ALIASES {
+            let Some(image_id) = resolved
+                .get(*version_independent)
+                .or_else(|| resolved.get(*published_as))
+                .cloned()
+            else {
+                continue;
+            };
+            resolved.insert((*version_independent).to_string(), image_id.clone());
+            resolved.insert((*published_as).to_string(), image_id);
         }
         resolved
     }
