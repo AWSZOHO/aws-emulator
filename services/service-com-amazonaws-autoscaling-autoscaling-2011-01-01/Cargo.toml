@@ -96,6 +96,12 @@ aws-sdk-sns = { version = "1", default-features = false }
 # (`state::lifecycle_hook_invoked_target`). Only the generated client is needed — the emulator
 # supplies the transport, so the SDK's own HTTPS stack is left out.
 aws-sdk-lambda = { version = "1", default-features = false }
+# The AWS SDK for Amazon SQS, driven over the same in-process callback: a lifecycle hook's test
+# message is published to a queue target through `service_common::sqs_client`, and the key that
+# queue seals what it receives under is the queue's own `KmsMasterKeyId` as Amazon SQS reports it
+# (`state::lifecycle_hook_target_key`). Only the generated client is needed — the emulator
+# supplies the transport, so the SDK's own HTTPS stack is left out.
+aws-sdk-sqs = { version = "1", default-features = false }
 # `cron`: the crontab expression a scheduled action's `Recurrence` states its schedule as,
 # read through the maintained parser this workspace already reads cron with rather than a
 # grammar written here (`state::recurrence`).

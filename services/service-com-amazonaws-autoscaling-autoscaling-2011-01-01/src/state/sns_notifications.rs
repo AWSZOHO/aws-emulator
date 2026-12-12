@@ -371,7 +371,11 @@ async fn publish_with(
 /// that transport — each would need a sleep implementation this client is not given — and
 /// the credentials the callback hands over are the emulator's own, which only sign this
 /// operation's in-process calls and are never put in a response or a log.
-fn sns_client(
+///
+/// THE ONE Amazon SNS client of this crate, so the publish of a notification and the read that
+/// asks a topic which key it seals its messages under
+/// ([`super::lifecycle_hook_target_key`]) take the same hop.
+pub(crate) fn sns_client(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_sns::Client {

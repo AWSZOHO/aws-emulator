@@ -12201,6 +12201,7 @@ dependencies = [
  "aws-sdk-eventbridge",
  "aws-sdk-lambda",
  "aws-sdk-sns",
+ "aws-sdk-sqs",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",

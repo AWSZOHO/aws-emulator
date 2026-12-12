@@ -30,7 +30,10 @@
 //! before anything is written: the call publishes an `autoscaling:TEST_NOTIFICATION` message
 //! to the target the hook would stand with, under the role it would stand with, so a role IAM
 //! answers may not publish there refuses the call with `ValidationError` and stores no hook,
-//! and so does a target that cannot RECEIVE what this service publishes — the message is HANDED
+//! and so does a role the target's OWN encryption key withholds that publish from — a target
+//! that seals what it receives under a customer managed key has the message encrypted under
+//! that key as it is published ([`crate::state::lifecycle_hook_target_key`]) — and so does a
+//! target that cannot RECEIVE what this service publishes: the message is HANDED
 //! to the target's own service as part of the call, and a failure that service answers it with
 //! refuses the call the same way ([`crate::state::lifecycle_hook_test_notification`]). A hook
 //! that would stand with such a target and NO role is refused for the pair itself, since there
@@ -360,6 +363,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::lifecycle_hook_test_notification::unpublishable_target_error(
                         ctx,
                         &crate::state::request_region(ctx.parts()),
+                        target,
+                        role,
+                    )
+                    .await
+                {
+                    return Err(refusal);
+                }
+                // The target's OWN encryption is the second authority over the same publish: a
+                // target that seals what it receives under a customer managed key has the
+                // message encrypted under that key as it is published, so a key that withholds
+                // that use from the role refuses the call exactly as a withheld publish action
+                // does ([`crate::state::lifecycle_hook_target_key`]). Asked with no lock of this
+                // service's store held.
+                if let Some(refusal) =
+                    crate::state::lifecycle_hook_target_key::unsealable_target_error(
+                        &*self.engine,
+                        ctx.callback(),
                         target,
                         role,
                     )

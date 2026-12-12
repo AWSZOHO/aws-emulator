@@ -287,6 +287,10 @@ pub mod lifecycle_hook_test_notification;
 /// admits the invocation — the half of the same rule that governs a target carrying no role.
 pub mod lifecycle_hook_invoked_target;
 
+/// The customer managed key a notification target seals what it receives under, and whether the
+/// hook's role may have a message sealed under it — the second authority over the same publish.
+pub mod lifecycle_hook_target_key;
+
 /// The notification target of a lifecycle hook: the message each hold that hook takes owes
 /// it, and the one delivery every message of a hook travels by.
 pub mod lifecycle_hook_notifications;
