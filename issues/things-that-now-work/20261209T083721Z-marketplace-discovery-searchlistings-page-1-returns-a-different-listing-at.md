@@ -12,6 +12,29 @@ Issue-Commit: 109a3a3dfc3eb99ccd113b2abd360b6d162afb01
 
 # SearchListings page 1 returns a different listing at the top-ranked position
 
+## Resolution: DECLINED, the step still diverges on values that are not requirements
+
+The rule this step asserts holds and is pinned by
+`services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/tests/all/search_head_of_page_restates_its_own_record.rs`:
+for one query a search answers ONE ordering over its match set, position 0 of page 1 is that
+ordering's top-ranked match, and every position of a page restates the record its own
+`listingId` resolves to (every member a `ListingSummary` shares with `GetListingOutput`, the
+review sources the record holds, its associated products and the use cases it states). Both
+halves the replay still reports are declined:
+
+* `$.nextToken` (this report's only `Issue-Key`) is a per-run, server-generated opaque
+  continuation value. The token this service hands out has the member's modelled form
+  (`@length(0..8192)`, `@pattern ^[a-zA-Z0-9+/=]+$`) and the page it names is served from it,
+  which is why the following step replays; its literal bytes are one run's.
+* `$.listingSummaries[0]` differs in catalog CONTENT — the ids, names, seller profile,
+  category entries, media URLs and review figures of one recorded AWS listing, which this
+  report itself states are "VALUES of that one recording, not requirements". The model fixes
+  no ranking function and no content, and this service models no create, so the catalog is
+  the emulator's own seeded data and the top-ranked position carries one of its own records.
+
+The replay of the step therefore still reports a divergence; nothing about it is a defect of
+this emulator.
+
 > _Note: this issue was identified against the code base at commit `109a3a3dfc3eb99ccd113b2abd360b6d162afb01`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
