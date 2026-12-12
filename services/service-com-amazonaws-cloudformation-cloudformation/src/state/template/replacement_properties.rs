@@ -1685,6 +1685,40 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
                 resource_type,
             )
         }
+        // An ACM CERTIFICATE keeps everything about WHAT it certifies: the names it covers,
+        // how each of them is validated, the private CA that issues it and the key it is
+        // generated with are members of `RequestCertificate` and of no call ACM publishes for a
+        // certificate that exists — `UpdateCertificateOptions` takes its `Options` and nothing
+        // else — so a declaration stating one of them differently asks for a DIFFERENT
+        // certificate, which CloudFormation replaces. (Its transparency-logging preference and
+        // its tags are the properties that reach the certificate in place, through
+        // `crate::state::provisioner::acm_resources`; the type declares no name for
+        // [`name_is_create_only`] to catch.)
+        ACM_CERTIFICATE => &[
+            "CertificateAuthorityArn",
+            "DomainName",
+            "DomainValidationOptions",
+            "KeyAlgorithm",
+            "ManagedBy",
+            "SubjectAlternativeNames",
+            "ValidationMethod",
+        ],
+        // An ACME ENDPOINT keeps the `CertificateTags` it stamps the certificates issued
+        // through it with: that list is a member of `CreateAcmeEndpoint` and of no call ACM
+        // publishes for an endpoint that exists, `UpdateAcmeEndpoint` taking the endpoint's
+        // authorization behavior, its contact requirement and its certificate authority — so a
+        // declaration restating it asks for a DIFFERENT endpoint. (Those three reach the
+        // endpoint in place, and its own `Tags` are reconciled through that service's tagging
+        // calls.)
+        ACM_ACME_ENDPOINT => &["CertificateTags"],
+        // An EXTERNAL ACCOUNT BINDING keeps every property but its tags, ACM publishing no
+        // update of a binding at all
+        // ([`crate::state::provisioner::acm_resources::ACME_EXTERNAL_ACCOUNT_BINDING_REPLACEMENT_PROPERTIES`],
+        // read here rather than copied, so the replacement decision and that arm's own reading
+        // of a change it cannot apply cannot disagree).
+        crate::state::provisioner::acm_resources::ACM_ACME_EXTERNAL_ACCOUNT_BINDING => {
+            crate::state::provisioner::acm_resources::ACME_EXTERNAL_ACCOUNT_BINDING_REPLACEMENT_PROPERTIES
+        }
         _ => service_catalog_replacement_properties(resource_type)
             .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }

@@ -210,6 +210,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SCHEDULER_SCHEDULE => Some(Provisioner::SchedulerSchedule),
         COGNITO_USER_POOL_GROUP => Some(Provisioner::CognitoUserPoolGroup),
         ACM_ACME_ENDPOINT => Some(Provisioner::AcmAcmeEndpoint),
+        // The EXTERNAL ACCOUNT BINDING of such an endpoint, created in ACM itself
+        // ([`super::acm_resources`]).
+        super::acm_resources::ACM_ACME_EXTERNAL_ACCOUNT_BINDING => {
+            Some(Provisioner::AcmAcmeExternalAccountBinding)
+        }
         ACM_CERTIFICATE => Some(Provisioner::AcmCertificate),
         ACMPCA_CERTIFICATE_AUTHORITY => Some(Provisioner::AcmPcaCertificateAuthority),
         ACMPCA_CERTIFICATE => Some(Provisioner::AcmPcaCertificate),

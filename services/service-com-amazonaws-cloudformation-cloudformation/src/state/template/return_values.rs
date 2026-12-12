@@ -1592,6 +1592,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `UpdateVpcEndpoint` and `DeleteVpcEndpoint` each take.
         || resource_type == AOSS_VPC_ENDPOINT
         || resource_type == ACM_ACME_ENDPOINT
+        // ...and the EXTERNAL ACCOUNT BINDING of one is the same case:
+        // `CreateAcmeExternalAccountBinding` takes no identifier for the binding — the
+        // declaration states the endpoint it belongs to and the role it authorizes — and
+        // answers the `AcmeExternalAccountBindingArn` ACM minted, which every later call on
+        // the binding takes.
+        || resource_type
+            == crate::state::provisioner::acm_resources::ACM_ACME_EXTERNAL_ACCOUNT_BINDING
         // An ACM certificate is the same case: `RequestCertificate` takes no identifier
         // and answers the `CertificateArn` ACM minted, and that type's `Ref` returns that
         // ARN — a template declares the domain the certificate covers, never its id.

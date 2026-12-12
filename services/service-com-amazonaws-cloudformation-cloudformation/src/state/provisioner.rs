@@ -1383,6 +1383,11 @@ pub(super) enum Provisioner {
     SchedulerSchedule,
     CognitoUserPoolGroup,
     AcmAcmeEndpoint,
+    /// `AWS::CertificateManager::AcmeExternalAccountBinding`: the binding
+    /// `CreateAcmeExternalAccountBinding` mints under an ACME endpoint, whose ARN that
+    /// service assigns — `DeleteAcmeExternalAccountBinding` takes it away — and whose every
+    /// other arm lives in [`acm_resources`].
+    AcmAcmeExternalAccountBinding,
     AcmCertificate,
     /// `AWS::ACMPCA::CertificateAuthority`: a private certificate authority of Amazon Web
     /// Services Private CA, whose ARN that service mints — `CreateCertificateAuthority`
@@ -3033,6 +3038,11 @@ impl Provisioner {
             // half of that pair is on the resource's own declaration.
             Self::CognitoUserPoolGroup => delete_group(ctx, region, resource).await,
             Self::AcmAcmeEndpoint => delete_acme_endpoint(ctx, region, physical_resource_id).await,
+            // A binding is deleted by the ARN ACM minted for it, which is this resource's
+            // physical id.
+            Self::AcmAcmeExternalAccountBinding => {
+                delete_acme_external_account_binding(ctx, region, physical_resource_id).await
+            }
             // The delete withdraws the validation records this provider published into the
             // hosted zones the declaration named before it deletes the certificate, so it
             // takes the whole record rather than the ARN alone.
@@ -4194,6 +4204,14 @@ pub(in crate::state) mod auto_scaling_policies;
 /// own NAMES live here, beside the arms that provision them.
 pub(in crate::state) mod auto_scaling_group_children;
 mod network_and_delivery;
+/// The AWS Certificate Manager arms that act on a resource the stack ALREADY has — the call a
+/// changed declaration of one of its three types reaches ACM through, and the calls the tag
+/// set such a resource is to end up carrying is reconciled with — together with the whole
+/// lifecycle of the ACME EXTERNAL ACCOUNT BINDING type. Visible to the rest of this service's
+/// state because that type's own NAME and its create-only properties live there, beside the
+/// arms that provision it.
+pub(in crate::state) mod acm_resources;
+use acm_resources::*;
 /// Applying a CHANGED declaration to an Amazon EC2 resource that already exists: the calls
 /// each of that service's types takes a new property value through, and the tag reconciliation
 /// every one of them shares. Visible to the rest of this service's state because the EC2 types

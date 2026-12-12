@@ -849,6 +849,9 @@ impl Provisioner {
             // taggable, so no tags are propagated to a group.
             Self::CognitoUserPoolGroup => create_group(ctx, region, resource).await,
             Self::AcmAcmeEndpoint => create_acme_endpoint(ctx, region, resource, propagated).await,
+            Self::AcmAcmeExternalAccountBinding => {
+                create_acme_external_account_binding(ctx, region, resource, propagated).await
+            }
             Self::AcmCertificate => request_certificate(ctx, region, resource, propagated).await,
             Self::AcmPcaCertificateAuthority => {
                 create_certificate_authority(ctx, region, resource, propagated).await
@@ -1972,7 +1975,9 @@ impl Provisioner {
                 | Self::AcmAcmeEndpoint
                 // ACM refuses a tag key in the reserved namespace on every call that takes
                 // tags, in the one check its own crate's tag validation makes, so a
-                // certificate's are left off the same way an ACME endpoint's are.
+                // certificate's and an external account binding's are left off the same way
+                // an ACME endpoint's are.
+                | Self::AcmAcmeExternalAccountBinding
                 | Self::AcmCertificate
                 // Amazon Web Services Private CA refuses a tag key in the reserved
                 // namespace on `CreateCertificateAuthority` and on

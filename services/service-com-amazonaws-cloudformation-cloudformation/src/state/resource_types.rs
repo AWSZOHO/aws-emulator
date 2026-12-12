@@ -574,6 +574,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // AWS Certificate Manager
     "AWS::CertificateManager::Account",
     "AWS::CertificateManager::AcmeEndpoint",
+    // The EXTERNAL ACCOUNT BINDING of such an endpoint: the binding that service's own
+    // `CreateAcmeExternalAccountBinding` makes, which `super::provisioner` creates there.
+    crate::state::provisioner::acm_resources::ACM_ACME_EXTERNAL_ACCOUNT_BINDING,
     "AWS::CertificateManager::Certificate",
     // AWS Chatbot. A CUSTOM ACTION is the parameterized command that service's own
     // `CreateCustomAction` makes — invokable as an alias or as a button on a notification —

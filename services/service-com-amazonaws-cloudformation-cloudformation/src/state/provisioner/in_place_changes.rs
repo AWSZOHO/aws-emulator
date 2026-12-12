@@ -1522,6 +1522,32 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
+            // `UpdateAcmeEndpoint` takes the ARN ACM minted together with the three members a
+            // live endpoint can be given a new value for — its authorization behavior, its
+            // contact requirement and its certificate authority — so a changed declaration of
+            // one of those is applied to the endpoint the stack created rather than replacing
+            // it. `UpdateCertificateOptions` is the certificate's one such call, carrying its
+            // transparency-logging preference. Every other property of either type is a member
+            // of that type's create alone, which is why a declaration restating one replaces
+            // the resource ([`super::template::replacement_properties`]); the tags of either
+            // travel separately ([`Self::retag`]).
+            Self::AcmAcmeEndpoint => acm_resources::update_acme_endpoint(
+                ctx, region, resource, declared,
+            )
+            .await
+            .map(Some),
+            Self::AcmCertificate => acm_resources::update_acm_certificate(
+                ctx, region, resource, declared,
+            )
+            .await
+            .map(Some),
+            // ACM publishes no update of an external account binding at all, so the only
+            // property of that type a change to reaches it is the tag set — which travels
+            // separately — and a change to any other asks for a different binding
+            // ([`acm_resources::update_acme_external_account_binding`]).
+            Self::AcmAcmeExternalAccountBinding => {
+                acm_resources::update_acme_external_account_binding(resource, declared).await
+            }
             _ => Ok(None),
         }
     }
@@ -1903,6 +1929,21 @@ impl Provisioner {
                     ctx, region, resource, declared, propagated,
                 )
                 .await
+            }
+            // An ACME endpoint's and an external account binding's tags are ACM's own
+            // `TagResource`/`UntagResource`, and a certificate's that service's
+            // `AddTagsToCertificate`/`RemoveTagsFromCertificate`: each create's `Tags` list
+            // applies to the resource that call makes and to no resource that already exists,
+            // and no call that reconfigures one of the three carries a tag at all — so this is
+            // where the set each of them is to end up carrying is reconciled
+            // ([`acm_resources`]), by the ARN ACM minted, which is the resource's physical id.
+            Self::AcmAcmeEndpoint | Self::AcmAcmeExternalAccountBinding => {
+                acm_resources::retag_acme_resource(ctx, region, resource, declared, propagated)
+                    .await
+            }
+            Self::AcmCertificate => {
+                acm_resources::retag_certificate(ctx, region, resource, declared, propagated)
+                    .await
             }
             // Every other type's re-tagging is its own entry here, for the same reason its
             // create, update and delete are: the tag set is the same for every type, but the
