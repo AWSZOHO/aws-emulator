@@ -53,9 +53,9 @@ const DATA_PLANE_PREFIX: &str = "/_aws/execute-api";
 /// The refusal the endpoint owes every request made at it once the api is gone: the status and
 /// The refusal the endpoint owes every request made at it once the api is gone: the status and
 /// the body VERBATIM, separator included and with nothing after the document, which is the
-/// gateway response's own default template rendered for this class (the rendering
-/// `crate::stage_serves_the_deployed_snapshot`'s `gateway_body` and
-/// `crate::gateway_response_wire_rendering` pin). Entirely fixed text — the one member
+/// gateway response's own default template (`{"message":$context.error.messageString}`) rendered
+/// for this class (the rendering `crate::stage_serves_the_deployed_snapshot`'s `gateway_body`
+/// and `crate::gateway_response_wire_rendering` pin). Entirely fixed text — the one member
 /// `message` and the literal value, with nothing of the request or the state in it.
 const FORBIDDEN: (u16, &str) = (403, r#"{"message":"Forbidden"}"#);
 
