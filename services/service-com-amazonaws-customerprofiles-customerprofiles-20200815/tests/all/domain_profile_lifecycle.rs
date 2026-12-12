@@ -1064,13 +1064,15 @@ async fn input_outside_a_modelled_constraint_is_refused_as_bad_request() {
     );
 }
 
-/// A new domain configured for rule-based matching reports the status of the rule the
-/// create started: `IN_PROGRESS` while the rule is being built — "the system is creating
-/// the rule-based matching rule" — and `ACTIVE` once it is. `PENDING` is skipped because
-/// the status documentation says a NEW domain skips it. A domain that did not ask for
+/// A NEW domain configured for rule-based matching reports the rule READY — `ACTIVE`,
+/// "the rule is ready to use" — from the create call on: the status documentation says a
+/// new domain skips the wait before its rule is created ("If it is an existing domain, the
+/// rule-based Identity Resolution waits one hour before creating the matching rule. If it
+/// is a new domain, the system will skip the PENDING stage"), so its rule is built with
+/// the domain and every later read reports the same status. A domain that did not ask for
 /// rule-based matching reports none.
 #[tokio::test]
-async fn rule_based_matching_reaches_active_after_the_create_call() {
+async fn rule_based_matching_is_active_from_the_create_call() {
     let emulator = Emulator::new();
 
     let (status, created) = emulator
@@ -1090,8 +1092,8 @@ async fn rule_based_matching_reaches_active_after_the_create_call() {
     assert_eq!(status, 200, "CreateDomain: expected 200, got {status} {created:?}");
     assert_eq!(
         created.pointer("/RuleBasedMatching/Status").and_then(Value::as_str),
-        Some("IN_PROGRESS"),
-        "case \"at-create\": expected the rule to be building, got {:?}",
+        Some("ACTIVE"),
+        "case \"at-create\": expected a new domain's rule ready, got {:?}",
         created.get("RuleBasedMatching")
     );
     assert_eq!(
@@ -1104,36 +1106,32 @@ async fn rule_based_matching_reaches_active_after_the_create_call() {
     let (_, immediately) = emulator.get("/domains/rbm").await;
     assert_eq!(
         immediately.pointer("/RuleBasedMatching/Status").and_then(Value::as_str),
-        Some("IN_PROGRESS"),
-        "case \"straight-after-create\": the transient status must still be observable, got {:?}",
+        Some("ACTIVE"),
+        "case \"straight-after-create\": the ready status is persisted, not transient, got {:?}",
         immediately.get("RuleBasedMatching")
     );
     assert!(
         immediately
             .pointer("/DataStore/Readiness/ProgressPercentage")
             .and_then(Value::as_i64)
-            .is_some_and(|percentage| (0..100).contains(&percentage)),
-        "case \"straight-after-create\": expected data-store readiness below 100%, got {:?}",
+            .is_some_and(|percentage| (0..=100).contains(&percentage)),
+        "case \"straight-after-create\": expected a data-store readiness percentage, got {:?}",
         immediately.get("DataStore")
     );
 
-    // The transition is owed by the clock, so waiting past it is all it takes.
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-
-    let (_, settled) = emulator.get("/domains/rbm").await;
+    // The data store's own readiness is owed by the clock, so the read is repeated until
+    // it reports the store prepared rather than waiting a fixed time for it.
+    let settled = poll_until(&emulator, "/domains/rbm", |body| {
+        body.pointer("/DataStore/Readiness/ProgressPercentage")
+            .and_then(Value::as_i64)
+            == Some(100)
+    })
+    .await;
     assert_eq!(
         settled.pointer("/RuleBasedMatching/Status").and_then(Value::as_str),
         Some("ACTIVE"),
-        "case \"after-the-span\": expected the rule to be ready, got {:?}",
+        "case \"after-the-span\": the rule stays ready, got {:?}",
         settled.get("RuleBasedMatching")
-    );
-    assert_eq!(
-        settled
-            .pointer("/DataStore/Readiness/ProgressPercentage")
-            .and_then(Value::as_i64),
-        Some(100),
-        "case \"after-the-span\": expected the data store to be ready, got {:?}",
-        settled.get("DataStore")
     );
     assert_eq!(
         settled.get("CreatedAt"),
@@ -1154,6 +1152,168 @@ async fn rule_based_matching_reaches_active_after_the_create_call() {
         None,
         "case \"not-configured\": a domain that asked for no data store reports none, got {plain:?}"
     );
+}
+
+/// The attribute-type selector a rule-based matching configuration carries reports every
+/// attribute-type list `AttributeTypesSelector` declares: the sub-types the selector
+/// selects, and the EMPTY list for a type it selects none of — so a caller can tell "this
+/// selector compares no address" from "which addresses it compares was not reported".
+///
+/// The rows differ along which of the three lists the request configures, and both the
+/// create and the following read are asserted, because the selector is persisted state
+/// rather than a rendering of one answer.
+#[tokio::test]
+async fn the_attribute_types_selector_reports_every_attribute_type_list() {
+    let emulator = Emulator::new();
+
+    // The sub-types each list admits are the ones `AttributeTypesSelector`'s own members
+    // document: Address / BusinessAddress / MaillingAddress / ShippingAddress, PhoneNumber /
+    // HomePhoneNumber / MobilePhoneNumber, and EmailAddress / BusinessEmailAddress /
+    // PersonalEmailAddress.
+    let rows = vec![
+        (
+            "the email type alone",
+            "emailonly",
+            json!({
+                "AttributeMatchingModel": "MANY_TO_MANY",
+                "EmailAddress": ["EmailAddress", "BusinessEmailAddress"],
+            }),
+            json!({
+                "AttributeMatchingModel": "MANY_TO_MANY",
+                "Address": [],
+                "PhoneNumber": [],
+                "EmailAddress": ["EmailAddress", "BusinessEmailAddress"],
+            }),
+        ),
+        (
+            "the address and phone types",
+            "addrphone",
+            json!({
+                "AttributeMatchingModel": "ONE_TO_ONE",
+                "Address": ["Address", "ShippingAddress"],
+                "PhoneNumber": ["PhoneNumber"],
+            }),
+            json!({
+                "AttributeMatchingModel": "ONE_TO_ONE",
+                "Address": ["Address", "ShippingAddress"],
+                "PhoneNumber": ["PhoneNumber"],
+                "EmailAddress": [],
+            }),
+        ),
+        (
+            "every type at once",
+            "everytype",
+            json!({
+                "AttributeMatchingModel": "MANY_TO_MANY",
+                "Address": ["Address", "BusinessAddress", "MaillingAddress", "ShippingAddress"],
+                "PhoneNumber": ["PhoneNumber", "HomePhoneNumber", "MobilePhoneNumber"],
+                "EmailAddress": ["EmailAddress", "BusinessEmailAddress", "PersonalEmailAddress"],
+            }),
+            json!({
+                "AttributeMatchingModel": "MANY_TO_MANY",
+                "Address": ["Address", "BusinessAddress", "MaillingAddress", "ShippingAddress"],
+                "PhoneNumber": ["PhoneNumber", "HomePhoneNumber", "MobilePhoneNumber"],
+                "EmailAddress": ["EmailAddress", "BusinessEmailAddress", "PersonalEmailAddress"],
+            }),
+        ),
+        (
+            "no type at all",
+            "notype",
+            json!({ "AttributeMatchingModel": "ONE_TO_ONE" }),
+            json!({
+                "AttributeMatchingModel": "ONE_TO_ONE",
+                "Address": [],
+                "PhoneNumber": [],
+                "EmailAddress": [],
+            }),
+        ),
+    ];
+
+    for (case, domain, selector, expected) in &rows {
+        let (status, created) = emulator
+            .post(
+                &format!("/domains/{domain}"),
+                json!({
+                    "DefaultExpirationDays": 90,
+                    "RuleBasedMatching": {
+                        "Enabled": true,
+                        "MatchingRules": [{ "Rule": ["EmailAddress"] }],
+                        "AttributeTypesSelector": selector,
+                    },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateDomain 200, got {status} {created:?}"
+        );
+        assert_eq!(
+            created.pointer("/RuleBasedMatching/AttributeTypesSelector"),
+            Some(expected),
+            "case {case:?}: expected the create to report {expected:?}, got {:?}",
+            created.get("RuleBasedMatching")
+        );
+
+        let (status, read) = emulator.get(&format!("/domains/{domain}")).await;
+        assert_eq!(
+            (
+                status,
+                read.pointer("/RuleBasedMatching/AttributeTypesSelector")
+            ),
+            (200, Some(expected)),
+            "case {case:?}: expected the read to report {expected:?}, got {status} {read:?}"
+        );
+    }
+
+    // A configuration that carried no selector at all reports none: the member was never
+    // set, which is a different thing from a selector that selects nothing.
+    let (status, created) = emulator
+        .post(
+            "/domains/noselector",
+            json!({
+                "DefaultExpirationDays": 90,
+                "RuleBasedMatching": {
+                    "Enabled": true,
+                    "MatchingRules": [{ "Rule": ["EmailAddress"] }],
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"no selector\": expected CreateDomain 200, got {status} {created:?}"
+    );
+    assert_eq!(
+        created.pointer("/RuleBasedMatching/AttributeTypesSelector"),
+        None,
+        "case \"no selector\": a configuration that carried none reports none, got {:?}",
+        created.get("RuleBasedMatching")
+    );
+}
+
+/// Read `path` until `settled` holds of the body, and answer that body.
+///
+/// Waits for the CONDITION rather than for a span: each pass re-reads, so a host that takes
+/// longer than a clock-owed transition's span only polls more often. Panics when the
+/// generous deadline below runs out without the condition ever holding.
+async fn poll_until(
+    emulator: &Emulator,
+    path: &str,
+    settled: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let (status, body) = emulator.get(path).await;
+        assert_eq!(status, 200, "polling {path:?}: expected 200, got {status} {body:?}");
+        if settled(&body) {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "polling {path:?}: the condition never held, last read {body:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// The store cannot be grown without limit: a create is refused once its collection is

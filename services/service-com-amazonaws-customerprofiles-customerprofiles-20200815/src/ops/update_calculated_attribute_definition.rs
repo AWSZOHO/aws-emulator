@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateCalculatedAttributeDefinition
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateCalculatedAttributeDefinition`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateCalculatedAttributeDefinition::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates one stored calculated attribute definition: every mutable member the request
+//! carries replaces the stored one, and the definition's readers serve the result.
 //!
 //! ## Shape of an operation
 //!
@@ -180,18 +173,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateCalculatedAttributeDefinition` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateCalculatedAttributeDefinitionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateCalculatedAttributeDefinition"))
+        // A domain is a regional resource, so the definitions in it are reached only
+        // through the Region the domain was created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        // This operation updates an EXISTING definition — no name creates one here — so a
+        // name the domain does not hold is `ResourceNotFoundException`, in the same
+        // sentence every calculated-attribute reader words that absence with.
+        let stored = domain
+            .calculated_attributes
+            .get_mut(&input.calculated_attribute_name)
+            .ok_or_else(|| {
+                not_found(crate::state::calculated_attribute_not_found(
+                    &input.calculated_attribute_name,
+                ))
+            })?;
+
+        // Only the members the request carries are written, and each one REPLACES the
+        // stored value: `DisplayName`, `Description` and the `Conditions` structure are
+        // the definition's mutable members, so an update that supplies conditions
+        // introduces the ones it carries — a `Threshold` the create left unset included —
+        // and drops the ones it does not, while a member the request omits leaves the
+        // stored value exactly as it was. The members this operation does not take —
+        // `AttributeDetails`, `Statistic`, `UseHistoricalData`, `Tags` — are not touched.
+        if let Some(display_name) = input.display_name {
+            stored.display_name = display_name;
+        }
+        if let Some(description) = input.description {
+            stored.description = Some(description);
+        }
+        if let Some(conditions) = input.conditions {
+            stored.conditions = Some(conditions);
+        }
+
+        // Widening the window does not re-index anything — "increasing the date range of a
+        // calculated attribute will not trigger inclusion of historical data greater than
+        // the current date range" — so the instant the definition's historical-data
+        // indexing falls due is left where the create put it, and `Status` and `Readiness`
+        // keep reporting that indexing rather than restarting it.
+        stored.last_updated_at = crate::state::edited_at(stored.last_updated_at, now);
+
+        // Answer from the stored record, so this response cannot differ from what the
+        // following `GetCalculatedAttributeDefinition` reads. `Conditions` goes through the
+        // same projection as every other definition response, so it is reported present for
+        // as long as the definition exists; `Status` and `Readiness` are resolved from the
+        // clock on every read.
+        Ok(UpdateCalculatedAttributeDefinitionOutput {
+            calculated_attribute_name: Some(stored.name.clone()),
+            display_name: Some(stored.display_name.clone()),
+            description: stored.description.clone(),
+            created_at: Some(crate::state::to_date_time(stored.created_at)),
+            last_updated_at: Some(crate::state::to_date_time(stored.last_updated_at)),
+            statistic: Some(stored.statistic.clone()),
+            conditions: stored.reported_conditions(),
+            attribute_details: Some(stored.attribute_details.clone()),
+            use_historical_data: stored.use_historical_data,
+            status: Some(stored.status(now)),
+            readiness: Some(stored.readiness(now)),
+            tags: stored.reported_tags(),
+        })
     }
+}
+
+/// A domain, or a calculated attribute definition in it, the request names is not stored.
+fn not_found(message: String) -> UpdateCalculatedAttributeDefinitionError {
+    UpdateCalculatedAttributeDefinitionErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> UpdateCalculatedAttributeDefinitionError {
+    UpdateCalculatedAttributeDefinitionErrorModeled::InternalServerException(
+        crate::state::store_unavailable(),
+    )
+    .into()
 }

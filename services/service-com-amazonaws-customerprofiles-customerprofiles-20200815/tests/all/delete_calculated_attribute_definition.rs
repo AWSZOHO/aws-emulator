@@ -16,8 +16,8 @@
 use serde_json::{json, Value};
 
 use crate::calculated_attribute_definitions::{
-    attribute_details, create, create_domain_with_object_type, definition, exists_message, get,
-    item_names, list,
+    attribute_details, create, create_domain_with_object_type, created_item_names, definition,
+    exists_message, get, list,
 };
 use crate::domain_profile_lifecycle::{error_code, Emulator};
 use crate::profile_object_types::error_message;
@@ -196,14 +196,16 @@ async fn a_delete_removes_exactly_the_named_definition() {
         );
 
         // The listing reports exactly the definitions not yet deleted, and each of them
-        // still reads back byte for byte as it did before any delete ran.
-        let (status, listed) = list(&emulator, "deldom", "").await;
+        // still reads back byte for byte as it did before any delete ran. The page is
+        // asked for at the modelled maximum, so it carries the created definitions beside
+        // the ones the service provides in every domain.
+        let (status, listed) = list(&emulator, "deldom", "?max-results=100").await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected ListCalculatedAttributeDefinitions 200, got {status} \
              {listed:?}"
         );
-        let listed_names = item_names(&listed);
+        let listed_names = created_item_names(&listed);
         assert!(
             !listed_names.contains(&name),
             "case {case:?}: the deleted name must not be listed, got {listed_names:?}"
@@ -262,11 +264,11 @@ async fn a_delete_removes_exactly_the_named_definition() {
         );
     }
 
-    let (status, listed) = list(&emulator, "deldom", "").await;
+    let (status, listed) = list(&emulator, "deldom", "?max-results=100").await;
     assert_eq!(
-        (status, item_names(&listed)),
+        (status, created_item_names(&listed)),
         (200, Vec::<String>::new()),
-        "case \"every row deleted\": the domain must hold no definition, got {status} \
+        "case \"every row deleted\": the domain must hold no created definition, got {status} \
          {listed:?}"
     );
 }
@@ -382,18 +384,18 @@ async fn a_delete_of_an_absent_pair_is_resource_not_found() {
 
     // Every refusal left the store exactly as it was: the one definition the domain holds
     // is still there, and the empty domain still holds none.
-    let (status, listed) = list(&emulator, "holder", "").await;
+    let (status, listed) = list(&emulator, "holder", "?max-results=100").await;
     assert_eq!(
-        (status, item_names(&listed)),
+        (status, created_item_names(&listed)),
         (200, vec!["Held".to_string()]),
         "case \"after every refusal\": the held definition must be untouched, got {status} \
          {listed:?}"
     );
-    let (status, listed) = list(&emulator, "empty", "").await;
+    let (status, listed) = list(&emulator, "empty", "?max-results=100").await;
     assert_eq!(
-        (status, item_names(&listed)),
+        (status, created_item_names(&listed)),
         (200, Vec::<String>::new()),
-        "case \"after every refusal\": the empty domain must hold none, got {status} \
+        "case \"after every refusal\": the empty domain must hold none of its own, got {status} \
          {listed:?}"
     );
 }

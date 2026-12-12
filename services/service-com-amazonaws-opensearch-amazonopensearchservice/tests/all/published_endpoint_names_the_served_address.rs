@@ -4,10 +4,11 @@
 //! address of its own.
 //!
 //! RULE, one level above the recorded case: **the value a control plane publishes as the
-//! endpoint a client submits data-plane requests to carries the address THIS process is served
-//! at — a host naming the interface the core bound and the port that address answers on — and
-//! never a DNS name that leads away from this process: neither the host AWS names that endpoint
-//! by nor the name this emulator announces for it in its own zone.** `DomainStatus$Endpoint` is
+//! endpoint a client submits data-plane requests to carries an address THIS process is served
+//! at — the socket this emulator opened for the domain itself, or the front door's own address
+//! with the domain named behind it where no socket could be opened — and never a DNS name that
+//! leads away from this process: neither the host AWS names that endpoint by nor the name this
+//! emulator announces for it in its own zone.** `DomainStatus$Endpoint` is
 //! "the domain-specific endpoint used to submit index, search, and data upload requests to the
 //! domain", so whoever is handed it — a client, an indexer the emulator itself runs, a
 //! deployment consumer reading the stack attribute that is filled from this very member —
@@ -46,7 +47,8 @@ use super::domain_lifecycle::{settled_domain, Emulator, DEFAULT_ACCESS_KEY_ID};
 use super::published_domain_address::{at_address, published_endpoint, split_address};
 
 /// One address this emulator is served at: the base URL its whole surface answers at, and the
-/// `host:port` of it that a published address therefore has to carry.
+/// `host:port` of it a published address carries where no listener of the domain's own could be
+/// opened.
 struct Served {
     case: &'static str,
     base: &'static str,

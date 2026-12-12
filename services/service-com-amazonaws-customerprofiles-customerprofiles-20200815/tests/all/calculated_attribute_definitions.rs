@@ -20,6 +20,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::{
+    is_standard_calculated_attribute, standard_calculated_attribute_names,
+};
+
 use crate::domain_profile_lifecycle::{error_code, Emulator};
 use crate::profile_object_types::error_message;
 
@@ -100,6 +104,19 @@ pub(crate) fn item_names(body: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The `CalculatedAttributeName`s a `ListCalculatedAttributeDefinitions` response reports
+/// for the definitions a CALLER created, in the order it reported them.
+///
+/// Every domain also holds the definitions the SERVICE provides — the standard calculated
+/// attributes seeded with the domain — so a suite asserting what a create stored filters
+/// those out by asking the crate which names are the service's own.
+pub(crate) fn created_item_names(body: &Value) -> Vec<String> {
+    item_names(body)
+        .into_iter()
+        .filter(|name| !is_standard_calculated_attribute(name))
+        .collect()
 }
 
 /// How long a poll waits between two reads of a definition.
@@ -406,7 +423,9 @@ async fn a_create_persists_the_definition_and_the_readers_report_it() {
         expected_names.push(name.clone());
     }
 
-    // The listing reports every definition the domain holds, in name order.
+    // The listing reports every definition the domain holds, in name order. `max-results`
+    // is the modelled maximum, so one page carries the created definitions beside the
+    // service's own.
     expected_names.sort();
     let (status, listed) = list(&emulator, "cadom", "?max-results=100").await;
     assert_eq!(
@@ -414,7 +433,7 @@ async fn a_create_persists_the_definition_and_the_readers_report_it() {
         "case \"the listing\": expected 200, got {status} {listed:?}"
     );
     assert_eq!(
-        item_names(&listed),
+        created_item_names(&listed),
         expected_names,
         "case \"the listing\": expected every stored definition in name order, got {listed:?}"
     );
@@ -601,7 +620,7 @@ async fn a_create_of_a_held_name_is_refused_and_changes_nothing() {
     let mut expected: Vec<String> = rows.iter().map(|(_, name, _, _)| name.clone()).collect();
     expected.sort();
     assert_eq!(
-        item_names(&listed),
+        created_item_names(&listed),
         expected,
         "case \"the listing\": expected exactly one definition per contested name, \
          got {listed:?}"
@@ -704,7 +723,7 @@ async fn exactly_one_of_many_concurrent_creates_of_one_name_wins() {
     let mut expected: Vec<String> = rows.iter().map(|(_, _, name)| name.clone()).collect();
     expected.sort();
     assert_eq!(
-        item_names(&listed),
+        created_item_names(&listed),
         expected,
         "case \"the listing\": expected exactly one definition per raced name, got {listed:?}"
     );
@@ -753,7 +772,7 @@ async fn a_calculated_attribute_name_is_unique_within_one_domain_only() {
             "case {domain:?}: expected the listing to answer 200, got {status} {listed:?}"
         );
         assert_eq!(
-            item_names(&listed),
+            created_item_names(&listed),
             vec!["Shared_Name".to_string()],
             "case {domain:?}: expected only this domain's definition, got {listed:?}"
         );
@@ -780,6 +799,16 @@ async fn the_listing_pages_through_the_definitions_in_name_order() {
     }
     stored.sort();
 
+    // The definitions the domain HOLDS are those seven beside the ones the service
+    // provides in every domain, and the listing walks them all in name order.
+    let mut held: Vec<String> = stored.clone();
+    held.extend(
+        standard_calculated_attribute_names()
+            .into_iter()
+            .map(str::to_string),
+    );
+    held.sort();
+
     // `MaxResults` is modelled range 1..100, so the page sizes below include its minimum,
     // a size that divides the stored count exactly, one that does not, and one above it.
     for page_size in [1usize, 2, 3, 7, 100] {
@@ -805,7 +834,7 @@ async fn the_listing_pages_through_the_definitions_in_name_order() {
             seen.extend(page);
             pages += 1;
             assert!(
-                pages <= stored.len() + 1,
+                pages <= held.len() + 1,
                 "case \"page size {page_size}\": the cursor must terminate, got {seen:?}"
             );
             token = body
@@ -817,7 +846,7 @@ async fn the_listing_pages_through_the_definitions_in_name_order() {
             }
         }
         assert_eq!(
-            seen, stored,
+            seen, held,
             "case \"page size {page_size}\": expected every definition once, in name order, \
              got {seen:?}"
         );
@@ -858,12 +887,13 @@ async fn the_calculated_attribute_operations_refuse_absent_resources_and_invalid
         );
     }
 
-    // An empty domain lists nothing rather than refusing.
+    // An empty domain lists the definitions the service provides and nothing else, rather
+    // than refusing.
     let (status, listed) = list(&emulator, "bounddom", "").await;
     assert_eq!(
-        (status, item_names(&listed)),
+        (status, created_item_names(&listed)),
         (200, Vec::new()),
-        "case \"an empty domain\": expected an empty listing, got {status} {listed:?}"
+        "case \"an empty domain\": expected no created definition listed, got {status} {listed:?}"
     );
 
     // `Description` is `sensitiveText` len 1..1000, `AttributeDetails$Attributes` is a

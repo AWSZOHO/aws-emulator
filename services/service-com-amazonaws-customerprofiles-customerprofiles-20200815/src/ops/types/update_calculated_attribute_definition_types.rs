@@ -9,6 +9,12 @@
 
 use super::*;
 
+// The response field type the calculated-attribute projections report their conditions
+// structure through is HAND-WRITTEN (`types/reported_configuration.rs`), so it is named
+// through the module that declares it rather than through the glob above, which carries
+// only what the model renders.
+use crate::service::types_local::ReportedConditions;
+
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-customerprofiles-customerprofiles-20200815.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.customerprofiles#UpdateCalculatedAttributeDefinitionRequest")]
@@ -30,7 +36,9 @@ pub struct UpdateCalculatedAttributeDefinitionOutput {
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub last_updated_at: Option<::aws_smithy_types::DateTime>,
     pub statistic: Option<String>,
-    pub conditions: Option<Conditions>,
+    // `Conditions` is reported PRESENT for as long as the definition exists, with the
+    // members it left unset carried as JSON null — see `types::reported_configuration`.
+    pub conditions: Option<ReportedConditions>,
     pub attribute_details: Option<AttributeDetails>,
     pub use_historical_data: Option<bool>,
     pub status: Option<String>,

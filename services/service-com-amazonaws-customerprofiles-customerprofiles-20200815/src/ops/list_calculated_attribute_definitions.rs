@@ -171,7 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         last_updated_at: Some(crate::state::to_date_time(stored.last_updated_at)),
                         use_historical_data: stored.use_historical_data,
                         status: Some(stored.status(now)),
-                        tags: stored.tags.clone(),
+                        // The tag map is reported through the same projection every other
+                        // definition response carries it through: PRESENT, and empty for a
+                        // definition that carries no tags.
+                        tags: stored.reported_tags(),
                     },
                 )
             });

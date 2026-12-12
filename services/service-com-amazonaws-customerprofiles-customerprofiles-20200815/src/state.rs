@@ -18,10 +18,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    Address, AttributeDetails, Conditions, CreateCalculatedAttributeDefinitionInput,
-    DataStoreResponse, DomainStats, Filter, MatchingRequest, MatchingResponse, ObjectTypeField,
-    ObjectTypeKey, Profile, Readiness, RecommenderSchemaField, RuleBasedMatchingRequest,
-    RuleBasedMatchingResponse,
+    Address, AttributeDetails, AttributeTypesSelector, Conditions,
+    CreateCalculatedAttributeDefinitionInput, DataStoreResponse, DomainStats, Filter,
+    MatchingRequest, MatchingResponse, ObjectTypeField, ObjectTypeKey, Profile, Readiness,
+    RecommenderSchemaField, RuleBasedMatchingRequest, RuleBasedMatchingResponse,
 };
 // The two response field types that report a calculated attribute definition's
 // configuration structures as present-but-unconfigured are HAND-WRITTEN, so they are named
@@ -104,6 +104,14 @@ pub use object_type_templates::{
     object_type_templates, ObjectTypeMapping, ObjectTypeTemplate,
 };
 
+/// The calculated attribute definitions the SERVICE provides: the catalog every domain is
+/// created holding, which the definition readers report beside the ones a caller created.
+pub mod standard_calculated_attributes;
+
+pub use standard_calculated_attributes::{
+    is_standard_calculated_attribute, seeded_definitions, standard_calculated_attribute_names,
+};
+
 /// The event streams a domain holds: the destination each one delivers profile events to,
 /// and the sentences the operations addressing one word their refusals with.
 pub mod event_streams;
@@ -167,12 +175,14 @@ pub use tagged_resources::{
 };
 
 /// How long after the call that configures it the asynchronous work a domain kicks off
-/// is treated as finished: the rule-based matching rule reaches `ACTIVE`, and an enabled
-/// data store reaches 100% readiness.
+/// is treated as finished: the rule-based matching rule an UPDATE configures reaches
+/// `ACTIVE`, and an enabled data store reaches 100% readiness. (A rule configured by the
+/// call that CREATES the domain has no span to wait out — see
+/// [`RULE_BASED_MATCHING_ACTIVE`].)
 ///
 /// AWS does not document a duration for either, so this is a CHOSEN span. It is
 /// deliberately non-zero: a caller that reads the domain back immediately must still
-/// observe the transient state the create call reported.
+/// observe the transient state the call that started the work reported.
 pub const ASYNC_WORK_SPAN: Duration = Duration::from_millis(500);
 
 /// The page size applied when a caller sends no `MaxResults`. `SearchProfiles`
@@ -374,13 +384,21 @@ pub const DEFAULT_UPLOAD_JOB_DATA_EXPIRY_DAYS: i32 = 14;
 pub const UPLOAD_JOB_CREATED: &str = "CREATED";
 
 /// `RuleBasedMatchingStatus` while the rule is being built. Its documentation: "The
-/// system is creating the rule-based matching rule." A domain created with rule-based
-/// matching enabled starts here rather than at `PENDING`, because `PENDING` is described
-/// as the wait an EXISTING domain serves — "If it is a new domain, the system will skip
-/// the PENDING stage."
+/// system is creating the rule-based matching rule. Under this status, the system is
+/// evaluating the existing data and you can no longer change the Rule-based matching
+/// configuration."
+///
+/// Only a rule configured on a domain that ALREADY EXISTED is reported here: the status's
+/// own documentation says the wait before the rule is created is what an existing domain
+/// serves — "If it is an existing domain, the rule-based Identity Resolution waits one
+/// hour before creating the matching rule. If it is a new domain, the system will skip the
+/// PENDING stage" — and a new domain's rule is created with the domain, so the create
+/// reports it [`ACTIVE`](RULE_BASED_MATCHING_ACTIVE).
 pub const RULE_BASED_MATCHING_IN_PROGRESS: &str = "IN_PROGRESS";
 
-/// `RuleBasedMatchingStatus` once the rule is built: "The rule is ready to use."
+/// `RuleBasedMatchingStatus` once the rule is built: "The rule is ready to use." The
+/// status a domain CREATED with rule-based matching enabled reports from its create call
+/// on, because its rule is built as part of creating the domain.
 pub const RULE_BASED_MATCHING_ACTIVE: &str = "ACTIVE";
 
 /// Predefined `SearchProfiles` key naming a profile by its own id.
@@ -576,6 +594,15 @@ impl AsyncWork {
         Self {
             started_at: now,
             due_at: now + ASYNC_WORK_SPAN,
+        }
+    }
+
+    /// Work that is ALREADY done as of `now`: the resource the call reports is ready when
+    /// that call answers, so there is no span to wait out and nothing transient to observe.
+    pub fn completed(now: SystemTime) -> Self {
+        Self {
+            started_at: now,
+            due_at: now,
         }
     }
 
@@ -1159,13 +1186,21 @@ impl Domain {
             tags: None,
             created_at: now,
             last_updated_at: now,
-            rule_based_matching_work: AsyncWork::started(now),
+            // The rule-based matching rule of a NEW domain is built as part of creating
+            // it, so it is ready when the create answers — see
+            // [`RULE_BASED_MATCHING_ACTIVE`]. Only a rule configured on a domain that
+            // already existed has a span to wait out, which `UpdateDomain` starts.
+            rule_based_matching_work: AsyncWork::completed(now),
             data_store_work: AsyncWork::started(now),
             profiles: BTreeMap::new(),
             object_types: BTreeMap::new(),
             profile_objects: BTreeMap::new(),
             upload_jobs: BTreeMap::new(),
-            calculated_attributes: BTreeMap::new(),
+            // The definitions the SERVICE provides exist in a domain from the moment it is
+            // created, so a new domain starts holding exactly them and a caller's own
+            // creates are added beside them
+            // ([`standard_calculated_attributes`]).
+            calculated_attributes: seeded_definitions(now),
             segment_definitions: BTreeMap::new(),
             intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
@@ -1206,8 +1241,10 @@ impl Domain {
     }
 
     /// `RuleBasedMatching` as the wire reports it: the stored configuration with
-    /// `Status` resolved from the clock. A configuration that is not enabled builds no
-    /// rule, so it reports no status.
+    /// `Status` resolved from the clock — `ACTIVE` once the rule is built, `IN_PROGRESS`
+    /// while it is being built, which is only ever the span an UPDATE of an existing
+    /// domain starts ([`RULE_BASED_MATCHING_IN_PROGRESS`]). A configuration that is not
+    /// enabled builds no rule, so it reports no status.
     pub fn rule_based_matching_response(
         &self,
         now: SystemTime,
@@ -2944,9 +2981,31 @@ pub fn rule_based_matching_response(request: RuleBasedMatchingRequest) -> RuleBa
         status: None,
         max_allowed_rule_level_for_merging: request.max_allowed_rule_level_for_merging,
         max_allowed_rule_level_for_matching: request.max_allowed_rule_level_for_matching,
-        attribute_types_selector: request.attribute_types_selector,
+        attribute_types_selector: request
+            .attribute_types_selector
+            .map(stored_attribute_types_selector),
         conflict_resolution: request.conflict_resolution,
         exporting_config: request.exporting_config,
+    }
+}
+
+/// The attribute-type selector a request carries, as the domain stores it: every
+/// attribute-type list `AttributeTypesSelector` declares is PRESENT, carrying the values
+/// the selector selects or NOTHING for a type it selects none of.
+///
+/// A selector says which kinds of attribute the rule-based matching rule compares, so a
+/// caller reading the domain back has to be able to tell "this selector compares no
+/// address" from "which addresses it compares was not reported" — the same distinction a
+/// calculated attribute definition's present-but-unconfigured structures draw
+/// ([`crate::ops::types::ReportedConditions`]). The three lists are `Address`,
+/// `PhoneNumber` and `EmailAddress` (`smithy_query(query="shape",
+/// shape="AttributeTypesSelector")`), each selecting from that type's sub-types.
+fn stored_attribute_types_selector(selector: AttributeTypesSelector) -> AttributeTypesSelector {
+    AttributeTypesSelector {
+        attribute_matching_model: selector.attribute_matching_model,
+        address: Some(selector.address.unwrap_or_default()),
+        phone_number: Some(selector.phone_number.unwrap_or_default()),
+        email_address: Some(selector.email_address.unwrap_or_default()),
     }
 }
 
