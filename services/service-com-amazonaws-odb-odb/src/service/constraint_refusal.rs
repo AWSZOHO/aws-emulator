@@ -834,6 +834,164 @@ mod tests {
         }
     }
 
+    /// The counted preamble a refusal opens with, as AWS words it: the clause count, then
+    /// FIXED text whose parenthesised plural is written out whatever that count is.
+    ///
+    /// Spelled out here rather than reached through [`PREAMBLE`], so inflecting the noun
+    /// again — for one clause or for several — fails these cases instead of moving with
+    /// them.
+    fn counted_preamble(count: usize) -> String {
+        format!("{count} validation error(s) detected: ")
+    }
+
+    /// The clause stated about a `@required` member the request did not carry: absence is
+    /// the fact, so the subject keeps its `null` half.
+    fn absent_member_clause(member: &str) -> String {
+        format!("Value null at '{member}' failed to satisfy constraint: Member must not be null")
+    }
+
+    /// RULE, end to end: a request that omits a `@required` member is refused HTTP 400
+    /// `ValidationException` whose message is the clause count followed by the FIXED
+    /// preamble — the noun is never inflected to the count — over one absence clause per
+    /// member the request left out.
+    ///
+    /// The members below are the ones the model marks `@required` on each operation
+    /// (`smithy_query(query="operation", operation="StopDbNode,DeleteOdbNetwork,...",
+    /// model_path="services/service-com-amazonaws-odb-odb/smithy-model/com-amazonaws-odb-odb.json")`),
+    /// so what each row leaves out is the model's requirement, not one run's. Rows span
+    /// members targeting a string, a boolean and an enum, a member left out beside sibling
+    /// members the request DID carry, operations that are implemented and operations that
+    /// are still scaffolded, and operations no report cited.
+    #[tokio::test]
+    async fn an_absent_required_member_is_counted_under_the_fixed_preamble() {
+        // (case, operation, request, the `@required` members it leaves out)
+        let rows: Vec<(&str, &str, Value, Vec<&str>)> = vec![
+            (
+                "a node stop with no node named",
+                "StopDbNode",
+                json!({}),
+                vec!["dbNodeId"],
+            ),
+            (
+                "an Exascale cluster delete with no cluster named",
+                "DeleteExadbVmCluster",
+                json!({}),
+                vec!["exadbVmClusterId"],
+            ),
+            (
+                "a backup delete with no backup named",
+                "DeleteAutonomousDatabaseBackup",
+                json!({}),
+                vec!["autonomousDatabaseBackupId"],
+            ),
+            (
+                "a VM cluster delete with no cluster named",
+                "DeleteCloudVmCluster",
+                json!({}),
+                vec!["cloudVmClusterId"],
+            ),
+            (
+                "a minor-version listing with no version named",
+                "ListGiMinorVersions",
+                json!({}),
+                vec!["giVersion"],
+            ),
+            (
+                "a network delete carrying its identifier but not the boolean beside it",
+                "DeleteOdbNetwork",
+                json!({"odbNetworkId": IN_BOUND_ID}),
+                vec!["deleteAssociatedResources"],
+            ),
+            (
+                "a peering-connection delete with no connection named",
+                "DeleteOdbPeeringConnection",
+                json!({}),
+                vec!["odbPeeringConnectionId"],
+            ),
+            (
+                "an autonomous database stop with no database named",
+                "StopAutonomousDatabase",
+                json!({}),
+                vec!["autonomousDatabaseId"],
+            ),
+            (
+                "the same member absent from the start of a node, which no report cited",
+                "StartDbNode",
+                json!({}),
+                vec!["dbNodeId"],
+            ),
+            (
+                "a reboot with no node named, which no report cited",
+                "RebootDbNode",
+                json!({}),
+                vec!["dbNodeId"],
+            ),
+            (
+                "a network read with no network named, on an implemented operation",
+                "GetOdbNetwork",
+                json!({}),
+                vec!["odbNetworkId"],
+            ),
+            (
+                "a peering create carrying the peer network but not its own",
+                "CreateOdbPeeringConnection",
+                json!({"peerNetworkId": IN_BOUND_ID}),
+                vec!["odbNetworkId"],
+            ),
+            (
+                "an implemented create missing the subnet beside a well-formed name",
+                "CreateOdbNetwork",
+                json!({"displayName": "odb_network_1"}),
+                vec!["clientSubnetCidr"],
+            ),
+            (
+                "an enum-targeted required member left out",
+                "AssociateIamRoleToResource",
+                json!({
+                    "iamRoleArn": "arn:aws:iam::000000000000:role/odb-access",
+                    "resourceArn": "arn:aws:odb:us-west-2:000000000000:cloud-vm-cluster/vmc-001",
+                }),
+                vec!["awsIntegration"],
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request, absent) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to be refused HTTP 400, got {status} and \
+                 {body}"
+            );
+            let code = body.get("__type").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                code.ends_with("ValidationException"),
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            let preamble = counted_preamble(absent.len());
+            assert!(
+                message.starts_with(&preamble),
+                "case {case:?}: expected the refusal to open with {preamble:?}, got {message:?}"
+            );
+            for member in &absent {
+                let clause = absent_member_clause(member);
+                assert!(
+                    message.contains(&clause),
+                    "case {case:?}: expected the refusal to state {clause:?}, got {message:?}"
+                );
+            }
+            // Those clauses and nothing else: one requirement is stated per absent member,
+            // so the count in the preamble is the number of clauses that follow it.
+            assert_eq!(
+                message.matches(CONSTRAINT_MARKER).count(),
+                absent.len(),
+                "case {case:?}: expected exactly {} clause(s) under the preamble, got {message:?}",
+                absent.len()
+            );
+        }
+    }
+
     /// A role ARN inside every bound `RoleArn` declares, and a resource ARN inside every
     /// bound `Arn` declares, used to fill the OTHER members of a request whose subject is
     /// one member's enumerated type — so each case below states exactly one clause.
@@ -963,6 +1121,83 @@ mod tests {
                 !message.contains(CONSTRAINT_MARKER.trim_end()) && !message.contains(sent),
                 "case {case:?}: expected no constraint wrapper and no rejected value, got \
                  {message:?}"
+            );
+        }
+    }
+
+    /// RULE, over the clause count: the preamble's only variable part is the leading
+    /// number — the text after it is fixed, so the noun is not inflected for one clause and
+    /// not for several.
+    ///
+    /// Rows reach counts of one, two and three by breaking one requirement, two
+    /// requirements of one member, and one requirement of each of three members, on
+    /// constraint classes the model declares (`@required`, `@length`, `@range`,
+    /// `@pattern`). Only the preamble and the number of clauses are asserted here: which
+    /// clauses are stated is the subject of the cases above.
+    #[tokio::test]
+    async fn the_preamble_is_fixed_text_whatever_the_clause_count() {
+        // (case, operation, request, how many clauses the model's constraints make of it)
+        let rows: Vec<(&str, &str, Value, usize)> = vec![
+            (
+                "one absent required member",
+                "StopDbNode",
+                json!({}),
+                1,
+            ),
+            (
+                "one member outside one bound",
+                "ListOdbNetworks",
+                json!({"maxResults": 1001}),
+                1,
+            ),
+            (
+                "one member breaking both its length floor and its pattern",
+                "GetOdbNetwork",
+                json!({"odbNetworkId": "abcde"}),
+                2,
+            ),
+            (
+                "a role ARN breaking both its length floor and its pattern",
+                "AssociateIamRoleToResource",
+                json!({
+                    "iamRoleArn": "arn:aws:iam::1:role",
+                    "awsIntegration": "KmsTde",
+                    "resourceArn": "arn:aws:odb:us-west-2:000000000000:cloud-vm-cluster/vmc-001",
+                }),
+                2,
+            ),
+            (
+                "three members each breaking one requirement",
+                "ListDbSystemShapes",
+                json!({"maxResults": 0, "nextToken": "", "availabilityZone": ""}),
+                3,
+            ),
+            (
+                "a required member present but empty, beside two members out of bound",
+                "ListGiMinorVersions",
+                json!({"giVersion": "", "maxResults": 0, "nextToken": ""}),
+                3,
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request, clauses) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to be refused HTTP 400, got {status} and \
+                 {body}"
+            );
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            let preamble = counted_preamble(clauses);
+            assert!(
+                message.starts_with(&preamble),
+                "case {case:?}: expected the refusal to open with {preamble:?}, got {message:?}"
+            );
+            assert_eq!(
+                message.matches(CONSTRAINT_MARKER).count(),
+                clauses,
+                "case {case:?}: expected {clauses} clause(s) under the preamble, got {message:?}"
             );
         }
     }
