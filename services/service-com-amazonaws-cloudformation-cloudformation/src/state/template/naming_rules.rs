@@ -856,6 +856,56 @@ pub(super) fn generated_name(
 /// The two hyphens that join the three segments of a [`generated_name`].
 pub(super) const GENERATED_NAME_SEPARATORS: usize = 2;
 
+/// The identifier CloudFormation ISSUES a resource of a type it serves itself, or `None` for a
+/// type whose resource an owning service creates.
+///
+/// `<stack name>-<logical id>-<unique id>` is the name CloudFormation generates for a resource
+/// an owning service is asked to CREATE under a name the declaration did not state
+/// ([`generated_name`]). A type CloudFormation serves ITSELF
+/// ([`crate::state::resource_types::BUILT_IN_RESOURCE_TYPES`]) is not that case: no service is
+/// asked for anything, nothing is named, and the record stands for no resource outside the
+/// stack — so what such a resource reports as its physical id is an identifier CloudFormation
+/// itself issues, opaque and in no relation to the stack's or the resource's names. The inert
+/// version report an `AWS::CDK::Metadata` declaration IS is one of them.
+///
+/// The form is the one every identifier this service mints carries — 8-4-4-4-12 lowercase
+/// hexadecimal ([`crate::state::identifiers`]) — and the digits are DERIVED from the stack's own
+/// id and the resource's logical id rather than drawn fresh ([`derived_digits`]), so the id is
+/// stable across reads and across a later deployment of the same declaration, and two records of
+/// one stack never carry the same one.
+///
+/// The wait condition handle — the other type CloudFormation deploys without calling any owning
+/// service — is an ADDRESS rather than a record: its physical id is the pre-signed URL a client
+/// signals it at, which only the deployment can publish because only it can reach this
+/// emulator's own endpoint ([`crate::state::provisioning::wait_condition_handle`]).
+pub(super) fn issued_record_identity(
+    resource_type: &str,
+    logical_id: &str,
+    scope: StackScope<'_>,
+) -> Option<String> {
+    if !crate::state::resource_types::BUILT_IN_RESOURCE_TYPES.contains(&resource_type) {
+        return None;
+    }
+    let digits = derived_digits(
+        scope.stack_id,
+        logical_id,
+        ISSUED_IDENTITY_DIGEST_CHARS,
+        Alphabet::Lower,
+    );
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &digits[0..8],
+        &digits[8..12],
+        &digits[12..16],
+        &digits[16..20],
+        &digits[20..32],
+    ))
+}
+
+/// How many hexadecimal characters an [`issued_record_identity`] is built from: the 32 of a
+/// 128-bit identifier, which the 8-4-4-4-12 grouping lays out.
+const ISSUED_IDENTITY_DIGEST_CHARS: usize = 32;
+
 /// The prefix the RESOURCE PROVIDER of `resource_type` puts in front of the name it generates
 /// for a resource the template does not name, or `None` for a type whose unnamed resource takes
 /// CloudFormation's own stack-scoped form ([`generated_name`]).

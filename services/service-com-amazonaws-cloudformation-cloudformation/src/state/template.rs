@@ -2750,11 +2750,23 @@ fn hyphenated(segment: &str) -> String {
 /// [`declared_name_path`] before either convention, for the same reason: the name is a
 /// MEMBER of one of the type's properties rather than a property, and it is still the name
 /// the resource is created under.
+///
+/// A type CloudFormation SERVES ITSELF has no name at all — no service is asked to create
+/// anything for it — and carries the identifier CloudFormation issues it instead
+/// ([`issued_record_identity`]), which is decided before either convention is consulted.
 fn physical_name(
     declared: &DeclaredResource,
     naming: &Scope<'_>,
     budget: &mut Budget,
 ) -> String {
+    // A type CloudFormation SERVES ITSELF asks no owning service for anything and is named by
+    // nothing a declaration states, so what its record carries is the identifier CloudFormation
+    // issues it rather than a generated name ([`issued_record_identity`]).
+    if let Some(issued) =
+        issued_record_identity(&declared.resource_type, &declared.logical_id, naming.stack)
+    {
+        return issued;
+    }
     let nested_name = declared_name_path(&declared.resource_type)
         .and_then(|path| property_at(&declared.properties, path))
         .and_then(|value| text(value, naming, 0, budget));
