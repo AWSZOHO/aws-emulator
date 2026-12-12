@@ -428,6 +428,8 @@ async fn each_domain_name_publishes_an_address_of_its_own_a_client_can_dial() {
             "case {domain:?}: expected an address of this emulator a client can dial, got \
              {address:?}"
         );
+        // And it is the address of the socket the create opened for THIS record, not a string
+        // composed for the answer.
         let authority = served_domain_name_authority(&engine, domain);
         assert_eq!(
             address, authority,
