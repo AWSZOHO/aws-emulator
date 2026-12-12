@@ -597,4 +597,232 @@ mod tests {
             );
         }
     }
+
+    /// An identifier inside every bound `ResourceId` declares, used to fill the OTHER
+    /// members of a request whose subject is one member's bound — so each case below
+    /// states exactly one clause.
+    ///
+    /// `smithy_query(query="shape", shape="ResourceId")`: `@length {min:6,max:64}`,
+    /// `@pattern "^[a-zA-Z0-9_~.-]+$"`.
+    const IN_BOUND_ID: &str = "odbres001";
+
+    /// RULE: a numeric member outside its modelled `@range`, or a string member outside
+    /// its modelled `@length`, is refused HTTP 400 `ValidationException` whose message
+    /// states the clause count, the member name and the MODELLED bound — and never the
+    /// value the caller submitted, whatever its size or form.
+    ///
+    /// The bounds written out below are the model's, not one run's
+    /// (`smithy_query(query="operation", operation="...")`): every paging member targets
+    /// `Integer` with `@range {min:1,max:1000}`, every resource identifier `ResourceId`
+    /// with `@length {min:6,max:64}`, and `nextToken`/`availabilityZone` are strings with
+    /// a `@length` floor of 1. Rows span both constraint classes, both ends of each bound,
+    /// and operations beyond the ones that were reported.
+    #[tokio::test]
+    async fn a_member_outside_its_modelled_bound_is_refused_without_its_value() {
+        let over_length = "s".repeat(65);
+        let under_length = "abcde";
+        // (case, operation, request, the whole message the refusal states)
+        let rows: Vec<(&str, &str, Value, String)> = vec![
+            (
+                "a page size over the range ceiling",
+                "ListAutonomousDatabaseVersions",
+                json!({"maxResults": 1001}),
+                range_message("maxResults", "less", 1000),
+            ),
+            (
+                "a page size under the range floor, on a sub-resource listing",
+                "ListAutonomousVirtualMachines",
+                json!({"cloudAutonomousVmClusterId": IN_BOUND_ID, "maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size under the range floor, on a listing of servers",
+                "ListDbServers",
+                json!({"cloudExadataInfrastructureId": IN_BOUND_ID, "maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size under the range floor, on a catalog listing",
+                "ListDbSystemShapes",
+                json!({"maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size over the range ceiling, on a listing of clones",
+                "ListAutonomousDatabaseClones",
+                json!({"autonomousDatabaseId": IN_BOUND_ID, "maxResults": 1001}),
+                range_message("maxResults", "less", 1000),
+            ),
+            (
+                "a page size over the range ceiling, on an operation that is implemented",
+                "ListOdbNetworks",
+                json!({"maxResults": 1001}),
+                range_message("maxResults", "less", 1000),
+            ),
+            (
+                "a page size under the range floor, on an operation nobody reported",
+                "ListCloudVmClusters",
+                json!({"maxResults": 0}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "a page size far over the range ceiling",
+                "ListExadbVmClusters",
+                json!({"maxResults": 123_456}),
+                range_message("maxResults", "less", 1000),
+            ),
+            (
+                "a page size at the far end of the integer line",
+                "ListDbSystemShapes",
+                json!({"maxResults": i32::MIN}),
+                range_message("maxResults", "greater", 1),
+            ),
+            (
+                "an identifier under the length floor",
+                "GetCloudAutonomousVmCluster",
+                json!({"cloudAutonomousVmClusterId": under_length}),
+                length_message("cloudAutonomousVmClusterId", "greater", 6),
+            ),
+            (
+                "a parent identifier under the length floor",
+                "GetDbNode",
+                json!({"dbNodeId": IN_BOUND_ID, "cloudVmClusterId": under_length}),
+                length_message("cloudVmClusterId", "greater", 6),
+            ),
+            (
+                "an identifier under the length floor, on a cluster read",
+                "GetCloudVmCluster",
+                json!({"cloudVmClusterId": under_length}),
+                length_message("cloudVmClusterId", "greater", 6),
+            ),
+            (
+                "an identifier over the length ceiling",
+                "GetDbServer",
+                json!({
+                    "cloudExadataInfrastructureId": IN_BOUND_ID,
+                    "dbServerId": over_length,
+                }),
+                length_message("dbServerId", "less", 64),
+            ),
+            (
+                "a backup identifier over the length ceiling",
+                "GetAutonomousDatabaseBackup",
+                json!({"autonomousDatabaseBackupId": over_length}),
+                length_message("autonomousDatabaseBackupId", "less", 64),
+            ),
+            (
+                "the other end of the same identifier's length bound",
+                "GetAutonomousDatabaseBackup",
+                json!({"autonomousDatabaseBackupId": under_length}),
+                length_message("autonomousDatabaseBackupId", "greater", 6),
+            ),
+            (
+                "an identifier one character under the length floor",
+                "GetDbServer",
+                json!({"cloudExadataInfrastructureId": IN_BOUND_ID, "dbServerId": "abcde"}),
+                length_message("dbServerId", "greater", 6),
+            ),
+            (
+                "an empty paging token",
+                "ListAutonomousDatabaseVersions",
+                json!({"nextToken": ""}),
+                length_message("nextToken", "greater", 1),
+            ),
+            (
+                "an empty availability zone, a member no report cited",
+                "ListDbSystemShapes",
+                json!({"availabilityZone": ""}),
+                length_message("availabilityZone", "greater", 1),
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request, expected) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to be refused HTTP 400, got {status} and \
+                 {body}"
+            );
+            let code = body.get("__type").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                code.ends_with("ValidationException"),
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the value-free clause {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// RULE, the other side of the same bound: a value AT either published bound satisfies
+    /// the constraint, so no clause is stated about it — whatever the operation then
+    /// answers.
+    #[tokio::test]
+    async fn a_value_at_a_published_bound_is_no_constraint_refusal() {
+        let at_ceiling = "s".repeat(64);
+        // (case, operation, request)
+        let rows: Vec<(&str, &str, Value)> = vec![
+            (
+                "a page size at the range floor",
+                "ListAutonomousDatabaseVersions",
+                json!({"maxResults": 1}),
+            ),
+            (
+                "a page size at the range ceiling",
+                "ListAutonomousDatabaseVersions",
+                json!({"maxResults": 1000}),
+            ),
+            (
+                "a page size at the range ceiling, on an operation that is implemented",
+                "ListOdbNetworks",
+                json!({"maxResults": 1000}),
+            ),
+            (
+                "an identifier at the length floor",
+                "GetCloudVmCluster",
+                json!({"cloudVmClusterId": "vmc001"}),
+            ),
+            (
+                "an identifier at the length ceiling",
+                "GetAutonomousDatabaseBackup",
+                json!({"autonomousDatabaseBackupId": at_ceiling}),
+            ),
+            (
+                "a paging token one character long",
+                "ListDbSystemShapes",
+                json!({"nextToken": "t"}),
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                !(status == 400 && message.contains(CONSTRAINT_MARKER.trim_end())),
+                "case {case:?}: expected {operation} to state no constraint clause about a value \
+                 at its published bound, got {status} and {body}"
+            );
+        }
+    }
+
+    /// The whole message a single `@range` violation of `member` is stated in, with `bound`
+    /// taken from the model and `direction` naming which end it is.
+    fn range_message(member: &str, direction: &str, bound: i64) -> String {
+        format!(
+            "1 validation error(s) detected: Value at '{member}' failed to satisfy constraint: \
+             Member must have value {direction} than or equal to {bound}"
+        )
+    }
+
+    /// The whole message a single `@length` violation of `member` is stated in.
+    fn length_message(member: &str, direction: &str, bound: i64) -> String {
+        format!(
+            "1 validation error(s) detected: Value at '{member}' failed to satisfy constraint: \
+             Member must have length {direction} than or equal to {bound}"
+        )
+    }
 }
