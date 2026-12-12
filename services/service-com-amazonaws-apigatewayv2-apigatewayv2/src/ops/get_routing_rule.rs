@@ -158,26 +158,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // path's domain name — under the `DomainNameId` the request named, when it named
         // one — is resolved first, the way every other reader of this collection
         // resolves it.
-        let Some(domain) = store
+        if let Some(domain) = store
             .domain_names
             .get(&input.domain_name)
             .filter(|domain| domain.answers_to_requested_id(input.domain_name_id.as_deref()))
-        else {
-            return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
-        };
-        let Some(record) = domain.routing_rules.get(&input.routing_rule_id) else {
-            return Err(not_found(crate::state::ROUTING_RULE_NOT_FOUND));
-        };
-
-        let stored = record.to_wire();
-        Ok(GetRoutingRuleOutput {
-            actions: stored.actions,
-            conditions: stored.conditions,
-            priority: stored.priority,
-            routing_rule_arn: stored.routing_rule_arn,
-            routing_rule_id: stored.routing_rule_id,
-        })
+        {
+            return reported(domain.routing_rules.get(&input.routing_rule_id));
+        }
+        // A name this store holds none of may still be a custom domain name the ACCOUNT holds
+        // in API Gateway's other control plane, where the rules of such a domain name live;
+        // see `crate::state::cross_plane_routing_rules`. This store's lock is released first,
+        // so no two stores are ever held at once.
+        drop(store);
+        crate::state::with_rest_plane_routing_rules(
+            &*self.engine,
+            &input.domain_name,
+            input.domain_name_id.as_deref(),
+            |home| reported(home.routing_rules().get(&input.routing_rule_id)),
+        )
+        .unwrap_or_else(|| Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER)))
     }
+}
+
+/// Report the rule the request addressed, or refuse the one its domain name does not hold —
+/// one reading for both homes a domain name's rules can live in, so where the domain name was
+/// created cannot change what reading one of its rules answers.
+fn reported(
+    record: Option<&crate::state::RoutingRule>,
+) -> Result<GetRoutingRuleOutput, GetRoutingRuleError> {
+    let Some(record) = record else {
+        return Err(not_found(crate::state::ROUTING_RULE_NOT_FOUND));
+    };
+    let stored = record.to_wire();
+    Ok(GetRoutingRuleOutput {
+        actions: stored.actions,
+        conditions: stored.conditions,
+        priority: stored.priority,
+        routing_rule_arn: stored.routing_rule_arn,
+        routing_rule_id: stored.routing_rule_id,
+    })
 }
 
 /// This operation's refusal of a request naming a resource the account does not hold:

@@ -153,14 +153,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        let PutRoutingRuleInput {
+            actions,
+            conditions,
+            domain_name,
+            domain_name_id,
+            priority,
+            routing_rule_id,
+        } = input;
+
         // The rule's own form is checked before anything is looked up: what makes a set
         // of actions and conditions a rule API Gateway could evaluate depends on neither
         // the store nor the clock. The one implementation lives in `state`, shared with
         // the create, so the two writers of the resource cannot drift. `Priority` needs
         // no check here — the boundary validator already refused anything outside
         // `RoutingRulePriority`'s modelled range.
-        if let Err(message) = crate::state::validate_routing_rule(&input.actions, &input.conditions)
-        {
+        if let Err(message) = crate::state::validate_routing_rule(&actions, &conditions) {
             return Err(bad_request(&message));
         }
 
@@ -182,39 +190,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reference the rule carries rather than a resource the rule is written under,
         // so it is stored exactly as the request wrote it, the same way the create
         // stores it.
-        let Some(domain) = store
+        if let Some(domain) = store
             .domain_names
-            .get_mut(&input.domain_name)
-            .filter(|domain| domain.answers_to_requested_id(input.domain_name_id.as_deref()))
-        else {
-            return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
-        };
-        let Some(record) = domain.routing_rules.get_mut(&input.routing_rule_id) else {
-            return Err(not_found(crate::state::ROUTING_RULE_NOT_FOUND));
-        };
-
-        // Every member of the body belongs to the caller, so the stored rule takes them
-        // all; the id and the ARN are the rule's identity and are left as they were
-        // minted, so a client holding either keeps reaching this rule.
-        record.priority = input.priority;
-        record.conditions = input.conditions;
-        // The actions are stored in their EFFECTIVE form, the same way the create stores
-        // them (see `crate::state::resolve_routing_rule_actions`): a rewrite that names no
-        // value for an optional setting of an action asks for the one the rule is served
-        // under, so the stored rule always carries the setting it is evaluated with.
-        record.actions = crate::state::resolve_routing_rule_actions(input.actions);
-
-        // Report the STORED record, so what the caller is told is what a later
-        // GetRoutingRule reports.
-        let stored = record.to_wire();
-        Ok(PutRoutingRuleOutput {
-            actions: stored.actions,
-            conditions: stored.conditions,
-            priority: stored.priority,
-            routing_rule_arn: stored.routing_rule_arn,
-            routing_rule_id: stored.routing_rule_id,
-        })
+            .get_mut(&domain_name)
+            .filter(|domain| domain.answers_to_requested_id(domain_name_id.as_deref()))
+        {
+            return rewritten(
+                domain.routing_rules.get_mut(&routing_rule_id),
+                priority,
+                actions,
+                conditions,
+            );
+        }
+        // A name this store holds none of may still be a custom domain name the ACCOUNT holds
+        // in API Gateway's other control plane, where the rules of such a domain name live;
+        // see `crate::state::cross_plane_routing_rules`. This store's lock is released first,
+        // so no two stores are ever held at once.
+        drop(store);
+        crate::state::with_rest_plane_routing_rules(
+            &*self.engine,
+            &domain_name,
+            domain_name_id.as_deref(),
+            |home| {
+                rewritten(
+                    home.routing_rules_mut().get_mut(&routing_rule_id),
+                    priority,
+                    actions,
+                    conditions,
+                )
+            },
+        )
+        .unwrap_or_else(|| Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER)))
     }
+}
+
+/// Rewrite the rule the request addressed, or refuse the one its domain name does not hold —
+/// one reading for both homes a domain name's rules can live in, so where the domain name was
+/// created cannot change what a rewrite of one of its rules does.
+fn rewritten(
+    record: Option<&mut crate::state::RoutingRule>,
+    priority: i32,
+    actions: Vec<RoutingRuleAction>,
+    conditions: Vec<RoutingRuleCondition>,
+) -> Result<PutRoutingRuleOutput, PutRoutingRuleError> {
+    let Some(record) = record else {
+        return Err(not_found(crate::state::ROUTING_RULE_NOT_FOUND));
+    };
+
+    // Every member of the body belongs to the caller, so the stored rule takes them
+    // all; the id and the ARN are the rule's identity and are left as they were
+    // minted, so a client holding either keeps reaching this rule.
+    record.priority = priority;
+    record.conditions = conditions;
+    // The actions are stored in their EFFECTIVE form, the same way the create stores
+    // them (see `crate::state::resolve_routing_rule_actions`): a rewrite that names no
+    // value for an optional setting of an action asks for the one the rule is served
+    // under, so the stored rule always carries the setting it is evaluated with.
+    record.actions = crate::state::resolve_routing_rule_actions(actions);
+
+    // Report the STORED record, so what the caller is told is what a later
+    // GetRoutingRule reports.
+    let stored = record.to_wire();
+    Ok(PutRoutingRuleOutput {
+        actions: stored.actions,
+        conditions: stored.conditions,
+        priority: stored.priority,
+        routing_rule_arn: stored.routing_rule_arn,
+        routing_rule_id: stored.routing_rule_id,
+    })
 }
 
 /// This operation's refusal of a request it models no more specific error for: the

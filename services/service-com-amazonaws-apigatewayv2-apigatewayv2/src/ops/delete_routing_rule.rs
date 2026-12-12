@@ -172,22 +172,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one — is resolved first, the way every other reader and writer of this
         // collection resolves it. A request naming a resource the account does not hold is
         // refused as the missing resource it is, and nothing is removed.
-        let Some(domain) = store
+        if let Some(domain) = store
             .domain_names
             .get_mut(&input.domain_name)
             .filter(|domain| domain.answers_to_requested_id(input.domain_name_id.as_deref()))
-        else {
-            return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
-        };
-        if domain.routing_rules.remove(&input.routing_rule_id).is_none() {
-            return Err(not_found(crate::state::ROUTING_RULE_NOT_FOUND));
+        {
+            return removed(domain.routing_rules.remove(&input.routing_rule_id).is_some());
         }
-
-        // The rule is gone from the domain name's collection, so a later GetRoutingRule
-        // or ListRoutingRules no longer reports it, while every other rule of this domain
-        // name and the domain name itself are left as they were.
-        Ok(DeleteRoutingRuleOutput)
+        // A name this store holds none of may still be a custom domain name the ACCOUNT holds
+        // in API Gateway's other control plane, where the rules of such a domain name live;
+        // see `crate::state::cross_plane_routing_rules`. This store's lock is released first,
+        // so no two stores are ever held at once.
+        drop(store);
+        crate::state::with_rest_plane_routing_rules(
+            &*self.engine,
+            &input.domain_name,
+            input.domain_name_id.as_deref(),
+            |home| {
+                removed(
+                    home.routing_rules_mut()
+                        .remove(&input.routing_rule_id)
+                        .is_some(),
+                )
+            },
+        )
+        .unwrap_or_else(|| Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER)))
     }
+}
+
+/// The answer a removal gives — one reading for both homes a domain name's rules can live in,
+/// so where the domain name was created cannot change what deleting one of its rules does.
+///
+/// `held` is whether the domain name really held the rule the request addressed. The rule is
+/// gone from the domain name's collection, so a later GetRoutingRule or ListRoutingRules no
+/// longer reports it, while every other rule of this domain name and the domain name itself
+/// are left as they were.
+fn removed(held: bool) -> Result<DeleteRoutingRuleOutput, DeleteRoutingRuleError> {
+    if !held {
+        return Err(not_found(crate::state::ROUTING_RULE_NOT_FOUND));
+    }
+    Ok(DeleteRoutingRuleOutput)
 }
 
 /// This operation's refusal of a request naming a resource the account does not hold:

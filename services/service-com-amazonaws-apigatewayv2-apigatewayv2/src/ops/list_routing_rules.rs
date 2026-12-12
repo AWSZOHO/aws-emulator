@@ -156,37 +156,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so a name the account does not hold — or one it holds under another
         // `DomainNameId` than the request named — is reported as the missing resource it
         // is, before any page is walked.
-        let domain = store
+        if let Some(domain) = store
             .domain_names
             .get(&input.domain_name)
             .filter(|domain| domain.answers_to_requested_id(input.domain_name_id.as_deref()))
-            .ok_or_else(|| -> Self::Error {
-                ListRoutingRulesErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER.to_string()),
-                    resource_type: ::std::option::Option::None,
-                })
-                .into()
-            })?;
-
-        // The rules of ONE domain name are their own collection, so a token this reader
-        // minted for one domain name names no position in another's.
-        let (page, next_token) = crate::state::page(
-            &domain.routing_rules,
-            &crate::state::page_scope(&["domainnames", &input.domain_name, "routingrules"]),
-            input.next_token.as_deref(),
-            max_results,
+        {
+            return paged(
+                &domain.routing_rules,
+                &input.domain_name,
+                input.next_token.as_deref(),
+                max_results,
+            );
+        }
+        // A name this store holds none of may still be a custom domain name the ACCOUNT holds
+        // in API Gateway's other control plane, where the rules of such a domain name live;
+        // see `crate::state::cross_plane_routing_rules`. This store's lock is released first,
+        // so no two stores are ever held at once.
+        drop(store);
+        crate::state::with_rest_plane_routing_rules(
+            &*self.engine,
+            &input.domain_name,
+            input.domain_name_id.as_deref(),
+            |home| {
+                paged(
+                    home.routing_rules(),
+                    &input.domain_name,
+                    input.next_token.as_deref(),
+                    max_results,
+                )
+            },
         )
-        .map_err(|message| -> Self::Error { bad_request(&message) })?;
-
-        Ok(ListRoutingRulesOutput {
-            routing_rules: Some(
-                page.into_iter()
-                    .map(crate::state::RoutingRule::to_wire)
-                    .collect(),
-            ),
-            next_token,
+        .unwrap_or_else(|| {
+            Err(ListRoutingRulesErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER.to_string()),
+                resource_type: ::std::option::Option::None,
+            })
+            .into())
         })
     }
+}
+
+/// One page of the rules of the domain name the request addresses — one reading for both homes
+/// a domain name's rules can live in, so where the domain name was created cannot change what
+/// a page of its rules reports.
+fn paged(
+    rules: &::std::collections::BTreeMap<String, crate::state::RoutingRule>,
+    domain_name: &str,
+    next_token: Option<&str>,
+    max_results: usize,
+) -> Result<ListRoutingRulesOutput, ListRoutingRulesError> {
+    // The rules of ONE domain name are their own collection, so a token this reader
+    // minted for one domain name names no position in another's.
+    let (page, next_token) = crate::state::page(
+        rules,
+        &crate::state::page_scope(&["domainnames", domain_name, "routingrules"]),
+        next_token,
+        max_results,
+    )
+    .map_err(|message| -> ListRoutingRulesError { bad_request(&message) })?;
+
+    Ok(ListRoutingRulesOutput {
+        routing_rules: Some(
+            page.into_iter()
+                .map(crate::state::RoutingRule::to_wire)
+                .collect(),
+        ),
+        next_token,
+    })
 }
 
 /// This operation's refusal of a request it models no more specific error for: the

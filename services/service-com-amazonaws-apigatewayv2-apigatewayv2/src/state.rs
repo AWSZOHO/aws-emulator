@@ -3265,6 +3265,14 @@ pub mod rest_endpoint_documentation;
 
 pub use rest_endpoint_documentation::*;
 
+/// And WHERE a custom domain name's routing rules live — this service's own store, or the store
+/// of the control plane that created the domain name, since a custom domain name is ONE
+/// resource of the account — is stated in [`cross_plane_routing_rules`], re-exported in full
+/// like every other part of this module.
+pub mod cross_plane_routing_rules;
+
+pub use cross_plane_routing_rules::*;
+
 /// Which data type a model's schema has to declare for a MAPPING TEMPLATE to be generated
 /// from it lives in [`model_template`], re-exported in full like every other part of this
 /// module.

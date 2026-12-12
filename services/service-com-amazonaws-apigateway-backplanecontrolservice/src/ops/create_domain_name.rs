@@ -713,6 +713,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // accepted create is what gives the record one.
             base_path_mappings: ::std::collections::BTreeMap::new(),
             holds_base_path_mapping_collection: false,
+            // And no routing rules either, for the same reason: every rule of this record is
+            // a `CreateRoutingRule` call of its own against it.
+            routing_rules: crate::state::custom_domain_routing_rules::RoutingRuleCollection::default(),
             sequence,
         };
 

@@ -153,13 +153,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let CreateRoutingRuleInput {
+            actions,
+            conditions,
+            domain_name,
+            domain_name_id,
+            priority,
+        } = input;
+
         // The rule's own form is checked before anything is looked up: what makes a set
         // of actions and conditions a rule API Gateway could evaluate depends on neither
         // the store nor the clock. `Priority` needs no check here — it targets
         // `RoutingRulePriority` (range 1..1000000), which the boundary validator already
         // refused anything outside of.
-        if let Err(message) = crate::state::validate_routing_rule(&input.actions, &input.conditions)
-        {
+        if let Err(message) = crate::state::validate_routing_rule(&actions, &conditions) {
             return Err(bad_request(&message));
         }
 
@@ -183,63 +190,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the service stores a rule whose action names an api the account does not hold
         // rather than refusing the write — so the reference is kept exactly as the request
         // wrote it and reported back that way.
-        let Some(domain) = store
+        if let Some(domain) = store
             .domain_names
-            .get_mut(&input.domain_name)
-            .filter(|domain| domain.answers_to_requested_id(input.domain_name_id.as_deref()))
-        else {
-            return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
-        };
-
-        // Bound the growth a caller drives. `TooManyRequestsException` is the modelled
-        // error for "a limit has been exceeded" and carries the limit's name.
-        if domain.routing_rules.len() >= crate::state::MAX_ROUTING_RULES_PER_DOMAIN {
-            return Err(CreateRoutingRuleErrorModeled::TooManyRequestsException(
-                TooManyRequestsException {
-                    limit_type: Some("RoutingRule".to_string()),
-                    message: Some(format!(
-                        "The maximum number of routing rules ({}) for this domain name has \
-                         been reached.",
-                        crate::state::MAX_ROUTING_RULES_PER_DOMAIN
-                    )),
-                },
-            )
-            .into());
+            .get_mut(&domain_name)
+            .filter(|domain| domain.answers_to_requested_id(domain_name_id.as_deref()))
+        {
+            return created(domain, &domain_name, &region, priority, actions, conditions);
         }
-
-        let routing_rule_id = domain.mint_routing_rule_id();
-        let record = crate::state::RoutingRule {
-            routing_rule_arn: crate::state::routing_rule_arn(
-                &domain.domain_name,
-                &routing_rule_id,
-                &region,
-            ),
-            routing_rule_id: routing_rule_id.clone(),
-            priority: input.priority,
-            // The actions are stored in their EFFECTIVE form: the references the request
-            // wrote, with each optional setting it named no value for resolved to the one
-            // the rule is served under (see
-            // `crate::state::resolve_routing_rule_actions`), so every reader of the rule
-            // reports the setting it is actually evaluated with.
-            actions: crate::state::resolve_routing_rule_actions(input.actions),
-            conditions: input.conditions,
-        };
-
-        // Project the STORED record, so what the caller is told is what a later
-        // ListRoutingRules reports.
-        let stored = domain
-            .routing_rules
-            .entry(routing_rule_id)
-            .or_insert(record)
-            .to_wire();
-        Ok(CreateRoutingRuleOutput {
-            actions: stored.actions,
-            conditions: stored.conditions,
-            priority: stored.priority,
-            routing_rule_arn: stored.routing_rule_arn,
-            routing_rule_id: stored.routing_rule_id,
-        })
+        // This store holds no domain name of that name, which does not mean the ACCOUNT holds
+        // none: a custom domain name is one resource of the account and API Gateway's other
+        // control plane holds the ones created through it, while `RoutingRule` is modelled
+        // only here — so the rules of such a domain name live with that record and the name is
+        // resolved there too (`crate::state::cross_plane_routing_rules`). This store's lock is
+        // released first, so no two stores are ever held at once.
+        drop(store);
+        crate::state::with_rest_plane_routing_rules(
+            &*self.engine,
+            &domain_name,
+            domain_name_id.as_deref(),
+            |home| created(home, &domain_name, &region, priority, actions, conditions),
+        )
+        .unwrap_or_else(|| Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER)))
     }
+}
+
+/// Store one rule in `home` — the routing-rule collection of the domain name the request
+/// addresses, in whichever control plane holds that domain name — and report the stored
+/// record.
+///
+/// One reading for both homes, so where a domain name was created cannot change what creating
+/// a rule on it does.
+fn created(
+    home: &mut dyn crate::state::RoutingRuleHome,
+    domain_name: &str,
+    region: &str,
+    priority: i32,
+    actions: Vec<RoutingRuleAction>,
+    conditions: Vec<RoutingRuleCondition>,
+) -> Result<CreateRoutingRuleOutput, CreateRoutingRuleError> {
+    // Bound the growth a caller drives. `TooManyRequestsException` is the modelled
+    // error for "a limit has been exceeded" and carries the limit's name.
+    if home.routing_rules().len() >= crate::state::MAX_ROUTING_RULES_PER_DOMAIN {
+        return Err(CreateRoutingRuleErrorModeled::TooManyRequestsException(
+            TooManyRequestsException {
+                limit_type: Some("RoutingRule".to_string()),
+                message: Some(format!(
+                    "The maximum number of routing rules ({}) for this domain name has \
+                     been reached.",
+                    crate::state::MAX_ROUTING_RULES_PER_DOMAIN
+                )),
+            },
+        )
+        .into());
+    }
+
+    let routing_rule_id = home.mint_routing_rule_id();
+    let record = crate::state::RoutingRule {
+        routing_rule_arn: crate::state::routing_rule_arn(domain_name, &routing_rule_id, region),
+        routing_rule_id: routing_rule_id.clone(),
+        priority,
+        // The actions are stored in their EFFECTIVE form: the references the request
+        // wrote, with each optional setting it named no value for resolved to the one
+        // the rule is served under (see
+        // `crate::state::resolve_routing_rule_actions`), so every reader of the rule
+        // reports the setting it is actually evaluated with.
+        actions: crate::state::resolve_routing_rule_actions(actions),
+        conditions,
+    };
+
+    // Project the STORED record, so what the caller is told is what a later
+    // ListRoutingRules reports.
+    let stored = home
+        .routing_rules_mut()
+        .entry(routing_rule_id)
+        .or_insert(record)
+        .to_wire();
+    Ok(CreateRoutingRuleOutput {
+        actions: stored.actions,
+        conditions: stored.conditions,
+        priority: stored.priority,
+        routing_rule_arn: stored.routing_rule_arn,
+        routing_rule_id: stored.routing_rule_id,
+    })
 }
 
 /// This operation's refusal of a request it models no more specific error for: the

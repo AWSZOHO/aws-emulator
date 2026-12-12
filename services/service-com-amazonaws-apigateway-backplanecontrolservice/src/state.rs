@@ -1655,6 +1655,14 @@ pub struct DomainNameEntry {
     /// nothing was ever mapped to holds no such collection. What `GetBasePathMappings`
     /// reports its page member from; see `crate::ops::get_base_path_mappings`.
     pub holds_base_path_mapping_collection: bool,
+    /// The `RoutingRule`s created against this domain name, keyed by the id each one was
+    /// minted with.
+    ///
+    /// A custom domain name is ONE resource of the account and its routing rules are
+    /// modelled only on API Gateway's second control plane, so a rule written against a
+    /// domain name THIS plane holds is a record of this record — see
+    /// [`custom_domain_routing_rules`], which states why they live inside it.
+    pub routing_rules: custom_domain_routing_rules::RoutingRuleCollection,
     /// This domain name's creation rank, from
     /// [`ComAmazonawsApigatewayBackplanecontrolserviceState::next_sequence`], so a
     /// listing can report creation order rather than key order.
@@ -4870,3 +4878,8 @@ pub use sdk_types::*;
 /// name PRESENTS — taken, moved and retired as the record's certificate member changes; see
 /// that module.
 pub mod tls_connection_manager_grant;
+
+/// The ROUTING RULES created against a custom domain name of this control plane — the records
+/// of a domain name this plane holds whose operations are modelled on API Gateway's second
+/// control plane; see that module.
+pub mod custom_domain_routing_rules;
