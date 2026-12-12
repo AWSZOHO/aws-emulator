@@ -3,25 +3,29 @@
 //! @op StartJobRun
 //!
 //! Admits the run — mints a run id and records a run under it, so the job has a run in
-//! flight — then performs it: reads the dataset's object and applies the referenced recipe
-//! version's steps, writing the result to each of the job's outputs, or computes the
-//! dataset's data profile and writes it to the job's output location. The state that work
-//! reached is recorded against the run before the id is answered, so no later call has to
-//! guess which terminal state the run ends in.
+//! flight — then hands it to a TASK of its own, which performs it: reads the dataset's
+//! object and applies the referenced recipe version's steps, writing the result to each of
+//! the job's outputs, or computes the dataset's data profile and writes it to the job's
+//! output location.
 //!
 //! A job runs at most ONE run at a time, so a start while a run of the job is still in a
 //! non-terminal state is refused `ConflictException` before anything is minted or
 //! recorded.
 //!
-//! The work is performed BEFORE the id is answered, which is what lets the run's terminal
-//! state be the one its work reached (a `SUCCEEDED` run's objects are written, a `FAILED`
-//! run's are not) rather than one a clock assumed. WHEN the run reaches that state is the
-//! clock's: a run is accepted in a non-terminal state and finishes on its own, so it is
-//! reported `STARTING`, then `RUNNING`, and reaches the state its work settled once its
-//! completion falls due ([`crate::state::JobRunRecord::advance_to`]) — which is what a
-//! `DescribeJobRun`, a `ListJobRuns`, a `StopJobRun` and a second `StartJobRun` on the
-//! same job all see in the meantime. Nothing sleeps on the request path: the completion is
-//! held as a due instant and materialised by the next call that touches the run.
+//! A run's reported state is the state its own WORK has reached, and nothing else: the
+//! task records the terminal state its work settled — a `SUCCEEDED` run's objects are
+//! written, a `FAILED` run's are not — against the run the moment that work finishes
+//! ([`crate::state::JobRunRecord::finish`]), so no span delays the run's end and no later
+//! read has to materialise it. A client that polls `DescribeJobRun` to decide the run is
+//! done therefore reads, on its FIRST read, the state, the `CompletedOn` and the `Outputs`
+//! the work reached, and the object a `SUCCEEDED` run reports is in Amazon S3 by then. A
+//! read taken while the work is still in flight — another client's, a concurrent call —
+//! reports the run `STARTING`, then `RUNNING`, and a second `StartJobRun` on the same job
+//! there is refused. Nothing sleeps, in the handler or in the task.
+//!
+//! The run belongs to the JOB rather than to this request: the task performing it outlives
+//! a caller that stops waiting for the answer, so an abandoned or timed-out start still
+//! leaves exactly one run, recorded with what it came to.
 //!
 //! The run's WORK is decided here too: the referenced recipe version's steps are applied
 //! to the columns of the job's dataset, so a run whose recipe names a column its dataset
@@ -179,8 +183,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
 
         // What the run needs is copied out of the store under its lock, and the lock is
-        // released before Amazon S3 is called: nothing is awaited while the store is
-        // held, and the run reads the job as it stood when the run started.
+        // released before the run is handed to the task that performs it: nothing is
+        // awaited while the store is held, and the run reads the job as it stood when the
+        // run started.
         //
         // The run's ID is minted here too, before the work is done: it IDENTIFIES this run
         // to everything the run touches — the objects it writes record it — so it cannot be
@@ -219,52 +224,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (job, plan, run_id)
         };
 
-        // The run is PERFORMED here, against the record that is already in flight: the
-        // outcome is what the reading, the recipe or the profiling, and the writing
-        // answered, so the state recorded below is backed by the objects this wrote. The
-        // store holds no lock across these calls.
-        //
-        // A run whose job allows it less time than a run takes is cut off by its `Timeout`
-        // before it can finish, so its work is NOT performed and nothing is written: the
-        // run reports the terminal `TIMEOUT` ([`crate::state::JobRunRecord::finish`]) once
-        // that state falls due, and there is no artifact to report for work that did not
-        // complete.
-        let result = if crate::state::run_cut_off_by_timeout(job.timeout) {
-            crate::state::job_execution::RunResult::timed_out()
-        } else {
-            crate::state::job_execution::perform(ctx, &region, &plan, &run_id).await
-        };
-        let finished = ::std::time::SystemTime::now();
-
-        let mut store = state.lock();
-        // The job is re-read under the lock the outcome is recorded under: a delete that
-        // landed while the dataset was being read took the job's runs with it, so there is
-        // no run left to report an outcome against.
-        if !store.jobs.contains_key(&job.name) {
-            return Err(StartJobRunErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message("Job", &input.name)),
-                },
-            )
-            .into());
-        }
-        // The state the work reached is recorded against the run the start admitted, so
-        // the id handed back resolves to a run whose terminal state is settled — reached
-        // once the clock makes the run's completion due
-        // (`crate::state::JobRunRecord::advance_to`), so a client that reads the run
-        // meanwhile sees the run in flight, as the real service reports it.
-        if let Some(run) = store.job_runs.get_mut(&(job.name.clone(), run_id.clone())) {
-            // The outputs the run reports: the ones the run WROTE where it mints their
-            // keys itself (a profile job's one document), else the output configuration
-            // the job is written with, which the admitted run already carries. These are
-            // recorded even for a run a caller stopped while the work was in flight —
-            // where `finish` deliberately records no state — because the object really
-            // was written, and the run is what wrote it.
-            if let Some(written) = result.outputs {
-                run.outputs = written;
-            }
-            run.finish(result.outcome, finished);
-        }
+        // The run is PERFORMED on a TASK of its own, against the record that is already in
+        // flight: it reads the dataset, applies the recipe or computes the profile, writes
+        // what it produced, and records the terminal state that work reached against this
+        // very run ([`crate::state::job_execution::perform_on_its_own_task`]). The run is
+        // therefore the JOB's rather than this request's — a caller that stops waiting for
+        // the answer drops the future below, and the task goes on and still records what the
+        // run came to, so one start has one run however many callers abandon it.
+        let performing = crate::state::job_execution::perform_on_its_own_task(
+            ctx.callback(),
+            &state,
+            &region,
+            crate::state::job_execution::AdmittedRun {
+                job_name: job.name,
+                run_id: run_id.clone(),
+                timeout: job.timeout,
+                plan,
+            },
+        );
+        // A caller that IS still waiting is told the id of a run whose work has already
+        // settled, because a DataBrew run's reported state is its work's: the state, the
+        // `CompletedOn` and the `Outputs` a client reads on its very first `DescribeJobRun`
+        // are the ones the work reached, and the object a `SUCCEEDED` run reports is in
+        // Amazon S3 by then. Nothing is deferred to a span or to a later read.
+        let _ = performing.await;
 
         Ok(StartJobRunOutput { run_id })
     }
@@ -289,8 +272,8 @@ fn admitted_run(
         job_name: job.name.clone(),
         dataset_name: job.dataset_name.clone(),
         // A DataBrew run is admitted in a non-terminal state and reaches the terminal one
-        // its work settles once the clock makes its completion due
-        // ([`crate::state::JobRunRecord::advance_to`]).
+        // its WORK settles, the instant that work finishes
+        // ([`crate::state::JobRunRecord::finish`]).
         state: "STARTING".to_string(),
         attempt: 0,
         execution_time: 0,
@@ -315,10 +298,6 @@ fn admitted_run(
         timeout: job.timeout,
         // Nobody has asked for this run to be stopped yet.
         stop_requested_on: None,
-        // Nothing has been settled for this run yet: the work below records the terminal
-        // state it reached, and the clock owes the run its move to it.
-        pending_outcome: None,
-        finish_due_at: None,
         // The profile-only members of the job, copied onto the run like every other
         // member of the job's shape, so the run reports what it ran with.
         job_sample: job.job_sample.clone(),

@@ -771,10 +771,9 @@ async fn the_stores_a_caller_can_grow_are_bounded() {
     );
 }
 
-/// A run reports the state its WORK reached, and reaches it on the clock: `StartJobRun`
-/// performs the run and records the terminal state its work got to, so the read a client
-/// takes straight after the start reports the run still in flight, and the read taken once
-/// the run's completion falls due reports the terminal `SUCCEEDED` with the
+/// A run reports the state its WORK reached, and reaches it as soon as that work finishes:
+/// `StartJobRun` admits the run and hands it to a task of its own, so the read a client
+/// takes straight after the start already reports the terminal `SUCCEEDED` with the
 /// `CompletedOn`/`ExecutionTime` and the output that go with it. Once terminal it stays
 /// put, and `ListJobRuns` reports the same.
 ///
@@ -819,17 +818,25 @@ async fn a_job_run_reports_the_state_its_work_reached() {
         .text("RunId");
     let run_uri = format!("/jobs/demo-job/jobRun/{run_id}");
 
-    // The read a client takes straight after the start: the run is still in flight, which
-    // is the window a second start is refused in and a stop is admitted in.
-    let in_flight = emulator.call("GET", &run_uri, None).await;
+    // The read a client takes straight after the start: a run's reported state is its
+    // WORK's, and that work has settled by the time the id is answered, so the first read
+    // already reports where the run is — no second call materialises it.
+    let first_read = emulator.call("GET", &run_uri, None).await;
+    assert_eq!(
+        first_read.text("State"),
+        "SUCCEEDED",
+        "case \"one read straight after StartJobRun\": the run reports the state its work \
+         reached, got {:?}",
+        first_read.body
+    );
     assert!(
-        !TERMINAL_RUN_STATES.contains(&in_flight.text("State").as_str()),
-        "case \"one read straight after StartJobRun\": a run is accepted in a non-terminal \
-         state, got {:?}",
-        in_flight.body
+        TERMINAL_RUN_STATES.contains(&first_read.text("State").as_str()),
+        "case \"one read straight after StartJobRun\": expected a state the run no longer \
+         moves out of, got {:?}",
+        first_read.body
     );
 
-    // And the state its work settled, once the clock makes the run's completion due.
+    // And the same state, read for as long as anyone cares to read it.
     let settled = poll_until_terminal(&emulator, &run_uri).await;
     assert_eq!(
         settled.text("State"),

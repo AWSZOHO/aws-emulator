@@ -7,13 +7,15 @@
 //!
 //! `StartJobRun` "runs a DataBrew job" (model: `StartJobRun`), and a job's purpose
 //! is the objects it writes: once a run reports `SUCCEEDED`, the transformed dataset, or
-//! the profile of it, is in the output's Amazon S3 location. A run is admitted FIRST and executes afterwards —
-//! `StartJobRun` records the run, performs it and answers a `RunId` — so a
+//! the profile of it, is in the output's Amazon S3 location. A run is ADMITTED first and
+//! performed afterwards, on a task of its own ([`perform_on_its_own_task`]) — so a
 //! recipe that does not fit its dataset is never a refusal at the door: the run is
 //! admitted, runs, and ends `FAILED` carrying the diagnosis of the step that could not be
 //! applied. This module decides WHICH state a run reaches, by doing the work and answering
-//! the [`super::RunOutcome`] that was reached; the run records it when the work finishes
-//! ([`super::JobRunRecord::finish`]) and reports it once its completion falls due. A run
+//! the [`super::RunOutcome`] that was reached; the task that performed it records that
+//! state against the run the moment the work finishes
+//! ([`super::JobRunRecord::finish`]), so a client reading the run reads it there without
+//! any span delaying it or any further call having to materialise it. A run
 //! whose dataset
 //! could not be read, whose recipe could not be applied, or whose output could not be
 //! written reports `FAILED` with the reason as its modelled `ErrorMessage`: there is no
@@ -31,6 +33,8 @@
 //!
 //! Every bound on how much is read, held and written lives in [`super::tabular_data`],
 //! and each is applied before the allocation it caps.
+
+use smithy_server_runtime::EmbeddedEmulator;
 
 use super::tabular_data::{self, Table, MAX_INPUT_BYTES};
 use super::{ComAmazonawsDatabrewAwsgluedatabrewState, JobRecord, RunOutcome};
@@ -350,6 +354,94 @@ fn input_format_of(format: Option<&str>, key: Option<&str>) -> String {
         })
 }
 
+/// What a run that has been ADMITTED needs in order to be performed: the run the store
+/// holds, and what it is to be performed with.
+///
+/// The pair the store is keyed by is carried so the outcome is recorded against the very
+/// run `StartJobRun` admitted, and the job's `Timeout` so the rule that cuts a run off is
+/// asked of the job as it stood when the run started.
+#[derive(Debug, Clone)]
+pub struct AdmittedRun {
+    /// The job the run belongs to, as the store keys it.
+    pub job_name: String,
+    /// The id the start minted for this run, as the store keys it.
+    pub run_id: String,
+    /// The job's `Timeout` in minutes, copied at start time: a run the period it allows
+    /// cuts off is not performed at all ([`super::run_cut_off_by_timeout`]).
+    pub timeout: i32,
+    /// What the run reads, applies and writes.
+    pub plan: RunPlan,
+}
+
+/// Perform `admitted` on a TASK OF ITS OWN and record what its work reached against the
+/// run, with the store NOT held — answering the handle that task is waited for by.
+///
+/// A run's reported state is the state its own WORK has reached, and nothing else: the task
+/// reads the dataset, applies the recipe or computes the profile, writes what it produced,
+/// and records the terminal state that work settled against the run the moment the work
+/// finishes ([`super::JobRunRecord::finish`]). So no span delays a run's end and no later
+/// read has to materialise it: a client that polls `DescribeJobRun` to decide the run is
+/// done reads, on its very first read, where the run really is — and a `SUCCEEDED` run's
+/// object is in Amazon S3 by then, because the run is what put it there.
+///
+/// The run is performed by a TASK rather than inside the call that admitted it, so the run
+/// belongs to the job rather than to one request: a caller that stops waiting for its answer
+/// — an abandoned or timed-out `StartJobRun`, whose future this service stops driving — does
+/// not take the run with it, and the task still records what the run came to. A task that
+/// never gets to the end at all — the process was shutting down, the work panicked — records
+/// nothing, and the run is given up on rather than left in flight for ever
+/// ([`super::JobRunRecord::advance_to`]). Nothing may be reported as succeeded for work that
+/// did not finish.
+///
+/// ONE task per admitted run, and a job admits at most one run at a time
+/// ([`ComAmazonawsDatabrewAwsgluedatabrewState::run_in_flight`]), so the runs in flight at
+/// once are bounded by the jobs the store holds ([`super::MAX_JOBS`]) rather than by how
+/// often a client calls; what one of them reads, holds and writes is bounded by
+/// [`super::tabular_data`], and it waits for nothing.
+pub fn perform_on_its_own_task(
+    callback: &EmbeddedEmulator,
+    state: &::engine::ServiceState<ComAmazonawsDatabrewAwsgluedatabrewState>,
+    region: &str,
+    admitted: AdmittedRun,
+) -> ::tokio::task::JoinHandle<()> {
+    // What the run is performed with, held by the TASK rather than by the request: the
+    // emulator its reads and writes are dispatched through, the store the outcome is
+    // recorded in, and the Region those calls are made in.
+    let callback = callback.clone();
+    let state = state.clone();
+    let region = region.to_string();
+    ::tokio::spawn(async move {
+        // A run whose job allows it less time than a run attempts to run is cut off by its
+        // `Timeout` before it can finish, so its work is NOT performed and nothing is
+        // written: the run reports the terminal `TIMEOUT` and there is no artifact to report
+        // for work that did not complete.
+        let result = if super::run_cut_off_by_timeout(admitted.timeout) {
+            RunResult::timed_out()
+        } else {
+            perform(&callback, &region, &admitted.plan, &admitted.run_id).await
+        };
+        let finished = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A delete that landed while the run was being performed took the job's runs with
+        // it, so there is no run left to record an outcome against.
+        let Some(run) = store
+            .job_runs
+            .get_mut(&(admitted.job_name.clone(), admitted.run_id.clone()))
+        else {
+            return;
+        };
+        // The outputs the run reports: the ones it WROTE where it mints their keys itself (a
+        // profile job's one document), else the output configuration the job is written
+        // with, which the admitted run already carries. These are recorded even for a run a
+        // caller stopped while the work was in flight — where `finish` deliberately records
+        // no state — because the object really was written, and the run is what wrote it.
+        if let Some(written) = result.outputs {
+            run.outputs = written;
+        }
+        run.finish(result.outcome, finished);
+    })
+}
+
 /// Perform `plan` as the run `run_id`: read the input, then either apply the steps and
 /// write every output or compute and write the dataset's profile — and answer what that
 /// work reached ([`RunResult`]).
@@ -357,7 +449,7 @@ fn input_format_of(format: Option<&str>, key: Option<&str>) -> String {
 /// Awaited with NO store guard held: the reads and writes go through the in-process
 /// callback, and the outcome is recorded against the run afterwards.
 pub async fn perform(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &EmbeddedEmulator,
     region: &str,
     plan: &RunPlan,
     run_id: &str,
@@ -366,7 +458,7 @@ pub async fn perform(
         RunPlan::Ready(run) => run,
         RunPlan::Unperformable(reason) => return RunResult::failed(reason.clone()),
     };
-    let client = s3_client(ctx, region);
+    let client = s3_client(callback, region);
 
     let bytes = match read_object(&client, &run.input).await {
         Ok(bytes) => bytes,
@@ -712,10 +804,7 @@ fn input_too_large(declared: usize) -> String {
 /// store through ([`::service_common::s3_client`]): the AWS SDK over the emulator's own
 /// in-process callback, so nothing here opens a socket or resolves a host, and the Region is
 /// narrowed to a Region label before it reaches the authority.
-fn s3_client(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-) -> ::aws_sdk_s3::Client {
+fn s3_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_s3::Client {
     let region = ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION);
-    ::service_common::s3_client::s3_client(ctx.callback(), region)
+    ::service_common::s3_client::s3_client(callback, region)
 }

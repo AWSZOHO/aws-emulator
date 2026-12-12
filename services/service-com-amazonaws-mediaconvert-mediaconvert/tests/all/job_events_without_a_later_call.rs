@@ -22,10 +22,10 @@
 //!
 //! No case asks MediaConvert for the job while it waits: the LAST MediaConvert request a
 //! row makes is the submit of a WITNESS job, and the wait is bounded by that witness's own
-//! event arriving rather than by a duration, so nothing here depends on how fast the
-//! machine runs. The witness is submitted after every other call of the row, so its
-//! transition falls due last: once its event has been delivered, a subject job's event has
-//! either been delivered too or is never coming.
+//! event arriving together with the events each subject is owed, rather than by a duration,
+//! so nothing here depends on how fast the machine runs. The witness is submitted after
+//! every other call of the row, so its transition falls due last; a subject whose event is
+//! never coming is what the deadline catches.
 //!
 //! EventBridge and SQS are mounted BESIDE MediaConvert on the SAME engine, so the
 //! publication travels the real in-process callback, through the real bus, to a real SQS
@@ -201,17 +201,33 @@ async fn given_job_queue(emulator: &Emulator, case: &str, name: &str, status: &s
 }
 
 /// Every event delivered to the queue at `url` by the time the WITNESS job's run has been
-/// announced to its end, accumulated across polls.
+/// announced to its end AND each of `subjects` has published the statuses `expected`,
+/// accumulated across polls.
 ///
 /// The wait ends on a CONDITION — the witness's own terminal event, the one the clock is
-/// bound to produce — and the deadline is only there so a broken emulator fails instead of
-/// hanging. Not one MediaConvert request is made in here.
-async fn events_until_witness(emulator: &Emulator, case: &str, url: &str, witness: &str) -> Vec<Value> {
+/// bound to produce, and the events each subject is owed — and the deadline is only there so
+/// a broken emulator fails instead of hanging. Waiting for each subject's own events rather
+/// than for the witness alone is what keeps the case about WHAT is published rather than
+/// about the order two deliveries happen to reach the queue in on a loaded machine. A
+/// subject the row expects nothing from is satisfied from the start, so its spurious event is
+/// still caught by the pass below. Not one MediaConvert request is made in here.
+async fn events_until_witness(
+    emulator: &Emulator,
+    case: &str,
+    url: &str,
+    witness: &str,
+    subjects: &[String],
+    expected: &[&str],
+) -> Vec<Value> {
     let started = Instant::now();
     let mut collected: Vec<Value> = Vec::new();
     loop {
         collected.extend(drain(emulator, case, url).await);
-        if statuses_of(&events_for(&collected, witness)).contains(&TERMINAL_STATUS) {
+        let witness_ended = statuses_of(&events_for(&collected, witness)).contains(&TERMINAL_STATUS);
+        let subjects_published = subjects
+            .iter()
+            .all(|id| statuses_of(&events_for(&collected, id)) == expected);
+        if witness_ended && subjects_published {
             // One more pass, so an event delivered beside the witness's is collected too
             // rather than left on the queue by the batch that answered.
             collected.extend(drain(emulator, case, url).await);
@@ -220,7 +236,8 @@ async fn events_until_witness(emulator: &Emulator, case: &str, url: &str, witnes
         assert!(
             started.elapsed() < DEADLINE,
             "case {case:?}: the witness job {witness}'s own run was never announced to its \
-             end, so the clock published nothing at all; collected {collected:?}"
+             end, or a subject never published what it is owed, so the clock published \
+             nothing at all; collected {collected:?}"
         );
         tokio::time::sleep(POLL_PAUSE).await;
     }
@@ -277,7 +294,15 @@ async fn a_due_transition_is_published_with_no_later_mediaconvert_call() {
         // wait: it is submitted after every other call, so its run ends last of all.
         let witness = submit(&emulator, case, WITNESS_QUEUE, row.subjects).await;
 
-        let delivered = events_until_witness(&emulator, case, &url, &witness).await;
+        let delivered = events_until_witness(
+            &emulator,
+            case,
+            &url,
+            &witness,
+            &subjects,
+            row.published,
+        )
+        .await;
 
         for id in &subjects {
             let own = events_for(&delivered, id);

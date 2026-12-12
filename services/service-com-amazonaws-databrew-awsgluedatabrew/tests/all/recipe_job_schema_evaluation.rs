@@ -114,6 +114,10 @@ async fn await_terminal(
         );
         std::thread::sleep(POLL_INTERVAL);
         waited += POLL_INTERVAL;
+        // A run's WORK proceeds off the request path, on a task of its own, so the wait
+        // hands the runtime back between reads instead of holding it: what is waited for is
+        // the run reaching a state it no longer moves out of.
+        tokio::task::yield_now().await;
     }
 }
 

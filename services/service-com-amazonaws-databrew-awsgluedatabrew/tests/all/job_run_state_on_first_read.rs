@@ -1,48 +1,41 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: a DataBrew job runs at most ONE run at a time, and the run a
-//! `StartJobRun` admits is still IN FLIGHT when that call answers — so the client holding
-//! the minted id can decide the rule for itself.
+//! THE RULE UNDER TEST: a job run's reported state is the state its own WORK reached, and
+//! it reports it as soon as that work finishes — no span defers it and no second call has
+//! to materialise it.
 //!
-//! The read straight after the start reports the run in a `JobRunState` it is still moving
-//! through (`STARTING` or `RUNNING`) with no `CompletedOn`, and while it is in that state a
-//! further `StartJobRun` on the same job is refused HTTP 409, error code
-//! `ConflictException`, message "Job is already running." — fixed text that names neither
-//! the job nor the run. The refused call mints and records nothing, so `ListJobRuns` still
-//! reports exactly the one run the start minted, however often the refusal is repeated.
-//! Once that run reaches a terminal state the identical call is admitted again and answers
-//! a NEW `RunId`, which the listing then carries beside the first.
+//! `StartJobRun` admits the run and hands it to a task of its own, which reads the dataset,
+//! applies the recipe or computes the profile, writes what it produced and records what it
+//! came to against the run. So the FIRST read of the minted id already reports the terminal
+//! `JobRunState` that work settled — `SUCCEEDED` where the artifact was written, `FAILED`
+//! with the reason where the input could not be read, `TIMEOUT` where the job's own period
+//! cut the work off before it began — with the `CompletedOn` and `ExecutionTime` that go
+//! with it, and `ListJobRuns` reports the same. A job whose run has finished takes a new run
+//! again, under an id of its own, which the listing then carries beside the first.
 //!
-//! The rule is the JOB's rather than a job type's or an outcome's, so the table spans both
+//! The rule is the RUN's rather than a job type's or an outcome's, so the table spans both
 //! kinds of job (`CreateProfileJob` and `CreateRecipeJob`) and the outcomes a run's work
-//! reaches — the artifact written (`SUCCEEDED`), an input object that was never staged
-//! (`FAILED`), and work a job's own `Timeout` cuts off before it begins (`TIMEOUT`) — over
-//! datasets of different sizes and two forms of output prefix. What TERMINAL state each run
-//! settles in, and what it leaves behind, is `crate::job_run_state_progression`'s.
+//! reaches, over datasets of different sizes and two forms of output prefix. What each run
+//! LEAVES BEHIND is `crate::job_run_state_progression`'s; the window a second start is
+//! refused in — a run that is still in flight — is `crate::job_run_in_flight_window`'s.
 //!
 //! Driven end to end with the emulator's own Amazon S3 and IAM mounted beside this service
-//! on one engine — what `core/router` assembles. Nothing here waits for a span: the one
-//! wait is a poll for the CONDITION (`crate::databrew_harness::poll_until_terminal`).
+//! on one engine — what `core/router` assembles. Nothing here waits for a span.
 
 use serde_json::json;
 
-use crate::databrew_harness::{
-    poll_until_terminal, Emulator, Reply, IN_FLIGHT_RUN_STATES, ROLE_ARN,
-};
+use crate::databrew_harness::{Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES};
 
 /// The bucket every case stages its dataset object in and writes its artifact to.
-const BUCKET: &str = "brew-busy";
-
-/// The whole message DataBrew words the busy-job refusal with: fixed text with no variable
-/// part — it echoes neither the job name nor the run id.
-const BUSY_MESSAGE: &str = "Job is already running.";
+const BUCKET: &str = "brew-first-read";
 
 /// The bounds a `RunId` is modelled with (model:
 /// `smithy_query(query="operation", operation="StartJobRun")` — output `RunId`, `JobRunId`,
 /// length 1..255).
 const RUN_ID_BOUNDS: (usize, usize) = (1, 255);
 
-/// One case: the job a run is started on, and the shape of the dataset behind it.
+/// One case: the job a run is started on, the shape of the dataset behind it, and the
+/// terminal state the run's work therefore reaches.
 struct Case {
     case: &'static str,
     /// The bytes staged as the dataset's object, or `None` to stage NO object at all, so
@@ -55,6 +48,8 @@ struct Case {
     prefix: &'static str,
     /// The `Timeout` the job is created with, in minutes; 0 asks for none.
     timeout: i64,
+    /// The terminal state the run's work reaches.
+    expected: &'static str,
 }
 
 /// `CreateDataset` over the object `key`, whether or not anything is staged under it.
@@ -137,7 +132,7 @@ async fn listed_run_ids(emulator: &Emulator, job: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_nothing() {
+async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
     let cases = [
         Case {
             case: "a profile job whose run writes its profile",
@@ -145,6 +140,7 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
             profile: true,
             prefix: "profiles/",
             timeout: 0,
+            expected: "SUCCEEDED",
         },
         Case {
             case: "a profile job whose input object was never staged",
@@ -152,6 +148,7 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
             profile: true,
             prefix: "nested/under/here/",
             timeout: 0,
+            expected: "FAILED",
         },
         Case {
             case: "a profile job whose timeout cuts its run off",
@@ -159,6 +156,7 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
             profile: true,
             prefix: "profiles/",
             timeout: 1,
+            expected: "TIMEOUT",
         },
         Case {
             case: "a recipe job whose run writes its output",
@@ -166,6 +164,7 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
             profile: false,
             prefix: "out/",
             timeout: 0,
+            expected: "SUCCEEDED",
         },
         Case {
             case: "a recipe job whose input object was never staged",
@@ -173,6 +172,7 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
             profile: false,
             prefix: "out/",
             timeout: 0,
+            expected: "FAILED",
         },
     ];
 
@@ -183,8 +183,8 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
         if let Some(object) = case.object {
             emulator.given_object(BUCKET, &key, object).await;
         }
-        let dataset = format!("busy-ds-{nth}");
-        let job = format!("busy-job-{nth}");
+        let dataset = format!("first-ds-{nth}");
+        let job = format!("first-job-{nth}");
         assert_eq!(
             create_dataset(&emulator, &dataset, &key).await.status,
             200,
@@ -212,69 +212,68 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
             case.case
         );
 
-        // The run the start admitted is in flight: the first read of it reports a state a
-        // run is still moving through, and nothing has completed.
+        // The FIRST read of the minted id: the state the run's own work reached, with the
+        // completion that goes with it. Nothing was read before it, so nothing materialised
+        // the run's end on a read.
         let run_uri = format!("/jobs/{job}/jobRun/{first_id}");
-        let in_flight = emulator.call("GET", &run_uri, None).await;
+        let first_read = emulator.call("GET", &run_uri, None).await;
         assert_eq!(
-            in_flight.status, 200,
+            first_read.status, 200,
             "case {:?}: the minted RunId must resolve, got {} {:?}",
-            case.case, in_flight.status, in_flight.body
+            case.case, first_read.status, first_read.body
         );
-        let state = in_flight.text("State");
+        let state = first_read.text("State");
+        assert_eq!(
+            state, case.expected,
+            "case {:?}: expected {}, got {state:?} {:?}",
+            case.case, case.expected, first_read.body
+        );
         assert!(
-            IN_FLIGHT_RUN_STATES.contains(&state.as_str()),
-            "case {:?}: expected the run in flight, got {state:?} {:?}",
-            case.case,
-            in_flight.body
+            TERMINAL_RUN_STATES.contains(&state.as_str()),
+            "case {:?}: expected a state the run no longer moves out of, got {state:?}",
+            case.case
         );
         assert!(
-            in_flight.is_absent("CompletedOn"),
-            "case {:?}: a run in flight has not completed, got {:?}",
+            !first_read.is_absent("CompletedOn"),
+            "case {:?}: a run that has finished reports when it completed, got {:?}",
             case.case,
-            in_flight.member("CompletedOn")
+            first_read.body
         );
-
-        // Every further start while that run is in flight is refused, in the same words,
-        // and records nothing: the job keeps the one run it has.
-        for attempt in ["the second start", "a start retried straight after the refusal"] {
-            let refused = start_job_run(&emulator, &job).await;
-            assert_eq!(
-                refused.status, 409,
-                "case {:?}/{attempt}: expected 409, got {} {:?}",
-                case.case, refused.status, refused.body
-            );
-            assert_eq!(
-                refused.error_type.as_deref(),
-                Some("ConflictException"),
-                "case {:?}/{attempt}: expected ConflictException, got {:?}",
+        assert!(
+            first_read.body["ExecutionTime"].as_i64().unwrap_or(-1) >= 0,
+            "case {:?}: expected the seconds the run consumed, got {:?}",
+            case.case,
+            first_read.body["ExecutionTime"]
+        );
+        match case.expected {
+            "FAILED" => assert!(
+                !first_read.text("ErrorMessage").is_empty(),
+                "case {:?}: a FAILED run must report why, got {:?}",
                 case.case,
-                refused.error_type
-            );
-            assert_eq!(
-                refused.error_message(),
-                BUSY_MESSAGE,
-                "case {:?}/{attempt}: unexpected refusal message, got {:?}",
+                first_read.body
+            ),
+            _ => assert!(
+                first_read.is_absent("ErrorMessage"),
+                "case {:?}: expected no ErrorMessage, got {:?}",
                 case.case,
-                refused.error_message()
-            );
-            assert!(
-                refused.is_absent("RunId"),
-                "case {:?}/{attempt}: a refused start mints no run id, got {:?}",
-                case.case,
-                refused.member("RunId")
-            );
-            assert_eq!(
-                listed_run_ids(&emulator, &job).await,
-                vec![first_id.clone()],
-                "case {:?}/{attempt}: a refused start must record no run",
-                case.case
-            );
+                first_read.body["ErrorMessage"]
+            ),
         }
 
-        // Once the run is terminal the identical call is admitted, under an id of its own,
-        // and the listing carries both runs.
-        poll_until_terminal(&emulator, &run_uri).await;
+        // `ListJobRuns` reads the same run out of the same store.
+        let listed = emulator
+            .call("GET", &format!("/jobs/{job}/jobRuns"), None)
+            .await;
+        assert_eq!(
+            listed.body["JobRuns"][0]["State"],
+            json!(case.expected),
+            "case {:?}: ListJobRuns must report the state DescribeJobRun did, got {:?}",
+            case.case,
+            listed.body["JobRuns"]
+        );
+
+        // A job whose run has finished takes a new run again, under an id of its own, and
+        // the listing then carries both.
         let again = start_job_run(&emulator, &job).await;
         assert_eq!(
             again.status, 200,
@@ -297,82 +296,4 @@ async fn a_second_start_while_the_jobs_run_is_in_flight_is_refused_and_records_n
             case.case
         );
     }
-}
-
-/// The window belongs to the JOB that is busy: a start of ANOTHER job is admitted while
-/// this one has a run in flight, and each job's run history stays its own.
-#[tokio::test]
-async fn a_run_in_flight_holds_off_only_its_own_jobs_starts() {
-    let emulator = Emulator::with_object_store_and_iam();
-    emulator.given_bucket(BUCKET).await;
-    emulator
-        .given_object(BUCKET, "in/shared.csv", "name,size\nhalyard,2\n")
-        .await;
-    assert_eq!(
-        create_dataset(&emulator, "shared-ds", "in/shared.csv")
-            .await
-            .status,
-        200,
-        "the dataset must be created"
-    );
-    let busy = Case {
-        case: "the busy job",
-        object: Some("name,size\nhalyard,2\n"),
-        profile: false,
-        prefix: "busy-out/",
-        timeout: 0,
-    };
-    for job in ["job-one", "job-two"] {
-        let created = create_job(&emulator, &busy, job, "shared-ds").await;
-        assert_eq!(
-            created.status, 200,
-            "the job {job} must be created, got {} {:?}",
-            created.status, created.body
-        );
-    }
-
-    let first = start_job_run(&emulator, "job-one").await;
-    assert_eq!(
-        first.status, 200,
-        "case \"the busy job's own start\": expected 200, got {} {:?}",
-        first.status, first.body
-    );
-    let busy_run = first.text("RunId");
-
-    let other = start_job_run(&emulator, "job-two").await;
-    assert_eq!(
-        other.status, 200,
-        "case \"another job's start\": a run of one job must not hold another job off, \
-         got {} {:?}",
-        other.status, other.body
-    );
-    let other_run = other.text("RunId");
-    assert_ne!(
-        other_run, busy_run,
-        "case \"another job's start\": each run carries an id of its own, got {busy_run:?} twice"
-    );
-
-    let refused = start_job_run(&emulator, "job-one").await;
-    assert_eq!(
-        refused.status, 409,
-        "case \"the busy job, started again\": expected 409, got {} {:?}",
-        refused.status, refused.body
-    );
-    assert_eq!(
-        refused.error_message(),
-        BUSY_MESSAGE,
-        "case \"the busy job, started again\": unexpected refusal message, got {:?}",
-        refused.error_message()
-    );
-
-    assert_eq!(
-        listed_run_ids(&emulator, "job-one").await,
-        vec![busy_run.clone()],
-        "case \"the busy job\": the refusal must leave it the one run it started"
-    );
-    assert_eq!(
-        listed_run_ids(&emulator, "job-two").await,
-        vec![other_run.clone()],
-        "case \"another job\": its own run is the only one it holds"
-    );
 }

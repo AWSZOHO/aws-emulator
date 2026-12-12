@@ -211,6 +211,11 @@ async fn a_run_s_output_object_carries_its_provenance_and_the_store_s_own_defaul
             started.body
         );
 
+        // A run's WORK proceeds off the request path, so what it wrote is read back once
+        // the run reports the terminal state that work reached: the wait is for that
+        // CONDITION, never for a span.
+        poll_until_terminal(&emulator, &format!("/jobs/{job}/jobRun/{run_id}")).await;
+
         let written = emulator.keys_under(BUCKET, list_prefix).await;
         assert_eq!(
             written.len(),
@@ -349,6 +354,11 @@ async fn two_runs_of_one_job_stamp_their_own_run_ids_on_what_each_wrote() {
         );
         seen.push(run_id.clone());
 
+        // A run's WORK proceeds off the request path, so the object it writes is there once
+        // the run reports the terminal state that work reached: the wait is for that
+        // CONDITION, never for a span.
+        poll_until_terminal(&emulator, &format!("/jobs/rerun-job/jobRun/{run_id}")).await;
+
         let written = emulator.keys_under(BUCKET, "rerun/").await;
         assert_eq!(
             written.len(),
@@ -368,9 +378,5 @@ async fn two_runs_of_one_job_stamp_their_own_run_ids_on_what_each_wrote() {
             "case {case:?}: the object must name the job that wrote it, got {:?}",
             object.header("x-amz-meta-job_name")
         );
-
-        // A job runs at most ONE run at a time, so the next case's start waits for this
-        // run to reach a terminal state.
-        poll_until_terminal(&emulator, &format!("/jobs/rerun-job/jobRun/{run_id}")).await;
     }
 }
