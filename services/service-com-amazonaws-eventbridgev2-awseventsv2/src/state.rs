@@ -65,7 +65,7 @@ use crate::ops::types::{
     EncryptionConfiguration, IdempotentParameterMismatchException, ResourceNotFoundException,
     StorageConfiguration, StorageConfigurationOutput,
 };
-use crate::service::types_local::AccessDeniedException;
+use crate::service::types_local::{AccessDeniedException, InvalidInputException};
 
 /// Region used when the request carries no SigV4 credential scope to read one
 /// from (an unsigned in-process call), matching the emulator's default region.
@@ -185,20 +185,53 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 ///
 /// The ONE reading of that member for this service, so the front door and the handlers
 /// behind it cannot disagree about which call is idempotent on a token. A call this
-/// reading finds NO token on reaches no handler: the model leaves the member optional and
-/// documents that "The SDK generates one automatically when the field is omitted"
-/// (`smithy_query(query="shape",shape="CreateEventBusRequest")`), but a request that
-/// reaches the service stating no value the member could carry is refused for that member
-/// at this service's input-validation front door ([`crate::service::validation`]) — a value
-/// of zero length, or one outside the member's own `@length` 1..64 over `@pattern`
-/// `^[\u{21}-\u{7e}]+$`, in the constraint envelope those constraints put it in, and the
-/// member left out in the modelled `InvalidInputException` naming it.
+/// reading finds NO token on reaches no resource: a call whose input declares the member
+/// REQUIRES it ([`client_token_required`]), so the handler refuses it before it reads or
+/// writes anything. The member's own `@length` 1..64 over `@pattern`
+/// `^[\u{21}-\u{7e}]+$` excludes a value the member cannot carry — a value of zero
+/// length among them — at this service's input-validation front door
+/// ([`crate::service::validation`]), in the constraint envelope those constraints put it
+/// in.
 ///
 /// So it decides REPLAY, over a call that was served: a stored resource's own token is what
 /// a later retry is matched against.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.is_empty())
+}
+
+/// The whole `Message` of the `InvalidInputException` a call whose input declares
+/// [`CLIENT_TOKEN_MEMBER`] answers when the request states that member not at all.
+///
+/// FIXED text of that error class, naming the member the request has to state: the model
+/// marks the member optional and documents that "The SDK generates one automatically when
+/// the field is omitted", but the SERVICE requires the value — a request that reaches it
+/// without one is a request parameter that is missing, which is exactly what
+/// `InvalidInputException` ("A request parameter is missing or not valid.") states. Nothing
+/// of the request is interpolated into it.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `eventbridgev2-create-event-bus-validation-errors` step `task#1` and
+/// `eventbridgev2-event-source-and-subscriber-reference-missing-bus` step `task#2`): a
+/// create carrying no `ClientToken` is refused 400 `InvalidInputException` with this
+/// sentence, ahead of anything the request says about a resource.
+pub const CLIENT_TOKEN_REQUIRED_MESSAGE: &str = "ClientToken is required";
+
+/// The modelled refusal of a call whose input declares [`CLIENT_TOKEN_MEMBER`] and whose
+/// request states no value for it, or `None` for a request that stated one.
+///
+/// The ONE place that requirement is read, called by every call that takes the member — the
+/// creates of a bus, an EventSource and a subscriber, and the rotation of a webhook
+/// credential — FIRST, before the call reads a resource or writes anything: the request is
+/// refused for what it carries rather than answered about a resource, so a refused call
+/// leaves the store exactly as it was.
+#[must_use]
+pub fn client_token_required(client_token: Option<&str>) -> Option<InvalidInputException> {
+    idempotency_token_of(client_token)
+        .is_none()
+        .then(|| InvalidInputException {
+            message: Some(CLIENT_TOKEN_REQUIRED_MESSAGE.to_string()),
+        })
 }
 
 /// The whole `Message` of the `ResourceNotFoundException` answered for a value

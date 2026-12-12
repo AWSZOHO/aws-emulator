@@ -10,12 +10,13 @@
 //! the certificate it names — `RequestCertificate` wrote those records, and this
 //! operation reads them.
 //!
-//! The challenge carries the evidence ACM has PUBLISHED for that method, read off that
-//! same stored record: the DNS arm carries the CNAME to publish once the challenge has
-//! landed on the domain's validation configuration — "retrieve the CNAME records required
-//! for DNS validation" is what this operation's own doc says the results are for — and
-//! the empty arm for the span before then, which is what the recorded configuration of a
-//! certificate just requested carries. The email arm likewise carries the addresses ACM
+//! The challenge NAMES the kind of evidence that method asks for, read off that same
+//! stored record: the DNS arm carries no record at all — `DnsValidationChallenge$`
+//! `ResourceRecord` is "the CNAME record that ACM creates for DNS validation", a record
+//! ACM creates for itself rather than one the request asked for, and the recorded
+//! configuration of a certificate just requested carries the arm empty — so the CNAME a
+//! client publishes stays the certificate detail's
+//! `DomainValidationOptions[*].ResourceRecord`. The email arm carries the addresses ACM
 //! has already mailed, the empty list until the dispatch falls due, and names the covered
 //! name this summary is about, while the mail SUFFIX ACM writes to for that name stays
 //! the certificate detail's `[*].ValidationDomain`.
@@ -378,16 +379,14 @@ fn requested_configuration(
 ///   covered domain name as the request wrote it, its wildcard label included. The mail
 ///   SUFFIX ACM writes to for that name is the certificate's own record to report,
 ///   on `CertificateDetail$DomainValidationOptions[*].ValidationDomain`;
-/// * the DNS arm carries the CNAME a client publishes for a DNS-validated name —
-///   "contains a `DnsValidationChallenge` with the CNAME record to add"
-///   (`ValidationConfiguration$ValidationChallenge` doc), the record
+/// * the DNS arm NAMES the kind of evidence the method asks for and carries no record:
 ///   `DnsValidationChallenge$ResourceRecord` is "the CNAME record that ACM creates for
-///   DNS validation" — from the moment the validation holding it exists
-///   ([`crate::state::DomainValidationRecord::published_resource_record`]), because the
-///   results of this operation are read "to retrieve the CNAME records required for DNS
-///   validation" and a client cannot publish evidence it was never handed. The record is
-///   the certificate's own either way: its detail reports the same stored one on
-///   `CertificateDetail$DomainValidationOptions[*].ResourceRecord`.
+///   DNS validation" (`smithy_query(query="shape",shape="DnsValidationChallenge")`) — a
+///   record ACM CREATES for itself rather than one the request asked for, so it is no
+///   part of the configuration the certificate was REQUESTED with. The CNAME a client
+///   publishes is the certificate's own to report, on
+///   `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, which is where a
+///   client reads it.
 fn validation_challenge(
     record: &crate::state::DomainValidationRecord,
 ) -> Option<ValidationChallenge> {
@@ -398,11 +397,12 @@ fn validation_challenge(
                 validation_domain: Some(record.domain_name.clone()),
             }),
         ),
-        // The DNS challenge this domain stands under, carrying the record to publish — the
-        // evidence the challenge is for, which the certificate's own detail reports too.
+        // The DNS challenge this domain stands under, naming the evidence DNS validation
+        // asks for and carrying no record: the CNAME is one ACM creates, which the
+        // certificate's own detail reports.
         crate::state::VALIDATION_METHOD_DNS => Some(
             ValidationChallenge::DnsValidationChallenge(DnsValidationChallenge {
-                resource_record: record.published_resource_record(),
+                resource_record: None,
             }),
         ),
         // `HTTP`: the union models no member for it, so there is no challenge to

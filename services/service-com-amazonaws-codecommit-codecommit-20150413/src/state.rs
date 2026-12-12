@@ -1566,8 +1566,9 @@ pub struct ComAmazonawsCodecommitCodecommit20150413State {
     /// creates a repository and held for the life of the store, so a client on this
     /// machine can dial the transport for as long as a repository can be cloned;
     /// `None` on an engine that vends no listener. What a repository's metadata
-    /// ANNOUNCES is CodeCommit's own published clone-URL form ([`clone_urls`]), whose
-    /// host this emulator serves the same transport under by path.
+    /// ANNOUNCES is the endpoint the asking call reached, falling back to CodeCommit's
+    /// own published clone-URL form ([`clone_urls`]); this emulator serves the same
+    /// transport by path under either host.
     pub git_endpoint: Option<git_endpoint::GitEndpoint>,
     /// The emulator a served call of this service left behind, for the one write path
     /// that arrives without a callback of its own: the git transport's push, served

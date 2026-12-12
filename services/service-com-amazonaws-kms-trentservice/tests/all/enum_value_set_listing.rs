@@ -13,8 +13,8 @@
 //! member targeting it, in any operation; and for the three types whose published set is not
 //! the one this model declares on the member, the listing is that published set.
 //!
-//! The table differs along what the rule generalises over: the enumerated type (seven of
-//! them), the operation and member the clause is stated at (fourteen members over twelve
+//! The table differs along what the rule generalises over: the enumerated type (eight of
+//! them), the operation and member the clause is stated at (sixteen members over fourteen
 //! operations, including two members of ONE operation and two operations sharing ONE type),
 //! the rejected value, and whether the published set is the model's membership, a wider one
 //! or one that lags the model. The two closing cases take types the recordings do not cover
@@ -105,6 +105,11 @@ const WRAPPING_ALGORITHM_LISTING: &[&str] = &[
     "RSA_AES_KEY_WRAP_SHA_1",
     "RSA_AES_KEY_WRAP_SHA_256",
 ];
+
+/// The listing a refusal of a signing or verifying call's message type states:
+/// `MessageType` as the model declares it (`smithy_query(query="shape",
+/// shape="MessageType")`), which is neither sorted nor the table order of its values.
+const MESSAGE_TYPE_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
 
 /// One row: a request carrying one value outside an enumerated member's set, and the whole
 /// message the refusal states.
@@ -251,6 +256,28 @@ fn rows(key_id: &str, blob: &str) -> Vec<Row> {
             member: "wrappingAlgorithm",
             value: "RSAES_OAEP_SHA_512",
             listing: WRAPPING_ALGORITHM_LISTING,
+        },
+        Row {
+            case: "a signing call's message type",
+            operation: "Sign",
+            request: json!({"KeyId": key_id, "Message": b64(b"a message"),
+                            "MessageType": "HASHED",
+                            "SigningAlgorithm": "RSASSA_PSS_SHA_256"}),
+            member: "messageType",
+            value: "HASHED",
+            listing: MESSAGE_TYPE_LISTING,
+        },
+        Row {
+            // The same TYPE on the verifying half: one type is listed alike wherever it is
+            // carried.
+            case: "a message type, on the verifying half",
+            operation: "Verify",
+            request: json!({"KeyId": key_id, "Message": b64(b"a message"),
+                            "Signature": b64(b"a signature"), "MessageType": "PLAINTEXT",
+                            "SigningAlgorithm": "RSASSA_PSS_SHA_256"}),
+            member: "messageType",
+            value: "PLAINTEXT",
+            listing: MESSAGE_TYPE_LISTING,
         },
         Row {
             case: "an external key store's connectivity, on an update",

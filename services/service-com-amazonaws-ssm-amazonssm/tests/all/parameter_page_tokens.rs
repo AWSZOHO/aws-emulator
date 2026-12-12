@@ -14,6 +14,10 @@
 //! was paging past, which is how a paginator loops or double-processes instead of failing
 //! fast; one that states nothing leaves a client unable to tell WHICH cursor was refused.
 //!
+//! The two wordings are the ones this plane's refusals are recorded carrying
+//! (`crate::state::parameter_pagination::unissued_next_token_message`,
+//! `crate::state::UNISSUED_NEXT_TOKEN`).
+//!
 //! The table's rows differ along what the rule generalises over: the READ that is paged
 //! (the hierarchy read, the metadata describe, the version history), the FORM of the value
 //! offered as a token (prose, the position in the clear, an ARN, hex too short to carry an

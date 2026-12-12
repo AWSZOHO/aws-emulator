@@ -116,21 +116,14 @@ fn assert_configuration_member(case: &str, summary: &Value, method: &str, status
              arm, got {summary}"
         ),
         "DNS" => {
-            // The arm carries the CNAME minted for the name, which is the record a client
-            // publishes and the one the certificate's own
+            // The arm NAMES the evidence DNS validation asks for and carries no record:
+            // the CNAME a client publishes is the one the certificate's own
             // `DomainValidationOptions[*].ResourceRecord` reports.
-            let record = &challenge["DnsValidationChallenge"]["ResourceRecord"];
             assert_eq!(
-                record["Type"].as_str(),
-                Some("CNAME"),
-                "case {case}: a DNS-validated domain carries the DnsValidationChallenge arm \
-                 with the CNAME it is proved by, got {summary}"
-            );
-            let name = record["Name"].as_str().unwrap_or_default();
-            let value = record["Value"].as_str().unwrap_or_default();
-            assert!(
-                name.starts_with('_') && !value.is_empty(),
-                "case {case}: both halves of the CNAME to publish are reported, got {summary}"
+                challenge["DnsValidationChallenge"],
+                serde_json::json!({}),
+                "case {case}: a DNS-validated domain names the DnsValidationChallenge arm \
+                 and carries no record in it, got {summary}"
             );
         }
         "HTTP" => assert!(

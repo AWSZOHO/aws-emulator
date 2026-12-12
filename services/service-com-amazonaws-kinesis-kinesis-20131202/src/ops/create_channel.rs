@@ -828,31 +828,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
-        // The SOURCE streams the channel is asked to read are resolved — for EXISTENCE —
-        // before the IAM and KMS authorities below: a create naming a stream this account and
-        // region do not hold is refused for that missing RESOURCE, whatever IAM says about the
-        // role and whatever KMS says about the key, while the STATE a stream it does hold is in
-        // is judged after those authorities (the write below). A list that does not name the
-        // cardinality the service admits is the request's own fault and is refused for that by
-        // the write, so the scan is made only for a list that does. The guard is taken and
-        // released here, because none is held across the awaits below.
-        let missing = {
-            let store = state.lock();
-            (input.stream_configuration_list.len() == crate::state::CHANNEL_LIST_CARDINALITY)
-                .then(|| missing_source_stream(&store, &region, now, &input))
-                .flatten()
-        };
-        if let Some(stream_arn) = missing {
-            audit(&akid, &region, "refused");
-            return Err(not_found(crate::state::stream_not_found_message(
-                &stream_arn,
-            )));
-        }
-
-        // The IAM half of the create, judged before anything is written and outside the
-        // store's lock (no guard is held across an await): a channel delivers AS its
-        // `ServiceExecutionRoleARN`, so a role this service cannot assume is one it could
-        // never deliver under, whatever STATE the streams the request names happen to be in
+        // The IAM half of the create, judged before anything is written, before the streams
+        // the request names are resolved and outside the store's lock (no guard is held
+        // across an await): a channel delivers AS its `ServiceExecutionRoleARN`, so a role
+        // this service cannot assume is one it could never deliver under, whatever this
+        // account and region hold under the stream ARNs the request names
         // ([`crate::state::service_execution_role_is_unassumable`], which refuses only what
         // IAM ANSWERED).
         if crate::state::service_execution_role_is_unassumable(
@@ -898,6 +878,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::ROLE_NOT_AUTHORIZED_FOR_KEY_MESSAGE.to_string(),
                 ));
             }
+        }
+
+        // The SOURCE streams the channel is asked to read are resolved — for EXISTENCE —
+        // AFTER the IAM and KMS authorities above: the authorities are what the service can
+        // do at all, so a create whose role this service cannot assume is refused for that
+        // role whatever this account and region hold under the stream ARNs it names, and a
+        // stream they do not hold is then refused for that missing RESOURCE. The STATE a
+        // stream it does hold is in is judged after it (the write below). A list that does
+        // not name the cardinality the service admits is the request's own fault and is
+        // refused for that by the write, so the scan is made only for a list that does. The
+        // guard is taken and released here, because none is held across it.
+        let missing = {
+            let store = state.lock();
+            (input.stream_configuration_list.len() == crate::state::CHANNEL_LIST_CARDINALITY)
+                .then(|| missing_source_stream(&store, &region, now, &input))
+                .flatten()
+        };
+        if let Some(stream_arn) = missing {
+            audit(&akid, &region, "refused");
+            return Err(not_found(crate::state::stream_not_found_message(
+                &stream_arn,
+            )));
         }
 
         let created = create_channel(&mut state.lock(), &*self.engine, &region, now, &input);

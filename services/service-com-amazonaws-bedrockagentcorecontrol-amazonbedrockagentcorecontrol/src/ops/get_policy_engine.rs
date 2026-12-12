@@ -200,6 +200,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        Ok(record.get_output(now))
+        Ok(record.get_output(now, ctx.parts(), ctx.endpoint().as_str()))
     }
 }

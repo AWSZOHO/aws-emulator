@@ -359,9 +359,10 @@ async fn an_acme_prevalidation_publishes_its_target_in_the_validation_zone() {
     );
 }
 
-/// RULE, read through the operation a client polls for the record to publish: the challenge
-/// a validation configuration carries names the same target in the same zone as the
-/// certificate's own detail.
+/// RULE, read through the operation a client polls for the state of its validations: the
+/// challenge a requested validation configuration names carries no target of its own, and
+/// the target a client publishes is the one the certificate's own detail reports, in the
+/// zone this service answers challenges from.
 #[tokio::test]
 async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
     let (router, _engine) = router_with_engine();
@@ -398,25 +399,25 @@ async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
     );
     for summary in &summaries {
         let domain = summary["DomainName"].as_str().unwrap_or_default().to_string();
-        let value = challenge_target(&domain, summary);
+        assert_bare_challenge(&domain, summary);
         let described = detail
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(&domain))
             .map(|(_, value)| value.clone())
             .unwrap_or_else(|| panic!("case {domain}: no described validation in {detail:?}"));
-        assert_eq!(
-            value, described,
-            "case {domain}: the listed challenge carries the target the detail reports"
-        );
-        assert_target_in_validation_zone(&domain, &value);
+        assert_target_in_validation_zone(&domain, &described);
     }
 }
 
-/// The CNAME target one summary's DNS challenge carries.
-fn challenge_target(domain: &str, summary: &Value) -> String {
-    summary["RequestedValidationConfiguration"]["ValidationChallenge"]["DnsValidationChallenge"]
-        ["ResourceRecord"]["Value"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {domain}: no challenge target in {summary}"))
-        .to_string()
+/// Assert one summary's DNS challenge arm is named and bare: the CNAME is a record ACM
+/// creates, which the certificate's detail reports.
+fn assert_bare_challenge(domain: &str, summary: &Value) {
+    let challenge = &summary["RequestedValidationConfiguration"]["ValidationChallenge"]
+        ["DnsValidationChallenge"];
+    assert_eq!(
+        challenge,
+        &json!({}),
+        "case {domain}: the listed challenge names DNS validation and carries no record in \
+         it, got {summary}"
+    );
 }

@@ -167,10 +167,6 @@ pub(crate) fn assert_resource_record(case: &str, record: &Value, domain: &Value)
 /// Assert one summary against the `DescribeCertificate` record of the same domain:
 /// same method, same status, and the challenge the model describes for that method,
 /// naming the evidence that method asks for.
-///
-/// Every caller holds the challenge publication out, so the DNS arm here is the one a
-/// configuration carries before the minted CNAME lands on it
-/// (`crate::dns_validation_challenge_publication` covers the landed arm).
 pub(crate) fn assert_summary_matches_record(
     case: &str,
     summary: &Value,
@@ -204,15 +200,16 @@ pub(crate) fn assert_summary_matches_record(
 
     let challenge = &requested["ValidationChallenge"];
     match method {
-        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME, and
-        // carries that CNAME: the same record `DescribeCertificate` reports for the name on
-        // `DomainValidationOptions[*].ResourceRecord`, from the moment it is minted.
+        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME and
+        // carries no record of its own: the CNAME is one ACM CREATES, which
+        // `DescribeCertificate` reports for the name on
+        // `DomainValidationOptions[*].ResourceRecord`.
         "DNS" => {
             assert_eq!(
                 challenge["DnsValidationChallenge"],
-                json!({ "ResourceRecord": described["ResourceRecord"] }),
-                "case {case}: a DNS-validated domain carries the DnsValidationChallenge arm with \
-                 the record it is proved by, got {summary}"
+                json!({}),
+                "case {case}: a DNS-validated domain names the DnsValidationChallenge arm \
+                 and carries no record in it, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
         }

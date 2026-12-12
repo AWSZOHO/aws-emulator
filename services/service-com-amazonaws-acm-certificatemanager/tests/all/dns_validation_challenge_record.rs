@@ -4,10 +4,12 @@
 //! WHERE the CNAME that proves it is reported, over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: a domain validation summary's `ValidationChallenge` carries the
-//! evidence the domain's current validation method asks for — the `DNS` arm is reported for
-//! a DNS-validated name and carries the `ResourceRecord` minted for that name, which is the
-//! certificate's own to report as well, on
+//! RULE under test: a domain validation summary's `ValidationChallenge` NAMES the
+//! evidence the domain's current validation method asks for — the `DNS` arm is reported
+//! for a DNS-validated name and carries NO record, because
+//! `DnsValidationChallenge$ResourceRecord` is "the CNAME record that ACM creates for DNS
+//! validation" rather than a part of the configuration the certificate was REQUESTED
+//! with — while the CNAME a client publishes is the certificate's own to report, on
 //! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`: a fully populated
 //! `ResourceRecord{Name, Type: CNAME, Value}` per covered name, from the moment it is
 //! minted. What the configuration carries over the rows of a whole certificate is
@@ -73,9 +75,10 @@ async fn paged_summaries(
     }
 }
 
-/// Assert the summary for `domain` reports the DNS challenge arm carrying `record` — the
-/// CNAME the certificate's own detail reports for the same name, which is what the
-/// configuration publishes from the moment the validation exists.
+/// Assert the summary for `domain` reports the DNS challenge arm BARE — the arm names the
+/// evidence DNS validation asks for and carries no record of its own — beside `record`,
+/// the CNAME the certificate's own detail reports for the same name, which is the record a
+/// client publishes.
 fn assert_dns_challenge_carries(case: &str, list: &[Value], domain: &str, record: &Value) {
     let summary = list
         .iter()
@@ -88,9 +91,15 @@ fn assert_dns_challenge_carries(case: &str, list: &[Value], domain: &str, record
     let configuration = &summary["RequestedValidationConfiguration"];
     assert_eq!(
         configuration["ValidationChallenge"]["DnsValidationChallenge"],
-        json!({ "ResourceRecord": record }),
-        "case {case}: a DNS-validated name carries the DNS challenge arm with the record it \
-         is proved by, got {configuration}"
+        json!({}),
+        "case {case}: a DNS-validated name names the DNS challenge arm and carries no \
+         record in it, got {configuration}"
+    );
+    assert_eq!(
+        record["Type"].as_str(),
+        Some("CNAME"),
+        "case {case}: the record the detail reports for the same name is the CNAME a \
+         client publishes, got {record}"
     );
 }
 
@@ -239,8 +248,9 @@ async fn a_dns_challenge_is_bare_and_the_detail_carries_the_cname() {
 }
 
 /// RULE: the challenge follows the method a domain's validation currently stands under,
-/// so a domain MIGRATED onto DNS reports the DNS arm and is handed the CNAME minted for it
-/// then — and one migrated off DNS reports its new method's challenge instead.
+/// so a domain MIGRATED onto DNS reports the bare DNS arm and the detail reports the CNAME
+/// minted for it then — and one migrated off DNS reports its new method's challenge
+/// instead.
 #[tokio::test]
 async fn a_domain_migrated_onto_dns_reports_the_dns_arm_and_a_new_cname() {
     // Rows differ along the method the certificate starts on (named, defaulted) and the

@@ -221,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.replayed_policy_result(Self::NAME, input.client_token.as_deref())
         {
             if let Some(record) = store.policy_engines.get(&policy_engine_id) {
-                return Ok(record.create_output(now));
+                return Ok(record.create_output(now, ctx.parts(), ctx.endpoint().as_str()));
             }
         }
 
@@ -285,7 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(CreatePolicyEngineErrorModeled::ValidationException)?;
-        let output = record.create_output(now);
+        let output = record.create_output(now, ctx.parts(), ctx.endpoint().as_str());
 
         store.remember_policy_client_token(Self::NAME, client_token, &policy_engine_id, None);
         store.policy_engines.insert(policy_engine_id, record);

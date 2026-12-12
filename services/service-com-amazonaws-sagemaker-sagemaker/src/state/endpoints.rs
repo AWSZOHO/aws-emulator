@@ -558,14 +558,16 @@ pub fn instances_of_type<'variants>(
         .sum()
 }
 
-/// The instance FAMILIES SageMaker hosts no endpoint on: the BURSTABLE generations, whose
-/// compute allowance is credit-based rather than dedicated.
+/// The instance FAMILIES SageMaker hosts no INFERENCE-COMPONENT endpoint on: the BURSTABLE
+/// generations, whose compute allowance is credit-based rather than dedicated.
 ///
-/// Every endpoint the service stands up today is one that SUPPORTS INFERENCE COMPONENTS —
-/// the hosting stack places component copies on the variant's fleet — and that hosting
-/// cannot be sized from a burstable instance, so the service refuses such a type however
-/// the variant is otherwise configured, which is what its refusal sentence
-/// ([`instance_type_not_supported_for_hosting`]) states.
+/// An endpoint that SUPPORTS INFERENCE COMPONENTS — one whose variant carries the
+/// inference-component configuration ([`configured_for_inference_components`]) — has the
+/// hosting stack place component copies on the variant's fleet, and that hosting cannot be
+/// sized from a burstable instance, so the service refuses such a type on such a variant,
+/// which is what its refusal sentence ([`instance_type_not_supported_for_hosting`]) states.
+/// A variant that is NOT configured for inference components is held to no such rule: the
+/// type it names is the fleet it asks for, and the configuration is stored.
 ///
 /// Keyed on the FAMILY — the middle segment of an `ml.<family>.<size>` instance type — so
 /// the rule is one about generations rather than a list of every size, and a size AWS adds
@@ -575,8 +577,8 @@ pub fn instances_of_type<'variants>(
 /// family it declares is a dedicated-compute or accelerated one.
 const UNHOSTABLE_INSTANCE_FAMILIES: [&str; 1] = ["t2"];
 
-/// Whether `instance_type` names a type SageMaker hosts no endpoint on, i.e. one of
-/// [`UNHOSTABLE_INSTANCE_FAMILIES`].
+/// Whether `instance_type` names a type an inference-component endpoint cannot be sized
+/// from, i.e. one of [`UNHOSTABLE_INSTANCE_FAMILIES`].
 ///
 /// A value that is not in `ml.<family>.<size>` form names none of those families; the
 /// boundary validator has already refused anything outside the modelled enum by the time a
@@ -587,9 +589,9 @@ pub fn unsupported_hosting_instance_type(instance_type: &str) -> bool {
     UNHOSTABLE_INSTANCE_FAMILIES.contains(&family)
 }
 
-/// How SageMaker words an instance type it hosts no endpoint on: the type AS THE CALLER
-/// SENT IT, then the fixed sentence naming the hosting that cannot run it and the
-/// specification to drop.
+/// How SageMaker words an instance type an inference-component endpoint cannot be sized
+/// from: the type AS THE CALLER SENT IT, then the fixed sentence naming the hosting that
+/// cannot run it and the specification to drop.
 ///
 /// Stated once here so every reading of this rule words the same fact the same way.
 #[must_use]
@@ -600,8 +602,23 @@ pub fn instance_type_not_supported_for_hosting(instance_type: &str) -> String {
     )
 }
 
-/// The refusal `variants` earn, if any: the sentence for the FIRST variant naming an
-/// instance type SageMaker hosts no endpoint on.
+/// Whether `variant` is configured for INFERENCE COMPONENTS: it carries one of the members
+/// that configure that hosting — the managed instance scaling the component copies are
+/// scaled by, or the routing configuration requests reach them through
+/// (`smithy_query(query="shape",shape="ProductionVariant")`).
+///
+/// That is what makes the endpoint an "inference component supported endpoint" the refusal
+/// sentence names: a variant carrying neither member asks for a plain model-hosted fleet,
+/// whatever instance type it names.
+#[must_use]
+pub fn configured_for_inference_components(variant: &ProductionVariant) -> bool {
+    variant.managed_instance_scaling.is_some() || variant.routing_config.is_some()
+}
+
+/// The refusal `variants` earn, if any: the sentence for the FIRST variant that is
+/// configured for inference components ([`configured_for_inference_components`]) AND names
+/// an instance type that hosting cannot be sized from
+/// ([`unsupported_hosting_instance_type`]).
 ///
 /// One reading for every variant list a configuration carries — the production variants and
 /// the shadow ones — so a configuration cannot be stored through either of them.
@@ -611,8 +628,9 @@ pub fn unsupported_instance_type_refusal<'variants>(
 ) -> Option<String> {
     variants.into_iter().find_map(|variant| {
         let instance_type = variant.instance_type.as_deref()?;
-        unsupported_hosting_instance_type(instance_type)
-            .then(|| instance_type_not_supported_for_hosting(instance_type))
+        (configured_for_inference_components(variant)
+            && unsupported_hosting_instance_type(instance_type))
+        .then(|| instance_type_not_supported_for_hosting(instance_type))
     })
 }
 

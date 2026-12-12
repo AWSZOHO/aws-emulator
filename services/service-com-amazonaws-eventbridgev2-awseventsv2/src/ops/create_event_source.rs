@@ -202,6 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A call whose input declares the idempotency token REQUIRES it, and the request is
+        // refused for that before anything about a resource is read or written
+        // (`crate::state::client_token_required`).
+        if let Some(refused) = crate::state::client_token_required(input.client_token.as_deref()) {
+            return Err(CreateEventSourceErrorModeled::InvalidInputException(refused).into());
+        }
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventSourceErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),
@@ -230,11 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The parameter this create is idempotent ON is decided before any
-        // resource the request names is resolved: a request stating no value
+        // resource the request names is resolved (above): a request stating no value
         // that member could carry — the member left out, or a value its own
-        // constraints exclude — is refused for the parameter at this service's
-        // input-validation front door (`crate::service::validation`), from the
-        // request alone.
+        // constraints exclude — is refused for the parameter, from the request alone.
         //
         // The key a webhook configuration names has to be one KMS holds: the
         // member's own constraints cannot say whether a key EXISTS, and the

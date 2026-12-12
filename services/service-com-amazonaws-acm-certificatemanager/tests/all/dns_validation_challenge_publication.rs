@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN a per-domain validation configuration carries the CNAME a DNS-validated name is
-//! proved by, end to end over the wire (`POST /`,
-//! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
+//! WHERE a client reads the CNAME a DNS-validated name is proved by, end to end over the
+//! wire (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: a validation configuration's challenge carries the evidence the domain's
-//! method asks for, so the `DNS` arm carries the `ResourceRecord{Name, Type: CNAME, Value}`
-//! minted for that name from the moment the validation holding it exists — the record
-//! `ListCertificateDomainValidations` documents the results are read "to retrieve the CNAME
-//! records required for DNS validation", and the one the certificate's own
-//! `DomainValidationOptions[*].ResourceRecord` reports for the same name. A client cannot
-//! publish evidence it was never handed, so there is no span in which the arm is reported
-//! empty: the first call that lists a just-requested certificate's validations already
-//! carries the record.
+//! RULE under test: a validation configuration's challenge NAMES the evidence the domain's
+//! method asks for, so the `DNS` arm of the configuration the certificate was REQUESTED
+//! with carries no record of its own — `DnsValidationChallenge$ResourceRecord` is "the
+//! CNAME record that ACM creates for DNS validation", a record ACM creates rather than one
+//! the request asked for — while the `ResourceRecord{Name, Type: CNAME, Value}` minted for
+//! that name is the certificate's own to report, on
+//! `DomainValidationOptions[*].ResourceRecord`, from the moment the validation holding it
+//! exists.
 //!
 //! The rows span what the rule generalises over: the form of each covered name (apex,
 //! subdomain, deep label, wildcard), how many names one certificate covers, how the method
@@ -83,10 +81,16 @@ async fn paged_summaries(router: &MultiServiceRouter, arn: &str, max_items: usiz
     }
 }
 
-/// Assert the published DNS arm carries the record this name is proved by, and that it is
-/// the very record the certificate's detail reports for the same name.
+/// Assert the requested configuration's DNS arm is BARE, and that the record the
+/// certificate's detail reports for the same name is the CNAME a client publishes.
 fn assert_published_record(case: &str, challenge: &Value, described: &Value, domain: &str) {
-    let record = &challenge["ResourceRecord"];
+    assert_eq!(
+        challenge,
+        &json!({}),
+        "case {case}: the requested configuration names the DNS challenge and carries no \
+         record in it, got {challenge}"
+    );
+    let record = &described["ResourceRecord"];
     assert_resource_record(case, record, &json!(domain));
     let name = record["Name"].as_str().unwrap_or_default();
     let value = record["Value"].as_str().unwrap_or_default();
@@ -100,11 +104,6 @@ fn assert_published_record(case: &str, challenge: &Value, described: &Value, dom
     assert!(
         value.starts_with('_') && value.ends_with(&format!(".{zone}.")),
         "case {case}: expected a CNAME target in {zone}, got {value:?}"
-    );
-    assert_eq!(
-        record, &described["ResourceRecord"],
-        "case {case}: the published challenge must carry the record the certificate's \
-         detail reports, got {record} against {described}"
     );
 }
 
@@ -169,9 +168,9 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
     ]
 }
 
-/// RULE: every DNS-validated name's summary carries the CNAME minted for that name as soon
-/// as the certificate exists, on every page, and it is the record the certificate's detail
-/// reports.
+/// RULE: every DNS-validated name's summary reports the bare DNS arm, on every page, while
+/// the certificate's detail reports the CNAME minted for that name as soon as the
+/// certificate exists.
 #[tokio::test]
 async fn a_dns_challenge_carries_the_minted_cname_from_the_first_read() {
     for (case, body, names) in publication_cases() {
@@ -180,7 +179,7 @@ async fn a_dns_challenge_carries_the_minted_cname_from_the_first_read() {
         let arn = request_certificate(&router, &body).await;
 
         // The FIRST read of the validations — nothing held, nothing waited out — already
-        // carries the record a client has to publish.
+        // names the challenge, and the detail already carries the record to publish.
         let (whole, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         let paged = paged_summaries(&router, &arn, 1).await;
         let described = described_validations(&router, &arn).await;
@@ -198,7 +197,7 @@ async fn a_dns_challenge_carries_the_minted_cname_from_the_first_read() {
                 challenge,
                 "case {row}: a page of one must carry the same challenge as the whole list"
             );
-            published.insert(challenge["ResourceRecord"]["Name"].to_string());
+            published.insert(entry["ResourceRecord"]["Name"].to_string());
         }
         assert_eq!(
             published.len(),
@@ -222,8 +221,8 @@ async fn a_dns_challenge_carries_the_minted_cname_from_the_first_read() {
 }
 
 /// RULE, on the other call that mints a challenge: a certificate MIGRATED onto DNS has its
-/// challenges minted by that migration, so the summary carries the migration's own record
-/// from the first read after it — the same record the detail then reports.
+/// challenges minted by that migration, so the summary names the DNS arm from the first
+/// read after it and the detail reports the migration's own record.
 #[tokio::test]
 async fn a_migration_onto_dns_publishes_the_challenge_it_minted() {
     let case = "a private certificate authority migrated onto DNS";

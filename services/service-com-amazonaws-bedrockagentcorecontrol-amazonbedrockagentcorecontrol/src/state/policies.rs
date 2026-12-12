@@ -663,12 +663,19 @@ impl PolicyEngineRecord {
     /// offers no check of its own, so its catalogs stay empty (both maps are
     /// modelled with a minimum length of zero) rather than being filled with
     /// entries nothing offers.
+    /// `parts` and `served_base` are the request this map is reported to: the
+    /// built-in provider's URL names the endpoint this emulator answers Amazon
+    /// Bedrock's runtime on for THAT caller (see
+    /// [`super::policy_information_providers`]), so the address a read reports is one
+    /// its reader can reach.
     pub fn policy_information_provider_configuration(
         &self,
+        parts: &::http::request::Parts,
+        served_base: &str,
     ) -> Option<std::collections::HashMap<String, PolicyInformationProviderConfiguration>> {
         let mut reported = std::collections::HashMap::from([(
             BUILT_IN_POLICY_INFORMATION_PROVIDER.to_string(),
-            built_in_policy_information_provider(&self.region),
+            built_in_policy_information_provider(parts, served_base, &self.region),
         )]);
         reported.extend(self.policy_information_providers.iter().map(
             |(provider, held)| {
@@ -687,7 +694,12 @@ impl PolicyEngineRecord {
     }
 
     /// This engine as `CreatePolicyEngine`'s response envelope.
-    pub fn create_output(&self, now: SystemTime) -> CreatePolicyEngineOutput {
+    pub fn create_output(
+        &self,
+        now: SystemTime,
+        parts: &::http::request::Parts,
+        served_base: &str,
+    ) -> CreatePolicyEngineOutput {
         CreatePolicyEngineOutput {
             policy_engine_id: self.policy_engine_id.clone(),
             name: self.name.clone(),
@@ -704,14 +716,19 @@ impl PolicyEngineRecord {
             // accepted, which has failed in no way.
             status_reasons: self.status_reasons_at(now),
             policy_information_provider_configuration: self
-                .policy_information_provider_configuration(),
+                .policy_information_provider_configuration(parts, served_base),
         }
     }
 
     /// This engine as `GetPolicyEngine`'s response envelope — the same members
     /// [`Self::create_output`] renders, read off the same record.
-    pub fn get_output(&self, now: SystemTime) -> GetPolicyEngineOutput {
-        let created = self.create_output(now);
+    pub fn get_output(
+        &self,
+        now: SystemTime,
+        parts: &::http::request::Parts,
+        served_base: &str,
+    ) -> GetPolicyEngineOutput {
+        let created = self.create_output(now, parts, served_base);
         GetPolicyEngineOutput {
             policy_engine_id: created.policy_engine_id,
             name: created.name,
@@ -733,8 +750,13 @@ impl PolicyEngineRecord {
     /// from the one stored record here as well: an entry that reported a member
     /// differently from the read of the same engine would be a difference no
     /// stored state justifies.
-    pub fn list_entry(&self, now: SystemTime) -> PolicyEngine {
-        let created = self.create_output(now);
+    pub fn list_entry(
+        &self,
+        now: SystemTime,
+        parts: &::http::request::Parts,
+        served_base: &str,
+    ) -> PolicyEngine {
+        let created = self.create_output(now, parts, served_base);
         PolicyEngine {
             policy_engine_id: created.policy_engine_id,
             name: created.name,
@@ -755,8 +777,13 @@ impl PolicyEngineRecord {
     /// `CreatePolicyEngineResponse`, so it too is rendered from the one stored
     /// record: what the deletion reports about the engine is the engine, with the
     /// status the accepted deletion left on it.
-    pub fn delete_output(&self, now: SystemTime) -> DeletePolicyEngineOutput {
-        let created = self.create_output(now);
+    pub fn delete_output(
+        &self,
+        now: SystemTime,
+        parts: &::http::request::Parts,
+        served_base: &str,
+    ) -> DeletePolicyEngineOutput {
+        let created = self.create_output(now, parts, served_base);
         DeletePolicyEngineOutput {
             policy_engine_id: created.policy_engine_id,
             name: created.name,
@@ -777,8 +804,13 @@ impl PolicyEngineRecord {
     /// `CreatePolicyEngineResponse`, so it too is rendered from the one stored
     /// record: what the update reports about the engine is the engine, with the
     /// status and the timestamps the accepted change left on it.
-    pub fn update_output(&self, now: SystemTime) -> UpdatePolicyEngineOutput {
-        let created = self.create_output(now);
+    pub fn update_output(
+        &self,
+        now: SystemTime,
+        parts: &::http::request::Parts,
+        served_base: &str,
+    ) -> UpdatePolicyEngineOutput {
+        let created = self.create_output(now, parts, served_base);
         UpdatePolicyEngineOutput {
             policy_engine_id: created.policy_engine_id,
             name: created.name,

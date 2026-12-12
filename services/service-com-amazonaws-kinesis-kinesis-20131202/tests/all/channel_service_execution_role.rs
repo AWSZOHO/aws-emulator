@@ -489,11 +489,12 @@ async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
     }
 }
 
-/// The role is resolved before the STATE the source streams are in: a create whose role this
-/// service cannot assume is refused for the role where the stream it names is one this account
-/// holds but has not finished creating. What comes ahead of the role is the EXISTENCE of that
-/// stream: a create naming a stream this account and region hold nothing for is refused for
-/// that missing resource, because only a role is an authority over a resource that is there.
+/// The role is resolved before the source streams are: a create whose role this service
+/// cannot assume is refused for the role where the stream it names is one this account holds
+/// but has not finished creating, AND where this account and region hold nothing for the
+/// stream ARN at all — the role is an authority over what the service can do, so it is
+/// judged before the resources the request names. With a role IAM holds and trusts, the
+/// stream nothing holds is what refuses the identical create.
 #[tokio::test]
 async fn the_role_is_resolved_before_the_state_of_the_source_streams() {
     let emulator = Emulator::new();
@@ -524,17 +525,23 @@ async fn the_role_is_resolved_before_the_state_of_the_source_streams() {
         error_message(&response)
     );
 
-    // A stream this account and region hold NOTHING for: the missing resource is what the
-    // create is refused for, whatever IAM says about the role.
+    // A stream this account and region hold NOTHING for: the role is still what the create
+    // is refused for, because the role is judged before the resources the request names.
     let case = "source-stream-nothing-holds";
     let (status, response) = emulator
         .call("CreateChannel", &create_body(case, &role, &absent))
         .await;
     assert_eq!(
         (status, error_code(&response).as_str()),
-        (400, "ResourceNotFoundException"),
-        "case {case}: expected the missing source stream ahead of the role, got {status} with \
-         body {response}"
+        (400, "ValidationException"),
+        "case {case}: expected the role refusal ahead of the missing source stream, got \
+         {status} with body {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        UNASSUMABLE_ROLE_SENTENCE,
+        "case {case}: expected the role sentence rather than one about the stream, got {}",
+        error_message(&response)
     );
 
     // The complement, with the role IAM holds and trusts: the stream nothing holds is still

@@ -333,13 +333,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the value that was offered as a token ([`unissued_next_token_message`]), so a
         // client reads which cursor was rejected.
         let page_key = state.lock().page_token_key();
-        let unissued_token = || {
+        let unissued_token = |token: &str| {
             GetParameterHistoryErrorModeled::InvalidNextToken(InvalidNextToken {
                 // Only a request that CARRIES a token reaches this refusal, so the sentence
                 // always names the caller's own value.
-                message: Some(unissued_next_token_message(
-                    input.next_token.as_deref().unwrap_or_default(),
-                )),
+                message: Some(unissued_next_token_message(token)),
             })
         };
         let resume_after = match input.next_token.as_deref() {
@@ -348,7 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|cursor| cursor.parse::<i64>().ok())
             {
                 Some(version) if version > 0 => Some(version),
-                _ => return Err(unissued_token().into()),
+                _ => return Err(unissued_token(token).into()),
             },
         };
 
@@ -386,7 +384,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if resume_after
                 .is_some_and(|from| record.latest().is_none_or(|last| from > last.version))
             {
-                return Err(unissued_token().into());
+                return Err(unissued_token(input.next_token.as_deref().unwrap_or_default()).into());
             }
 
             let mut parameters = Vec::new();

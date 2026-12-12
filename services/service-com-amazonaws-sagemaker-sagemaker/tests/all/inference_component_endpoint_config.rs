@@ -2,12 +2,14 @@
 
 //! End-to-end wire tests for the ML compute instance type a production variant may name.
 //!
-//! The rule under test: SageMaker hosts an endpoint on no instance type of the BURSTABLE
-//! generation — every endpoint it stands up is one that supports inference components, and
-//! that hosting cannot be sized from a burstable instance — so `CreateEndpointConfig`
-//! refuses a variant naming one with HTTP 400 `ValidationException`, whatever else the
-//! variant is configured with, and stores the configuration NOWHERE: the name it asked for
-//! stays free, and no reader replays it.
+//! The rule under test: an endpoint that SUPPORTS INFERENCE COMPONENTS — one whose variant
+//! carries the members that hosting is configured with, the managed instance scaling the
+//! placement grows the fleet by or the routing that spreads invocations across the copies on
+//! it — cannot be sized from an instance type of the BURSTABLE generation, so
+//! `CreateEndpointConfig` refuses such a variant with HTTP 400 `ValidationException` and
+//! stores the configuration NOWHERE: the name it asked for stays free, and no reader replays
+//! it. A PLAIN model-hosted variant carries no such configuration and is held to no such
+//! rule: the type it names is the fleet it asks for, and the configuration is stored.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, reusing
@@ -53,14 +55,15 @@ const HOSTED_INSTANCE_TYPES: [&str; 4] = [
     "ml.g5.xlarge",
 ];
 
-/// The FORMS a variant takes beyond its instance type: a plain model-hosted one, and the
-/// ones carrying the members an endpoint hosting inference components is configured with —
-/// the managed instance scaling the placement grows and shrinks the fleet by, and the
-/// routing that spreads invocations across the copies on it. The rule is a property of the
-/// instance type, so each form is one row of it.
-fn variant_forms() -> Vec<(&'static str, Value)> {
+/// The FORMS a variant takes beyond its instance type, and whether each one configures the
+/// variant for INFERENCE COMPONENTS: a plain model-hosted one does not, and the ones
+/// carrying the members an endpoint hosting inference components is configured with do — the
+/// managed instance scaling the placement grows and shrinks the fleet by, and the routing
+/// that spreads invocations across the copies on it. The rule is a property of the pair, so
+/// each form is one row of it.
+fn variant_forms() -> Vec<(&'static str, Value, bool)> {
     vec![
-        ("a plain model-hosted variant", json!({})),
+        ("a plain model-hosted variant", json!({}), false),
         (
             "managed instance scaling",
             json!({
@@ -70,10 +73,12 @@ fn variant_forms() -> Vec<(&'static str, Value)> {
                     "MaxInstanceCount": 4,
                 },
             }),
+            true,
         ),
         (
             "routing configuration",
             json!({ "RoutingConfig": { "RoutingStrategy": "LEAST_OUTSTANDING_REQUESTS" } }),
+            true,
         ),
         (
             "managed instance scaling and routing configuration",
@@ -81,6 +86,7 @@ fn variant_forms() -> Vec<(&'static str, Value)> {
                 "ManagedInstanceScaling": { "Status": "ENABLED", "MaxInstanceCount": 2 },
                 "RoutingConfig": { "RoutingStrategy": "RANDOM" },
             }),
+            true,
         ),
     ]
 }
@@ -123,9 +129,11 @@ async fn given_model(emulator: &Emulator) {
         .await;
 }
 
-/// RULE: a variant naming a burstable instance type is refused with the service's sentence,
-/// and NOTHING is stored — the configuration cannot be read back, the name is still free for
-/// a corrected request, and what that request created is what a later reader reports.
+/// RULE: a variant CONFIGURED FOR INFERENCE COMPONENTS that names a burstable instance type
+/// is refused with the service's sentence, and NOTHING is stored — the configuration cannot
+/// be read back, the name is still free for a corrected request, and what that request
+/// created is what a later reader reports. A PLAIN model-hosted variant naming the same type
+/// is stored and read back.
 #[tokio::test]
 async fn a_variant_naming_a_burstable_instance_type_stores_nothing() {
     let burstable = burstable_instance_types();
@@ -136,13 +144,41 @@ async fn a_variant_naming_a_burstable_instance_type_stores_nothing() {
     );
 
     for refused_type in burstable {
-        for (form, members) in variant_forms() {
+        for (form, members, for_components) in variant_forms() {
             let case = format!("instance_type={refused_type} form={form:?}");
             let emulator = Emulator::new();
             given_model(&emulator).await;
 
             // The name the caller chose, asked for twice: once wrongly, once corrected.
             let name = "component-config";
+            if !for_components {
+                // A plain model-hosted variant asks for a fleet of the type it names, so the
+                // configuration is stored and read back.
+                let created = emulator
+                    .ok(
+                        "CreateEndpointConfig",
+                        &config_body(name, refused_type, &members),
+                    )
+                    .await;
+                assert_eq!(
+                    str_field(&created, "EndpointConfigArn"),
+                    format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:endpoint-config/{name}"),
+                    "case {case}: expected the create to mint the ARN, got {created:?}"
+                );
+                let described = emulator
+                    .ok(
+                        "DescribeEndpointConfig",
+                        &json!({ "EndpointConfigName": name }),
+                    )
+                    .await;
+                let reported = described["ProductionVariants"][0]["InstanceType"].as_str();
+                assert_eq!(
+                    reported,
+                    Some(refused_type),
+                    "case {case}: expected the stored instance type, got {reported:?}"
+                );
+                continue;
+            }
             let (status, refused) = emulator
                 .call(
                     "CreateEndpointConfig",
@@ -216,14 +252,15 @@ async fn a_variant_naming_a_burstable_instance_type_stores_nothing() {
     }
 }
 
-/// RULE: the refusal is a property of the instance FAMILY and of nothing else — a type
-/// SageMaker hosts an endpoint on is stored and read back in every variant form, including
-/// the ones a burstable type is refused in.
+/// RULE: the refusal is a property of the pair — the instance FAMILY and the
+/// inference-component configuration — and of nothing else: a type SageMaker hosts an
+/// endpoint on is stored and read back in every variant form, including the ones a burstable
+/// type is refused in.
 #[tokio::test]
 async fn an_instance_type_the_hosting_supports_is_stored_and_read_back() {
     let mut rows: Vec<(String, &str, Value)> = Vec::new();
     for hosted in HOSTED_INSTANCE_TYPES {
-        for (form, members) in variant_forms() {
+        for (form, members, _for_components) in variant_forms() {
             rows.push((format!("{hosted} with {form}"), hosted, members));
         }
     }
@@ -260,13 +297,14 @@ async fn an_instance_type_the_hosting_supports_is_stored_and_read_back() {
     }
 }
 
-/// RULE: the rule holds for EVERY variant list a configuration carries — a shadow variant
-/// naming a burstable instance type is refused with the same sentence, and the
-/// configuration is stored nowhere.
+/// RULE: the rule holds for EVERY variant list a configuration carries — a SHADOW variant
+/// configured for inference components that names a burstable instance type is refused with
+/// the same sentence and the configuration is stored nowhere, while a plain shadow variant
+/// naming the same type is stored.
 #[tokio::test]
 async fn a_shadow_variant_carries_the_same_rule() {
     for refused_type in burstable_instance_types() {
-        for (form, members) in variant_forms() {
+        for (form, members, for_components) in variant_forms() {
             let case = format!("shadow instance_type={refused_type} form={form:?}");
             let emulator = Emulator::new();
             given_model(&emulator).await;
@@ -280,6 +318,16 @@ async fn a_shadow_variant_carries_the_same_rule() {
             body["ShadowProductionVariants"] =
                 config_body(name, refused_type, &members)["ProductionVariants"].clone();
             body["ShadowProductionVariants"][0]["VariantName"] = json!("Shadow");
+
+            if !for_components {
+                let created = emulator.ok("CreateEndpointConfig", &body).await;
+                assert_eq!(
+                    str_field(&created, "EndpointConfigArn"),
+                    format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:endpoint-config/{name}"),
+                    "case {case}: expected the create to mint the ARN, got {created:?}"
+                );
+                continue;
+            }
 
             let (status, refused) = emulator.call("CreateEndpointConfig", &body).await;
             assert_eq!(

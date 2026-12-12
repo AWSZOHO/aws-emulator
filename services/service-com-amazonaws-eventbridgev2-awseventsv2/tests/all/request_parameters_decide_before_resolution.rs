@@ -466,13 +466,14 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
             String::new(),
         ),
         (
-            // The member stated NOT AT ALL is SERVED: the model leaves it optional, so there
-            // is no requirement of this service's own for the request to break — the whole
-            // rule is `crate::a_call_omitting_the_idempotency_token_is_served`.
+            // The member stated NOT AT ALL is refused for the MEMBER: the model leaves it
+            // optional but this service requires the value, and the sentence naming it is
+            // not a constraint clause — the whole rule is
+            // `crate::a_call_states_its_idempotency_token`.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),
-            String::new(),
+            "ClientToken is required".to_string(),
         ),
     ];
 
@@ -500,18 +501,22 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
     // refusals carried are not in the store and the served ones are.
     let case = "what the refused creates left behind";
     let buses = bus_names(&wire, case).await;
-    for refused in ["empty-token-bus", "spaced-token-bus", "long-token-bus"] {
+    for refused in [
+        "empty-token-bus",
+        "spaced-token-bus",
+        "long-token-bus",
+        "tokenless-bus",
+    ] {
         assert!(
             !buses.contains(&refused.to_string()),
             "case {case:?}: the refused create of {refused:?} must mint no bus, got {buses:?}"
         );
     }
-    for served in ["usable-token-bus", "tokenless-bus"] {
-        assert!(
-            buses.contains(&served.to_string()),
-            "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
-        );
-    }
+    let served = "usable-token-bus";
+    assert!(
+        buses.contains(&served.to_string()),
+        "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
+    );
     let sources = source_names(&wire, case, &bus).await;
     assert!(
         sources.is_empty(),

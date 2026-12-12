@@ -47,17 +47,16 @@
 //!
 //! # The model's rules, and nothing else
 //!
-//! This door states the MODEL's own rules and adds none of its own. In particular a call
-//! whose input declares the idempotency token (`ClientToken`, `@idempotencyToken`) is SERVED
-//! when the request states no value for it: the member is optional and its documentation says
-//! "The SDK generates one automatically when the field is omitted", so a request that reaches
-//! this service without one is a request the service answers — it is simply idempotent on
-//! nothing, and the handler behind this door reads the member as the one absent value it is
-//! ([`crate::state::idempotency_token_of`]).
+//! This door states the MODEL's own rules and adds none of its own. In particular the
+//! requirement that a call whose input declares the idempotency token (`ClientToken`,
+//! `@idempotencyToken`) STATE it is not one of them: the member is optional in the model, so
+//! the requirement is the SERVICE's, and it is read where the call is served
+//! (`crate::state::client_token_required`, called first by each of the four calls that take
+//! the member) rather than here.
 //!
 //! A value the member cannot carry — one of zero length, or one outside its `@length` 1..64
 //! or its `@pattern` — is excluded by the member's OWN constraints, so it is refused in the
-//! constraint envelope every other bad value is stated in.
+//! constraint envelope every other bad value is stated in, by this door.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::Violation;
@@ -370,7 +369,8 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
     // Every operation the model declares, each served through the same front door — the
     // creates that take an idempotency token (`CreateEventBus`, `CreateEventSource`,
     // `CreateSubscriber`) and the rotation that takes one included, since that member's own
-    // constraints are the only rule it is held to.
+    // constraints are read here and the requirement to STATE it where each call is served
+    // (`crate::state::client_token_required`).
     register!(
         create_event_bus::CreateEventBus,
         create_event_source::CreateEventSource,

@@ -100,13 +100,17 @@ fn create(name: &str) -> CreateEventBusInput {
     }
 }
 
-/// A create naming `name` and stating no idempotency token at all.
+/// A create naming `name` and stating no idempotency token at all, which this service
+/// requires ([`crate::a_call_states_its_idempotency_token`]).
 fn create_stating_no_token(name: &str) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
         ..Default::default()
     }
 }
+
+/// The whole `Message` the refusal of a create that states no idempotency token carries.
+const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
 
 // ---------------------------------------------------------------------------
 // The served half: every create the model accepts
@@ -414,25 +418,27 @@ async fn a_create_answers_400_only_for_an_input_the_model_refuses() {
         }
     }
 
-    // The member the model leaves OPTIONAL: a create stating no idempotency token at all is
-    // SERVED, as every request the model accepts is — it is simply idempotent on nothing.
+    // The member the model leaves OPTIONAL and this SERVICE requires: a create stating no
+    // idempotency token at all is refused for that member
+    // (`crate::a_call_states_its_idempotency_token`), which is a refusal about the REQUEST
+    // and so leaves the store as it was.
     let case = "a create stating no idempotency token at all";
     let name = "no-token-at-all";
-    let served = wire
-        .ok::<CreateEventBus<InMemoryEngine>>(case, &create_stating_no_token(name))
+    let (status, body) = wire
+        .call::<CreateEventBus<InMemoryEngine>>(&create_stating_no_token(name))
         .await;
-    let tokenless_arn = served
-        .event_bus_arn
-        .clone()
-        .unwrap_or_else(|| panic!("case {case:?}: expected the minted bus's ARN, got {served:?}"));
-    assert_eq!(
-        served.name.as_deref(),
-        Some(name),
-        "case {case:?}: the minted bus carries the requested Name, got {served:?}"
+    assert_refused(
+        case,
+        status,
+        &body,
+        INVALID_INPUT_STATUS,
+        INVALID_INPUT_EXCEPTION,
+        Some(CLIENT_TOKEN_REQUIRED),
     );
+    asked_for.push(name.to_string());
 
     // A refused create mints nothing, so every well-formed name a refused row asked for is
-    // still free afterwards — while the tokenless create above DID mint its bus.
+    // still free afterwards.
     let case = "what the refused creates left behind";
     let held = bus_names(&wire, case).await;
     for name in &asked_for {
@@ -441,11 +447,6 @@ async fn a_create_answers_400_only_for_an_input_the_model_refuses() {
             "case {case:?}: the refused create of {name:?} must mint no bus, got {held:?}"
         );
     }
-    assert!(
-        held.contains(&"no-token-at-all".to_string()),
-        "case {case:?}: the create the model accepts without a token must mint its bus \
-         ({tokenless_arn:?}), got {held:?}"
-    );
 
     // The refusals that are NOT about the input keep their own modelled status: a name already
     // taken and a token reused with other parameters are both 409, not folded into the 400.

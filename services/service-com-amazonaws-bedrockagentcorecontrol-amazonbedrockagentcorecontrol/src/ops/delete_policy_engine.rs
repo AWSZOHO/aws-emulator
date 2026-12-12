@@ -226,6 +226,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // clock.
         record.accept_deletion(now);
 
-        Ok(record.delete_output(now))
+        Ok(record.delete_output(now, ctx.parts(), ctx.endpoint().as_str()))
     }
 }

@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &store.policy_engines,
             resume_after.as_deref(),
             page_size,
-            |engine| Some(engine.list_entry(now)),
+            |engine| Some(engine.list_entry(now, ctx.parts(), ctx.endpoint().as_str())),
         );
 
         Ok(ListPolicyEnginesOutput {

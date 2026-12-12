@@ -988,27 +988,14 @@ pub struct DomainValidationRecord {
     /// mailbox list does not apply at all; [`domain_validation`] reports the list only
     /// once it names a mailbox ACM used.
     pub validation_emails: Vec<String>,
-    /// The CNAME to publish, for DNS validation.
+    /// The CNAME to publish, for DNS validation. The certificate's own detail reports
+    /// it ([`domain_validation`]); the validation CONFIGURATION a summary carries names
+    /// the DNS challenge and carries no record in it, because the record is one ACM
+    /// CREATES rather than one the request asked for (see
+    /// `crate::ops::list_certificate_domain_validations`).
     pub resource_record: Option<ResourceRecord>,
     /// The URLs the CA fetches, for HTTP validation.
     pub http_redirect: Option<HttpRedirect>,
-}
-
-impl DomainValidationRecord {
-    /// The challenge record this domain's validation CONFIGURATION carries: the CNAME this
-    /// record holds, which is the one the certificate's own detail reports for the same
-    /// name.
-    ///
-    /// ACM mints the record with the validation it belongs to and publishes it to the
-    /// caller at once — "to retrieve the CNAME records required for DNS validation"
-    /// (`ListCertificateDomainValidations` doc) is what the results are read for, and a
-    /// client cannot publish evidence it was never handed — so there is no span in which
-    /// the configuration reports a DNS challenge with no record inside it. A pure read of
-    /// the stored record, so two readers at one instant agree and no reporting call is what
-    /// makes the challenge land.
-    pub fn published_resource_record(&self) -> Option<ResourceRecord> {
-        self.resource_record.clone()
-    }
 }
 
 /// How the validation of a requested certificate resolves.

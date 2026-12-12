@@ -45,10 +45,11 @@
 //! `MacAlgorithmSpec` (`kms-generate-mac-algorithm-outside-enum-refused#task#4`),
 //! `ExpirationModelType` (`kms-import-key-material-import-token-length-bound#task#3`) and
 //! `XksProxyConnectivityType` (`kms-update-custom-key-store-name-length-bound#task#1`) —
-//! and three need a published membership beside it: `DataKeyPairSpec`
+//! and four need a published membership or listing beside it: `DataKeyPairSpec`
 //! (`kms-generate-data-key-pair-key-pair-spec-values#task#3`), `DataKeySpec`
-//! (`kms-generate-data-key-key-spec-enum#task#4`) and `AlgorithmSpec`
-//! (`kms-import-parameters-wrapping-algorithm-enum#task#2`). Each of the seven listings is
+//! (`kms-generate-data-key-key-spec-enum#task#4`), `AlgorithmSpec`
+//! (`kms-import-parameters-wrapping-algorithm-enum#task#2`) and `MessageType`
+//! (`kms-sign-message-type-enum#task#2`). Each of those listings is
 //! pinned by `tests/all/enum_value_set_listing.rs`, which drives them through the wire.
 //!
 //! A constraint broken by the ELEMENTS of a collection is stated at the collection member
@@ -149,6 +150,16 @@ const WRAPPING_ALGORITHM_PUBLISHED_LISTING: &[&str] = &[
     "RSA_AES_KEY_WRAP_SHA_256",
 ];
 
+/// The message types as the front door publishes them for a signing or verifying call's
+/// `messageType`: the order the model declares `MessageType` in
+/// (`smithy_query(query="shape", shape="MessageType")`), which is not the order the
+/// generated set presents them in.
+///
+/// Published outright for the same reason as the listings above: this member's set is
+/// listed as the model WROTE it rather than through the table the other types are walked
+/// from.
+const MESSAGE_TYPE_PUBLISHED_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
+
 /// Every enumerated type whose stated listing this service PUBLISHES rather than derives:
 /// the values as the model declares them, and the listing a refusal states.
 ///
@@ -162,6 +173,10 @@ const PUBLISHED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
     (
         shared_types::ALGORITHM_SPEC_VALUES,
         WRAPPING_ALGORITHM_PUBLISHED_LISTING,
+    ),
+    (
+        shared_types::MESSAGE_TYPE_VALUES,
+        MESSAGE_TYPE_PUBLISHED_LISTING,
     ),
 ];
 
@@ -353,6 +368,13 @@ mod tests {
                 declared: shared_types::ALGORITHM_SPEC_VALUES.to_vec(),
                 listing: WRAPPING_ALGORITHM_PUBLISHED_LISTING.to_vec(),
                 modelled_membership: false,
+            },
+            Recorded {
+                case: "a message type, listed as the model declares it",
+                member: "messageType",
+                declared: shared_types::MESSAGE_TYPE_VALUES.to_vec(),
+                listing: MESSAGE_TYPE_PUBLISHED_LISTING.to_vec(),
+                modelled_membership: true,
             },
         ]
     }

@@ -18,9 +18,9 @@
 //! created: it belongs to every engine of this account, and each read projects it
 //! beside the third-party providers that engine's own requests registered.
 //!
-//! WHAT IS AN ENVIRONMENT VALUE HERE. The provider's URL is the regional Amazon
-//! Bedrock runtime endpoint the policy engine calls it at, and its `windowSize`
-//! setting is a published number of the provider's own; neither is a modelled
+//! WHAT IS AN ENVIRONMENT VALUE HERE. The provider's `windowSize` setting is a
+//! published number of the provider's own, and the HOST its URL names is the endpoint
+//! this emulator answers Amazon Bedrock's runtime on; neither is a modelled
 //! requirement, so both are this module's values and are documented as such below.
 //! The provider ID, the check names and the method names are not: they are what a
 //! policy's `when guardrails` block NAMES, so a client that reads this map to decide
@@ -149,20 +149,40 @@ const TYPE_RECORD: &str = "record";
 /// content falls in that category.
 const FIELD_CONFIDENCE_SCORE: &str = "confidenceScore";
 
-/// The URL the policy engine calls the built-in provider at: the regional Amazon
-/// Bedrock runtime endpoint, since "for the built-in `BedrockGuardrails` provider,
+/// The URL the policy engine calls the built-in provider at: the Amazon Bedrock
+/// runtime endpoint, since "for the built-in `BedrockGuardrails` provider,
 /// IAM. The policy engine calls Amazon Bedrock Guardrails with Amazon Web Services
 /// credentials instead of a credential provider"
 /// (`smithy_query(query="doc",shape="PolicyInformationProviderConfiguration",
 /// member="credentialProvider")`).
 ///
-/// An ENVIRONMENT value in the same sense as the documented default URLs of the
-/// third-party providers: it is the address the real service calls the provider at,
-/// reported so a caller sees which endpoint the engine would reach, and not an
-/// address of this emulator.
-pub fn built_in_policy_information_provider_url(region: &str) -> String {
-    format!("https://bedrock-runtime.{region}.amazonaws.com")
+/// WHICH endpoint that is, is read the way every other address this service reports is
+/// ([`super::emulator_endpoint_authority`], the tree's one reading of the question):
+/// this emulator answers Amazon Bedrock's runtime itself, so the address reported is
+/// the emulator's own — the one this request reached, else the port this process is
+/// served on — and the regional runtime endpoint of AWS's own only for a caller that
+/// resolves AWS's names on an emulator served on no port at all. An endpoint nothing
+/// this caller can reach answers is not an address.
+pub fn built_in_policy_information_provider_url(
+    parts: &::http::request::Parts,
+    served_base: &str,
+    region: &str,
+) -> String {
+    match super::emulator_endpoint_authority(parts, served_base) {
+        Some(authority) => format!("https://{authority}"),
+        None => format!(
+            "https://{}",
+            ::service_common::data_plane_addressing::service_endpoint_host(
+                BEDROCK_RUNTIME_ENDPOINT_PREFIX,
+                region
+            )
+        ),
+    }
 }
+
+/// The first label of Amazon Bedrock's runtime endpoint, which is the endpoint the
+/// built-in provider is called at.
+const BEDROCK_RUNTIME_ENDPOINT_PREFIX: &str = "bedrock-runtime";
 
 /// The modelled refusal of a request that names the built-in provider in its
 /// provider map: "Amazon Bedrock Guardrails (`BedrockGuardrails`) is a built-in
@@ -288,14 +308,18 @@ fn built_in_capability(categories: &[&str]) -> PolicyInformationProviderCapabili
 /// The built-in provider as every read of a policy engine in `region` reports it:
 /// the IAM credential type only it uses, the endpoint the engine calls it at, its
 /// read-only settings and the checks it offers.
-pub fn built_in_policy_information_provider(region: &str) -> PolicyInformationProviderConfiguration {
+pub fn built_in_policy_information_provider(
+    parts: &::http::request::Parts,
+    served_base: &str,
+    region: &str,
+) -> PolicyInformationProviderConfiguration {
     PolicyInformationProviderConfiguration {
         // "Only the built-in `BedrockGuardrails` provider reports this value, and
         // you can't specify it in a request."
         credential_provider: PolicyInformationProviderCredentialProvider::Iam(
             PolicyInformationProviderIamCredentials {},
         ),
-        url: built_in_policy_information_provider_url(region),
+        url: built_in_policy_information_provider_url(parts, served_base, region),
         settings: HashMap::from([(
             SETTING_WINDOW_SIZE.to_string(),
             ::aws_smithy_types::Document::Number(::aws_smithy_types::Number::PosInt(WINDOW_SIZE)),
