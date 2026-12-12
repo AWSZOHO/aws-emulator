@@ -72,6 +72,11 @@
 //! required members of the summary each listing returns, so an objective whose published
 //! ARN is known while its name and paragraph are not has nothing to be served with.
 //!
+//! Where the library's own wording for a recorded entry IS known, that wording is what
+//! the entry carries, byte for byte: the entry a client reads under a published ARN is a
+//! publication keyed to that ARN, so its `Name` and `Description` are never clipped to
+//! their first clause, re-worded, or replaced by this table's own account of the subject.
+//!
 //! The instant the library was published is recorded once, in
 //! [`LIBRARY_PUBLICATION_TIME`], because the library is published as a whole rather than
 //! entry by entry.
@@ -677,9 +682,10 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // own right, under the identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS
             // below, under the library's own name for THAT identifier, and in the domain the
             // library publishes it under: a recorded `ListObjectives` page carries all
-            // three. Its paragraph is the library's as that page quotes it, which is clipped
-            // after the subject the objective covers, so nothing beyond the clause the
-            // library states is served here.
+            // library publishes it under: a recorded `ListObjectives` page carries all
+            // three, and it quotes the objective's paragraph in full — two sentences, the
+            // second naming the substitution the first one's techniques are applied by —
+            // so the entry carries that paragraph whole and not its opening clause.
             //
             // Its published common-control set is not recorded in this project, so the
             // entries below are the records this table can name for the objective's own
@@ -689,7 +695,7 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             (
                 "data-anonymization-tokenization-masking-and-redaction",
                 "Data anonymization, tokenization, masking, and redaction",
-                "This control objective focuses on data anonymization, tokenization, masking, and redaction to protect sensitive data.",
+                "This control objective focuses on data anonymization, tokenization, masking, and redaction to protect sensitive data to minimize the risk of unauthorized access to data, and data loss, corruption, or compromise. This includes truncating and replacing sensitive information with realistic data, but fictitious data or tokens to represent sensitive data for other purposes, such as data analytics.",
                 &[
                     (
                         "data-anonymization",
@@ -772,15 +778,14 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // The library publishes the management of digital identities as an objective of
             // this domain, under the identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS
             // below and under the library's own name for THAT identifier: a recorded
-            // `ListObjectives` page carries both, and the domain it carries for it is this
-            // one. The slug stays as it is — it never appears on the wire, and it is the
-            // hash input for the entries this table records no published identifier for —
-            // and the paragraph is this table's own, which is all an entry whose published
-            // paragraph this crate does not hold can be served with.
+            // `ListObjectives` page carries both, the domain it carries for it is this one,
+            // and it quotes the paragraph below in full. The slug stays as it is — it never
+            // appears on the wire, and it is the hash input for the entries this table
+            // records no published identifier for.
             (
                 "identity-lifecycle-management",
                 "Identity management",
-                "Create, change and remove identities in step with the roles the people and workloads hold.",
+                "This control objective focuses on the management of digital identities, including the creation, maintenance, verification, and retirement of user accounts, enforcement of authentication and authorization policies, and use of federated identities to reduce the risk of unauthorized access to resources and data.",
                 &[
                     (
                         "identity-provisioning-and-deprovisioning",
@@ -804,10 +809,15 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes the authentication of users and systems together with
+            // the access restrictions that follow from it as ONE objective of this domain,
+            // under the identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below: a
+            // recorded `ListObjectives` page carries that identifier, the name below, this
+            // domain and the paragraph below in full.
             (
-                "authentication",
-                "Authentication",
-                "Establish that a principal is who it claims to be before granting it access.",
+                "authentication-and-access-control",
+                "Authentication and access control",
+                "This control objective focuses on user and system authentication, password management policies, privileged account management, and access controls restrictions.",
                 &[
                     (
                         "password-strength-enforcement",
@@ -1720,6 +1730,14 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         OBJECTIVE,
         "identity-lifecycle-management",
         "8z4woj2af765fxhlxc1cn7u4y",
+    ),
+    // The objective the library publishes under the identity and access management domain
+    // for the authentication of users and systems and the access restrictions that follow
+    // it, which it publishes as "Authentication and access control".
+    (
+        OBJECTIVE,
+        "authentication-and-access-control",
+        "ed77in07qyp1nr2ccgkcrz7km",
     ),
     // The objectives the library publishes under the business continuity and recovery
     // domain.

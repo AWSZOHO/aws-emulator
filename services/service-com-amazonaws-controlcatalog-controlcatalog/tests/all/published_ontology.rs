@@ -68,7 +68,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str); 14] = [
     ),
     (
         "Identity and access management",
-        "Authentication",
+        "Authentication and access control",
         "Session timeout enforcement",
     ),
     (

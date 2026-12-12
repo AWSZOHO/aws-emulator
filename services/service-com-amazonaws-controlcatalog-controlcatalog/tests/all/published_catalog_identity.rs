@@ -439,24 +439,49 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         ),
     },
     // Two further objectives a recorded `ListObjectives` response identifies and names
-    // under two different domains, and whose paragraph it does not quote in full: the
+    // under two different domains, and whose paragraph it quotes in full: the
     // de-identification objective of the data protection domain and the identity-management
-    // objective of the identity and access management domain. Their `description` is `None`
-    // for that reason — the rows pin the published IDENTITY, which is what a client joins
-    // on, and the test above still requires a description of some kind.
+    // objective of the identity and access management domain.
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "3azzgv15si1e2ccfnil9nev0p",
         name: "Data anonymization, tokenization, masking, and redaction",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "This control objective focuses on data anonymization, tokenization, masking, \
+             and redaction to protect sensitive data to minimize the risk of unauthorized \
+             access to data, and data loss, corruption, or compromise. This includes \
+             truncating and replacing sensitive information with realistic data, but \
+             fictitious data or tokens to represent sensitive data for other purposes, \
+             such as data analytics.",
+        ),
     },
     PublishedEntry {
         kind: OBJECTIVE,
         identifier: "8z4woj2af765fxhlxc1cn7u4y",
         name: "Identity management",
         domain: Some(IDENTITY_AND_ACCESS_MANAGEMENT),
-        description: None,
+        description: Some(
+            "This control objective focuses on the management of digital identities, \
+             including the creation, maintenance, verification, and retirement of user \
+             accounts, enforcement of authentication and authorization policies, and use \
+             of federated identities to reduce the risk of unauthorized access to \
+             resources and data.",
+        ),
+    },
+    // The objective the same response identifies under the identity and access management
+    // domain for authentication and the access restrictions that follow it, with the name
+    // and the paragraph it quotes for that identifier.
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "ed77in07qyp1nr2ccgkcrz7km",
+        name: "Authentication and access control",
+        domain: Some(IDENTITY_AND_ACCESS_MANAGEMENT),
+        description: Some(
+            "This control objective focuses on user and system authentication, password \
+             management policies, privileged account management, and access controls \
+             restrictions.",
+        ),
     },
     // The common controls the catalog publishes under those two objectives: the three of
     // the encryption objective, which a recorded `ListCommonControls` page names without
