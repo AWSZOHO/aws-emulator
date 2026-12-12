@@ -1312,9 +1312,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "For create service requests, when no value is specified for
         // AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED" — the
         // create's own default, resolved ONCE here
-        // ([`crate::state::created_az_rebalancing`]) so the record carries the service's
-        // effective value from the moment it exists: every call that reports the service
-        // renders that value, and an update that names none keeps it.
+        // ([`crate::state::created_az_rebalancing`]) so the record carries the value the
+        // service is reported with from the moment it exists and no view of it substitutes a
+        // default of its own.
         let availability_zone_rebalancing = crate::state::created_az_rebalancing(
             input.availability_zone_rebalancing.as_deref(),
             &placement_constraints,
@@ -1390,8 +1390,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_else(|| crate::state::PROPAGATE_TAGS_NONE.to_string()),
             enable_ecs_managed_tags: input.enable_ecs_managed_tags,
             enable_execute_command: input.enable_execute_command,
-            // The effective value this create settled, as stored.
+            // The value this create leaves the service reporting, as stored.
             availability_zone_rebalancing,
+            // Whether the create's own request STATED the member: only a value a request
+            // sets is one the next update that names none defaults to ("If the service
+            // never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
+            // DISABLED").
+            availability_zone_rebalancing_set: input.availability_zone_rebalancing.is_some(),
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.

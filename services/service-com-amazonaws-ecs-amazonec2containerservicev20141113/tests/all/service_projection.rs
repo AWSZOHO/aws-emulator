@@ -1114,7 +1114,7 @@ struct ServiceRecordRow {
     /// The `availabilityZoneRebalancing` every answer must report.
     expect_rebalancing: &'static str,
     /// The `availabilityZoneRebalancing` every answer AFTER an update that names none must
-    /// report: the value the service carries, which its create settled.
+    /// report: the value a request SET on the service, or the off position where none did.
     expect_rebalancing_after_update: &'static str,
 }
 
@@ -1145,8 +1145,9 @@ fn reported_instants(service_view: &Value, case: &str) -> Vec<(String, Value)> {
 ///
 /// * `availabilityZoneRebalancing` — "For create service requests, when no value is
 ///   specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED",
-///   and an update that names none keeps the value the service carries, that default
-///   included;
+///   and an update that names none keeps a value a REQUEST set, resolving a service that
+///   never had one set as the member's closing sentence says ("Amazon ECS treats this as
+///   DISABLED");
 /// * `platformVersion` — the version the service's tasks are placed with, which for a
 ///   service whose tasks come from a task set is the concrete version the `LATEST` alias
 ///   resolves to for the revision's operating system, never the alias;
@@ -1187,7 +1188,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "LATEST",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "ENABLED",
+            expect_rebalancing_after_update: "DISABLED",
         },
         ServiceRecordRow {
             case: "an ECS-controlled service that pinned a version and disabled rebalancing",
@@ -1209,7 +1210,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "1.4.0",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "ENABLED",
+            expect_rebalancing_after_update: "DISABLED",
         },
         ServiceRecordRow {
             case: "a CodeDeploy-controlled Windows service that named the alias",

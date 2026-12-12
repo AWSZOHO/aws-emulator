@@ -2,21 +2,25 @@
 
 //! The `availabilityZoneRebalancing` a service CARRIES, across every call that reports it.
 //!
-//! RULE: `Service$availabilityZoneRebalancing` is a per-service property settled when the
-//! record is written and reported by every view of that record; it changes only when a
-//! request names a new value. The member's own doc states both halves
+//! RULE: `Service$availabilityZoneRebalancing` is a per-service property reported by every
+//! view of the service's record; it changes only when a request names a value, and an update
+//! that names none resolves to the value the member's doc gives a service no request ever
+//! set it on. The member's own doc states every half
 //! (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`):
 //!
 //! > "For create service requests, when no value is specified for
 //! > AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
 //! > service requests, when no value is specified for AvailabilityZoneRebalancing, Amazon
-//! > ECS defaults to the existing service's AvailabilityZoneRebalancing value."
+//! > ECS defaults to the existing service's AvailabilityZoneRebalancing value. If the
+//! > service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
+//! > DISABLED."
 //!
-//! So the create resolves its default once, the created service HAS that value, and an
-//! update that names none defaults to it — whatever else that update changes, the placement
-//! the service states included: the create-time default is never recomputed on a later call.
-//! `CreateService`, `DescribeServices`, `UpdateService` and `DeleteService` all answer with
-//! the same `Service` record, so all four report the one value.
+//! So the create answers with its default, and an update that names none defaults to the
+//! value a REQUEST set on the service — DISABLED where no request ever set one — whatever
+//! else that update changes, the placement the service states included: no later call
+//! recomputes the create's own default. `CreateService`, `DescribeServices`, `UpdateService`
+//! and `DeleteService` all answer with the same `Service` record, so all four report the one
+//! value.
 //!
 //! The rows span what the rule generalises over: whether the create names a value and which
 //! of the two the enum declares
@@ -63,7 +67,8 @@ struct Row {
     update_also: fn() -> Value,
     /// What the create, and the read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, the read after it and the delete must report.
+    /// What the update, the read after it and the delete must report: the value a request
+    /// SET, or the off position for a service no request ever set one on.
     expect_after_update: &'static str,
 }
 
@@ -120,7 +125,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: desired_count,
         expect_created: ENABLED,
-        expect_after_update: ENABLED,
+        expect_after_update: DISABLED,
     },
     Row {
         case: "a create that names no value, the update stating a placement strategy",
@@ -129,7 +134,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: spread,
         expect_created: ENABLED,
-        expect_after_update: ENABLED,
+        expect_after_update: DISABLED,
     },
     Row {
         case: "a create that names no value, the update changing nothing but the deployment",
@@ -138,7 +143,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: deployment_configuration,
         expect_created: ENABLED,
-        expect_after_update: ENABLED,
+        expect_after_update: DISABLED,
     },
     Row {
         case: "a create that states where its tasks pack, moved onto another revision",
@@ -213,9 +218,10 @@ async fn describe(router: &MultiServiceRouter, service_name: &str, case: &str) -
     read["services"][0].clone()
 }
 
-/// RULE: the effective `availabilityZoneRebalancing` is settled by the create and carried by
-/// every call that reports the service — an update that names none keeps it, whatever else
-/// that update changes, and only a request naming a value replaces it.
+/// RULE: the `availabilityZoneRebalancing` every call that reports the service renders is the
+/// one its record holds — an update that names none keeps a value a request SET, whatever
+/// else that update changes, resolves a service that never had one set to the off position,
+/// and only a request naming a value replaces it.
 #[tokio::test]
 async fn every_view_of_a_service_reports_the_rebalancing_value_it_carries() {
     let router = service();

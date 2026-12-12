@@ -89,8 +89,9 @@ pub struct ServiceRecord {
     pub propagate_tags: String,
     pub enable_ecs_managed_tags: bool,
     pub enable_execute_command: bool,
-    /// `Service$availabilityZoneRebalancing`: the service's EFFECTIVE value, the one every
-    /// call that reports the service renders and the one the next update defaults to.
+    /// `Service$availabilityZoneRebalancing`: the value every call that reports the service
+    /// renders, resolved once by the write that settled it ([`created_az_rebalancing`],
+    /// [`az_rebalancing_after_update`]).
     ///
     /// The member's doc: "For create service requests, when no value is specified for
     /// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
@@ -98,12 +99,20 @@ pub struct ServiceRecord {
     /// service's AvailabilityZoneRebalancing value. If the service never had an
     /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
     ///
-    /// The create resolves its own default ONCE, where the record is written
-    /// ([`created_az_rebalancing`]), so the value is settled from the moment the service
-    /// exists: no view of it has to substitute a default, and an update that names none
-    /// keeps what the record holds ([`az_rebalancing_after_update`]). Only a service that
-    /// predates the member could ever have had no value set, and no request creates one.
+    /// The create's default is the value the created service is REPORTED with; whether the
+    /// service was ever given a value of its own is [`Self::availability_zone_rebalancing_set`],
+    /// which is what the update defaults to.
     pub availability_zone_rebalancing: String,
+    /// Whether a REQUEST ever named this service's `availabilityZoneRebalancing` — the
+    /// condition the update's own default turns on.
+    ///
+    /// The member's doc closes with a service the create's default does not produce: "If the
+    /// service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
+    /// DISABLED" — so a create that names no value leaves a service with none set, and the
+    /// first update that names none resolves it as that sentence says
+    /// ([`az_rebalancing_after_update`]). Only a value a request STATED is a value an update
+    /// that names none defaults to.
+    pub availability_zone_rebalancing_set: bool,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].

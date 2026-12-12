@@ -19,7 +19,8 @@
 //!    scales away from a count the scheduler has already taken on still sees it.
 //! 3. `Service$availabilityZoneRebalancing` on a create that names none is the member's
 //!    documented create default, `ENABLED`, wherever the service is placed — and an update
-//!    that names none keeps whatever value the service carries, that default included.
+//!    that names none keeps a value a REQUEST set, resolving a service that never had one
+//!    set to `DISABLED`.
 //! 4. An Auto Scaling group capacity provider is stored with the managed-scaling members
 //!    and the managed-draining option Amazon ECS applies to a create that names none.
 //! 5. Moving a service onto a capacity provider strategy replaces the tasks it placed
@@ -296,8 +297,8 @@ async fn the_placement_failure_event_belongs_to_the_scheduler_pass_not_to_the_ca
 /// One row of the Availability Zone rebalancing table.
 struct RebalancingRow {
     case: &'static str,
-    /// The `launchType` the create names: where the service's tasks are placed, which the
-    /// create's own default for the member does not depend on.
+    /// The `launchType` the create names: where the service's tasks are placed, which
+    /// neither of the member's defaults depends on.
     launch_type: &'static str,
     /// What the CREATE names, or `None` for a create that names none.
     created_with: Option<&'static str>,
@@ -315,11 +316,12 @@ struct RebalancingRow {
 /// existing service's AvailabilityZoneRebalancing value. If the service never had an
 /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The create
 /// default carries no condition on it, so a create that names no value is answered ENABLED
-/// wherever its tasks are placed, and that value is the service's own from then on: an update
-/// that names none defaults to it, as it defaults to a value a request set. The rows span
-/// which of the two calls names a value, each value of the enum
+/// wherever its tasks are placed; a value a REQUEST set is the service's own from then on,
+/// which an update that names none defaults to, and a service whose value was never set is
+/// resolved by its first such update as the closing sentence says. The rows span which of
+/// the two calls names a value, each value of the enum
 /// (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED,
-/// DISABLED]), and where the service is placed — which neither default turns on.
+/// DISABLED]), and where the service is placed — which neither default depends on.
 #[tokio::test]
 async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_update() {
     let rows: [RebalancingRow; 7] = [
@@ -329,7 +331,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "neither call names a value, on Fargate",
@@ -337,7 +339,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "the create sets it and the update names none",
@@ -356,7 +358,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             expect_updated: "DISABLED",
         },
         RebalancingRow {
-            case: "the update disables what the create defaulted to",
+            case: "the update disables what the create only defaulted",
             launch_type: "EC2",
             created_with: None,
             updated_with: Some("DISABLED"),
@@ -449,7 +451,8 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             "case {case:?}: the read must report what the update left, got {read}"
         );
         // A SECOND update that names nothing changes nothing either: the value a service
-        // carries is the one the next update defaults to, however many updates it has seen.
+        // was SET to — this update's own resolution included — is the one the next update
+        // defaults to, however many updates it has seen.
         let repeated = ok(
             &router,
             "UpdateService",
