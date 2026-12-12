@@ -3,17 +3,18 @@
 //! Two locations of ONE stream group, each configured through a different spelling of the
 //! elastic capacity.
 //!
-//! THE RULE, as `location_state_capacity_members` states it: `MaximumCapacity` and
-//! `TargetIdleCapacity` report the setting of their own name, and `OnDemandCapacity` reports
-//! the elastic capacity of the location — everything it may hold above the always-on floor
-//! it never gives back — whichever spelling of that elastic setting its configuration
-//! carried. This suite adds the one input dimension that suite does not span — a SECOND
-//! location, in the same group, configured through the other spelling of the elastic
-//! capacity, reported beside the first — and checks the rule on every response that carries
-//! a location state (the create, the add, the update and the read), on both sides of the
-//! status transition the clock owes a location it is still provisioning. A projection that
-//! filled either member from the group's capacity roll-up, or that read one location's
-//! settings for another, would agree with one of the two locations and diverge on the other.
+//! THE RULE, as `location_state_capacity_members` states it: `OnDemandCapacity`,
+//! `MaximumCapacity` and `TargetIdleCapacity` each report the stored setting of their own
+//! name (0 for one the configuration did not carry), and `AlwaysOnCapacity` reports the
+//! always-on capacity the location requested — its own setting, or the bound it asks the
+//! service to hold for it where it names none. This suite adds the one input dimension that
+//! suite does not span — a SECOND location, in the same group, configured through the other
+//! spelling of the elastic capacity, reported beside the first — and checks the rule on every
+//! response that carries a location state (the create, the add, the update and the read), on
+//! both sides of the status transition the clock owes a location it is still provisioning. A
+//! projection that filled either member from the group's capacity roll-up, or that read one
+//! location's settings for another, would agree with one of the two locations and diverge on
+//! the other.
 //!
 //! The row shape, the member list and the readers come from
 //! [`crate::location_state_capacity_members`], so there is one harness for the rule rather
@@ -43,23 +44,19 @@ fn pairs() -> Vec<(Row, Row)> {
                     "AlwaysOnCapacity": 1,
                     "MaximumCapacity": 6,
                 }),
-                reported: BTreeMap::from([
-                    ("AlwaysOnCapacity", 1),
-                    ("MaximumCapacity", 6),
-                    ("OnDemandCapacity", 5),
-                ]),
+                reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 6)]),
             },
             Row {
                 case: "the deprecated member on the location added beside it",
                 configuration: json!({"LocationName": "us-east-1", "OnDemandCapacity": 3}),
-                reported: BTreeMap::from([("OnDemandCapacity", 3), ("AlwaysOnCapacity", 3)]),
+                reported: BTreeMap::from([("OnDemandCapacity", 3)]),
             },
         ),
         (
             Row {
                 case: "the deprecated member on the primary location",
                 configuration: json!({"LocationName": REGION, "OnDemandCapacity": 2}),
-                reported: BTreeMap::from([("OnDemandCapacity", 2), ("AlwaysOnCapacity", 2)]),
+                reported: BTreeMap::from([("OnDemandCapacity", 2)]),
             },
             Row {
                 case: "a maximum on the location added beside it",
@@ -68,16 +65,12 @@ fn pairs() -> Vec<(Row, Row)> {
                     "AlwaysOnCapacity": 1,
                     "MaximumCapacity": 9,
                 }),
-                reported: BTreeMap::from([
-                    ("AlwaysOnCapacity", 1),
-                    ("MaximumCapacity", 9),
-                    ("OnDemandCapacity", 8),
-                ]),
+                reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 9)]),
             },
         ),
         (
             Row {
-                case: "a maximum at the published lower bound, over an always-on floor",
+                case: "a maximum at the published lower bound, beside an always-on capacity",
                 configuration: json!({
                     "LocationName": REGION,
                     "AlwaysOnCapacity": 2,

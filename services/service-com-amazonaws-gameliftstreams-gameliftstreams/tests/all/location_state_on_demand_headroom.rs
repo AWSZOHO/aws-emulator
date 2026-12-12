@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The elastic capacity a location reports as its `OnDemandCapacity`, as the capacity
-//! settings of that location MOVE.
+//! The capacity a location reports, as the capacity settings of that location MOVE.
 //!
 //! THE RULE: `LocationState::OnDemandCapacity` is "the streaming capacity that Amazon
 //! GameLift Streams can allocate in response to stream requests, and then de-allocate when
-//! the session has terminated" (`smithy_query(query="shape", shape="LocationState")`), i.e.
-//! everything a location may hold above the always-on capacity that "is allocated to you and
-//! is never released back to the service": the `MaximumCapacity` bound ("this indicates the
-//! maximum capacity that the service can allocate for you") less that floor, and never less
-//! than the capacity the deprecated member of the same name asks for on top of the floor
-//! (`LocationConfiguration::OnDemandCapacity` is `@deprecated` "in favor of explicit
-//! MaximumCapacity values"). So BOTH spellings of that one elastic setting reach the member,
-//! and a floor that reaches the bound over it leaves nothing elastic to report.
+//! the session has terminated" (`smithy_query(query="shape", shape="LocationState")`), and
+//! the location reports the SETTING of that name it stores — the deprecated spelling of the
+//! elastic capacity, which "cannot be used with `MaximumCapacity` or `TargetIdleCapacity` in
+//! the same location configuration" — at its documented default of 0 where its configuration
+//! named none. So moving the maximum bound or the always-on capacity moves the member of
+//! that name and leaves `OnDemandCapacity` where it was, and only a call naming
+//! `OnDemandCapacity` moves it. `AlwaysOnCapacity` reports the always-on capacity the
+//! location requested: its own setting, or the bound it asks the service to hold for it
+//! where it names none.
 //!
 //! `location_state_capacity_members` pins the rule over the configurations a CREATE may
-//! carry. This suite adds the dimension no suite spans: the floor and the bound moving after
-//! the location is already provisioned, one `UpdateStreamGroup` at a time, over a location
+//! carry. This suite adds the dimension no suite spans: the settings moving after the
+//! location is already provisioned, one `UpdateStreamGroup` at a time, over a location
 //! configured through each spelling — so a projection that answered from the create request,
-//! or that stopped following one of the two settings, diverges here. Every assertion reads a
+//! or that let one setting move the member of another, diverges here. Every assertion reads a
 //! RESPONSE BODY, and every move is read back through `GetStreamGroup` as well, so a handler
 //! that answered 200 without persisting fails here. Every wait polls for the CONDITION the
 //! next call needs (the group `ACTIVE` again), never for a fixed time.
@@ -107,10 +107,10 @@ async fn walk(router: &MultiServiceRouter, group_id: &str, location: &str, moves
     }
 }
 
-/// A location configured through `MaximumCapacity`: the bound and the floor each move, and
-/// the elastic capacity the location reports is the distance between them.
+/// A location configured through `MaximumCapacity`: the bound and the always-on capacity
+/// each move, and the on-demand setting the location never named stays at its default.
 #[tokio::test]
-async fn the_elastic_capacity_follows_the_maximum_and_the_always_on_floor() {
+async fn the_capacity_members_follow_the_maximum_and_the_always_on_setting() {
     let router = emulator();
     let (_, app_arn) = ready_application(&router, "headroom-max-app").await;
     // A floor that reaches the bound over it: nothing is elastic.
@@ -140,7 +140,7 @@ async fn the_elastic_capacity_follows_the_maximum_and_the_always_on_floor() {
             case: "the maximum raised over the floor",
             sent: json!({"MaximumCapacity": 6}),
             always_on: 2,
-            on_demand: 4,
+            on_demand: 0,
             maximum: 6,
         },
         Move {
@@ -154,7 +154,7 @@ async fn the_elastic_capacity_follows_the_maximum_and_the_always_on_floor() {
             case: "the floor dropped to the published lower bound",
             sent: json!({"AlwaysOnCapacity": 0}),
             always_on: 0,
-            on_demand: 6,
+            on_demand: 0,
             maximum: 6,
         },
         Move {
@@ -175,10 +175,10 @@ async fn the_elastic_capacity_follows_the_maximum_and_the_always_on_floor() {
     walk(&router, &group_id, REGION, &moves).await;
 }
 
-/// A location added through the DEPRECATED spelling: the capacity it names is elastic on
-/// top of whatever floor the location is left with.
+/// A location added through the DEPRECATED spelling: the setting it names is what that
+/// member reports, and only a call naming it again moves it.
 #[tokio::test]
-async fn the_elastic_capacity_follows_the_deprecated_member_over_the_floor() {
+async fn the_on_demand_setting_follows_the_deprecated_member() {
     let router = emulator();
     let (_, app_arn) = ready_application(&router, "headroom-deprecated-app").await;
     let (group_id, _, _) = group_with_locations(
@@ -211,7 +211,7 @@ async fn the_elastic_capacity_follows_the_deprecated_member_over_the_floor() {
     let at_joining = Move {
         case: "the deprecated member on a joining location",
         sent: json!({}),
-        always_on: 3,
+        always_on: 0,
         on_demand: 3,
         maximum: 0,
     };
@@ -233,12 +233,12 @@ async fn the_elastic_capacity_follows_the_deprecated_member_over_the_floor() {
         Move {
             case: "the deprecated member raised",
             sent: json!({"OnDemandCapacity": 5}),
-            always_on: 5,
+            always_on: 0,
             on_demand: 5,
             maximum: 0,
         },
         Move {
-            case: "an always-on floor put under the deprecated member",
+            case: "an always-on capacity put beside the deprecated member",
             sent: json!({"AlwaysOnCapacity": 2}),
             always_on: 2,
             on_demand: 5,

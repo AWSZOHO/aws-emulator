@@ -1102,19 +1102,26 @@ impl LocationSlot {
         scalable.max(self.maximum_capacity.unwrap_or(0).max(0))
     }
 
-    /// The stream capacity this location most recently REQUESTED of the service.
+    /// The stream capacity this location most recently REQUESTED of the service, which
+    /// it reports as both its `RequestedCapacity` — "the always-on capacity that you
+    /// most recently requested for a stream group" — and its `AlwaysOnCapacity`.
     ///
-    /// The capacity a location asks the service to be able to hold for it: the
+    /// The always-on capacity a location asks the service to hold for it: the
     /// always-on capacity its configuration names ("this setting, if non-zero,
     /// indicates minimum streaming capacity which is allocated to you" —
-    /// `LocationConfiguration::AlwaysOnCapacity`) or, where it names none, the
-    /// bound it asks the service to be able to allocate instead — "the maximum
-    /// capacity that the service can allocate for you" (`MaximumCapacity`), or the
-    /// `OnDemandCapacity` that member deprecates ("this field is deprecated, use
-    /// `MaximumCapacity` instead"), which describe the same elastic capacity. A
-    /// configuration that names an always-on capacity of its own is answered with
-    /// that one, whatever bound it names beside it: that is the always-on capacity
-    /// it requested.
+    /// `LocationConfiguration::AlwaysOnCapacity`) or, where it names none, the bound it
+    /// asks the service to hold for it instead — "the maximum capacity that the service
+    /// can allocate for you" (`MaximumCapacity`). A configuration that names an
+    /// always-on capacity of its own is answered with that one, whatever bound it names
+    /// beside it: that is the always-on capacity it requested. Recorded behaviour settles
+    /// the bound: a location configured through `MaximumCapacity` alone reports that bound
+    /// as the always-on capacity it requested.
+    ///
+    /// The deprecated on-demand setting is NOT one of them: it asks for capacity the
+    /// service "can allocate in response to stream requests, and then de-allocate when
+    /// the session has terminated", so a configuration carrying it requests no always-on
+    /// capacity through it, and reports that setting on the member of its own name
+    /// instead.
     ///
     /// A configuration that names no capacity at all requests none, which is the
     /// one case `LocationConfiguration` itself rules out ("when configuring a
@@ -1123,42 +1130,29 @@ impl LocationSlot {
     pub fn requested_capacity(&self) -> i32 {
         self.always_on_capacity
             .or(self.maximum_capacity)
-            .or(self.on_demand_capacity)
             .unwrap_or(0)
             .max(0)
     }
 
-    /// The ELASTIC capacity this location reports under the member
-    /// `LocationState::OnDemandCapacity`: capacity the service "can allocate in
-    /// response to stream requests, and then de-allocate when the session has
-    /// terminated".
+    /// The ON-DEMAND capacity setting this location holds, which it reports on the
+    /// member of that name: "the streaming capacity that Amazon GameLift Streams can
+    /// allocate in response to stream requests, and then de-allocate when the session
+    /// has terminated" (`LocationState::OnDemandCapacity`).
     ///
-    /// It is everything this location may hold ([`LocationSlot::stream_capacity`])
-    /// ABOVE the always-on capacity it never gives back ("this setting, if non-zero,
-    /// indicates minimum streaming capacity which is allocated to you and is never
-    /// released back to the service"): the always-on floor is the opposite of elastic,
-    /// so the capacity standing over it is exactly the capacity that comes and goes
-    /// with the stream sessions. Both spellings of that elastic setting therefore reach
-    /// this member, because they configure one setting — a location configured through
-    /// the deprecated `OnDemandCapacity` reports the capacity it named on top of its
-    /// floor, and one configured through the `MaximumCapacity` that deprecates it
-    /// ("this field is deprecated. Use `MaximumCapacity` instead", `@deprecated` on
-    /// `LocationConfiguration::OnDemandCapacity`) reports how much of that maximum the
-    /// service may allocate and release again, which is the whole bound where the
-    /// configuration names no always-on floor of its own and nothing where its floor
-    /// already reaches the bound.
-    ///
-    /// A location whose configuration names no elastic capacity at all holds the
-    /// service's default of zero for it ("Default is 0 when creating a stream group or
-    /// adding a location"), which is a reading of the location rather than an unknown.
-    /// `MaximumCapacity` keeps reporting the stored maximum-capacity setting on its own
-    /// member.
-    pub fn elastic_capacity(&self) -> i32 {
-        // Saturating, not checked: the capacities come from the request, so the
-        // arithmetic must not be able to overflow whatever a caller sent.
-        self.stream_capacity()
-            .saturating_sub(self.always_on_capacity.unwrap_or(0).max(0))
-            .max(0)
+    /// It is the setting the configuration stored, echoed back, and never a figure
+    /// derived from the location's other capacity settings: the input member is the
+    /// DEPRECATED spelling of the elastic capacity ("this field is deprecated. Use
+    /// `MaximumCapacity` instead", `@deprecated` on
+    /// `LocationConfiguration::OnDemandCapacity`) and "cannot be used with
+    /// `MaximumCapacity` or `TargetIdleCapacity` in the same location configuration", so
+    /// a location configured through those members carries no on-demand setting at all
+    /// and reports the service's documented default for it — "Default is 0 when creating
+    /// a stream group or adding a location" — which is a reading of the location rather
+    /// than an unknown. Each of the other capacity members keeps reporting the setting of
+    /// its own name, and the derived total this location may hold stays where it belongs,
+    /// in the capacity arithmetic ([`LocationSlot::stream_capacity`]).
+    pub fn on_demand_setting(&self) -> i32 {
+        self.on_demand_capacity.unwrap_or(0).max(0)
     }
 
     /// The stream capacity the service has PROVISIONED for this location while
@@ -1411,13 +1405,15 @@ impl StreamGroup {
     /// The capacity the location REQUESTED ([`LocationSlot::requested_capacity`])
     /// is what it reports as both `RequestedCapacity` — "the always-on capacity
     /// that you most recently requested for a stream group" — and the always-on
-    /// capacity it holds, so a location configured through any one of the capacity
-    /// settings reports the capacity that configuration asked for rather than a
-    /// zero. `OnDemandCapacity` is the ELASTIC part of what the location may hold —
-    /// everything above the always-on floor it never gives back
-    /// ([`LocationSlot::elastic_capacity`]) — so both spellings of that one
-    /// configuration setting reach it, while `MaximumCapacity` reports the stored
-    /// maximum-capacity setting on its own member.
+    /// capacity it holds, so a location configured through an always-on capacity or
+    /// through the bound it asks the service to hold for it instead reports the
+    /// capacity that configuration asked for rather than a zero. Every OTHER capacity
+    /// member reports the stored setting of its own name, `OnDemandCapacity`
+    /// ([`LocationSlot::on_demand_setting`]) included: that member is the deprecated
+    /// spelling of the elastic capacity and cannot be configured together with
+    /// `MaximumCapacity` or `TargetIdleCapacity`, so it is echoed rather than derived
+    /// from the settings it may not stand beside, and a location configured through
+    /// those reports its documented default of zero.
     ///
     /// `AllocatedCapacity` is what the service has actually provisioned here
     /// ([`LocationSlot::allocated_capacity`]), and `IdleCapacity` is "the amount
@@ -1456,7 +1452,7 @@ impl StreamGroup {
             location_name: Some(slot.name.clone()),
             status: Some(location_status.to_string()),
             always_on_capacity: Some(requested),
-            on_demand_capacity: Some(slot.elastic_capacity()),
+            on_demand_capacity: Some(slot.on_demand_setting()),
             target_idle_capacity: Some(slot.target_idle_capacity.unwrap_or(0).max(0)),
             maximum_capacity: Some(slot.maximum_capacity.unwrap_or(0).max(0)),
             requested_capacity: Some(requested),
@@ -3036,3 +3032,6 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsGameliftstreamsGameliftstreamsState>)
 }
+
+#[cfg(test)]
+mod tests;

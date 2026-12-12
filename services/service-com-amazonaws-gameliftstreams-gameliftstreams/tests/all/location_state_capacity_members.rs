@@ -3,27 +3,27 @@
 //! Which capacity member of a reported `LocationState` carries which setting.
 //!
 //! THE RULE (`smithy_query(query="shape", shape="LocationState")` for the members,
-//! `shape="LocationConfiguration"` for the settings): `TargetIdleCapacity` and
-//! `MaximumCapacity` each report the setting of their own name, at the service's default of
-//! 0 for one the configuration did not carry ("Default is 0 when creating a stream group or
-//! adding a location", `LocationConfiguration::OnDemandCapacity`), while `OnDemandCapacity`
-//! reports the ELASTIC capacity of the location: everything the location may hold above the
-//! always-on floor it never gives back. `AlwaysOnCapacity` is "minimum streaming capacity
-//! which is allocated to you and is never released back to the service", `OnDemandCapacity`
-//! is capacity the service "can allocate in response to stream requests, and then
-//! de-allocate when the session has terminated", and `MaximumCapacity` is "the maximum
-//! capacity that the service can allocate for you" — so the elastic capacity is that bound
-//! less the floor, and the two spellings of the one elastic SETTING (`OnDemandCapacity` is
-//! `@deprecated` "in favor of explicit MaximumCapacity values" and "cannot be used with
-//! `MaximumCapacity` ... in the same location configuration") both reach the member: a
-//! location configured through the deprecated member reports the capacity it named on top of
-//! its floor, and one configured through the maximum reports how much of that maximum the
-//! service may allocate and release again.
+//! `shape="LocationConfiguration"` for the settings): `OnDemandCapacity`,
+//! `TargetIdleCapacity` and `MaximumCapacity` each report the stored setting of their own
+//! name, at the service's default of 0 for one the configuration did not carry ("Default is
+//! 0 when creating a stream group or adding a location",
+//! `LocationConfiguration::OnDemandCapacity`). `OnDemandCapacity` is echoed rather than
+//! derived from the other capacity members: that input member is the DEPRECATED spelling of
+//! the elastic capacity (`@deprecated` "in favor of explicit MaximumCapacity values") and
+//! "cannot be used with `MaximumCapacity` or `TargetIdleCapacity` in the same location
+//! configuration", so a location configured through those carries no on-demand setting at
+//! all and reports its default of 0. `AlwaysOnCapacity` is the one member reported from the
+//! capacity the location REQUESTED — "minimum streaming capacity which is allocated to you
+//! and is never released back to the service": the always-on setting its configuration
+//! names, or, where it names none, the bound it asks the service to hold for it instead
+//! ("the maximum capacity that the service can allocate for you"), which recorded behaviour
+//! confirms a location configured through `MaximumCapacity` alone reports there.
 //!
 //! The rows span that class: each capacity setting alone, each of the pairs a configuration
-//! may carry, a floor below, equal to and above the bound over it, the published lower bound
-//! of the `@range(min: 0)` on each member, and a value far above it. Each row writes out the
-//! number every member must report, so the row pins the rule rather than recomputing it.
+//! may carry, an always-on capacity below, equal to and above the bound beside it, the
+//! published lower bound of the `@range(min: 0)` on each member, and a value far above it.
+//! Each row writes out the number every member must report, so the row pins the rule rather
+//! than recomputing it.
 //!
 //! Every assertion reads a RESPONSE BODY, and the group is read back through
 //! `GetStreamGroup` once the clock has provisioned its location, so a create that answered
@@ -60,48 +60,36 @@ pub(crate) struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "the maximum alone: all of it is elastic",
+            case: "the maximum alone: reported as the always-on capacity requested",
             configuration: json!({"LocationName": REGION, "MaximumCapacity": 2}),
-            reported: BTreeMap::from([
-                ("MaximumCapacity", 2),
-                ("AlwaysOnCapacity", 2),
-                ("OnDemandCapacity", 2),
-            ]),
+            reported: BTreeMap::from([("MaximumCapacity", 2), ("AlwaysOnCapacity", 2)]),
         },
         Row {
-            case: "a maximum far above the usual one",
+            case: "a maximum far above the usual one, named alone",
             configuration: json!({"LocationName": REGION, "MaximumCapacity": 97}),
-            reported: BTreeMap::from([
-                ("MaximumCapacity", 97),
-                ("AlwaysOnCapacity", 97),
-                ("OnDemandCapacity", 97),
-            ]),
+            reported: BTreeMap::from([("MaximumCapacity", 97), ("AlwaysOnCapacity", 97)]),
         },
         Row {
-            case: "the deprecated member alone: no maximum of its own",
+            case: "the deprecated member alone: no always-on capacity requested",
             configuration: json!({"LocationName": REGION, "OnDemandCapacity": 3}),
-            reported: BTreeMap::from([("OnDemandCapacity", 3), ("AlwaysOnCapacity", 3)]),
+            reported: BTreeMap::from([("OnDemandCapacity", 3)]),
         },
         Row {
-            case: "always-on capacity alone: neither elastic member",
+            case: "always-on capacity alone: no elastic setting at all",
             configuration: json!({"LocationName": REGION, "AlwaysOnCapacity": 4}),
             reported: BTreeMap::from([("AlwaysOnCapacity", 4)]),
         },
         Row {
-            case: "an always-on floor under a maximum: the headroom over the floor is elastic",
+            case: "an always-on capacity under a maximum: neither member reports the other",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 1,
                 "MaximumCapacity": 6,
             }),
-            reported: BTreeMap::from([
-                ("AlwaysOnCapacity", 1),
-                ("MaximumCapacity", 6),
-                ("OnDemandCapacity", 5),
-            ]),
+            reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 6)]),
         },
         Row {
-            case: "an always-on floor that reaches the maximum over it: nothing is elastic",
+            case: "an always-on capacity that reaches the maximum beside it",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 2,
@@ -110,7 +98,7 @@ fn rows() -> Vec<Row> {
             reported: BTreeMap::from([("AlwaysOnCapacity", 2), ("MaximumCapacity", 2)]),
         },
         Row {
-            case: "an always-on floor above the maximum over it: nothing is elastic",
+            case: "an always-on capacity above the maximum beside it",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 6,
@@ -119,7 +107,7 @@ fn rows() -> Vec<Row> {
             reported: BTreeMap::from([("AlwaysOnCapacity", 6), ("MaximumCapacity", 2)]),
         },
         Row {
-            case: "an always-on floor under the deprecated member",
+            case: "the deprecated member over an always-on capacity",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 1,
@@ -128,7 +116,7 @@ fn rows() -> Vec<Row> {
             reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("OnDemandCapacity", 6)]),
         },
         Row {
-            case: "a maximum with a target idle level",
+            case: "a maximum with a target idle level: no on-demand setting to report",
             configuration: json!({
                 "LocationName": REGION,
                 "MaximumCapacity": 5,
@@ -138,11 +126,10 @@ fn rows() -> Vec<Row> {
                 ("MaximumCapacity", 5),
                 ("TargetIdleCapacity", 1),
                 ("AlwaysOnCapacity", 5),
-                ("OnDemandCapacity", 5),
             ]),
         },
         Row {
-            case: "the published lower bound on the maximum, over an always-on floor",
+            case: "the published lower bound on the maximum, beside an always-on capacity",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 2,
@@ -151,7 +138,7 @@ fn rows() -> Vec<Row> {
             reported: BTreeMap::from([("AlwaysOnCapacity", 2), ("MaximumCapacity", 0)]),
         },
         Row {
-            case: "the published lower bound on the deprecated member, over an always-on floor",
+            case: "the published lower bound on the deprecated member, beside an always-on one",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 2,
@@ -202,6 +189,21 @@ pub(crate) fn named_state(states: &Value, name: &str, case: &str) -> Value {
 /// The `LocationStates` entry for [`REGION`].
 fn location_state(group: &Value, case: &str) -> Value {
     named_state(&group["LocationStates"], REGION, case)
+}
+
+/// The always-on capacity a `LocationConfiguration` REQUESTS, which the location reports as
+/// both its `AlwaysOnCapacity` and its `RequestedCapacity`: the always-on setting it names,
+/// or, where it names none, the bound it asks the service to hold for it instead. The
+/// deprecated on-demand setting is not one of them — it asks for capacity the service
+/// "can allocate in response to stream requests, and then de-allocate when the session has
+/// terminated" — and is reported on the member of its own name.
+///
+/// `pub(crate)` so a suite that WALKS a location's settings (one update, or one added
+/// location, at a time) reads the rule through this one helper instead of a second copy of
+/// it. A suite that PINS the rule writes the numbers out row by row instead — see
+/// `location_state_standing_capacity`.
+pub(crate) fn requested_of(always_on: Option<i64>, maximum: Option<i64>) -> i64 {
+    always_on.or(maximum).unwrap_or(0).max(0)
 }
 
 /// Assert every capacity member of `state` carries the number the row expects, which is 0

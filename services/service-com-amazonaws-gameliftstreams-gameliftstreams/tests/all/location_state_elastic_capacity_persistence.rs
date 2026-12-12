@@ -6,13 +6,13 @@
 //! THE RULE (`smithy_query(query="shape", shape="LocationState")` for the members,
 //! `shape="LocationConfiguration"` for the settings): `LocationState::OnDemandCapacity`
 //! reports the ELASTIC capacity of the location — everything it may hold above the
-//! always-on capacity that "is allocated to you and is never released back to the
-//! service", i.e. capacity the service "can allocate in response to stream requests, and
-//! then de-allocate when the session has terminated" — whichever of the two spellings of
-//! that one elastic setting its configuration carried (`LocationConfiguration::OnDemandCapacity`
-//! is `@deprecated` "in favor of explicit MaximumCapacity values" and "cannot be used with
-//! MaximumCapacity ... in the same location configuration"), while `MaximumCapacity` and
-//! `TargetIdleCapacity` report the setting of their own name.
+//! capacity it asked to have STANDING at all times, i.e. capacity the service "can
+//! allocate in response to stream requests, and then de-allocate when the session has
+//! terminated" — so a location that asked for capacity the service allocates and releases
+//! again reports how much of it comes and goes, and one that asked for its whole capacity
+//! to stand (an always-on floor reaching its bound, or a bound and nothing else) reports
+//! the documented default of 0, while `MaximumCapacity` and `TargetIdleCapacity` report
+//! the setting of their own name.
 //!
 //! `location_state_capacity_members` pins that rule over the configurations a create may
 //! carry and `location_state_on_demand_headroom` over the moves an update makes to them.
@@ -41,19 +41,15 @@ use crate::location_state_capacity_members::{
 use crate::stream_group_capacity::group_with_locations;
 use crate::stream_workflow::{as_label, call, emulator, ready_application, REGION};
 
-/// The three locations of the group, one per configuration kind: the elastic capacity
-/// named under the member that deprecates the other, the same bound under an always-on
-/// floor that reaches it, and the deprecated member over a floor of its own.
+/// The three locations of the group, one per configuration kind: a bound named on its
+/// own, the same bound under an always-on floor that reaches it, and the deprecated
+/// elastic member over a floor of its own.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "the maximum alone: all of it is elastic",
+            case: "the maximum alone: the whole bound stands, nothing is elastic",
             configuration: json!({"LocationName": REGION, "MaximumCapacity": 2}),
-            reported: BTreeMap::from([
-                ("AlwaysOnCapacity", 2),
-                ("OnDemandCapacity", 2),
-                ("MaximumCapacity", 2),
-            ]),
+            reported: BTreeMap::from([("AlwaysOnCapacity", 2), ("MaximumCapacity", 2)]),
         },
         Row {
             case: "an always-on floor that reaches the maximum over it: nothing is elastic",

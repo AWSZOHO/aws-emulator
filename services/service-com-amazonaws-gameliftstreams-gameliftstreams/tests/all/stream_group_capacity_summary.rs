@@ -152,15 +152,19 @@ async fn a_stream_group_reports_the_capacity_of_the_locations_it_holds() {
             },
         },
         SummaryCase {
+            // The deprecated on-demand setting asks for capacity the service allocates
+            // "in response to stream requests, and then de-allocate[s] when the session
+            // has terminated", so the location requests no always-on capacity through it
+            // and the group's desired capacity stays at the service default.
             case: "one location with the deprecated on-demand bound",
             configurations: vec![json!({"LocationName": REGION, "OnDemandCapacity": 4})],
             activating: Summary {
-                desired: 4,
+                desired: 0,
                 active: 0,
                 idle: 0,
             },
             active: Summary {
-                desired: 4,
+                desired: 0,
                 active: 0,
                 idle: 0,
             },
