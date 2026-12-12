@@ -265,3 +265,143 @@ pub fn validation_report_document(report: &str) -> String {
     let encoded = serde_json::Value::from(report).to_string();
     format!("{{\"message\": {}}}", encoded.replace('\'', "\\'"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validation_report_document;
+    use serde_json::Value;
+
+    /// What a client does with one of these documents: undo the apostrophe quoting the layer
+    /// applies on top of the JSON encoding, parse the one document that leaves, and read the
+    /// report out of its single `message` member. Written the way a CONSUMER reads it, not the
+    /// way the renderer builds it, so an error in the rendering cannot be mirrored here.
+    fn report_a_client_reads(case: &str, document: &str) -> String {
+        let undone = document.replace("\\'", "'");
+        let parsed: Value = serde_json::from_str(&undone).unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: expected a JSON document once the apostrophe quoting is \
+                 undone, got {document:?}: {error}"
+            )
+        });
+        let members = parsed.as_object().unwrap_or_else(|| {
+            panic!("case {case:?}: expected a JSON object, got {parsed:?}")
+        });
+        assert_eq!(
+            members.len(),
+            1,
+            "case {case:?}: expected the one message member, got {parsed:?}"
+        );
+        members
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the report under `message`, got {parsed:?}")
+            })
+            .to_string()
+    }
+
+    /// RULE: a report the resource-tagging layer words travels as the single `message` member
+    /// of that layer's own JSON document — never as the bare report — and a client gets the
+    /// report back out of it unchanged, whatever the refused request put in the value the
+    /// report echoes.
+    ///
+    /// The rows span what the rule generalises over: which collection's report it is (a map a
+    /// call merges, a list of keys it removes), and which characters the echoed value carries
+    /// — the apostrophes the report itself quotes with, the double quote and backslash a JSON
+    /// string cannot hold raw, a control character, text outside ASCII, a backslash directly
+    /// before an apostrophe (where the two quotings meet), prose that already looks like such
+    /// a document, and no prose at all.
+    #[test]
+    fn a_report_travels_as_the_one_message_member_of_the_layers_document() {
+        let rows: Vec<(&str, String)> = vec![
+            (
+                "a report of a map a call merges",
+                "1 validation error detected: Value '{env=prod}' at 'addedTags' failed to \
+                 satisfy constraint: Map keys must satisfy constraint: [Member must have \
+                 length less than or equal to 128]"
+                    .to_string(),
+            ),
+            (
+                "a report of a list of keys a call removes",
+                "1 validation error detected: Value '[env]' at 'removedTagKeys' failed to \
+                 satisfy constraint: Member must satisfy constraint: [Member must have length \
+                 greater than or equal to 1]"
+                    .to_string(),
+            ),
+            (
+                "an echoed value carrying the characters a JSON string escapes",
+                "Value '{a\"b\\c=v}' at 'addedTags' failed".to_string(),
+            ),
+            (
+                "an echoed value carrying a control character",
+                "Value '{a\nb\tc=v}' at 'addedTags' failed".to_string(),
+            ),
+            (
+                "an echoed value carrying an apostrophe of its own",
+                "Value '{it's=v}' at 'addedTags' failed".to_string(),
+            ),
+            (
+                "an echoed value carrying a backslash before an apostrophe",
+                "Value '{a\\'b=v}' at 'addedTags' failed".to_string(),
+            ),
+            (
+                "an echoed value outside ASCII",
+                "Value '{ключ=значение}' at 'addedTags' failed".to_string(),
+            ),
+            (
+                "prose that already looks like one of these documents",
+                "{\"message\": \"already a document\"}".to_string(),
+            ),
+            ("no prose at all", String::new()),
+        ];
+
+        for (case, report) in rows {
+            let document = validation_report_document(&report);
+
+            assert_ne!(
+                document, report,
+                "case {case:?}: the report must be carried in the layer's document, not bare"
+            );
+            assert!(
+                document.starts_with("{\"message\": \"") && document.ends_with("\"}"),
+                "case {case:?}: expected the layer's one-member document, got {document:?}"
+            );
+            // Every apostrophe is quoted, so splitting on that quoting leaves none behind.
+            assert!(
+                !document.split("\\'").any(|piece| piece.contains('\'')),
+                "case {case:?}: expected every apostrophe quoted, got {document:?}"
+            );
+            if report.contains('\'') {
+                // That quoting is not JSON's, so the document parses only once it is undone:
+                // this is what tells the layer's framing apart from a plain JSON encoding.
+                assert!(
+                    serde_json::from_str::<Value>(&document).is_err(),
+                    "case {case:?}: expected the quoting to precede the parse, got {document:?}"
+                );
+            }
+
+            let recovered = report_a_client_reads(case, &document);
+            assert_eq!(
+                recovered, report,
+                "case {case:?}: expected {report:?} back out of {document:?}, got {recovered:?}"
+            );
+        }
+    }
+
+    /// The bytes of one such document, spelled out literally and sharing nothing with the
+    /// code that renders it: the braces, the `message` key with its one space, the JSON
+    /// encoding of the report, and the apostrophes quoted on top of it — and not one
+    /// character more.
+    #[test]
+    fn the_bytes_of_one_document_are_spelled_out_whole() {
+        let document = validation_report_document(
+            "1 validation error detected: Value '[kk]' at 'removedTagKeys' failed",
+        );
+        assert_eq!(
+            document,
+            "{\"message\": \"1 validation error detected: Value \\'[kk]\\' at \
+             \\'removedTagKeys\\' failed\"}",
+            "the document's bytes must be the layer's framing of the report, got {document:?}"
+        );
+    }
+}
