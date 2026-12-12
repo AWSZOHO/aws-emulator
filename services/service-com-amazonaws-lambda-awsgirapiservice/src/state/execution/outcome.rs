@@ -166,8 +166,8 @@ pub struct StreamFailure {
 /// function ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapStartFailure {
-    /// An after-restore runtime hook RAISED: "The afterRestore() runtime hook encountered an
-    /// error" (`SnapStartException`).
+    /// An after-restore runtime hook RAISED: "Runtime restore hook has encountered an error
+    /// during the execution" (`SnapStartException`).
     HookRaised,
     /// The restore ran past the span one is allowed: "Lambda couldn't restore the snapshot
     /// within the timeout limit" (`SnapStartTimeoutException`).
