@@ -353,9 +353,11 @@ async fn copying_a_distribution_that_does_not_exist_is_refused() {
 
 /// `If-Match` names "the version identifier of the primary distribution whose
 /// configuration you are copying": the model leaves the header optional, so a request
-/// without one copies the configuration as it stands; a header carrying the current
-/// version copies too; one carrying a version that is not current fails the precondition;
-/// and a value that is no version token at all is an invalid `If-Match` version.
+/// without one copies the configuration as it stands, and a header carrying the current
+/// version copies too. A header that carries anything else names no version of the resource
+/// being copied — a value that is no version token at all, and a well-formed token that is
+/// not the primary's current one alike — which is the invalid `If-Match` version this
+/// operation refuses.
 #[tokio::test]
 async fn a_copy_under_if_match_lands_only_on_the_version_the_caller_read() {
     let router = emulator();
@@ -383,7 +385,7 @@ async fn a_copy_under_if_match_lands_only_on_the_version_the_caller_read() {
         ("absent", None, 201, ""),
         ("current", Some(&current_etag), 201, ""),
         ("current-quoted", Some(&current_etag), 201, ""),
-        ("stale", Some(&first_etag), 412, "PreconditionFailed"),
+        ("stale", Some(&first_etag), 400, "InvalidIfMatchVersion"),
         ("not-a-token", Some("not-a-version"), 400, "InvalidIfMatchVersion"),
         ("too-short", Some("E123"), 400, "InvalidIfMatchVersion"),
     ];

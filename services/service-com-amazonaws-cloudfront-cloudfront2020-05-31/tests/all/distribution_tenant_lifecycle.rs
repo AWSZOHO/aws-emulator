@@ -1472,7 +1472,8 @@ async fn a_read_refuses_an_identifier_no_tenant_answers_to() {
 }
 
 /// `DistributionTenant$Name` is `pattern ^[a-zA-Z0-9][a-zA-Z0-9-.]{1,126}[a-zA-Z0-9]$`: a
-/// name outside it is refused before anything is stored.
+/// name outside it is refused before anything is stored — a request this API cannot read,
+/// which it answers under `MalformedXML` whichever binding the member travelled in.
 #[tokio::test]
 async fn a_name_outside_the_modelled_pattern_is_refused() {
     let router = emulator();
@@ -1508,8 +1509,8 @@ async fn a_name_outside_the_modelled_pattern_is_refused() {
         );
         assert_eq!(
             answer.error_code(),
-            "ValidationException",
-            "case {case}: expected ValidationException for {name:?}, got {}",
+            "MalformedXML",
+            "case {case}: expected MalformedXML for {name:?}, got {}",
             answer.raw
         );
     }

@@ -23,7 +23,10 @@
 //!   key names (see [`edge`]).
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. Return `Some(op)` to route one yourself. EDITED HERE: beside
+//!   the requests that table resolves, it claims the ONE class of request the lookup
+//!   withholds a route from although this model binds it — a request that omits a member its
+//!   operation requires in a HEADER ([`absent_required_header`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -101,6 +104,9 @@
 //! Call via CloudTrail`. The EDGE plane is deliberately outside it: a viewer request is not
 //! an API call of this account, so it is no management event.
 
+/// The one class of request the framework's own route lookup cannot name although this model
+/// does bind it: a request that omits a member its operation requires in a HEADER.
+pub mod absent_required_header;
 /// Whether IAM lets a request perform the action it asks for on the resource it addressed
 /// — the step an operation takes before it reads or writes anything.
 pub mod authorization;
@@ -255,6 +261,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return Some(&self.edge as &dyn ErasedOperation);
         }
         if self.entry.routes(req) {
+            return Some(&self.envelope as &dyn ErasedOperation);
+        }
+        // The ONE class of request the model's routing key cannot name although this model
+        // does bind its route: one that omits a member its operation requires in a HEADER,
+        // which the framework's route lookup withholds the route of
+        // ([`absent_required_header`]). Such a request IS that operation's request, so it is
+        // served through the same envelope seam, which runs the operation the routing table
+        // holds for it and lets the request boundary refuse the absent member.
+        if absent_required_header::route_requiring_a_header_binding(req).is_some() {
             return Some(&self.envelope as &dyn ErasedOperation);
         }
         // On the control plane's own host, or on the emulator's endpoint, the modelled

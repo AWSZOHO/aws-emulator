@@ -15,6 +15,19 @@
 //! the propagation the clock owes it, and takes part in the caller-reference rule and the
 //! store bound exactly as `CreateDistribution` does.
 //!
+//! `If-Match` is "the version identifier of the primary distribution whose configuration you
+//! are copying", and the model leaves it OPTIONAL: this call writes nothing to the primary,
+//! so the header is not a precondition on a write but part of naming WHAT is copied. A
+//! request that states no header states no version and copies the configuration as it now
+//! stands; a header that states one has to state the version the primary is AT, and a value
+//! that is not that version names no version of the resource being copied — which is what
+//! recorded behaviour refuses with `InvalidIfMatchVersion` (400, "the If-Match version is
+//! missing or not valid for the resource"), whether the value is no version token at all or
+//! a well-formed token that is not the primary's current one. `PreconditionFailed` is
+//! modelled but is not what this operation answers a header with: do not "correct" it into
+//! the resource-document split the conditional WRITES of this service use
+//! ([`crate::state::check_if_match`]).
+//!
 //! ## Reaching this service's state
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request. The store
@@ -495,29 +508,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // configuration you are copying", and the model leaves the header OPTIONAL —
             // this call modifies nothing about the primary, so a request that states no
             // version states no precondition and copies the configuration as it now stands.
-            // A header that IS present is checked against the stored version, so a copy
-            // taken under a version is taken only from the configuration its caller
-            // actually read.
-            if input.if_match.is_some() {
-                match crate::state::check_if_match(&primary_etag, input.if_match.as_deref()) {
-                    IfMatch::Current => {}
-                    IfMatch::Invalid => {
-                        // The refusal wording is `crate::state`'s: the sentence is a
-                        // property of the header the request carried, so every operation
-                        // that evaluates an `If-Match` answers with the same service text
-                        // rather than wording of its own.
-                        return Err(CopyDistributionErrorModeled::InvalidIfMatchVersion(
-                            crate::state::invalid_if_match_version(),
-                        )
-                        .into());
-                    }
-                    IfMatch::Stale => {
-                        return Err(CopyDistributionErrorModeled::PreconditionFailed(
-                            crate::state::precondition_failed(),
-                        )
-                        .into());
-                    }
-                }
+            // A header that IS present has to name the version the primary is at, so a copy
+            // taken under a version is taken only from the configuration its caller actually
+            // read; a value that is not that version — no version token at all, or a
+            // well-formed token that is not the current one — names no version of the
+            // resource being copied, which is the "missing or not valid for the resource"
+            // refusal recorded behaviour answers this operation's header with.
+            if input.if_match.is_some()
+                && crate::state::check_if_match(&primary_etag, input.if_match.as_deref())
+                    != IfMatch::Current
+            {
+                // The refusal wording is `crate::state`'s: the sentence is a property of the
+                // header the request carried, so every operation that evaluates an `If-Match`
+                // answers with the same service text rather than wording of its own.
+                return Err(CopyDistributionErrorModeled::InvalidIfMatchVersion(
+                    crate::state::invalid_if_match_version(),
+                )
+                .into());
             }
 
             // What this operation creates is a STAGING distribution, and the request's

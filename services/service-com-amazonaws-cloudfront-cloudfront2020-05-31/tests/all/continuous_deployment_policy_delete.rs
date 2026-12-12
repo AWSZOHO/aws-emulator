@@ -12,13 +12,14 @@
 //! * an accepted delete answers HTTP 204 with no body and REMOVES the record: the id
 //!   afterwards names no policy, the listing no longer carries it, and the staging
 //!   distribution domain names it held are free for a later create to claim;
-//! * an `If-Match` that is absent, carries no version token at all, or carries a
-//!   well-formed token that is not the policy's current one is "missing or not valid" (HTTP
-//!   400 `InvalidIfMatchVersion`) — what the header has to carry is this policy's current
-//!   version; the FORM of the header is a property of the request, so a header no version
-//!   could make usable is answered before the id is resolved, and so is a header for an id
-//!   that is not even in the shape a policy id takes, which names no policy for any version
-//!   to belong to; the current token is accepted bare, quoted or weak;
+//! * an `If-Match` that is absent or carries no version token at all is "missing or not
+//!   valid" (HTTP 400 `InvalidIfMatchVersion`): the FORM of the header is a property of the
+//!   request, so a header no version could make usable is answered before the id is
+//!   resolved, and so is a header for an id that is not even in the shape a policy id takes,
+//!   which names no policy for any version to belong to;
+//! * an `If-Match` that carries a version token which is not the policy's current one is the
+//!   precondition this delete did not meet (HTTP 412 `PreconditionFailed`), worded as this
+//!   surface words a failed precondition; the current token is accepted bare, quoted or weak;
 //! * a policy a distribution still names through its `ContinuousDeploymentPolicyId` is
 //!   `ContinuousDeploymentPolicyInUse` (HTTP 409) and stays readable until the distribution
 //!   is updated to drop it, after which the same delete lands;
@@ -47,6 +48,15 @@ use crate::distribution_lifecycle::{
 // ---------------------------------------------------------------------------
 // Calling the delete
 // ---------------------------------------------------------------------------
+
+/// The sentence `InvalidIfMatchVersion` carries, spelled out here rather than taken from the
+/// crate, so a reworded refusal fails this suite.
+const INVALID_IF_MATCH_SENTENCE: &str = "The If-Match version is missing or not valid for the resource.";
+
+/// The sentence this surface words a failed precondition with \u2014 the OPERATION-level form of
+/// the one condition, spelled out here for the same reason.
+const PRECONDITION_FAILED_SENTENCE: &str =
+    "The request failed because it didn't meet the preconditions for this operation.";
 
 /// `DELETE /2020-05-31/continuous-deployment-policy/{Id}` with the `If-Match` header
 /// `if_match` (left off entirely when `None`). The operation binds no payload.
@@ -177,12 +187,14 @@ async fn an_accepted_delete_removes_the_policy() {
 }
 
 /// An `If-Match` the policy's version cannot satisfy is refused and removes nothing: the
-/// header has to carry THIS policy's current version, so one that is absent, is no version
-/// token at all, or is a well-formed token that is not the policy's is `InvalidIfMatchVersion`
-/// (HTTP 400) — "the If-Match version is missing or not valid" covers a version that is not
-/// this resource's. A header no version could make usable is answered even for an id no
-/// policy holds, since the header is the REQUEST's; a usable one is answered on the id, which
-/// is addressable as long as it is in the shape a policy id takes.
+/// header has to carry THIS policy's current version. A header that is absent or carries no
+/// version token at all is `InvalidIfMatchVersion` (HTTP 400) — "the If-Match version is
+/// missing or not valid", a property of the header alone — while one that CAN name a version
+/// and names another is the precondition the delete did not meet, `PreconditionFailed` (HTTP
+/// 412) under the sentence this surface words that condition with. A header no version could
+/// make usable is answered even for an id no policy holds, since the header is the REQUEST's;
+/// a usable one is answered on the id, which is addressable as long as it is in the shape a
+/// policy id takes.
 #[tokio::test]
 async fn an_if_match_the_policy_cannot_satisfy_is_refused() {
     let router = emulator();
@@ -194,7 +206,8 @@ async fn an_if_match_the_policy_cannot_satisfy_is_refused() {
     let (id, etag) = seed(&router, subject).await;
 
     // Each row: the header, and whether the value is a version TOKEN at all — which is what
-    // decides whether an id no policy holds is answered on the header or on the id.
+    // decides both which refusal the policy that EXISTS answers with, and whether an id no
+    // policy holds is answered on the header or on the id.
     let rows: [(&str, Option<String>, bool); 6] = [
         ("no If-Match at all", None, false),
         (
@@ -221,16 +234,29 @@ async fn an_if_match_the_policy_cannot_satisfy_is_refused() {
     ];
 
     for (case, if_match, usable_form) in &rows {
+        // A header that could name a version just does not name this policy's: the
+        // precondition. One that could name none is the invalid version.
+        let (expected_status, expected_code, expected_message) = if *usable_form {
+            (412, "PreconditionFailed", PRECONDITION_FAILED_SENTENCE)
+        } else {
+            (400, "InvalidIfMatchVersion", INVALID_IF_MATCH_SENTENCE)
+        };
         let answer = delete_policy(&router, &id, if_match.as_deref()).await;
         assert_eq!(
-            answer.status, 400,
-            "case {case}: expected HTTP 400, got {} with {}",
+            answer.status, expected_status,
+            "case {case}: expected HTTP {expected_status}, got {} with {}",
             answer.status, answer.raw
         );
         assert_eq!(
             answer.error_code(),
-            "InvalidIfMatchVersion",
-            "case {case}: expected InvalidIfMatchVersion, got {}",
+            expected_code,
+            "case {case}: expected {expected_code}, got {}",
+            answer.raw
+        );
+        assert_eq!(
+            answer.root().find_text("Message").unwrap_or_default(),
+            expected_message,
+            "case {case}: expected the sentence this refusal carries, got {}",
             answer.raw
         );
         assert_still_stored(&router, &id, subject, &etag, case).await;

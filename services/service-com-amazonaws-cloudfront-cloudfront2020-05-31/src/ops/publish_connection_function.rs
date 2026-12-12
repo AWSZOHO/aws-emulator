@@ -6,6 +6,20 @@
 //! the stage it reads — and reports the summary of the stage it wrote, read back from
 //! `crate::state`. This is the ONLY file to touch for this operation.
 //!
+//! The refusals, in the order the request can be judged in: the FORM of the `If-Match`
+//! header is a property of the header alone — no version of any connection function could
+//! make an absent or unreadable token valid — so a header carrying no version token at all
+//! is "the If-Match version is missing or not valid" (400 `InvalidIfMatchVersion`) BEFORE
+//! the id is resolved ([`crate::state::if_match_version`]). The token is then compared
+//! against the version the addressed function's `DEVELOPMENT` stage stands at, and an id no
+//! stored connection function answers to has NO such version — so nothing the header could
+//! carry would be valid for it either, which is the refusal recorded behaviour answers such a
+//! request with, on the header rather than on the entity. `EntityNotFound` is therefore not
+//! reachable through the identifier: this operation's `IfMatch` is `@required`, so every
+//! request that reaches the lookup states a version, and a version is what an absent function
+//! has none of. A well-formed token that is not that stage's current one is the failed
+//! precondition (412 `PreconditionFailed`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -153,34 +167,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+
+        // The FORM of the `If-Match` header, decided against nothing but that header: a
+        // value that is no version token at all could name no version of any connection
+        // function, so it is refused before the id is resolved and therefore however that id
+        // resolves. The member is `@required`, so a request stating no header at all is
+        // refused at the request boundary and never reaches here.
+        if crate::state::if_match_version(Some(input.if_match.as_str())).is_none() {
+            return Err(PublishConnectionFunctionErrorModeled::InvalidIfMatchVersion(
+                crate::state::invalid_if_match_version(),
+            )
+            .into());
+        }
+
         let mut store = state.lock();
         store.settle(now);
 
         // "The connection function ID": this operation addresses the resource by the id its
-        // create minted, which is the key the record is held under — an id no connection
-        // function answers to names no resource to publish, and is answered before the
-        // precondition, which can only be checked against a stored version. The stage a
-        // publish READS and copies from is the one a connection function is created in
+        // create minted, which is the key the record is held under. The stage a publish READS
+        // and copies from is the one a connection function is created in
         // (`crate::state::DEFAULT_FUNCTION_STAGE`), so the version token the precondition is
         // checked against is that stage's: `IfMatch` is "The current version (ETag value) of
-        // the connection function", which a describe of that stage hands back.
+        // the connection function", which a describe of that stage hands back. An id no
+        // stored connection function answers to stands at no version at all, so the version
+        // this request states is not valid for the resource it addressed — which is the
+        // refusal recorded behaviour answers it with, on the HEADER, rather than the absent
+        // entity.
         let Some(current_etag) = store
             .connection_functions
             .get(&input.id)
             .map(|function| function.development.etag.clone())
         else {
-            return Err(PublishConnectionFunctionErrorModeled::EntityNotFound(
-                crate::state::connection_function_not_found(),
+            return Err(PublishConnectionFunctionErrorModeled::InvalidIfMatchVersion(
+                crate::state::invalid_if_match_version(),
             )
             .into());
         };
 
         // The precondition is checked against the STORED version, so a publish only copies
-        // the stage its caller actually read: a token that is not a version token at all is
-        // "missing or not valid", and a well-formed token that is not the current one is a
-        // failed precondition.
+        // the stage its caller actually read: a well-formed token that is not the current one
+        // is a failed precondition.
         match crate::state::check_if_match(&current_etag, Some(input.if_match.as_str())) {
             IfMatch::Current => {}
+            // Unreachable: the header's form was judged above, and the same refusal answers it.
             IfMatch::Invalid => {
                 return Err(PublishConnectionFunctionErrorModeled::InvalidIfMatchVersion(
                     crate::state::invalid_if_match_version(),

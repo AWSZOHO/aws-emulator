@@ -63,16 +63,17 @@
 //! * a body-bearing request that carries NO body cannot have a payload at all, so the
 //!   null member the boundary reports is one nested inside that payload and the member
 //!   that is really absent is the payload itself: the answer is `MalformedXML` (400)
-//!   naming that payload member. A refusal naming a member nested in nothing is about a
-//!   member bound outside the body, and keeps the boundary's own wording;
-//! * every OTHER constraint the boundary reports on a member nested inside the payload — a
-//!   member that is absent, too short or long, outside its range or outside its pattern — is
-//!   a request document this API cannot read just as surely, so it too is `MalformedXML`
-//!   (400) under the sentence the boundary wrote. Two parts of that sentence this service
-//!   states itself: a PATTERN, which it reports as the pattern it enforces rather than as the
-//!   one the model spells ([`stated_pattern`]), and the two numbers a `@range` clause states —
-//!   the value submitted and the bound declared — which are rendered in the member's own
-//!   numeric type, so a floating-point member's carry a decimal fraction
+//!   naming that payload member;
+//! * every CONSTRAINT the boundary reports — a member that is absent, too short or long,
+//!   outside its range or outside its pattern — makes the request one this API cannot read
+//!   just as surely, so it too is `MalformedXML` (400) under the sentence the boundary wrote,
+//!   which names the member and the constraint it broke. The BINDING the member travelled in
+//!   does not change that either: a member of the document, and one bound to a header, a
+//!   query parameter or a label of the URI, are the same schema. Two parts of that sentence
+//!   this service states itself: a PATTERN, which it reports as the pattern it enforces rather
+//!   than as the one the model spells ([`stated_pattern`]), and the two numbers a `@range`
+//!   clause states — the value submitted and the bound declared — which are rendered in the
+//!   member's own numeric type, so a floating-point member's carry a decimal fraction
 //!   ([`with_fractional_bounds`]).
 //!
 //! All of them leave every other refusal exactly as the layer that made it rendered it: a
@@ -85,7 +86,7 @@
 //! boundary caught is — an operation states it in the same whole frame, the count of violations
 //! followed by the constraint one of them broke — so it is answered under the same
 //! `MalformedXML` (400) and keeps the sentence the operation wrote
-//! ([`refused_over_a_published_constraint`]).
+//! ([`states_a_constraint_violation`]).
 //!
 //! One refusal is made HERE rather than reworded: a request whose DOCUMENT is larger than
 //! this API reads is answered with the transport's `413` and no document at all
@@ -320,13 +321,6 @@ const PLURAL_COUNT: &str = "1 validation errors detected:";
 /// the first clause, which the count prefix opens. It is what tells a clause BOUNDARY from the
 /// `; ` an escaped apostrophe inside a clause ends with ([`stated_clauses`]).
 const CLAUSE_OPENING: &str = "Value ";
-
-/// The step a member path takes from a structure into one of its members, which is what makes
-/// a path NESTED: a member reached through another member travelled inside the request's
-/// payload, since the members bound outside the body (a header, a query parameter, a label of
-/// the URI) are members of the input structure itself and name no parent.
-const MEMBER_PATH_STEP: char = '.';
-
 /// A fresh request id for one response, from the one mint this service has for it
 /// ([`crate::state::new_request_id`]).
 ///
@@ -564,30 +558,42 @@ fn constrained_member_path(refusal: &str) -> Option<&str> {
     member_path(element_text(refusal, "Message")?)
 }
 
-/// Whether `refusal` is about a member NESTED inside the request's payload — a member reached
-/// through another member, which is what a member of the request DOCUMENT is
-/// ([`MEMBER_PATH_STEP`]).
-fn refused_over_a_document_member(refusal: &str) -> bool {
-    constrained_member_path(refusal).is_some_and(|path| path.contains(MEMBER_PATH_STEP))
-}
-
-/// Whether `refusal` is an OPERATION refusing a value outside a constraint the MODEL publishes
-/// for the shape that value has to be, rather than for the member it travelled in — which it
-/// states in the frame every constraint violation of this API is stated in, because that is
-/// what the defect is.
+/// Whether `refusal` STATES A CONSTRAINT VIOLATION: a value outside a constraint this API
+/// publishes for the member or for the shape that value has to be, in the frame every one of
+/// them is stated in, because that is what the defect is.
 ///
 /// The WHOLE frame is what identifies it: the message OPENS with the count of violations
-/// ([`SINGULAR_COUNT`], [`PLURAL_COUNT`]) and goes on to state the constraint one of them broke
+/// ([`opens_a_constraint_report`]) and goes on to state the constraint one of them broke
 /// ([`CONSTRAINT_MARKER`]). A refusal that merely CARRIES that text is not one — several of this
 /// service's refusals echo a value the caller submitted, and a caller who writes the marker into
 /// such a value must not thereby choose the code its refusal is answered under.
-fn refused_over_a_published_constraint(refusal: &str) -> bool {
+///
+/// Read off the REFUSAL alone, so it holds whichever layer read the constraint (the request
+/// boundary, or an operation reading a constraint the model publishes for a shape its member
+/// declares none for) and whichever BINDING the member travelled in: a member of the request's
+/// document, and one bound to a header, a query parameter or a label of the URI, are the same
+/// schema, and a value outside what that schema publishes is a request this API cannot read
+/// either way.
+fn states_a_constraint_violation(refusal: &str) -> bool {
     element_text(refusal, "Message").is_some_and(|message| {
-        [SINGULAR_COUNT, PLURAL_COUNT]
-            .iter()
-            .any(|count| message.starts_with(count))
-            && message.contains(CONSTRAINT_MARKER)
+        opens_a_constraint_report(message) && message.contains(CONSTRAINT_MARKER)
     })
+}
+
+/// Whether `message` opens with the frame a constraint report is stated in: the COUNT of
+/// violations followed by the noun they are counted with ([`SINGULAR_COUNT`] and
+/// [`PLURAL_COUNT`] are the one-violation forms of that frame). Read as a frame rather than as
+/// those two literals, so a report counting more than one violation is one too.
+fn opens_a_constraint_report(message: &str) -> bool {
+    let Some((count, stated)) = message.split_once(' ') else {
+        return false;
+    };
+    !count.is_empty()
+        && count.bytes().all(|byte| byte.is_ascii_digit())
+        && [SINGULAR_COUNT, PLURAL_COUNT].iter().any(|form| {
+            form.split_once(' ')
+                .is_some_and(|(_, noun)| stated.starts_with(noun))
+        })
 }
 
 /// The value sets this service publishes in an order of its own, each listed in that order.
@@ -981,7 +987,7 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
         // which the member it travels in does not declare — reaches the same answer rather
         // than a second one. The sentence states the member, the value and the constraint it
         // broke, so the code alone is restated.
-        if refused_over_a_published_constraint(refusal) {
+        if states_a_constraint_violation(refusal) {
             return Some(recoded(refusal, code, MALFORMED_XML));
         }
         return None;
@@ -1032,20 +1038,21 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
         }
     }
 
-    // EVERY other constraint the boundary reports on a member NESTED inside the request's
-    // payload — a member that is absent, too long, outside its range or outside its pattern —
-    // is a request DOCUMENT this API cannot read, which it answers with `MalformedXML` (400):
-    // `ValidationException` is no code this service's model declares, so a caller branching on
-    // CloudFront's own vocabulary would fall through to a generic failure and never reach its
-    // input-correction path. The member and the constraint it broke are what the boundary's
-    // sentence already states, so the code is restated and the sentence is left as it stands —
-    // except for a PATTERN, which is restated as the service states one
-    // ([`with_stated_pattern`]).
-    //
-    // A refusal about a member bound OUTSIDE the body (a header, a query parameter, a label of
-    // the URI) names a member of the input structure itself rather than one reached through
-    // another member, so it is not a defect of the document and keeps the boundary's wording.
-    if refused_over_a_document_member(refusal) {
+    // EVERY constraint the boundary reports — a member that is absent, too short or long,
+    // outside its range or outside its pattern — makes the request one this API cannot read,
+    // which it answers with `MalformedXML` (400): `ValidationException` is no code this
+    // service's model declares, so a caller branching on CloudFront's own vocabulary would
+    // fall through to a generic failure and never reach its input-correction path. The
+    // BINDING the member travelled in does not change that — a member of the request's
+    // document, and one bound to a header, a query parameter or a label of the URI, are the
+    // same schema, and a request outside what that schema publishes is unreadable as this
+    // operation's request either way — so the condition reads the constraint the refusal
+    // reports and nothing else. The member and the constraint it broke are what the
+    // boundary's sentence already states, so the code is restated and the sentence is left as
+    // it stands — except for a PATTERN, which is restated as the service states one
+    // ([`with_stated_pattern`]), and the two numbers a `@range` clause states, which are
+    // rendered in the member's own numeric type ([`with_fractional_bounds`]).
+    if states_a_constraint_violation(refusal) {
         return Some(recoded(
             &with_stated_pattern(&with_fractional_bounds(refusal)),
             FRAMEWORK_REFUSAL_CODE,
@@ -1152,11 +1159,24 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for CloudFrontDefinitio
 /// (which is the key the routing table holds it under, and the action IAM publishes it as),
 /// read from the model-derived routing table (never from the service's own override, which
 /// routes straight back here).
+///
+/// The routing key is the protocol's own, with ONE fallback: the framework's route lookup
+/// withholds the route of a request that omits a member its operation requires in a HEADER
+/// (it scores candidate routes by their `@required` header and query bindings, to tell apart
+/// operations sharing one method and URI template), and such a request still ADDRESSES the
+/// one operation this model binds that method and path to. So the operation it addresses is
+/// named off that operation's own `@http` binding instead
+/// ([`super::absent_required_header`]) and run from the same table, which is what lets the
+/// request boundary refuse the absent member rather than this service report an action it
+/// does serve as unknown.
 fn modelled_route<'s, 'r>(
     svc: &'s dyn Service,
     req: &'r RtRequest,
 ) -> Option<(&'r str, &'s dyn ErasedOperation)> {
-    let key = svc.definition().protocol().routing_key(req).ok()?;
+    let key = match svc.definition().protocol().routing_key(req) {
+        Ok(key) => key,
+        Err(_) => super::absent_required_header::route_requiring_a_header_binding(req)?,
+    };
     let operation = svc.definition().routing_table().get(key)?;
     Some((key, operation))
 }
@@ -1317,13 +1337,14 @@ mod tests {
         );
     }
 
-    /// Which refusals the published-constraint restatement claims: the WHOLE frame — the count
+    /// Which refusals the constraint restatement claims: the WHOLE frame — the count
     /// of violations, then the constraint one of them broke — and not a message that merely
-    /// carries that text inside a value the caller submitted.
+    /// carries that text inside a value the caller submitted. The count is read as a frame, so
+    /// a report counting more than one violation is one too.
     #[test]
     fn only_a_whole_constraint_frame_is_answered_as_an_unreadable_value() {
         // (case, the message an operation wrote, whether its code is restated)
-        let rows: [(&str, String, bool); 4] = [
+        let rows: [(&str, String, bool); 5] = [
             (
                 "an operation stating a constraint the model publishes",
                 format!(
@@ -1351,6 +1372,15 @@ mod tests {
                 "The parameter Name/ARN must be provided.".to_string(),
                 false,
             ),
+            (
+                "a report counting more than one violation",
+                "2 validation errors detected: Value &apos;x&apos; at &apos;name&apos; failed \
+                 to satisfy constraint: Member must have length less than or equal to 64; \
+                 Value &apos;x&apos; at &apos;name&apos; failed to satisfy constraint: Member \
+                 must satisfy regular expression pattern: [a-z]*"
+                    .to_string(),
+                true,
+            ),
         ];
 
         for (case, message, restated) in rows {
@@ -1360,9 +1390,9 @@ mod tests {
                  </ErrorResponse>"
             );
             assert_eq!(
-                refused_over_a_published_constraint(&refusal),
+                states_a_constraint_violation(&refusal),
                 restated,
-                "case {case:?}: expected the refusal to be read as a published-constraint \
+                "case {case:?}: expected the refusal to be read as a constraint \
                  violation: {restated}"
             );
         }
@@ -1686,15 +1716,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_member_nested_in_a_payload_is_restated_as_malformed_xml() {
+    fn an_absent_member_is_restated_as_malformed_xml_whatever_binding_it_travels_in() {
         // (the null member the boundary reports, the code the service answers) — a member
-        // nested inside the body's payload is the absent payload; one nested in nothing
-        // is bound somewhere other than the body, so the boundary's refusal stands.
+        // nested inside the body's payload is the absent payload, and a member nested in
+        // nothing is bound somewhere other than the body (a header, a query parameter); a
+        // request that states no value for either is one this API cannot read, so both are
+        // answered under the code it answers an unreadable request with.
         let cases = [
             ("distributionConfig.callerReference", MALFORMED_XML),
             ("invalidationBatch.paths.quantity", MALFORMED_XML),
-            ("alias", FRAMEWORK_REFUSAL_CODE),
-            ("ifMatch", FRAMEWORK_REFUSAL_CODE),
+            ("alias", MALFORMED_XML),
+            ("ifMatch", MALFORMED_XML),
         ];
         for (member, expected) in cases {
             let mut req = RtRequest::new(SdkBody::empty());

@@ -1530,12 +1530,13 @@ pub fn if_match_version(if_match: Option<&str>) -> Option<&str> {
 /// way ([`if_match_version`]); a well-formed token that is not the current one is a failed
 /// precondition instead.
 ///
-/// That split is what every mutation of this service answers with EXCEPT
-/// `DeleteContinuousDeploymentPolicy`, whose recorded behaviour refuses a well-formed token
-/// that is not the policy's with `InvalidIfMatchVersion` as well — "missing or not valid"
-/// read as "not valid FOR THIS RESOURCE". That operation therefore compares the token itself
-/// (see its handler) rather than calling this, and the difference is deliberate: do not
-/// "correct" either side into the other.
+/// That split is what every conditional WRITE of this service answers with. The one
+/// operation that departs from it is `CopyDistribution`, whose `If-Match` names the version
+/// of the primary distribution it READS rather than a precondition on anything it writes:
+/// recorded behaviour refuses every value that is not that version with
+/// `InvalidIfMatchVersion`, so that handler asks this only whether the header names the
+/// current version (see its own docs). The difference is deliberate: do not "correct" either
+/// side into the other.
 pub fn check_if_match(current: &str, if_match: Option<&str>) -> IfMatch {
     let Some(value) = if_match_version(if_match) else {
         return IfMatch::Invalid;

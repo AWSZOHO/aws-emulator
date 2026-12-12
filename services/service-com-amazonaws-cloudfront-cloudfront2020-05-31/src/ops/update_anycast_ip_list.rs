@@ -12,9 +12,14 @@
 //! this operation cannot read, 400 `InvalidArgument`, exactly as the read of the same resource
 //! (`GetAnycastIpList`) answers it — before the store is consulted and before the `If-Match`
 //! precondition, neither of which can say anything about an identifier that addresses
-//! nothing. An identifier the operation CAN read that no stored list carries is
-//! `EntityNotFound`, and an `If-Match` that is not the list's current version is refused
-//! before anything is written.
+//! nothing. The FORM of the `If-Match` header is the next thing the request alone decides:
+//! a header that carries no version token at all is "the If-Match version is missing or not
+//! valid" (400 `InvalidIfMatchVersion`) whatever the store holds, so it is answered BEFORE
+//! the lookup ([`crate::state::if_match_version`]). Only then is the identifier resolved —
+//! one the operation can read that no stored list carries is `EntityNotFound` — and only
+//! then is the token compared against the stored version, where a well-formed token that is
+//! not the current one is a failed precondition. Every refusal is answered before anything
+//! is written.
 //!
 //! The TARGET is therefore resolved before anything the BODY submits is read: an identifier no
 //! list answers to is the absent list whatever `IpAddressType` or `IpamCidrConfigs` the request
@@ -191,6 +196,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The FORM of the `If-Match` header is a property of the HEADER the request carried:
+        // no version of any list could make an absent or unreadable token valid, so "the
+        // If-Match version is missing or not valid" is answered against nothing but that
+        // header — before the store is consulted, and therefore however the identifier
+        // resolves. The member is `@required`, so a request stating no header at all is
+        // refused at the request boundary and never reaches here.
+        if crate::state::if_match_version(Some(input.if_match.as_str())).is_none() {
+            return Err(UpdateAnycastIpListErrorModeled::InvalidIfMatchVersion(
+                crate::state::invalid_if_match_version(),
+            )
+            .into());
+        }
+
         let now = SystemTime::now();
         let mut store = state.lock();
         // Materialise the deployment the clock already owes, so the precondition below is
@@ -211,11 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The precondition is checked against the STORED version, so an update only lands
-        // on the list its caller actually read: a token that is no version token at all is
-        // "missing or not valid", and a well-formed token that is not the current one is a
-        // failed precondition.
+        // on the list its caller actually read: a well-formed token that is not the current
+        // one is a failed precondition.
         match crate::state::check_if_match(&current_etag, Some(input.if_match.as_str())) {
             IfMatch::Current => {}
+            // Unreachable: the header's form was judged above, and the same refusal answers it.
             IfMatch::Invalid => {
                 return Err(UpdateAnycastIpListErrorModeled::InvalidIfMatchVersion(
                     crate::state::invalid_if_match_version(),

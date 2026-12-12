@@ -226,6 +226,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The FORM of the `If-Match` header belongs to that same class: no version of any
+        // tenant could make a header carrying no version token at all valid, so "the If-Match
+        // version is missing or not valid" is answered against nothing but that header —
+        // before the store is consulted, and therefore however the id resolves
+        // ([`crate::state::if_match_version`]). The member is `@required`, so a request
+        // stating no header at all is refused at the request boundary and never reaches here.
+        if crate::state::if_match_version(Some(input.if_match.as_str())).is_none() {
+            return Err(UpdateDistributionTenantErrorModeled::InvalidIfMatchVersion(
+                crate::state::invalid_if_match_version(),
+            )
+            .into());
+        }
         let stated_domains: Option<Vec<crate::state::TenantDomain>> =
             input.domains.as_ref().map(|domains| {
                 domains
@@ -307,13 +319,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             || tenant.managed_certificate.is_some();
 
         // "The value of the ETag header that you received when retrieving the distribution
-        // tenant to update": the version the update runs under. A value that is no version
-        // token at all is "the `If-Match` version is missing or not valid", while a
-        // well-formed token that is not the stored one is a failed precondition. The member
-        // is `@required`, so a request stating no `If-Match` is refused at the request
-        // boundary and never reaches here.
+        // tenant to update": the version the update runs under, compared against the STORED
+        // one, so a well-formed token that is not the stored one is a failed precondition.
+        // The FORM of the header was judged above, against the header alone.
         match crate::state::check_if_match(&current_etag, Some(input.if_match.as_str())) {
             IfMatch::Current => {}
+            // Unreachable: the header's form was judged above, and the same refusal answers it.
             IfMatch::Invalid => {
                 return Err(UpdateDistributionTenantErrorModeled::InvalidIfMatchVersion(
                     crate::state::invalid_if_match_version(),

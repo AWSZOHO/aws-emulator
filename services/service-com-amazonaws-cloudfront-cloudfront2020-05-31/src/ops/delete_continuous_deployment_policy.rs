@@ -10,24 +10,24 @@
 //! The refusals, in the order they are checked — each one BEFORE anything is removed, so a
 //! refused delete leaves the policy readable at the version it already had:
 //!
-//! * an `If-Match` that is absent, is not a version token at all, or is not THIS policy's
-//!   current version — `InvalidIfMatchVersion` (HTTP 400): the modelled sentence is "the
-//!   If-Match version is missing or not valid", and recorded behaviour refuses a stale
-//!   version of this resource with it too, so what the header has to carry is the policy's
-//!   current token. The form of the header is a property of the request, so a header no
-//!   version could make valid is answered before the id is resolved
+//! * an `If-Match` that is absent or is not a version token at all — `InvalidIfMatchVersion`
+//!   (HTTP 400): the modelled sentence is "the If-Match version is missing or not valid",
+//!   and the form of the header is a property of the request, so a header no version could
+//!   make valid is answered before the id is resolved
 //!   ([`crate::state::if_match_version`]) — and so is a header carrying a version for an id
-//!   no stored policy holds, since such an id has no current version for any header to
+//!   no stored policy could hold, since such an id has no current version for any header to
 //!   carry;
+//! * an `If-Match` that carries a version token which is not THIS policy's current one —
+//!   `PreconditionFailed` (HTTP 412) under the OPERATION-level sentence this surface words a
+//!   failed precondition with ([`crate::state::precondition_failed_for_this_operation`]):
+//!   the header could name a version, it just does not name the one the policy stands at,
+//!   which is the precondition this delete did not meet;
 //! * a policy a stored distribution still attaches — `ContinuousDeploymentPolicyInUse`
 //!   (HTTP 409), "The specified continuous deployment policy is currently associated with a
 //!   distribution" ([`crate::state::CONTINUOUS_DEPLOYMENT_POLICY_IN_USE_MESSAGE`] is the wire
 //!   sentence, which differs from the model's documentation of the shape)
 //!   ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::distribution_using_continuous_deployment_policy`]).
 //!
-//! `PreconditionFailed` is modelled but not reachable here: the one precondition this
-//! operation evaluates is the `If-Match` version, which recorded behaviour refuses with
-//! `InvalidIfMatchVersion` whether it is unusable or merely out of date.
 //! `NoSuchContinuousDeploymentPolicy` is reachable for an id that ADDRESSES a policy — one in
 //! the shape a policy id takes, which the store simply holds nothing for — and unreachable
 //! for an id outside that shape, which is answered on the header instead.
@@ -249,13 +249,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The precondition is checked against the STORED version: a delete only lands on
-        // the version its caller actually read. "The If-Match version is missing or not
-        // valid" covers a version that is not this resource's, which is what recorded
-        // behaviour answers a stale token with.
+        // the version its caller actually read. A header that CAN name a version but does
+        // not name this policy's current one is the precondition this request did not meet,
+        // worded as this surface words a failed precondition.
         if submitted_version != current_etag {
             return Err(
-                DeleteContinuousDeploymentPolicyErrorModeled::InvalidIfMatchVersion(
-                    crate::state::invalid_if_match_version(),
+                DeleteContinuousDeploymentPolicyErrorModeled::PreconditionFailed(
+                    crate::state::precondition_failed_for_this_operation(),
                 )
                 .into(),
             );

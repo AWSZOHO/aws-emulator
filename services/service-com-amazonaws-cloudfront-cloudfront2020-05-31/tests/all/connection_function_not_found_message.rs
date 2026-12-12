@@ -11,9 +11,12 @@
 //!
 //! The rows differ along everything that rule generalises over:
 //!
-//! * the OPERATION: the describe, the code read, the delete, the publish and the listing of
+//! * the OPERATION: the describe, the code read, the delete and the listing of
 //!   the distributions a connection function serves — every operation of this surface whose
-//!   model names `EntityNotFound` and whose handler resolves a connection function;
+//!   model names `EntityNotFound` and whose handler answers an unresolved connection function
+//!   with it. The PUBLISH is not among them: its `If-Match` is `@required` and states the
+//!   version the addressed function stands at, so an identifier nothing answers to is refused
+//!   on that header instead ([`crate::if_match_form_precedes_the_lookup`] covers it);
 //! * the IDENTIFIER NAMESPACE the request addressed the resource in: a minted-shaped id
 //!   that was never allocated, a name nothing was created under, and the id, the name and —
 //!   where the operation takes the identifier as a query parameter rather than as a path
@@ -72,8 +75,6 @@ enum Op {
     ReadCode(Option<&'static str>),
     /// `DeleteConnectionFunction`, carrying the version token the row names.
     Delete,
-    /// `PublishConnectionFunction`, carrying the version token the row names.
-    Publish,
     /// `ListDistributionsByConnectionFunction`.
     ListDistributions,
 }
@@ -98,7 +99,6 @@ async fn refuse(
         Op::Describe(stage) => describe_connection_function(router, identifier, stage).await,
         Op::ReadCode(stage) => get_connection_function_refusal(router, identifier, stage).await,
         Op::Delete => delete_connection_function(router, identifier, token).await,
-        Op::Publish => publish_connection_function(router, identifier, token).await,
         Op::ListDistributions => list_by_function(router, identifier, "").await,
     }
 }
@@ -240,18 +240,6 @@ async fn every_connection_function_refusal_carries_the_fixed_sentence() {
             "the delete, a minted-shaped id never allocated, a token nothing holds",
             Op::Delete,
             "cf_1111111111111".to_string(),
-            UNHELD_VERSION_TOKEN,
-        ),
-        (
-            "the publish, the dead id, the version token it really stood at",
-            Op::Publish,
-            dead.id.clone(),
-            dead.etag.as_str(),
-        ),
-        (
-            "the publish, a name never created, a token nothing holds",
-            Op::Publish,
-            "absent_fn".to_string(),
             UNHELD_VERSION_TOKEN,
         ),
         (

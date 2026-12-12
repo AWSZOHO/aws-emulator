@@ -11,14 +11,18 @@
 //! written in (decimal digits and uppercase ASCII, carrying no separator, at any width) under a
 //! letter no kind of this service issues an identifier under — could have been
 //! issued, and WHICH identifier of such a form was issued is a property of the STORE alone.
-//! The target is therefore resolved FIRST: an identifier of that class no stored list answers
-//! to is the list that is ABSENT (`EntityNotFound`, HTTP 404, this resource's fixed
-//! not-found sentence), whatever the `If-Match` precondition carries and whatever the body
-//! submits. The form table of the whole surface lives in
+//! The target is therefore resolved before the body is read and before the precondition is
+//! compared: an identifier of that class no stored list answers to is the list that is ABSENT
+//! (`EntityNotFound`, HTTP 404, this resource's fixed not-found sentence), whatever the body
+//! submits and whatever version the `If-Match` names. What is decided EARLIER than the lookup
+//! is the FORM of that header — a property of the header alone, so a value that is no version
+//! token at all is `InvalidIfMatchVersion` (HTTP 400) whichever identifier the request
+//! addresses ([`crate::if_match_form_precedes_the_lookup`] is that rule's own suite). The form
+//! table of the whole surface lives in
 //! [`crate::anycast_ip_list_identifier_forms`]; what this suite pins is that the answer for an
 //! identifier of this class is INVARIANT across the dimensions the handler reads after the
-//! lookup — so the lookup really does come first — while a value written in NEITHER form stays
-//! the argument the operation cannot read.
+//! lookup — so the lookup really does come before them — while a value written in NEITHER form
+//! stays the argument the operation cannot read.
 //!
 //! The rows differ along what the rule generalises over: the width and composition of the
 //! identifier (digits alone, uppercase letters alone, both mixed, one character and far wider
@@ -33,8 +37,8 @@
 //! [`crate::anycast_ip_list_update`]'s, reused rather than copied.
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
-    id_format_invalid_message, ANYCAST_IP_LIST_NOT_FOUND_MESSAGE, IP_ADDRESS_TYPE_IPV4,
-    IP_ADDRESS_TYPE_IPV6,
+    id_format_invalid_message, ANYCAST_IP_LIST_NOT_FOUND_MESSAGE, INVALID_IF_MATCH_VERSION_MESSAGE,
+    IP_ADDRESS_TYPE_IPV4, IP_ADDRESS_TYPE_IPV6,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -75,14 +79,21 @@ fn never_issued_entity_identifiers() -> Vec<(&'static str, String)> {
 
 /// Every `If-Match` the update can run under: the live list's current version, a value that is
 /// no version token at all, and a well-formed token this service never minted. `IfMatch` is a
-/// required member, so there is no row without one.
-fn if_match_forms(current: &str) -> Vec<(&'static str, String)> {
+/// required member, so there is no row without one. The flag says whether the value could name
+/// a version AT ALL, which is what decides whether the answer is the identifier's or the
+/// header's.
+fn if_match_forms(current: &str) -> Vec<(&'static str, String, bool)> {
     vec![
-        ("the live list's current version", current.to_string()),
-        ("a value that is no version token", "not-a-version".to_string()),
+        ("the live list's current version", current.to_string(), true),
+        (
+            "a value that is no version token",
+            "not-a-version".to_string(),
+            false,
+        ),
         (
             "a well-formed token never minted",
             "E1PDK09ESLDGHD".to_string(),
+            true,
         ),
     ]
 }
@@ -100,13 +111,23 @@ fn stated(answer: &Answer) -> (u16, String, String) {
     )
 }
 
-/// The one answer every row of the class has to carry: the absent list, under this resource's
-/// fixed not-found sentence.
+/// The one answer every row of the class has to carry when its header could name a version:
+/// the absent list, under this resource's fixed not-found sentence.
 fn absent_list() -> (u16, String, String) {
     (
         404,
         "EntityNotFound".to_string(),
         ANYCAST_IP_LIST_NOT_FOUND_MESSAGE.to_string(),
+    )
+}
+
+/// What a row whose header could name NO version carries instead: the invalid `If-Match`
+/// version, decided against the header alone and therefore ahead of the lookup.
+fn invalid_if_match() -> (u16, String, String) {
+    (
+        400,
+        "InvalidIfMatchVersion".to_string(),
+        INVALID_IF_MATCH_VERSION_MESSAGE.to_string(),
     )
 }
 
@@ -152,9 +173,15 @@ async fn an_entity_form_identifier_no_list_holds_is_the_absent_list_on_both_rout
         );
 
         // The MUTATION resolves it before the precondition it would be checked against and
-        // before anything the body submits, so every combination of the two answers exactly
-        // what the read answered.
-        for (header_case, if_match) in if_match_forms(&etag) {
+        // before anything the body submits, so every combination of those two answers exactly
+        // what the read answered — except where the header could name NO version at all,
+        // which is decided before the identifier is resolved and so answers on the header.
+        for (header_case, if_match, names_a_version) in if_match_forms(&etag) {
+            let expected = if names_a_version {
+                expected.clone()
+            } else {
+                invalid_if_match()
+            };
             for (body_case, ip_address_type, ipam_cidr_configs) in [
                 (
                     "an address type it could apply",
