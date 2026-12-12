@@ -22,7 +22,9 @@
 //! * An update that states a `TtlDuration` of its own must carry an `EventTime`, since the
 //!   two together state the instant the record expires at; the refusal states that rule and
 //!   nothing of this request. An update that states no `TtlDuration` carries no such
-//!   requirement, whatever TTL the record already stands under.
+//!   requirement, whatever TTL the record already stands under or its feature group
+//!   defaults to — and the refusal's message, being this service's fixed text for the error
+//!   class, reads the same whatever TTL is in force.
 //! * A value outside a modelled constraint is refused with a message BUILT FROM THE
 //!   REQUEST, and for a `@length` broken by a LIST member the value the clause states is
 //!   the list itself, rendered as a list of the modelled structure renders.
@@ -602,15 +604,18 @@ async fn a_stale_event_time_states_the_conflict_and_leaves_the_record_standing()
 /// the status the update must answer.
 type TtlRow<'a> = (&'a str, Option<f64>, Option<Value>, bool, u16);
 
+/// The fixed text `UpdateRecord` words this error class with: it names the two members the
+/// rule is about, the way a TTL can also be in force without the request naming one, and
+/// the feature a request carries an event time in — and nothing of this request or this
+/// feature group. The text is the service's statement of the CLASS, so it is the same
+/// whatever branch reached it and whatever TTL the feature group carries.
+const EVENT_TIME_REQUIRED_FOR_TTL: &str =
+    "Validation Error: EventTime is required when TtlDuration is specified or when the feature \
+     group has a default TTL configured. Include the EventTime feature in the Features list.";
+
 #[tokio::test]
 async fn an_update_stating_a_ttl_duration_requires_an_event_time_and_states_the_whole_rule() {
-    // The rule's fixed text, as the service words this error class: it names the two
-    // members the rule is about, the way a TTL can also be in force without the request
-    // naming one, and the feature a request carries an event time in — and nothing of this
-    // request or this feature group.
-    let expected = "Validation Error: EventTime is required when TtlDuration is specified or when \
-                    the feature group has a default TTL configured. Include the EventTime feature \
-                    in the Features list.";
+    let expected = EVENT_TIME_REQUIRED_FOR_TTL;
 
     // The class the rule spans: whether the REQUEST states a `TtlDuration`, crossed with
     // whether the feature group carries a default TTL and whether the update carries an
@@ -654,6 +659,27 @@ async fn an_update_stating_a_ttl_duration_requires_an_event_time_and_states_the_
             "a request TtlDuration in seconds, no EventTime",
             None,
             Some(json!({ "Unit": "Seconds", "Value": 30 })),
+            false,
+            400,
+        ),
+        (
+            "a request TtlDuration in minutes, no EventTime",
+            None,
+            Some(json!({ "Unit": "Minutes", "Value": 15 })),
+            false,
+            400,
+        ),
+        (
+            "a default TTL in minutes on the feature group, no EventTime",
+            Some(1_800.0),
+            None,
+            false,
+            200,
+        ),
+        (
+            "a default TTL in seconds and a request TtlDuration in minutes, no EventTime",
+            Some(30.0),
+            Some(json!({ "Unit": "Minutes", "Value": 5 })),
             false,
             400,
         ),
@@ -728,6 +754,14 @@ async fn an_update_stating_a_ttl_duration_requires_an_event_time_and_states_the_
              {answered:?}"
         );
         if expected_status == 200 {
+            // A served update is observable through a later read: the posted value is what
+            // `GetRecord` serves for that feature, so a row that answers 200 proves the
+            // merge landed rather than that the call returned.
+            let served = emulator.record_pairs("rec-ttl").await;
+            assert!(
+                served.contains(&("feature_a".to_owned(), "applied".to_owned())),
+                "case {case:?}: expected the applied update to be served back, got {served:?}"
+            );
             continue;
         }
         let code = error_code(&answered);

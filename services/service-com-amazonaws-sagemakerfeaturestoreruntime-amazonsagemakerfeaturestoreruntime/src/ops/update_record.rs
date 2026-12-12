@@ -26,7 +26,10 @@
 //! state the instant `ExpiresAt` is — and one that does not is refused with
 //! `ValidationError` (400). A request that states no `TtlDuration` needs no `EventTime`,
 //! whatever TTL the record or its feature group already stands under, because the expiry
-//! is then re-derived from the event time the record keeps. A posted feature value under
+//! is then re-derived from the event time the record keeps — while the MESSAGE that
+//! refusal carries is this service's fixed text for the error class, which words the rule
+//! more widely than the condition refused on ([`EVENT_TIME_REQUIRED_FOR_TTL`]). A posted
+//! feature value under
 //! one of the three names Feature Store RESERVES — the columns it adds to every offline
 //! record, which no feature group may declare
 //! ([`crate::state::reserved_feature_posted`]) — names no feature of the group and is
@@ -614,6 +617,15 @@ const CONFLICTING_EVENT_TIME: &str =
 /// about, the way a TTL can also be in force without the request naming one, and the
 /// feature a request carries an event time in — and nothing of this request or this
 /// feature group.
+///
+/// The wording is the service's statement of the error CLASS, which is wider than the
+/// condition this operation refuses on: the refusal above fires on the `TtlDuration` THIS
+/// REQUEST states, the one trigger the operation documents ("If you specify a
+/// `TtlDuration`, you must also provide an `EventTime` in the request"), while a request
+/// that states none is served whatever default TTL its feature group carries, because the
+/// expiry is then re-derived from the event time the record keeps. A message is the
+/// service's fixed text for the class, not a restatement of the branch that reached it, so
+/// the clause about a feature group's default TTL stays as the service words it.
 const EVENT_TIME_REQUIRED_FOR_TTL: &str =
     "Validation Error: EventTime is required when TtlDuration is specified or when the feature \
      group has a default TTL configured. Include the EventTime feature in the Features list.";
