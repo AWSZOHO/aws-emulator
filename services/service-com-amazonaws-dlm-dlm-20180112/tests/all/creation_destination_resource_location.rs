@@ -32,7 +32,10 @@
 //!   Region it allows and on the destination it rules out;
 //! * a schedule that states no destination, which asks for the member's
 //!   documented default (`CLOUD`), and a configuration that states no resource
-//!   location, which states nothing for a destination to be judged against;
+//!   location, which states nothing for a destination to be judged against and
+//!   is stored with the location its own schedules' destinations are allowed
+//!   under — including every pair of destinations two schedules can state, one
+//!   pair of which no single location allows;
 //! * each row through both write paths (the create and the update, which run the
 //!   one rule) and at two positions of `Schedules` (`@length(min: 1, max: 4)`),
 //!   beside a schedule that states no destination of its own;
@@ -40,7 +43,10 @@
 //!   the member rather than for these sentences.
 //!
 //! Every refusal is checked to have stored and changed nothing, and every
-//! accepted configuration is read back through `GetLifecyclePolicy`.
+//! accepted configuration is read back through `GetLifecyclePolicy` and then fed
+//! BACK to both write paths: the configuration a read reports is one the create
+//! and the update accept unchanged, which is the ordinary read-modify-write
+//! flow.
 
 use std::sync::Arc;
 
@@ -378,6 +384,59 @@ async fn subject(router: &MultiServiceRouter) -> String {
     created.policy_id()
 }
 
+/// The `ResourceLocationValues` member the stored configuration of `row` must
+/// report: the location the row stated, else the one the service fills in for a
+/// configuration that stated none — the first location of the catalog whose
+/// bullet allows the destination its schedule creates in ([`allows`]), which is
+/// the in-Region location for a schedule creating in a Region (one stating no
+/// destination of its own included) and the location naming the same place for a
+/// schedule creating in a Local Zone or on an Outpost, the only location that
+/// allows either.
+fn expected_resource_location(row: &DestinationCase) -> &'static str {
+    if let Some(stated) = row.resource_location {
+        return stated;
+    }
+    let destination = row.location.unwrap_or(IN_REGION_LOCATION);
+    RESOURCE_LOCATION_VALUES
+        .into_iter()
+        .find(|resource_location| allows(resource_location, destination))
+        .unwrap_or_else(|| panic!("this test states no location allowing {destination:?}"))
+}
+
+/// Assert the configuration a read REPORTS is one both write paths accept back
+/// unchanged — the ordinary read-modify-write flow: `reported` is fed to an
+/// update of the policy it was read from and to a create of a new policy, and
+/// each must answer HTTP 200 and report that same configuration again.
+async fn assert_round_trips(router: &MultiServiceRouter, case: &str, id: &str, reported: &Value) {
+    let answer = update(router, id, reported.clone()).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: an update must accept back the configuration a read reports, got {} \
+         with {:?} for {reported:?}",
+        answer.status, answer.body
+    );
+    let reread = at(get(router, id).await.policy(), "/PolicyDetails");
+    assert_eq!(
+        &reread, reported,
+        "case {case:?}: feeding a reported configuration back must change nothing, got \
+         {reread:?} for {reported:?}"
+    );
+
+    let answer = create(router, case, reported.clone()).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: a create must accept the configuration a read reports, got {} with \
+         {:?} for {reported:?}",
+        answer.status, answer.body
+    );
+    let created = at(get(router, &answer.policy_id()).await.policy(), "/PolicyDetails");
+    assert_eq!(
+        &created, reported,
+        "case {case:?}: a policy created from a reported configuration must report it again, \
+         got {created:?} for {reported:?}"
+    );
+}
+
 /// Run every row against the create (as the only schedule and as the second of
 /// two) and against the update, asserting a refused request stores and changes
 /// nothing and an accepted one is read back carrying both members it stated.
@@ -410,7 +469,8 @@ async fn assert_destination_cases(rows: Vec<DestinationCase>) {
                         before + 1,
                         "case {case:?}: an accepted create must store its policy"
                     );
-                    let stored = at(get(&router, &answer.policy_id()).await.policy(), "/PolicyDetails");
+                    let policy_id = answer.policy_id();
+                    let stored = at(get(&router, &policy_id).await.policy(), "/PolicyDetails");
                     assert_eq!(
                         at(
                             &stored,
@@ -422,10 +482,11 @@ async fn assert_destination_cases(rows: Vec<DestinationCase>) {
                     );
                     assert_eq!(
                         at(&stored, "/ResourceLocations"),
-                        json!([row.resource_location.unwrap_or(IN_REGION_LOCATION)]),
-                        "case {case:?}: the stored configuration must report where its \
-                         resources live, got {stored:?}"
+                        json!([expected_resource_location(&row)]),
+                        "case {case:?}: the stored configuration must report a location its \
+                         schedules' destinations are allowed under, got {stored:?}"
                     );
+                    assert_round_trips(&router, &case, &policy_id, &stored).await;
                 }
                 Owed::Refused { .. } => assert_eq!(
                     policy_count(&router).await,
@@ -452,6 +513,13 @@ async fn assert_destination_cases(rows: Vec<DestinationCase>) {
                         "case {case:?}: an accepted update must store the destination it \
                          stated, got {read:?}"
                     );
+                    assert_eq!(
+                        at(&read, "/ResourceLocations"),
+                        json!([expected_resource_location(&row)]),
+                        "case {case:?}: an accepted update must store a location its \
+                         schedules' destinations are allowed under, got {read:?}"
+                    );
+                    assert_round_trips(&router, &case, &subject_id, &read).await;
                     // Leave the subject holding the accepted configuration
                     // again, so the next row compares against a known state.
                     let answer = update(&router, &subject_id, restored.clone()).await;
@@ -519,9 +587,10 @@ async fn a_destination_must_be_allowed_by_the_location_of_the_targeted_resources
 /// destination asks for `CreateRule$Location`'s documented default, `CLOUD`,
 /// which every location allows as the source Region or its parent Region; and a
 /// configuration that states no resource location states nothing for a
-/// destination to be judged against, so every destination stays accepted —
-/// which is what keeps the configuration a read of such a policy reports one
-/// the update accepts back.
+/// destination to be judged against, so every destination stays accepted — and
+/// the location the service then fills in for it is the one its own schedules'
+/// destinations are allowed under, which is what keeps the configuration a read
+/// of such a policy reports one the create and the update accept back.
 #[tokio::test]
 async fn a_member_a_request_left_out_is_judged_against_nothing() {
     let mut rows = vec![DestinationCase {
@@ -651,4 +720,80 @@ async fn an_event_based_policy_is_refused_for_the_members_it_may_not_state() {
         before,
         "case {case:?}: a refused create must store no policy"
     );
+}
+
+/// RULE, for the location the service fills in: it is the location whose bullet
+/// allows EVERY destination the configuration's schedules state, so a
+/// configuration whose schedules create their snapshots in two places no single
+/// location allows has none filled in at all — `ResourceLocationList` is
+/// `@length(min: 1, max: 1)`, so there is one location to state and no location
+/// allows both an Outpost and a Local Zone — rather than one these sentences
+/// rule out beside the destinations stored next to it.
+///
+/// Every pair of destinations `LocationValues` offers is driven, through both
+/// write paths, and each stored configuration is fed back to prove a read of it
+/// is accepted again.
+#[tokio::test]
+async fn a_configuration_whose_destinations_share_no_location_has_none_filled_in() {
+    let router = emulator();
+    let subject_id = subject(&router).await;
+
+    for first in LOCATION_VALUES {
+        for second in LOCATION_VALUES {
+            let case = format!(
+                "a schedule creating in {first} beside one creating in {second}, with no \
+                 ResourceLocations"
+            );
+            let details = snapshot_details(
+                None,
+                vec![
+                    schedule(OTHER_SCHEDULE, Some(first)),
+                    schedule(SUBJECT_SCHEDULE, Some(second)),
+                ],
+            );
+            // The location both destinations are allowed under, when there is
+            // one: the catalog's own pairing, read over both schedules.
+            let shared = RESOURCE_LOCATION_VALUES
+                .into_iter()
+                .find(|resource_location| {
+                    allows(resource_location, first) && allows(resource_location, second)
+                })
+                .map(|resource_location| json!([resource_location]))
+                .unwrap_or(Value::Null);
+
+            for (path, answer) in [
+                ("create", create(&router, &case, details.clone()).await),
+                ("update", update(&router, &subject_id, details.clone()).await),
+            ] {
+                let case = format!("{case} (through the {path})");
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: a configuration stating no resource location is accepted, \
+                     got {} with {:?}",
+                    answer.status, answer.body
+                );
+                let id = if path == "create" {
+                    answer.policy_id()
+                } else {
+                    subject_id.clone()
+                };
+                let stored = at(get(&router, &id).await.policy(), "/PolicyDetails");
+                assert_eq!(
+                    at(&stored, "/ResourceLocations"),
+                    shared,
+                    "case {case:?}: the stored configuration must state the location both \
+                     destinations are allowed under, and none when there is none, got {stored:?}"
+                );
+                for (index, destination) in [first, second].into_iter().enumerate() {
+                    assert_eq!(
+                        at(&stored, &format!("/Schedules/{index}/CreateRule/Location")),
+                        json!(destination),
+                        "case {case:?}: schedule {index} must report the destination it \
+                         created in, got {stored:?}"
+                    );
+                }
+                assert_round_trips(&router, &case, &id, &stored).await;
+            }
+        }
+    }
 }

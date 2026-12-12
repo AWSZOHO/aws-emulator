@@ -472,6 +472,36 @@ fn cases() -> Vec<Case> {
     cases
 }
 
+/// The `PolicyDetails$ResourceLocations` a read reports for a configuration that
+/// configures schedules and states none: where its resources have to live for
+/// its schedules to create their snapshots where they state they do.
+///
+/// Each `LocationValues` member names the same place as the
+/// `ResourceLocationValues` member at its own index, and the in-Region
+/// destination is every location's parent Region, so the location filled in is
+/// the one paired with the destination outside a Region the schedules state,
+/// else the in-Region location itself.
+fn materialized_resource_locations(sent_details: &Value) -> Value {
+    let mut filled = CLOUD;
+    let schedules = member(sent_details, "Schedules");
+    for schedule in schedules.as_array().into_iter().flatten() {
+        let create_rule = member(schedule, "CreateRule");
+        let stated = member(&create_rule, "Location");
+        let Some(stated) = stated.as_str() else {
+            continue;
+        };
+        if stated == CLOUD {
+            continue;
+        }
+        let index = LOCATION_VALUES
+            .iter()
+            .position(|location| *location == stated)
+            .unwrap_or_else(|| panic!("this test states no destination {stated:?}"));
+        filled = RESOURCE_LOCATION_VALUES[index];
+    }
+    json!([filled])
+}
+
 /// Assert the whole rule against one read `policy`, created from `request`.
 fn assert_read_satisfies_the_rule(case: &str, request: &Value, policy: &Value) {
     // Nothing the request stated is lost. This is the half of the rule that is
@@ -537,7 +567,7 @@ fn assert_read_satisfies_the_rule(case: &str, request: &Value, policy: &Value) {
     let sent_locations = member(&sent_details, "ResourceLocations");
     let configures_schedules = member(&sent_details, "Schedules") != Value::Null;
     let expected_locations = match (&sent_locations, configures_schedules) {
-        (Value::Null, true) => json!([CLOUD]),
+        (Value::Null, true) => materialized_resource_locations(&sent_details),
         _ => sent_locations.clone(),
     };
     assert_eq!(

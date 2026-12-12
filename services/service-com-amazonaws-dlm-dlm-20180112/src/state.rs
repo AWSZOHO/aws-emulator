@@ -70,10 +70,11 @@ pub use cross_region_copy_location::cross_region_copy_location_violation;
 /// Where a policy may create the snapshots of the resources it targets — the
 /// sentences pairing `CreateRule$Location` with the
 /// `PolicyDetails$ResourceLocations` beside it — which both write paths judge
-/// through [`creation_destination_violation`] before their first write.
+/// through [`creation_destination_violation`] before their first write, and read
+/// the location they materialize off through [`materialized_resource_location`].
 mod creation_destination;
 
-pub use creation_destination::creation_destination_violation;
+pub use creation_destination::{creation_destination_violation, materialized_resource_location};
 
 /// Which Regions a MultiAvailabilityZone policy may copy its snapshots to — the
 /// two sentences `CrossRegionCopyConfiguration$Destinations` states about the
@@ -288,10 +289,12 @@ pub fn multi_availability_zone_policy(policy_class: Option<&str>) -> bool {
 pub const POLICY_CLASS_QUOTA_PER_REGION: usize = 1;
 
 /// Where a custom snapshot or AMI policy's targets live when the request states
-/// no `PolicyDetails$ResourceLocations`, and where a schedule creates its
-/// snapshots when it states no `CreateRule$Location`: both members name the
-/// in-Region location `CLOUD` ("If the source resources are located in a Region,
-/// specify `CLOUD`", and `CreateRule$Location` documents "Default: `CLOUD`").
+/// no `PolicyDetails$ResourceLocations` and its schedules create their snapshots
+/// in a Region ([`materialized_resource_location`]), and where a schedule
+/// creates its snapshots when it states no `CreateRule$Location`: both members
+/// name the in-Region location `CLOUD` ("If the source resources are located in
+/// a Region, specify `CLOUD`", and `CreateRule$Location` documents "Default:
+/// `CLOUD`").
 pub const CLOUD_LOCATION: &str = "CLOUD";
 
 /// Whether a schedule copies the source resource's tags when the request states
@@ -764,9 +767,16 @@ pub fn no_default_policy_manages(stated: &str) -> InvalidRequestException {
 ///   ("The default is `EBS_SNAPSHOT_MANAGEMENT`"), whatever the policy targets.
 ///   Stamping it is what leaves no stored configuration whose type contradicts
 ///   the type every read of the policy reports.
-/// * `ResourceLocations` — `[CLOUD]`, the in-Region location. The member is
-///   `@length(min: 1, max: 1)`, so a read of a custom snapshot or AMI policy
-///   reports exactly one location.
+/// * `ResourceLocations` — where the resources the policy backs up have to live
+///   for its schedules to create their snapshots where they state they do
+///   ([`materialized_resource_location`]): the in-Region location for a
+///   configuration whose schedules create their snapshots in a Region, and the
+///   Local Zone or Outpost location for one whose schedule creates them outside
+///   it. The member is `@length(min: 1, max: 1)`, so a read of a custom snapshot
+///   or AMI policy reports exactly one location — unless no single location
+///   allows every destination its schedules state, when nothing is stamped
+///   rather than a location the service's own rules refuse beside those
+///   destinations.
 /// * per schedule — `CopyTags` false, the two rule intervals' zero,
 ///   `CreateRule$Location` `CLOUD` (its documented default) for a SNAPSHOT policy
 ///   only, since that member is `[Custom snapshot policies only]`, and a
@@ -844,9 +854,20 @@ pub fn materialized_policy_details(
     // is what states the type, stamped just above.
     let creates_snapshots = details.policy_type.as_deref() != Some(IMAGE_POLICY_TYPE);
 
-    details
-        .resource_locations
-        .get_or_insert_with(|| vec![CLOUD_LOCATION.to_string()]);
+    // Where the resources this policy backs up live, for a configuration that
+    // stated no location: the one location its own schedules' destinations are
+    // allowed under ([`materialized_resource_location`]), which is the in-Region
+    // location for the schedules that create their snapshots in a Region — the
+    // ones stating no destination of their own included, since the member's
+    // documented default is that same in-Region destination. Read off the
+    // pairing both write paths judge a STATED location by, so the stored
+    // configuration never carries a location those sentences rule out beside
+    // the destinations stored next to it, and a read of it reports a
+    // configuration the create and the update accept back unchanged.
+    if details.resource_locations.is_none() {
+        details.resource_locations =
+            materialized_resource_location(&details).map(|location| vec![location.to_string()]);
+    }
     for schedule in details.schedules.iter_mut().flatten() {
         schedule.copy_tags.get_or_insert(DEFAULT_SCHEDULE_COPY_TAGS);
         if let Some(create_rule) = schedule.create_rule.as_mut() {

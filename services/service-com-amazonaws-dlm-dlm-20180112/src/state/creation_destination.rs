@@ -37,13 +37,20 @@
 //! no resource location states nothing about where its resources live for a
 //! destination to be judged against, and a schedule that states no destination
 //! asks for the member's documented default, `CLOUD` — the parent Region every
-//! one of the three bullets allows. The in-Region location the service
-//! MATERIALIZES onto a stored snapshot policy that stated none
+//! one of the three bullets allows. The location the service MATERIALIZES onto a
+//! stored snapshot or AMI policy that stated none
 //! ([`super::materialized_policy_details`]) is the filler a read reports rather
 //! than a location the caller chose, so it is not read here as a statement
 //! either — exactly as the materialized creation interval is not read as an
 //! interval a request stated
 //! ([`super::schedule_with_unsupported_create_interval`]).
+//!
+//! That filler is read OFF these same bullets ([`materialized_resource_location`]),
+//! because the one pairing decides both halves: the location a stored
+//! configuration reports has to be one its own schedules' destinations are
+//! allowed under, so what the service fills in is never a value these sentences
+//! rule out and the configuration a read reports is one the create and the
+//! update accept back unchanged.
 
 use super::*;
 
@@ -151,6 +158,49 @@ pub fn creation_destination_violation(
                 location,
             ))
         })
+}
+
+/// Where the resources of `details` have to live for its schedules to create
+/// their snapshots where they state they do: the `ResourceLocationValues` member
+/// whose bullet allows EVERY destination they state, or `None` when no
+/// documented location allows them all.
+///
+/// This is the location the service fills in for a custom snapshot or AMI
+/// configuration that states no `PolicyDetails$ResourceLocations`
+/// ([`super::materialized_policy_details`]), read off the SAME pairing
+/// [`creation_destination_violation`] judges a stated location by, so the filler
+/// is never a location those sentences rule out for the configuration carrying
+/// it — and the configuration a read reports is one both write paths accept back
+/// unchanged. A configuration whose schedules all create their snapshots in a
+/// Region, the destination's documented default included, gets the in-Region
+/// location [`CLOUD_LOCATION`](super::CLOUD_LOCATION), which is why
+/// [`ALLOWED_DESTINATIONS`] names it first; one whose schedule creates in a
+/// Local Zone or on an Outpost gets the location whose own bullet allows that
+/// destination, the only one that does, since the in-Region location allows
+/// nothing but the in-Region destination.
+///
+/// `ResourceLocationList` is `@length(min: 1, max: 1)`, so a policy states ONE
+/// location and there is nothing to fill in for a configuration whose schedules
+/// create their snapshots in two places no single location allows (one on an
+/// Outpost beside one in a Local Zone), nor for one stating a destination no
+/// bullet speaks about: the service invents none, leaving a stored configuration
+/// that states nothing for the pairing to be read off rather than one its own
+/// rules refuse.
+pub fn materialized_resource_location(details: &PolicyDetails) -> Option<&'static str> {
+    let destinations: Vec<&str> = details
+        .schedules
+        .iter()
+        .flatten()
+        .filter_map(|schedule| schedule.create_rule.as_ref()?.location.as_deref())
+        .collect();
+    ALLOWED_DESTINATIONS
+        .iter()
+        .find(|location| {
+            destinations
+                .iter()
+                .all(|destination| location.allowed.contains(destination))
+        })
+        .map(|location| location.stated)
 }
 
 /// Where `resource_locations` says the targeted resources live, as the row of
