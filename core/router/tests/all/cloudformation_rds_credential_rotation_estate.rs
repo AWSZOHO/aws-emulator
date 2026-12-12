@@ -29,11 +29,15 @@
 //! rule for that call itself, and `cloudformation_rotation_schedule_rotates_its_secret` the one
 //! for the rotation protocol.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
+    ABANDON_GRACE, HOST_WAIT_CEILING, INIT_PHASE_LIMIT, PERMIT_WAIT,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{element, elements, form_encode, opt_element, outputs_of, pairs_of};
@@ -46,13 +50,43 @@ const REGION: &str = "us-west-2";
 const USERNAME: &str = "dbadmin";
 const PASSWORD_KEY: &str = "password";
 
-/// How long one poll waits before the next, and how many are made: every transition waited for
-/// here is owed on another service's own clock, so the suite waits for the CONDITION rather
-/// than for a span, with a budget far longer than the spans themselves so a loaded host does
-/// not decide the outcome.
+/// How long one poll waits before the next, and how many are made ([`poll_until`]): every
+/// transition waited for here is owed on another service's own clock, so the suite waits for
+/// the CONDITION rather than for a span, and gives up after a number of LOOKS rather than
+/// after a span of its own.
+///
+/// The ceiling is DERIVED rather than picked, because a hand-picked one is a bet on how fast
+/// the host runs: every condition this suite waits for is owed only once a chain of
+/// invocations of the rotation function has happened — [`ROTATION_STEPS`] of them per
+/// rotation, each of which Lambda itself may spend its published bounds on (waiting for the
+/// capacity to run in, initialising the execution environment, the handler's own run and the
+/// grace a run past its budget is given). So the ceiling is that worst case for the whole
+/// chain, which holds on a host busy building and running the rest of the workspace rather
+/// than only on an idle one, and it bounds the suite only so it cannot hang.
 const POLL: Duration = Duration::from_millis(50);
-/// See [`POLL`].
-const POLLS: usize = 2_400;
+/// See [`POLL`]: the ceiling in whole polls, which is what [`poll_until`] counts.
+const POLLS: usize = INVOCATION_CHAIN_CEILING.as_millis() as usize / POLL.as_millis() as usize;
+
+/// How many times a rotation invokes its function: "Secrets Manager calls the Lambda rotation
+/// function four times, each time with a different value for the Step parameter" (Secrets
+/// Manager User Guide, *How rotation works*).
+const ROTATION_STEPS: u32 = 4;
+
+/// What Lambda allows ONE invocation of the rotation function, summed over the chain of them a
+/// rotation drives: its wait for capacity, the initialization of the execution environment,
+/// the longest the run itself is waited for and the grace past that
+/// (`service_com_amazonaws_lambda_awsgirapiservice::state::execution`). See [`POLL`].
+const INVOCATION_CHAIN_CEILING: Duration = PERMIT_WAIT
+    .saturating_add(INIT_PHASE_LIMIT)
+    .saturating_add(HOST_WAIT_CEILING)
+    .saturating_add(ABANDON_GRACE)
+    .saturating_mul(ROTATION_STEPS);
+
+/// The `DescribeSecret` member a completed rotation is recorded under: "the last date and time
+/// that Secrets Manager rotated the secret" (`DescribeSecretResponse`, that service's Smithy
+/// model), which the owning service stamps once the last step of the rotation has returned —
+/// so it is a condition to be waited for and never one instant's reading.
+const LAST_ROTATED_DATE: &str = "LastRotatedDate";
 
 /// The `StackStatus` a create reports while it runs, and the one a completed create reports.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
@@ -481,19 +515,40 @@ async fn stack_status(router: &MultiServiceRouter, stack: &str) -> (String, Stri
     (opt_element(&body, "StackStatus").unwrap_or_default(), body)
 }
 
+/// Look again until `settled` holds of the reading `look` answers, or [`POLLS`] looks have been
+/// made — answering the LAST reading either way.
+///
+/// Every wait in this suite goes through here: what is waited for is a CONDITION another
+/// service owes, never a span, and the last reading is handed back so the assertion that
+/// follows reports what was really seen rather than only that the wait ran out.
+async fn poll_until<Reading, Look, Looking>(
+    mut look: Look,
+    settled: impl Fn(&Reading) -> bool,
+) -> Reading
+where
+    Look: FnMut() -> Looking,
+    Looking: Future<Output = Reading>,
+{
+    let mut last = look().await;
+    for _ in 1..POLLS {
+        if settled(&last) {
+            break;
+        }
+        tokio::time::sleep(POLL).await;
+        last = look().await;
+    }
+    last
+}
+
 /// Poll `stack` until the create has finished, in whatever status it finished in — which is
 /// what the rule says it must reach: the transitions on the way are owed on the stack's own
 /// clock, so this waits for the condition rather than for a span.
 async fn wait_past_the_create(router: &MultiServiceRouter, stack: &str) -> (String, String) {
-    let mut last = stack_status(router, stack).await;
-    for _ in 0..POLLS {
-        if !last.0.ends_with("_IN_PROGRESS") {
-            return last;
-        }
-        tokio::time::sleep(POLL).await;
-        last = stack_status(router, stack).await;
-    }
-    last
+    poll_until(
+        || stack_status(router, stack),
+        |(reported, _)| !reported.ends_with("_IN_PROGRESS"),
+    )
+    .await
 }
 
 /// Every `ResourceStatusReason` the stack has recorded, so a deployment that did not reach the
@@ -526,6 +581,17 @@ async fn current_credential(
         read["VersionId"].as_str().unwrap_or_default().to_string(),
         document[PASSWORD_KEY].as_str().unwrap_or_default().to_string(),
     )
+}
+
+/// What `DescribeSecret` reports for `secret_id` now.
+async fn secret_metadata(router: &MultiServiceRouter, case: &str, secret_id: &str) -> Value {
+    let (status, metadata) =
+        secretsmanager(router, "DescribeSecret", &json!({ "SecretId": secret_id })).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeSecret, got {status} with {metadata}"
+    );
+    metadata
 }
 
 /// Every row: the estate deploys, the stack reaches a terminal status, and the rotation its
@@ -599,27 +665,26 @@ async fn the_rds_credential_estate_rotates_through_its_function() {
         // user the secret was generated around. Its status is read until that service reports
         // it serving again: the credential change the rotation made leaves the instance
         // `modifying` for a span that is Amazon RDS's own.
-        let mut instance = String::new();
-        for _ in 0..POLLS {
-            let (status, body) = query(
-                &router,
-                "rds",
-                "2014-10-31",
-                "DescribeDBInstances",
-                &[("DBInstanceIdentifier", &identifier)],
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected Amazon RDS to resolve {identifier:?}, got {status} with \
-                 {body}"
-            );
-            instance = body;
-            if element(&instance, "DBInstanceStatus") == AVAILABLE {
-                break;
-            }
-            tokio::time::sleep(POLL).await;
-        }
+        let instance = poll_until(
+            || async {
+                let (status, body) = query(
+                    &router,
+                    "rds",
+                    "2014-10-31",
+                    "DescribeDBInstances",
+                    &[("DBInstanceIdentifier", identifier.as_str())],
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected Amazon RDS to resolve {identifier:?}, got {status} \
+                     with {body}"
+                );
+                body
+            },
+            |body| element(body, "DBInstanceStatus") == AVAILABLE,
+        )
+        .await;
         for (member, wanted) in [
             ("DBInstanceStatus", AVAILABLE),
             ("MasterUsername", USERNAME),
@@ -633,25 +698,27 @@ async fn the_rds_credential_estate_rotates_through_its_function() {
         }
 
         // The deployment itself started a rotation (`RotateImmediatelyOnUpdate` defaults to
-        // rotating immediately), and the schedule resource is only complete once that rotation
-        // is over — so by now `AWSCURRENT` is on a version the FUNCTION wrote, whose password is
-        // not the generated one.
-        let (rotated_version, rotated_password) =
-            current_credential(&router, case, &secret_arn).await;
-        let (status, metadata) =
-            secretsmanager(&router, "DescribeSecret", &json!({ "SecretId": secret_arn })).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from DescribeSecret, got {status} with {metadata}"
-        );
+        // rotating immediately), and the schedule resource is only complete once the function
+        // has been through its steps — so `AWSCURRENT` ends up on a version the FUNCTION wrote,
+        // whose password is not the generated one. The RECORD of that rotation is stamped by the
+        // owning service once the last step returned, which is work of its own after the step
+        // that moved the label, so the secret's metadata is read until it reports the rotation
+        // rather than once at whatever instant the stack was last polled.
+        let metadata = poll_until(
+            || secret_metadata(&router, case, &secret_arn),
+            |metadata| metadata[LAST_ROTATED_DATE].is_number(),
+        )
+        .await;
         assert_eq!(
             metadata["RotationEnabled"], json!(true),
             "case {case:?}: expected the secret to report rotation enabled, got {metadata}"
         );
         assert!(
-            metadata["LastRotatedDate"].is_number(),
-            "case {case:?}: expected LastRotatedDate once a rotation has run, got {metadata}"
+            metadata[LAST_ROTATED_DATE].is_number(),
+            "case {case:?}: expected {LAST_ROTATED_DATE} once a rotation has run, got {metadata}"
         );
+        let (rotated_version, rotated_password) =
+            current_credential(&router, case, &secret_arn).await;
         assert!(
             !rotated_password.is_empty(),
             "case {case:?}: expected the rotated credential to carry a password, got \
@@ -671,14 +738,11 @@ async fn the_rds_credential_estate_rotates_through_its_function() {
             status, 200,
             "case {case:?}: expected HTTP 200 from RotateSecret, got {status} with {answered}"
         );
-        let mut current = (rotated_version.clone(), rotated_password.clone());
-        for _ in 0..POLLS {
-            current = current_credential(&router, case, &secret_arn).await;
-            if current.0 != rotated_version {
-                break;
-            }
-            tokio::time::sleep(POLL).await;
-        }
+        let current = poll_until(
+            || current_credential(&router, case, &secret_arn),
+            |(version, _)| *version != rotated_version,
+        )
+        .await;
         assert_ne!(
             current.0, rotated_version,
             "case {case:?}: expected AWSCURRENT to move to a new version, got {current:?}"
@@ -687,12 +751,7 @@ async fn the_rds_credential_estate_rotates_through_its_function() {
             current.1, rotated_password,
             "case {case:?}: expected the rotated credential to be a new password, got {current:?}"
         );
-        let (status, metadata) =
-            secretsmanager(&router, "DescribeSecret", &json!({ "SecretId": secret_arn })).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from DescribeSecret, got {status} with {metadata}"
-        );
+        let metadata = secret_metadata(&router, case, &secret_arn).await;
         let stages = metadata["VersionIdsToStages"][&rotated_version].clone();
         assert_eq!(
             stages,
