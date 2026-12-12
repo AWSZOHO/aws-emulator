@@ -19,12 +19,18 @@
 //!
 //! What this emulator substitutes for AWS's own hostnames is the address the endpoint is
 //! SERVED at. AWS publishes `<apiId>.appsync-api.<region>.amazonaws.com` and
-//! `<apiId>.appsync-realtime-api.<region>.amazonaws.com`, names a client of AWS resolves; no
-//! client on this machine resolves either, and the whole purpose of both members is that a
-//! client DIALS them, so each endpoint is published on the host the core bound the socket
-//! serving it on ([`crate::service::graphql_api`]) — one of this emulator's own hosts — with
-//! that socket's PORT carried by the `uris` entry, the member a client dials, and left out of
-//! the `dns` record, which can hold no port.
+//! `<apiId>.appsync-realtime-api.<region>.amazonaws.com`, names a client of AWS resolves, each
+//! served on its scheme's own default port; no client on this machine resolves either, and the
+//! whole purpose of both members is that a client DIALS them, so each endpoint is published on
+//! the host this emulator is REACHED at ([`announced_host`]) — never a wildcard address naming
+//! nowhere to connect to — with the PORT of the socket the core opened for that endpoint
+//! ([`crate::service::graphql_api`]) carried by the `uris` entry, the member a client dials,
+//! and left out of the `dns` record, which can hold no port.
+//!
+//! So the HOST and the PORT a published pair carries are this environment's, exactly as the
+//! hostname AWS publishes is its own: what every reader of these members can rely on is that
+//! the two agree about one address, that the address is one this emulator accepts requests on,
+//! and that every later read of the API reports what its create published.
 
 use std::collections::BTreeMap;
 
@@ -72,34 +78,38 @@ impl PublishedEndpoint {
 
 /// The two endpoints one API publishes, keyed as AppSync keys them: the `GRAPHQL` endpoint on
 /// the socket `graphql_socket` landed on and the `REALTIME` one on `realtime_socket`
-/// (`host:port`, as the core reports a listener's address).
+/// (`host:port`, as the core reports a listener's address), both announced on the host this
+/// emulator is served at (`served_base`, what
+/// [`::smithy_server_runtime::OperationContext::endpoint`] reports).
 ///
 /// Both are endpoints of ONE API, and both are published on the host this emulator answers
 /// that API on, so what a caller reads is that API's endpoint pair; what tells the two apart
 /// is the socket each is served on, which the `uris` entry carries.
 #[must_use]
 pub fn api_endpoints(
+    served_base: &str,
     graphql_socket: &str,
     realtime_socket: &str,
 ) -> BTreeMap<String, PublishedEndpoint> {
     BTreeMap::from([
         (
             super::GRAPHQL_ENDPOINT.to_string(),
-            served_endpoint(graphql_socket),
+            served_endpoint(served_base, graphql_socket),
         ),
         (
             super::REALTIME_ENDPOINT.to_string(),
-            served_endpoint(realtime_socket),
+            served_endpoint(served_base, realtime_socket),
         ),
     ])
 }
 
-/// The endpoint served at `socket_authority`: the `host:port` the core reports for a listener,
-/// read apart into the host the endpoint is announced on and the port a client dials it on.
+/// The endpoint served at `socket_authority` by an emulator served at `served_base`: the host
+/// that endpoint is announced on ([`announced_host`]) and the port of the socket a client dials
+/// it on, which is the `host:port` the core reports for that listener.
 #[must_use]
-pub fn served_endpoint(socket_authority: &str) -> PublishedEndpoint {
+pub fn served_endpoint(served_base: &str, socket_authority: &str) -> PublishedEndpoint {
     PublishedEndpoint {
-        host: announced_host(socket_authority),
+        host: announced_host(served_base, socket_authority),
         port: socket_port(socket_authority),
     }
 }
@@ -136,14 +146,47 @@ pub fn scheme_of(endpoint: &str) -> &'static str {
     }
 }
 
-/// The host an endpoint served at `socket_authority` is ANNOUNCED on: that authority's host
-/// ([`addressing::host_only`]) with no port, and with the brackets an IPv6 literal carries
-/// inside a URL removed, so the value is the address itself.
-fn announced_host(socket_authority: &str) -> String {
-    addressing::host_only(socket_authority)
+/// The host an endpoint of an API is ANNOUNCED on: the host of the ONE endpoint this emulator
+/// is SERVED at (`served_base`, read through [`addressing::served_endpoint_authority`]) — the
+/// address a client already reaches this emulator at — falling back to the host the core bound
+/// that endpoint's own socket on (`socket_authority`) for an emulator served at no endpoint at
+/// all, which is what an in-process one names ([`::smithy_server_runtime::UNSERVED_URL_BASE`]).
+///
+/// The served endpoint is read FIRST because the two can differ, and only one of them is an
+/// address to publish: the core binds a resource socket on the interface the operator chose and
+/// reports the address it bound, so a socket bound on every interface at once reports a
+/// wildcard address ([`names_no_one_interface`]) — an address naming nowhere to connect to —
+/// while the endpoint this emulator publishes for ITSELF names the one interface a client dials
+/// it at. Both endpoints of the API are announced on that one host, and what tells them apart
+/// is the port of the socket each is served on.
+///
+/// A host from either source carries no scheme and no port, and the brackets an IPv6 literal
+/// carries inside a URL are removed ([`bare_host`]), because the value is the address itself
+/// rather than a URL's punctuation.
+fn announced_host(served_base: &str, socket_authority: &str) -> String {
+    let served = addressing::served_endpoint_authority(served_base).unwrap_or_default();
+    let dialable = bare_host(&served);
+    match dialable.is_empty() || names_no_one_interface(&dialable) {
+        true => bare_host(socket_authority),
+        false => dialable,
+    }
+}
+
+/// The bare host an authority names: its host ([`addressing::host_only`]) without the port, and
+/// without the brackets an IPv6 literal is written in inside a URL.
+fn bare_host(authority: &str) -> String {
+    addressing::host_only(authority)
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string()
+}
+
+/// Whether `host` is the address of EVERY interface at once (`0.0.0.0`, `::`) rather than of
+/// one: the one address a bound listener reports that names nowhere for a client to connect to,
+/// so it is never the host an endpoint is announced on.
+fn names_no_one_interface(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_unspecified())
 }
 
 /// The port a core listener's authority names, or `None` for one that names none.
@@ -170,6 +213,11 @@ mod tests {
         (crate::state::REALTIME_ENDPOINT, "wss"),
     ];
 
+    /// The base of an emulator served at no endpoint at all, which is what an in-process one
+    /// names: the rows below are about the SOCKET's own host, so they state that base and read
+    /// the host off the listener.
+    const UNSERVED: &str = ::smithy_server_runtime::UNSERVED_URL_BASE;
+
     /// RULE: a `dns` record is the bare HOST the endpoint is served on — no scheme, no port
     /// and no path — and the `uris` entry of the same endpoint is the URL over that host and
     /// the port of the socket serving it.
@@ -188,7 +236,7 @@ mod tests {
             ("an authority naming no port", "127.0.0.1", "127.0.0.1", "127.0.0.1"),
         ];
         for (case, socket, host, authority) in rows {
-            let endpoints = api_endpoints(socket, socket);
+            let endpoints = api_endpoints(UNSERVED, socket, socket);
             let dns = dns_of(&endpoints);
             let uris = uris_of(&endpoints);
             for (key, scheme) in KEYS {
@@ -223,7 +271,7 @@ mod tests {
             ("two IPv6 sockets", "[::1]:43923", "[::1]:39643"),
         ];
         for (case, graphql, realtime) in rows {
-            let endpoints = api_endpoints(graphql, realtime);
+            let endpoints = api_endpoints(UNSERVED, graphql, realtime);
             let dns = dns_of(&endpoints);
             let graphql_host = dns
                 .get(crate::state::GRAPHQL_ENDPOINT)
@@ -245,11 +293,102 @@ mod tests {
                     .strip_suffix(GRAPHQL_PATH)
                     .unwrap_or_default()
                     .to_string();
-                let host = announced_host(&dialled);
+                let host = bare_host(&dialled);
                 assert!(
                     uri.starts_with(&format!("{scheme}://")) && host == graphql_host,
                     "case {case:?}: uris.{key} must be the {scheme} URL over {graphql_host:?} \
                      and the API's path, got {uri:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the host a pair is announced on is the host of the endpoint THIS EMULATOR is
+    /// served at — never a wildcard address, which names nowhere for a client to connect to —
+    /// and the socket's own host only for an emulator served at no endpoint at all. The port
+    /// is the socket's either way, because that is where the endpoint answers.
+    ///
+    /// The rows span what the rule generalises over: the forms the served base takes (a
+    /// loopback literal, a name, a routable address, an IPv6 literal, a base served on no port
+    /// and the base of an emulator served nowhere) against the forms a bound listener reports
+    /// (the same host, another host, and the wildcard addresses of both families).
+    #[test]
+    fn an_endpoint_is_announced_on_the_host_this_emulator_is_served_at() {
+        // (case, the base this emulator is served at, the authority the socket landed on, the
+        // host announced, the authority dialled)
+        let rows: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "a served loopback endpoint",
+                "https://127.0.0.1:9297",
+                "127.0.0.1:43923",
+                "127.0.0.1",
+                "127.0.0.1:43923",
+            ),
+            (
+                "a served endpoint named by an operator",
+                "https://emulator.test:9297",
+                "127.0.0.1:43923",
+                "emulator.test",
+                "emulator.test:43923",
+            ),
+            (
+                "a served routable endpoint",
+                "https://198.51.100.7:8443",
+                "198.51.100.7:1",
+                "198.51.100.7",
+                "198.51.100.7:1",
+            ),
+            (
+                "a served IPv6 endpoint",
+                "https://[::1]:8443",
+                "[::1]:39643",
+                "::1",
+                "[::1]:39643",
+            ),
+            (
+                "a served endpoint naming no port",
+                "https://emulator.test",
+                "127.0.0.1:43923",
+                "emulator.test",
+                "emulator.test:43923",
+            ),
+            (
+                "a listener bound on every IPv4 interface",
+                "https://127.0.0.1:9297",
+                "0.0.0.0:43923",
+                "127.0.0.1",
+                "127.0.0.1:43923",
+            ),
+            (
+                "an emulator served nowhere",
+                UNSERVED,
+                "127.0.0.1:43923",
+                "127.0.0.1",
+                "127.0.0.1:43923",
+            ),
+            (
+                "an emulator served nowhere, on a listener bound on every IPv6 interface",
+                UNSERVED,
+                "[::]:43923",
+                "::",
+                "[::]:43923",
+            ),
+        ];
+        for (case, served_base, socket, host, authority) in rows {
+            let endpoints = api_endpoints(served_base, socket, socket);
+            let dns = dns_of(&endpoints);
+            let uris = uris_of(&endpoints);
+            for (key, scheme) in KEYS {
+                let announced = dns.get(key).cloned().unwrap_or_default();
+                assert_eq!(
+                    announced, *host,
+                    "case {case:?}: expected dns.{key} {host:?}, got {announced:?}"
+                );
+                let uri = uris.get(key).cloned().unwrap_or_default();
+                let want = format!("{scheme}://{authority}{GRAPHQL_PATH}");
+                assert_eq!(
+                    uri, want,
+                    "case {case:?}: expected uris.{key} {want:?}, got {uri:?}"
                 );
             }
         }
