@@ -151,10 +151,13 @@ async fn a_delete_removes_exactly_the_named_object_type() {
             status, 200,
             "case {case:?}: expected DeleteProfileObjectType 200, got {status} {deleted:?}"
         );
+        // The acknowledgement is the service's fixed word for a completed delete: it names
+        // neither the object type nor the domain the request addressed.
         let message = deleted.get("Message").and_then(Value::as_str);
-        assert!(
-            message.is_some_and(|text| text.contains(name)),
-            "case {case:?}: expected a Message naming {name:?}, got {deleted:?}"
+        assert_eq!(
+            message,
+            Some("Deleted"),
+            "case {case:?}: expected the fixed delete acknowledgement, got {deleted:?}"
         );
 
         // The deleted pair is gone, and the refusal names the absent object type the way

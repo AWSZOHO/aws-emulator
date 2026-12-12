@@ -5,6 +5,11 @@
 //! column-definitions map the request carries, mints the schema's ARN, and answers from
 //! the record it stored, so a later `GetRecommenderSchema` reports the same schema.
 //!
+//! A recommender is trained on the domain's own data, so the DOMAIN has to be able to back
+//! one before any schema is defined under it: a domain carrying no `DefaultEncryptionKey`
+//! has nowhere to keep that data, and the create is refused `BadRequestException` (400)
+//! before anything about the schema itself is examined.
+//!
 //! A schema names the set of data columns available for training, so every dataset type it
 //! carries columns for has to be one the service defines (`_webAnalytics`, `_catalogItem`)
 //! AND one the DOMAIN holds a data table for — the object type the domain ingests that
@@ -200,7 +205,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created in — the same Region the ARN minted below names.
         let domain = store
             .domain_mut(&region, &input.domain_name)
-            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            .ok_or_else(|| {
+                not_found(crate::state::recommender_schema_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
+
+        // A recommender is trained on the domain's data, which is stored under the key the
+        // domain was configured with, so a domain carrying no `DefaultEncryptionKey` cannot
+        // back one at all. That is the FIRST thing this surface checks: it is a property of
+        // the DOMAIN, so it is answered before anything about the schema the request asked
+        // for, and its sentence is fixed.
+        if domain
+            .default_encryption_key
+            .as_deref()
+            .is_none_or(str::is_empty)
+        {
+            return Err(bad_request(
+                crate::state::RECOMMENDER_ENCRYPTION_KEY_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
 
         // A schema selects COLUMNS OF a data table, so every dataset type it names has to
         // be one the domain holds a data table for: that table is the object type the

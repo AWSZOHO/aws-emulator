@@ -170,8 +170,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         domain.remove_profile_objects(|object_type, _| object_type == input.object_type_name);
 
+        // The acknowledgement is the whole payload of this operation and the service's
+        // fixed word for a completed delete, so the object type the request named is not
+        // interpolated into it.
         Ok(DeleteProfileObjectTypeOutput {
-            message: format!("Object type {} deleted", input.object_type_name),
+            message: crate::state::DELETE_ACKNOWLEDGEMENT.to_string(),
         })
     }
 }

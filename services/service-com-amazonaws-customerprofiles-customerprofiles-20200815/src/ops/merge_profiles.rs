@@ -336,7 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(MergeProfilesOutput {
-            message: Some(MERGE_COMPLETE.to_string()),
+            message: Some(crate::state::MERGE_ACKNOWLEDGEMENT.to_string()),
         })
     }
 }
@@ -346,10 +346,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// Fixed text for this error class: it names no member and interpolates no value out of
 /// the request.
 const DUPLICATE_PROFILE_ID: &str = "Request contains duplicated profile ID";
-
-/// `MergeProfilesResponse$Message` — the member is documented only as "a message that
-/// indicates the merge request is complete", so this is the completion it reports.
-const MERGE_COMPLETE: &str = "Merge completed successfully";
 
 /// One standard field of the merged profile.
 ///

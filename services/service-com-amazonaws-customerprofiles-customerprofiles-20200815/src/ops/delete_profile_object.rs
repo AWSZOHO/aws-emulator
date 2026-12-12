@@ -184,16 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(DeleteProfileObjectOutput {
-            message: Some(DELETE_ACKNOWLEDGEMENT.to_string()),
+            message: Some(crate::state::PROFILE_DATA_DELETE_ACKNOWLEDGEMENT.to_string()),
         })
     }
 }
-
-/// `DeleteProfileObjectResponse$Message` — documented only as "a message that indicates
-/// the delete request is done". It is the fixed acknowledgement this service answers a
-/// completed delete with: the whole value is fixed text, interpolating nothing from the
-/// request or the store.
-const DELETE_ACKNOWLEDGEMENT: &str = "OK";
 
 /// A domain, or an object within it, the request names is not stored.
 fn not_found(message: String) -> DeleteProfileObjectError {

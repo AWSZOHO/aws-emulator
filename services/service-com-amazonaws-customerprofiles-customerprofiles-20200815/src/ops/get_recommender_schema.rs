@@ -157,9 +157,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
         let store = state.lock();
-        let domain = store
-            .domain(&region, &input.domain_name)
-            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        let domain = store.domain(&region, &input.domain_name).ok_or_else(|| {
+            not_found(crate::state::recommender_schema_domain_not_found(
+                &input.domain_name,
+            ))
+        })?;
         let stored = domain
             .recommender_schemas
             .get(&input.recommender_schema_name)

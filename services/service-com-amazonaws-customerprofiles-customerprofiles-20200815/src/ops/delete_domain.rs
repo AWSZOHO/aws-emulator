@@ -156,8 +156,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // The acknowledgement is the whole payload of this operation and the service's
+        // fixed word for a completed delete, so nothing from the request is interpolated
+        // into it.
         Ok(DeleteDomainOutput {
-            message: format!("Domain {} deleted", input.domain_name),
+            message: crate::state::DELETE_ACKNOWLEDGEMENT.to_string(),
         })
     }
 }

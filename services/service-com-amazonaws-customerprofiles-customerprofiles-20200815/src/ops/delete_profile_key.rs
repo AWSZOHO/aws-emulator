@@ -191,16 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(DeleteProfileKeyOutput {
-            message: Some(DELETE_ACKNOWLEDGEMENT.to_string()),
+            message: Some(crate::state::PROFILE_DATA_DELETE_ACKNOWLEDGEMENT.to_string()),
         })
     }
 }
-
-/// `DeleteProfileKeyResponse$Message` — documented only as "a message that indicates the
-/// delete request is done". It is the fixed acknowledgement this service answers a
-/// completed delete with, the same one its other deletes answer: the whole value is fixed
-/// text, interpolating nothing from the request or the store.
-const DELETE_ACKNOWLEDGEMENT: &str = "OK";
 
 /// How the service words a delete of a key value the named profile does not carry under
 /// the named key. The sentence is FIXED text for this error class — it interpolates

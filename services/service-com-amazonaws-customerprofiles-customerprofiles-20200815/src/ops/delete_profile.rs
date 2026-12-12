@@ -168,15 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // domain no longer holds, so they go with it rather than outliving it.
         domain.remove_profile_history(&input.profile_id);
 
-        Ok(DeleteProfileOutput { message: Some(DELETE_ACKNOWLEDGEMENT.to_string()) })
+        Ok(DeleteProfileOutput {
+            message: Some(crate::state::PROFILE_DATA_DELETE_ACKNOWLEDGEMENT.to_string()),
+        })
     }
 }
-
-/// The `Message` a successful delete answers with: `DeleteProfileResponse$Message` is
-/// documented as "A message that indicates the delete request is done", and the service
-/// words that acknowledgement as one FIXED value — it interpolates nothing from the
-/// request or from the store, so every successful delete answers the same body.
-const DELETE_ACKNOWLEDGEMENT: &str = "OK";
 
 /// The store is unreachable — a server fault, not a bad request.
 fn unavailable() -> DeleteProfileError {

@@ -321,6 +321,18 @@ pub const RECOMMENDER_DATA_TABLE_MISSING_MESSAGE: &str = "Unable to create recom
      for details: \
      https://docs.aws.amazon.com/connect/latest/adminguide/predictive-insights-get-started.html";
 
+/// The `BadRequestException` message for a recommender resource asked for under a domain
+/// that carries no default encryption key.
+///
+/// A recommender is trained on the domain's own data, and that data is stored under the key
+/// the domain was configured with (`Domain$DefaultEncryptionKey`, "used to encrypt all data
+/// before it is placed in permanent or semi-permanent storage"), so a domain carrying none
+/// cannot back a recommender at all. That is the FIRST precondition the recommender surface
+/// states, and it states it in one fixed sentence: neither the domain the request addressed
+/// nor the resource it asked for is interpolated into it.
+pub const RECOMMENDER_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
+    "Domain DefaultEncryptionKey is required to create Recommender";
+
 /// The fewest columns one dataset type of a recommender schema may list: the `@length`
 /// minimum of `RecommenderSchemaFieldList`.
 pub const MIN_RECOMMENDER_SCHEMA_COLUMNS: usize = 1;
@@ -2824,6 +2836,30 @@ fn echoed_tag_key(key: &str) -> String {
     key.chars().take(MAX_TAG_KEY_LENGTH).collect()
 }
 
+/// The success `Message` a completed delete of a DOMAIN, or of one of its object types,
+/// acknowledges with.
+///
+/// `DeleteDomainResponse$Message` and `DeleteProfileObjectTypeResponse$Message` are each
+/// documented only as "a message that indicates the delete request is done", and that
+/// acknowledgement is the WHOLE payload of those operations: the service answers one fixed
+/// word, identical for every completed delete, interpolating nothing — in particular not
+/// the domain or the object type the request named. The deletes of profile DATA word their
+/// acknowledgement with their own fixed value ([`PROFILE_DATA_DELETE_ACKNOWLEDGEMENT`]).
+pub const DELETE_ACKNOWLEDGEMENT: &str = "Deleted";
+
+/// The success `Message` the deletes of profile DATA — a profile, one of its ingested
+/// objects, one of its keys — acknowledge with: their own fixed value, the same for every
+/// completed delete and interpolating nothing from the request or from the store. The
+/// delete of a domain or of an object type words its acknowledgement otherwise
+/// ([`DELETE_ACKNOWLEDGEMENT`]).
+pub const PROFILE_DATA_DELETE_ACKNOWLEDGEMENT: &str = "OK";
+
+/// `MergeProfilesResponse$Message` for a completed merge: the service's fixed
+/// acknowledgement, which is this operation's only output member and therefore the only
+/// signal a caller has that the merge ran. It interpolates nothing — neither the profile
+/// the merge took nor the profiles folded into it.
+pub const MERGE_ACKNOWLEDGEMENT: &str = "Success!";
+
 /// The server fault every handler answers with when the store cannot be reached. One
 /// wording, so a caller sees the same failure whichever operation it called.
 pub fn store_unavailable() -> crate::ops::types::InternalServerException {
@@ -2946,10 +2982,31 @@ pub fn domain_not_found(domain_name: &str) -> String {
 /// emulator's own account id — never a literal. Shared by those operations, so the same
 /// absent name reads the same whichever of them was called.
 pub fn profile_collection_domain_not_found(domain_name: &str) -> String {
+    domain_name_not_found_in_account(domain_name)
+}
+
+/// The `ResourceNotFoundException` message for an absent domain as the surfaces that name
+/// the input MEMBER and say which ACCOUNT the domain was looked for in word it: one fixed
+/// sentence whose variable parts are the `DomainName` the request carried and this
+/// emulator's own account id — never a literal. The profile-collection operations
+/// ([`profile_collection_domain_not_found`]) and the recommender-schema operations
+/// ([`recommender_schema_domain_not_found`]) both report that absence with this sentence, so
+/// the one wording lives here once and each surface names it through its own helper.
+pub fn domain_name_not_found_in_account(domain_name: &str) -> String {
     format!(
         "DomainName {domain_name} is not found in account {}",
         ::engine::emulator_account_id()
     )
+}
+
+/// The `ResourceNotFoundException` message the RECOMMENDER-SCHEMA operations word an absent
+/// domain with: the operations under `/domains/{DomainName}/recommender-schemas` report that
+/// absence in the account-bearing sentence ([`domain_name_not_found_in_account`]), which
+/// names the input member rather than the resource kind and says which account the lookup
+/// ran in. Shared by every operation of that surface, so the same absent name reads the same
+/// whichever of them was called.
+pub fn recommender_schema_domain_not_found(domain_name: &str) -> String {
+    domain_name_not_found_in_account(domain_name)
 }
 
 /// The `ResourceNotFoundException` message for an absent domain as the surfaces that name

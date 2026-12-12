@@ -5,8 +5,9 @@
 //!
 //! The rule under test: a recommender schema is a resource of its domain, identified by
 //! the (domain, `RecommenderSchemaName`) pair, and it selects COLUMNS OF the domain's data
-//! tables. A create whose dataset type the domain holds no data table for is refused
-//! `BadRequestException` (400); otherwise it persists the dataset-type -> column-definitions
+//! tables. A create under a domain carrying no `DefaultEncryptionKey`, or whose dataset type
+//! the domain holds no data table for, is refused `BadRequestException` (400); otherwise it
+//! persists the dataset-type -> column-definitions
 //! map the request carried, mints the schema's ARN once, and answers from the record it
 //! stored, so the reader reports the same schema. A `Fields` key that names a dataset type
 //! the service does not support, a column list outside the length the model declares for
@@ -45,6 +46,29 @@ const NO_DATA_TABLE_MESSAGE: &str = "Unable to create recommender: Required data
      necessary tables when you import this data. Refer documentation for details: \
      https://docs.aws.amazon.com/connect/latest/adminguide/predictive-insights-get-started.html";
 
+/// The `DefaultEncryptionKey` a domain backing a recommender resource is created with: a
+/// recommender is trained on the domain's data, so the recommender surface refuses a domain
+/// that carries none.
+const DOMAIN_ENCRYPTION_KEY: &str = "arn:aws:kms:us-east-1:123456789012:key/recommender";
+
+/// `CreateDomain` carrying a `DefaultEncryptionKey`, asserting it succeeded — the domain a
+/// recommender schema can be defined under.
+async fn create_encrypted_domain(emulator: &Emulator, domain: &str, expiration_days: u32) {
+    let (status, body) = emulator
+        .post(
+            &format!("/domains/{domain}"),
+            json!({
+                "DefaultExpirationDays": expiration_days,
+                "DefaultEncryptionKey": DOMAIN_ENCRYPTION_KEY,
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {domain:?}: expected CreateDomain 200, got {status} {body:?}"
+    );
+}
+
 /// Define the domain's data table for `dataset_type` — the object type the domain ingests
 /// that data through — asserting it was stored.
 async fn define_data_table(emulator: &Emulator, domain: &str, dataset_type: &str) {
@@ -64,7 +88,7 @@ async fn define_data_table(emulator: &Emulator, domain: &str, dataset_type: &str
 /// A domain holding a data table for every dataset type the service supports, so a create
 /// over any of them has columns to select.
 async fn domain_with_data_tables(emulator: &Emulator, domain: &str, expiration_days: u32) {
-    emulator.create_domain(domain, expiration_days).await;
+    create_encrypted_domain(emulator, domain, expiration_days).await;
     for dataset_type in SUPPORTED_RECOMMENDER_DATASET_TYPES {
         define_data_table(emulator, domain, dataset_type).await;
     }
@@ -527,9 +551,13 @@ async fn an_absent_domain_or_schema_is_reported_absent() {
             "case {case:?}: expected ResourceNotFoundException, got {:?}",
             error_code(&body)
         );
-        // The wording the service answers an absent domain with, shared by every
-        // domain-scoped operation (`crate::state::domain_not_found`).
-        let expected = format!("Domain {domain} is not found");
+        // The wording the recommender-schema surface answers an absent domain with: it
+        // names the input member and the account the lookup ran in
+        // (`crate::state::recommender_schema_domain_not_found`).
+        let expected = format!(
+            "DomainName {domain} is not found in account {}",
+            engine::emulator_account_id()
+        );
         assert_eq!(
             error_message(&body),
             expected,
@@ -582,7 +610,7 @@ async fn an_absent_domain_or_schema_is_reported_absent() {
 #[tokio::test]
 async fn a_dataset_type_with_no_data_table_is_refused_until_the_domain_defines_one() {
     let emulator = Emulator::new();
-    emulator.create_domain("tabled", 90).await;
+    create_encrypted_domain(&emulator, "tabled", 90).await;
 
     let web = || json!({ "Fields": { "_webAnalytics": [field("Attributes.PageUrl", None, None)] } });
     let catalog = || json!({ "Fields": { "_catalogItem": [field("Attributes.Sku", None, None)] } });
@@ -614,7 +642,7 @@ async fn a_dataset_type_with_no_data_table_is_refused_until_the_domain_defines_o
 
     for (index, (case, already_defined, request)) in rows.into_iter().enumerate() {
         let domain = format!("tableless{index}");
-        emulator.create_domain(&domain, 90).await;
+        create_encrypted_domain(&emulator, &domain, 90).await;
         for dataset_type in already_defined {
             define_data_table(&emulator, &domain, dataset_type).await;
         }
