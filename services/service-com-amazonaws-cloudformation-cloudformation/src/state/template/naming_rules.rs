@@ -1778,6 +1778,17 @@ pub(super) fn declared_name_path(resource_type: &str) -> Option<&'static [&'stat
     match resource_type {
         GLUE_DATABASE => Some(&["DatabaseInput", "Name"]),
         GLUE_TABLE => Some(&["TableInput", "Name"]),
+        // `AWS::Budgets::Budget` states the budget's name as the `BudgetName` INSIDE its one
+        // `Budget` property — the type's own syntax publishes that property, the notifications
+        // created with it and its tags, and nothing else — while AWS Budgets takes that name
+        // inside the `Budget` its `CreateBudget` carries. The name is what the budget is
+        // created under, the one handle `DescribeBudget`, `UpdateBudget` and `DeleteBudget`
+        // each address a budget by, and what the type's `Ref` returns ("Ref returns the budget
+        // name"), so it is the physical id: a generated `<stack>-<logical id>-<unique id>`
+        // would name no budget the declaration asked for.
+        crate::state::provisioner::budgets::BUDGETS_BUDGET => {
+            Some(&["Budget", "BudgetName"])
+        }
         // `AWS::SES::ConfigurationSetEventDestination` states the destination's name as the
         // `Name` INSIDE its `EventDestination` property — the type's own syntax publishes that
         // property and `ConfigurationSetName`, and nothing else — while the owning API takes

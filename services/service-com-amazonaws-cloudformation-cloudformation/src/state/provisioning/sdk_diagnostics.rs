@@ -265,6 +265,18 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // ValidationException; Request ID: …)" (RequestToken: …, HandlerErrorCode:
     // InvalidRequest)`).
     ("braket", "Braket", SdkDiagnostic::Operation),
+    // AWS Budgets' SDK names it by that model's own `sdkId` (`Budgets`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an `AWS::Budgets::Budget`
+    // whose declared period that service refuses carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check
+    // `budgets__cloudformation.deploy-budgets-budget-invalid-time-period-rejected-rollback`,
+    // whose reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // Budgets, Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)`). The two resource types this emulator provisions over
+    // this signing name are both that service's ([`crate::state::provisioner::budgets`]).
+    ("budgets", "Budgets", SdkDiagnostic::Attempts),
     // Clean Rooms ML's SDK names it `CleanRoomsMl` — that model's own `sdkId` (`CleanRoomsML`,
     // `smithy_query(query="service_info")` on that service's model) written with a lower-case
     // final letter, which is the client name its SDK carries. The shape is the ATTEMPT-counting

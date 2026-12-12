@@ -331,6 +331,8 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::BedrockAgentCoreWorkloadIdentity)
         }
         BRAKET_SPENDING_LIMIT => Some(Provisioner::BraketSpendingLimit),
+        budgets::BUDGETS_BUDGET => Some(Provisioner::BudgetsBudget),
+        budgets::BUDGETS_ACTION => Some(Provisioner::BudgetsAction),
         AIOPS_INVESTIGATION_GROUP => Some(Provisioner::AiOpsInvestigationGroup),
         GAMELIFT_BUILD => Some(Provisioner::GameLiftBuild),
         GAMELIFT_SCRIPT => Some(Provisioner::GameLiftScript),

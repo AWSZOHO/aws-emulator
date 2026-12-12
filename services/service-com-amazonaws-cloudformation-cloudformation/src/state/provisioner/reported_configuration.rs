@@ -1040,6 +1040,14 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 describe_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // That service's own read of the budget this name is keyed by, and of the action
+            // the pair in this physical id addresses.
+            Self::BudgetsBudget => {
+                describe_budgets_budget(ctx, region, physical_resource_id).await
+            }
+            Self::BudgetsAction => {
+                describe_budgets_action(ctx, region, physical_resource_id).await
+            }
             // `GetLexicon` reads the lexicon back by the name it was stored under, which is
             // this resource's physical id.
             Self::PollyLexicon => {

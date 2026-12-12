@@ -1741,6 +1741,17 @@ pub(super) enum Provisioner {
     /// the `spendingLimitArn` the type publishes — the handle every spending-limit API takes
     /// — so it is read off that create's own answer and is the identity a `Ref` resolves to.
     BraketSpendingLimit,
+    /// `AWS::Budgets::Budget`: the budget AWS Budgets' own `CreateBudget` makes under the
+    /// name the template states, `UpdateBudget` changes and `DeleteBudget` removes — the
+    /// name being the one handle every call of that service on a budget takes, so nothing
+    /// of the identity is that service's to mint ([`budgets`]).
+    BudgetsBudget,
+    /// `AWS::Budgets::BudgetsAction`: one ACTION of such a budget, which
+    /// `CreateBudgetAction` makes on the budget the declaration names and
+    /// `DeleteBudgetAction` removes. That service MINTS the `ActionId` the type publishes,
+    /// and every call on an action binds the budget BESIDE it, so this resource's physical
+    /// id is the two joined ([`budgets`]).
+    BudgetsAction,
     /// `AWS::SMSVOICE::*`: the seven AWS End User Messaging SMS and Voice resources a
     /// template declares, each created by that service's own `Create…`/`Put…` call and
     /// removed by its own `Delete…` ([`sms_voice`]). A configuration set and an opt-out list
@@ -3469,6 +3480,15 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 delete_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the budget by the name it was created under, and the
+            // action by the pair AWS Budgets addresses one by — both this resource's
+            // physical id.
+            Self::BudgetsBudget => {
+                delete_budgets_budget(ctx, region, physical_resource_id).await
+            }
+            Self::BudgetsAction => {
+                delete_budgets_action(ctx, region, physical_resource_id).await
+            }
             // The delete addresses the lexicon by the name it was stored under, which is this
             // resource's physical id and the one handle Amazon Polly addresses a lexicon by.
             Self::PollyLexicon => {
@@ -4910,6 +4930,15 @@ mod resource_creation;
 #[path = "provisioner/provisioner_for.rs"]
 mod owning_provisioner;
 pub(in crate::state) use owning_provisioner::provisioner_for;
+
+/// The AWS BUDGETS arms: the budget an `AWS::Budgets::Budget` declares and the budget action
+/// an `AWS::Budgets::BudgetsAction` declares, each created in the service that owns it so a
+/// client's own `DescribeBudget`, `DescribeBudgets`, `DescribeBudgetAction` and
+/// `DescribeBudgetActionsForBudget` resolve what the stack publishes. Visible to the rest of
+/// this service's state because the catalogue of declarable types, the naming rules and the
+/// replacement catalogue each key an entry for these two types.
+pub(in crate::state) mod budgets;
+use budgets::*;
 
 /// Amazon CloudWatch's wire identity, for the ROLLBACK TRIGGER monitoring beside this
 /// catalogue ([`super::rollback_triggers`]): that module reads a trigger alarm's state out of

@@ -100,6 +100,27 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &["Pattern", "DomainName", "DomainOwner"]
         }
         IAM_ACCESS_KEY => &["Serial", "UserName"],
+        // An `AWS::Budgets::Budget` keeps the NOTIFICATIONS it was created with: AWS Budgets
+        // attaches them with the budget (`CreateBudget$NotificationsWithSubscribers`) and
+        // `UpdateBudget` carries no member for them at all — a notification that exists is
+        // changed by that service's own notification calls — so a declaration stating a
+        // different set asks for a budget created with it, which CloudFormation replaces. (The
+        // budget's NAME is in that position through [`name_is_create_only`], and its
+        // `ResourceTags` are reconciled in place by the arm that owns the type.)
+        crate::state::provisioner::budgets::BUDGETS_BUDGET => {
+            &[crate::state::provisioner::budgets::NOTIFICATIONS_PROPERTY]
+        }
+        // An `AWS::Budgets::BudgetsAction` keeps the BUDGET it hangs off and its ACTION TYPE:
+        // every call of that service on an action binds the budget as one of the three values
+        // that address it, and `UpdateBudgetAction` takes no member for either the budget or
+        // the `ActionType` — so a declaration restating one asks for a DIFFERENT action, which
+        // CloudFormation replaces. (The type declares no name of its own, so
+        // [`name_is_create_only`] has nothing to catch here, and every other property of it is
+        // a member of that update.)
+        crate::state::provisioner::budgets::BUDGETS_ACTION => &[
+            crate::state::provisioner::budgets::ACTION_BUDGET_NAME_PROPERTY,
+            crate::state::provisioner::budgets::ACTION_TYPE_PROPERTY,
+        ],
         // An ARC REGION SWITCH plan keeps the switch it DESCRIBES: the two Regions traffic
         // moves between, the recovery approach it takes and the Region the application normally
         // runs in are all `create-and-read` in that service's own model, and `UpdatePlan` takes

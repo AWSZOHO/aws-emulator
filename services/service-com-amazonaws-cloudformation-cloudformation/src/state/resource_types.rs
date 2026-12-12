@@ -555,8 +555,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // `CreateSpendingLimit` makes for a quantum device, which `super::provisioner` creates
     // there.
     BRAKET_SPENDING_LIMIT,
-    // AWS Budgets
-    "AWS::Budgets::Budget",
+    // AWS Budgets. A BUDGET is the cost or usage control that service's own `CreateBudget`
+    // makes under the name the declaration states, and a BUDGETS ACTION is the APPLY_IAM_POLICY,
+    // SCP or SSM action `CreateBudgetAction` attaches to one; `super::provisioner::budgets`
+    // creates each in the service that owns it.
+    crate::state::provisioner::budgets::BUDGETS_BUDGET,
+    crate::state::provisioner::budgets::BUDGETS_ACTION,
     // Amazon Keyspaces (for Apache Cassandra)
     "AWS::Cassandra::Keyspace",
     "AWS::Cassandra::Table",

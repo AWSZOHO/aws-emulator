@@ -764,6 +764,16 @@ impl Provisioner {
             Self::BraketSpendingLimit => update_braket_spending_limit(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateBudget` takes the whole budget under the name it is keyed by, and
+            // `UpdateBudgetAction` an action's configuration beside the pair that addresses
+            // it, so a changed declaration of either reaches the resource rather than
+            // replacing it ([`budgets`]).
+            Self::BudgetsBudget => update_budgets_budget(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            Self::BudgetsAction => update_budgets_action(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // `PutResourcePolicy` attaches the document to the ARN it names whether or not
             // one is attached already, so the call that created an `AWS::SMSVOICE::
             // ResourcePolicy` is the call that applies a changed declaration to it. Every
@@ -1948,6 +1958,15 @@ impl Provisioner {
             // Every other type's re-tagging is its own entry here, for the same reason its
             // create, update and delete are: the tag set is the same for every type, but the
             // calls that apply it are each service's own.
+            //
+            // A budget's and an action's tags are AWS Budgets' own
+            // `TagResource`/`UntagResource`: each create's `ResourceTags` member applies to
+            // the resource that call makes and to none that already exists, and neither
+            // update carries a tag member at all — so this is where the set either resource
+            // is to end up carrying is reconciled.
+            Self::BudgetsBudget | Self::BudgetsAction => {
+                retag_budgets_resource(ctx, region, resource, declared, propagated).await
+            }
             _ => Ok(()),
         }
     }

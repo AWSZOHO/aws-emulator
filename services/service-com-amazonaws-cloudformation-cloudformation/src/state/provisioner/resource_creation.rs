@@ -1320,6 +1320,16 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 create_braket_spending_limit(ctx, region, resource, propagated).await
             }
+            // Both AWS Budgets types publish `ResourceTags` as the `[{Key, Value}]` list
+            // their creates' own `ResourceTags` member takes, so each resource a stack
+            // creates carries the tags CloudFormation gives it beside the ones its
+            // declaration asks for.
+            Self::BudgetsBudget => {
+                create_budgets_budget(ctx, region, resource, propagated).await
+            }
+            Self::BudgetsAction => {
+                create_budgets_action(ctx, region, resource, propagated).await
+            }
             // Every `AWS::SMSVOICE::*` type but the resource policy publishes `Tags` as the
             // `[{Key, Value}]` list its create's own `Tags` member takes, so each resource a
             // stack creates carries the tags CloudFormation gives it beside the ones its
