@@ -1305,13 +1305,30 @@ pub async fn read_object(
     Ok(body.into_iter().take(ceiling).collect())
 }
 
+/// The integrity checksum every write of this service DECLARES, which is the checksum Amazon
+/// S3 records for the object and reports back on a read that enables the checksum mode
+/// (`GetObjectOutput$ChecksumCRC32C`, under the `FULL_OBJECT` type a one-shot write stores).
+///
+/// The algorithm is the one the objects a job leaves behind are observed to carry: a client
+/// that downloads such an object re-computes this digest from the header to verify the bytes it
+/// got, so the algorithm the write names is part of what the object store holds about the
+/// object rather than a transport detail. Named here rather than left to the transport: the
+/// in-process hop every emulated service shares computes a checksum only where one is asked
+/// for (`service_common::s3_client`), so this is the SERVICE stating what its write carries.
+const OUTPUT_CHECKSUM_ALGORITHM: ::aws_sdk_s3::types::ChecksumAlgorithm =
+    ::aws_sdk_s3::types::ChecksumAlgorithm::Crc32C;
+
 /// Write one object of this service's own output, or answer what Amazon S3 answered.
 ///
 /// `output_kms_key_id` is the `KmsKeyId` the output configuration this object belongs to
 /// declared, which decides the server-side encryption the object is stored under
-/// ([`super::with_output_encryption`]): a declared key makes it an SSE-KMS write under that
-/// key, so a later `HeadObject` or `GetObject` reports `aws:kms` and that key, and a
-/// configuration declaring none leaves the destination bucket's own default to apply.
+/// ([`super::with_output_encryption`]): the write is an SSE-KMS write under that key, or under
+/// the account's default Amazon S3 key where the configuration declared none, so a later
+/// `HeadObject` or `GetObject` reports `aws:kms` and the key that protects the object.
+///
+/// Every write also declares the checksum of the bytes it stores
+/// ([`OUTPUT_CHECKSUM_ALGORITHM`]), so a read of the object with the checksum mode enabled
+/// reports it and a client can verify what it downloaded.
 pub async fn write_object(
     client: &::aws_sdk_s3::Client,
     object: &S3Location,
@@ -1323,8 +1340,10 @@ pub async fn write_object(
             .put_object()
             .bucket(&object.bucket)
             .key(&object.key)
+            .checksum_algorithm(OUTPUT_CHECKSUM_ALGORITHM)
             .body(::aws_sdk_s3::primitives::ByteStream::from(document)),
         output_kms_key_id,
+        &object.bucket,
     )
     .send()
     .await

@@ -1377,8 +1377,9 @@ pub use training_algorithm::*;
 pub mod builtin_algorithm_metrics;
 pub use builtin_algorithm_metrics::*;
 
-/// The SERVER-SIDE ENCRYPTION this service's Amazon S3 output writes are made under — the
-/// customer managed key an output configuration declared: see `state/output_encryption.rs`.
+/// The SERVER-SIDE ENCRYPTION this service's Amazon S3 output writes are made under — the key
+/// an output configuration declared, or the account's default Amazon S3 key where it declared
+/// none: see `state/output_encryption.rs`.
 pub mod output_encryption;
 pub use output_encryption::*;
 

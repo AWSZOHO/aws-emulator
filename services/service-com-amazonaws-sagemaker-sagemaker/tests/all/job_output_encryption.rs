@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end wire tests for the SERVER-SIDE ENCRYPTION the Amazon S3 objects a SageMaker job
-//! writes carry — SageMaker, Amazon S3, IAM and KMS mounted on ONE shared engine, the way
-//! `core/router` assembles every service, so every bucket, key and object here is made through
-//! the owning service's own operations and what is asserted is what a client sees.
+//! End-to-end wire tests for what the Amazon S3 objects a SageMaker job writes CARRY — their
+//! server-side encryption and the integrity checksum stored with them — with SageMaker, Amazon
+//! S3, IAM and KMS mounted on ONE shared engine, the way `core/router` assembles every service,
+//! so every bucket, key and object here is made through the owning service's own operations and
+//! what is asserted is what a client sees.
 //!
-//! THE RULE UNDER TEST: when the output configuration of a job's work declares a KMS key, every
-//! object SageMaker writes for that output is written with SSE-KMS under that key — so an
-//! Amazon S3 `HeadObject` or `GetObject` on it reports `x-amz-server-side-encryption: aws:kms`
-//! and names that key in `x-amz-server-side-encryption-aws-kms-key-id`. A configuration that
-//! declares no key asks for no encryption of its own, so the object carries whatever the
-//! destination bucket applies by default ("if you don't provide a KMS key ID, SageMaker uses the
-//! default KMS key for Amazon S3 for your role's account", `OutputDataConfig$KmsKeyId`), which
-//! for a bucket nothing has configured is SSE-S3 (`AES256`).
+//! THE RULES UNDER TEST:
+//!
+//! * Every object SageMaker writes for a job's output is written with SSE-KMS — so an Amazon S3
+//!   `HeadObject` or `GetObject` on it reports `x-amz-server-side-encryption: aws:kms` and names
+//!   the key that protects it in `x-amz-server-side-encryption-aws-kms-key-id`. WHICH key that
+//!   is, is what the output configuration decides: the key it declares, or — where it declares
+//!   none — the account's own default key for Amazon S3 ("if you don't provide a KMS key ID,
+//!   SageMaker uses the default KMS key for Amazon S3 for your role's account",
+//!   `OutputDataConfig$KmsKeyId`), which is the key behind the predefined Amazon Web Services
+//!   alias KMS publishes for this object store.
+//! * Every such write declares the checksum of the bytes it stores, so a read that enables the
+//!   checksum mode is answered that digest in the header of the algorithm the write named
+//!   (`x-amz-checksum-crc32c`) and a client can verify what it downloaded. The digest is the
+//!   object store's own over those bytes, which is what the table compares it against.
 //!
 //! The member says the key covers the whole of the job's output — "the KmsKeyId is applied to
 //! all outputs" (`ProcessingOutputConfig$KmsKeyId`) — so every object of every declared output
 //! is asserted, not just the first.
 //!
-//! The tables span what the rule generalises over: WHICH output configuration declares the key
+//! The tables span what the rules generalise over: WHICH output configuration declares the key
 //! (a processing job's `ProcessingOutputConfig`, a training job's `OutputDataConfig`), the FORM
 //! the reference takes (a key ARN, a bare key id, an alias name — the spellings `KmsKeyId`
 //! documents), and a configuration that declares no key at all. A reference KMS holds no key
@@ -54,11 +61,24 @@ const SERVICE_PRINCIPAL: &str = service_com_amazonaws_sagemaker_sagemaker::state
 const SSE_HEADER: &str = "x-amz-server-side-encryption";
 const SSE_KEY_HEADER: &str = "x-amz-server-side-encryption-aws-kms-key-id";
 
-/// The `ServerSideEncryption` value that is SSE-KMS, and the one that is SSE-S3 — the base
-/// default a bucket nothing has configured applies
-/// (`smithy_query(query="shape",shape="ServerSideEncryption")` publishes both).
+/// The `ServerSideEncryption` value that is SSE-KMS
+/// (`smithy_query(query="shape",shape="ServerSideEncryption")` publishes it).
 const SSE_KMS: &str = "aws:kms";
-const SSE_S3: &str = "AES256";
+
+/// The predefined Amazon Web Services alias of the account's default KMS key for this object
+/// store, which is the key an output configuration declaring none is encrypted under.
+const DEFAULT_OBJECT_STORE_KEY_ALIAS: &str = "alias/aws/s3";
+
+/// The header a read enables the checksum mode in and the value that enables it — "to retrieve
+/// the checksum, this mode must be enabled" (`GetObjectRequest$ChecksumMode`, bound to
+/// `x-amz-checksum-mode`, whose enum publishes `ENABLED`).
+const CHECKSUM_MODE_HEADER: &str = "x-amz-checksum-mode";
+const CHECKSUM_MODE_ENABLED: &str = "ENABLED";
+
+/// The header the CRC32C digest of an object is reported in, and the header a write DECLARES
+/// one in (`smithy_query(query="operation",operation="GetObject")` and `PutObject` both report
+/// `ChecksumCRC32C: {httpHeader: "x-amz-checksum-crc32c"}`).
+const CRC32C_HEADER: &str = "x-amz-checksum-crc32c";
 
 /// How long a case polls for a condition before it fails, and how often it looks again.
 ///
@@ -197,11 +217,26 @@ impl Emulator {
 
     /// One path-style Amazon S3 request: its status, its response headers and its body.
     async fn s3(&self, method: &str, path: &str, body: &[u8]) -> (u16, http::HeaderMap, Vec<u8>) {
-        let request = http::Request::builder()
+        self.s3_with_headers(method, path, body, &[]).await
+    }
+
+    /// The same request, carrying `request_headers` as well.
+    async fn s3_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        request_headers: &[(&str, &str)],
+    ) -> (u16, http::HeaderMap, Vec<u8>) {
+        let mut builder = http::Request::builder()
             .method(method)
             .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))
             .header("host", format!("s3.{REGION}.amazonaws.com"))
-            .header("authorization", authorization("s3"))
+            .header("authorization", authorization("s3"));
+        for (name, value) in request_headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder
             .body(bytes::Bytes::copy_from_slice(body))
             .expect("a well-formed request");
         let response = self.router.dispatch(request).await;
@@ -374,16 +409,82 @@ impl Emulator {
         }
     }
 
-    /// The headers the read that serves the bytes reports for one object.
-    async fn get_object_headers(&self, case: &str, bucket: &str, key: &str) -> http::HeaderMap {
-        let (status, headers, body) = self.s3("GET", &format!("/{bucket}/{key}"), &[]).await;
+    /// The headers and the bytes the read that serves one object reports, made with
+    /// `request_headers` on the read.
+    async fn get_object(
+        &self,
+        case: &str,
+        bucket: &str,
+        key: &str,
+        request_headers: &[(&str, &str)],
+    ) -> (http::HeaderMap, Vec<u8>) {
+        let (status, headers, body) = self
+            .s3_with_headers("GET", &format!("/{bucket}/{key}"), &[], request_headers)
+            .await;
         assert_eq!(
             status,
             200,
             "case {case:?}: GetObject of {bucket}/{key} must be served, got {status} {}",
             String::from_utf8_lossy(&body)
         );
-        headers
+        (headers, body)
+    }
+
+    /// The headers the read that serves the bytes reports for one object.
+    async fn get_object_headers(&self, case: &str, bucket: &str, key: &str) -> http::HeaderMap {
+        self.get_object(case, bucket, key, &[]).await.0
+    }
+
+    /// The ARN of the key `reference` names, as KMS's own `DescribeKey` reports it.
+    ///
+    /// The predefined Amazon Web Services alias of this object store carries no key until
+    /// something asks for it, and asking is what gives it one, so KMS's answer about the alias
+    /// is where the account's default key's ARN comes from — nothing here constructs it.
+    async fn described_key_arn(&self, case: &str, reference: &str) -> String {
+        let (status, answered) = self
+            .json(
+                "kms",
+                "TrentService",
+                "DescribeKey",
+                &json!({ "KeyId": reference }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeKey of {reference:?} must succeed, got {status} with \
+             {answered}"
+        );
+        answered["KeyMetadata"]["Arn"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: DescribeKey must answer an ARN for {reference:?}, got {answered}")
+            })
+            .to_string()
+    }
+
+    /// What Amazon S3 answers a write of `body` that DECLARES `digest` as the CRC32C of those
+    /// bytes: its status and its body.
+    ///
+    /// The object store verifies a declared checksum against the payload it received and
+    /// refuses one that does not describe it, so the store itself is the oracle for a digest
+    /// read off another object — 200 says the digest IS the CRC32C of these bytes, and nothing
+    /// here computes a digest of its own.
+    async fn write_declaring_crc32c(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: &[u8],
+        digest: &str,
+    ) -> (u16, String) {
+        let (status, _headers, answered) = self
+            .s3_with_headers(
+                "PUT",
+                &format!("/{bucket}/{key}"),
+                body,
+                &[(CRC32C_HEADER, digest)],
+            )
+            .await;
+        (status, String::from_utf8_lossy(&answered).to_string())
     }
 
     /// Poll one job read until it reports a status its work does not leave, and answer it.
@@ -480,9 +581,10 @@ fn two_outputs(bucket: &str) -> Value {
     ])
 }
 
-/// RULE: every object a processing job writes for its declared outputs is encrypted with the
-/// key `ProcessingOutputConfig.KmsKeyId` names — "the KmsKeyId is applied to all outputs" — and
-/// a configuration naming no key leaves the destination bucket's own default encryption.
+/// RULE: every object a processing job writes for its declared outputs is encrypted with
+/// SSE-KMS under the key `ProcessingOutputConfig.KmsKeyId` names — "the KmsKeyId is applied to
+/// all outputs" — or under the account's own default key for the object store where the
+/// configuration names none, and carries the checksum of the bytes the write stored.
 #[tokio::test]
 async fn a_processing_job_encrypts_every_output_object_with_the_key_it_declared() {
     /// Which spelling of the declared key a row sends, resolved once the key exists.
@@ -500,14 +602,14 @@ async fn a_processing_job_encrypts_every_output_object_with_the_key_it_declared(
     // The rows differ along the FORM the declared reference takes — the spellings
     // `ProcessingOutputConfig$KmsKeyId` documents ("an ID of a KMS key, ARN of a KMS key, or
     // alias of a KMS key") — and along declaring no key at all.
-    let rows: [(&str, Declared, &str); 4] = [
-        ("no key declared", Declared::None, SSE_S3),
-        ("the key's ARN", Declared::Arn, SSE_KMS),
-        ("a bare key id", Declared::Id, SSE_KMS),
-        ("an alias of the key", Declared::Alias, SSE_KMS),
+    let rows: [(&str, Declared); 4] = [
+        ("no key declared", Declared::None),
+        ("the key's ARN", Declared::Arn),
+        ("a bare key id", Declared::Id),
+        ("an alias of the key", Declared::Alias),
     ];
 
-    for (index, (case, declared, expected_algorithm)) in rows.into_iter().enumerate() {
+    for (index, (case, declared)) in rows.into_iter().enumerate() {
         let bucket = "processing-output-encryption";
         let emulator = Emulator::new();
         emulator.given_bucket(bucket).await;
@@ -549,6 +651,19 @@ async fn a_processing_job_encrypts_every_output_object_with_the_key_it_declared(
             "case {case:?}: the job's program exited zero, so it completes, got {read}"
         );
 
+        // Whichever spelling the configuration used, the key an object records is the one KMS
+        // resolved it to, which is that key's ARN; a configuration that declared none is
+        // written under the account's own default key for this object store, whose ARN is
+        // KMS's answer about the predefined alias of it.
+        let expected_key = match &reference {
+            Some(_) => key_arn.clone(),
+            None => {
+                emulator
+                    .described_key_arn(case, DEFAULT_OBJECT_STORE_KEY_ALIAS)
+                    .await
+            }
+        };
+
         // Both declared outputs, so what is asserted is the key applied to ALL of them.
         for (prefix, count) in [("output/", 2), ("reports/", 1)] {
             let keys = emulator.keys_until(case, bucket, prefix, count).await;
@@ -572,20 +687,54 @@ async fn a_processing_job_encrypts_every_output_object_with_the_key_it_declared(
                     let algorithm = header(&headers, SSE_HEADER);
                     assert_eq!(
                         algorithm.as_deref(),
-                        Some(expected_algorithm),
-                        "case {case:?}: {read_name} of {object} must report \
-                         {expected_algorithm:?}, got {algorithm:?}"
+                        Some(SSE_KMS),
+                        "case {case:?}: {read_name} of {object} must report {SSE_KMS:?}, got \
+                         {algorithm:?}"
                     );
-                    // Whichever spelling the request used, the key the object records is the
-                    // one KMS resolved it to, which is that key's ARN.
                     let reported_key = header(&headers, SSE_KEY_HEADER);
-                    let expected_key = reference.as_ref().map(|_| key_arn.clone());
                     assert_eq!(
-                        reported_key, expected_key,
-                        "case {case:?}: {read_name} of {object} must name the declared key \
-                         {expected_key:?}, got {reported_key:?}"
+                        reported_key.as_deref(),
+                        Some(expected_key.as_str()),
+                        "case {case:?}: {read_name} of {object} must name the key that protects \
+                         it, {expected_key:?}, got {reported_key:?}"
                     );
                 }
+                // The checksum the write stored with the object, reported to a read that
+                // enables the mode and to no other one, and really the digest of the bytes the
+                // object holds — which the object store's own integrity check on a write
+                // declaring it answers, for those bytes and for altered ones.
+                let (checked, bytes) = emulator
+                    .get_object(
+                        case,
+                        bucket,
+                        object,
+                        &[(CHECKSUM_MODE_HEADER, CHECKSUM_MODE_ENABLED)],
+                    )
+                    .await;
+                let Some(reported_digest) = header(&checked, CRC32C_HEADER) else {
+                    panic!(
+                        "case {case:?}: GetObject of {object} with the checksum mode enabled \
+                         must report {CRC32C_HEADER}, got none of {checked:?}"
+                    );
+                };
+                assert_digest_describes(
+                    &emulator,
+                    case,
+                    bucket,
+                    &format!("reference/{object}"),
+                    &bytes,
+                    &reported_digest,
+                )
+                .await;
+                let unasked = header(
+                    &emulator.get_object_headers(case, bucket, object).await,
+                    CRC32C_HEADER,
+                );
+                assert_eq!(
+                    unasked, None,
+                    "case {case:?}: GetObject of {object} without the checksum mode reports no \
+                     checksum, got {unasked:?}"
+                );
             }
         }
     }
@@ -643,17 +792,16 @@ async fn a_processing_job_whose_declared_key_resolves_to_no_key_fails_and_writes
     );
 }
 
-/// RULE (the same rule, another output configuration): a training job's model artifact is one
-/// of the job's outputs, so it is encrypted with the key `OutputDataConfig.KmsKeyId` names.
+/// RULE (the same rules, another output configuration): a training job's model artifact is one
+/// of the job's outputs, so it is encrypted with SSE-KMS under the key
+/// `OutputDataConfig.KmsKeyId` names — or under the account's own default key for the object
+/// store where it names none — and carries the checksum of the bytes the write stored.
 #[tokio::test]
 async fn a_training_job_encrypts_its_model_artifact_with_the_key_it_declared() {
     // The rows differ along whether the output configuration declares a key.
-    let rows: [(&str, bool, &str); 2] = [
-        ("no key declared", false, SSE_S3),
-        ("the key's ARN", true, SSE_KMS),
-    ];
+    let rows: [(&str, bool); 2] = [("no key declared", false), ("the key's ARN", true)];
 
-    for (index, (case, declares_key, expected_algorithm)) in rows.into_iter().enumerate() {
+    for (index, (case, declares_key)) in rows.into_iter().enumerate() {
         let bucket = "training-output-encryption";
         let emulator = Emulator::new();
         emulator.given_bucket(bucket).await;
@@ -736,16 +884,81 @@ async fn a_training_job_encrypts_its_model_artifact_with_the_key_it_declared() {
         let algorithm = header(&headers, SSE_HEADER);
         assert_eq!(
             algorithm.as_deref(),
-            Some(expected_algorithm),
-            "case {case:?}: HeadObject of {artifact} must report {expected_algorithm:?}, got \
-             {algorithm:?}"
+            Some(SSE_KMS),
+            "case {case:?}: HeadObject of {artifact} must report {SSE_KMS:?}, got {algorithm:?}"
         );
+        let expected_key = if declares_key {
+            key_arn.clone()
+        } else {
+            emulator
+                .described_key_arn(case, DEFAULT_OBJECT_STORE_KEY_ALIAS)
+                .await
+        };
         let reported_key = header(&headers, SSE_KEY_HEADER);
-        let expected_key = declares_key.then(|| key_arn.clone());
         assert_eq!(
-            reported_key, expected_key,
-            "case {case:?}: HeadObject of {artifact} must name the declared key \
+            reported_key.as_deref(),
+            Some(expected_key.as_str()),
+            "case {case:?}: HeadObject of {artifact} must name the key that protects it, \
              {expected_key:?}, got {reported_key:?}"
         );
+        // And the checksum the write stored with the artifact, which a read that enables the
+        // mode reports: really the digest of exactly the bytes the object holds.
+        let (checked, bytes) = emulator
+            .get_object(
+                case,
+                bucket,
+                &artifact,
+                &[(CHECKSUM_MODE_HEADER, CHECKSUM_MODE_ENABLED)],
+            )
+            .await;
+        let Some(reported_digest) = header(&checked, CRC32C_HEADER) else {
+            panic!(
+                "case {case:?}: GetObject of {artifact} with the checksum mode enabled must \
+                 report {CRC32C_HEADER}, got none of {checked:?}"
+            );
+        };
+        assert_digest_describes(
+            &emulator,
+            case,
+            bucket,
+            "reference/model.tar.gz",
+            &bytes,
+            &reported_digest,
+        )
+        .await;
     }
+}
+
+/// Assert that `digest` IS the CRC32C of `bytes`, by the object store's own reading of it: a
+/// write of those bytes declaring it is taken, and a write of ALTERED bytes declaring the same
+/// digest is refused — the second case is what makes the first a real check rather than a
+/// store that verifies nothing.
+///
+/// `key` is where the first write lands, which is outside every prefix the tables count.
+async fn assert_digest_describes(
+    emulator: &Emulator,
+    case: &str,
+    bucket: &str,
+    key: &str,
+    bytes: &[u8],
+    digest: &str,
+) {
+    let (accepted, answered) = emulator
+        .write_declaring_crc32c(bucket, key, bytes, digest)
+        .await;
+    assert_eq!(
+        accepted, 200,
+        "case {case:?}: the reported digest {digest:?} must be the CRC32C of the bytes the \
+         object holds, which the object store takes a write declaring: got {accepted} {answered}"
+    );
+    let mut altered = bytes.to_vec();
+    altered.push(b'!');
+    let (refused, answered) = emulator
+        .write_declaring_crc32c(bucket, &format!("{key}.altered"), &altered, digest)
+        .await;
+    assert_eq!(
+        refused, 400,
+        "case {case:?}: the same digest {digest:?} describes no other bytes, so the object \
+         store must refuse a write of altered bytes declaring it: got {refused} {answered}"
+    );
 }
