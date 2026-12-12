@@ -408,6 +408,11 @@ struct GroupMember {
     /// How long each call from this member renews that instant by: the session timeout
     /// it joined with.
     session_window: Duration,
+    /// Whether the consumer behind this member runs INSIDE this process
+    /// ([`ConsumerGroup::admit_consumer`]) rather than over the wire: such a consumer
+    /// states the partitions it reads itself and sends no `SyncGroup`, so it is never
+    /// made the leader a generation's other members wait for an assignment from.
+    in_process: bool,
 }
 
 /// What a member's `JoinGroup` established: the id it is known by, while it waits for
@@ -542,13 +547,58 @@ impl ConsumerGroup {
             member.assignment = None;
             member.session_deadline = now + member.session_window;
         }
-        self.leader = self
+        // The leader is the member that rejoined first — among the members that can LEAD:
+        // the leader states the assignment every other member's `SyncGroup` is answered
+        // from, and a consumer running inside this process sends none, so a generation that
+        // holds a member of the wire is led by one of those. A generation of in-process
+        // consumers alone has no `SyncGroup` to answer and is led by the first of them.
+        let leader = self
+            .rejoined_in_order()
+            .find(|member| !member.in_process)
+            .or_else(|| self.rejoined_in_order().next())
+            .map(|member| member.id.clone())
+            .unwrap_or_default();
+        self.leader = leader;
+    }
+
+    /// Complete the join phase once every member of the group has rejoined the rebalance in
+    /// flight, whichever member's call made that so.
+    ///
+    /// The join phase ends when the LAST member rejoins: the coordinator does not wait for a
+    /// call from a member it is already holding one for, so a rebalance whose members have
+    /// all rejoined is one whose generation is ready to form ([`Self::form_generation`]) —
+    /// which is what answers every held `JoinGroup`. Nothing happens for a group that is not
+    /// gathering one, or that is still missing a member.
+    ///
+    /// A generation whose members are ALL in-process consumers is in force at once: the
+    /// phase that follows the join is the leader's `SyncGroup`, and such a consumer sends
+    /// none because it states the partitions it reads itself — so there is no assignment
+    /// left to wait for, exactly as there is none for the group's first consumer
+    /// ([`Self::admit_consumer`]).
+    fn gather_rejoins(&mut self, now: SystemTime) {
+        if self.state != GroupState::PreparingRebalance {
+            return;
+        }
+        if !self.members.iter().all(|member| member.rejoined.is_some()) {
+            return;
+        }
+        self.form_generation(now);
+        if self.members.iter().all(|member| member.in_process) {
+            self.state = GroupState::Stable;
+            self.rebalance_deadline = None;
+        }
+    }
+
+    /// The members that have rejoined the rebalance in flight, in the order they rejoined
+    /// it — the order a generation's leader is elected in ([`Self::form_generation`]).
+    fn rejoined_in_order(&self) -> impl Iterator<Item = &GroupMember> {
+        let mut rejoined: Vec<&GroupMember> = self
             .members
             .iter()
             .filter(|member| member.rejoined.is_some())
-            .min_by_key(|member| member.rejoined)
-            .map(|member| member.id.clone())
-            .unwrap_or_default();
+            .collect();
+        rejoined.sort_by_key(|member| member.rejoined);
+        rejoined.into_iter()
     }
 
     /// `JoinGroup`: admit the member — minting its id when it joined without one — into
@@ -629,6 +679,7 @@ impl ConsumerGroup {
                 assignment: None,
                 session_deadline,
                 session_window,
+                in_process: false,
             }),
         }
         self.protocol_type = Some(protocol_type);
@@ -1116,6 +1167,14 @@ impl ConsumerGroup {
     /// coordinator: so a pass that took longer to hand its records over than a client's
     /// heartbeat interval still commits the position it handled, and only a consumer that
     /// has stopped polling altogether is dropped.
+    ///
+    /// A pass made while a REBALANCE is gathering the group's members REJOINS it: a member
+    /// rejoins a rebalance at its next contact with the coordinator, and this consumer's
+    /// pass is that contact. So the generation forms as soon as every member has rejoined
+    /// ([`Self::poll_join`]) instead of the joining client's call being held to the
+    /// coordinator's barrier ([`MAX_REBALANCE_BARRIER`]) by a member nothing was waiting
+    /// for, and this consumer keeps the membership it holds instead of being treated as
+    /// having left when that barrier runs out.
     pub fn admit_consumer(
         &mut self,
         client_id: &str,
@@ -1125,6 +1184,8 @@ impl ConsumerGroup {
     ) -> Option<String> {
         self.expire_members(now);
         let session_window = session_window(IN_PROCESS_POLL_WINDOW_MS);
+        let gathering = self.state == GroupState::PreparingRebalance;
+        let rejoining = self.rejoins.saturating_add(1);
         if let Some(member) = self
             .members
             .iter_mut()
@@ -1132,8 +1193,18 @@ impl ConsumerGroup {
         {
             member.session_deadline = now + session_window;
             member.metadata = super::consumer_protocol::subscription_bytes(topics);
-            member.assignment = Some(super::consumer_protocol::assignment_bytes(assigned));
-            return Some(member.id.clone());
+            member.in_process = true;
+            let joined = member.id.clone();
+            if gathering && member.rejoined.is_none() {
+                member.rejoined = Some(rejoining);
+                self.rejoins = rejoining;
+            }
+            // The rebalance this pass rejoined may be the last one it was waiting for.
+            self.gather_rejoins(now);
+            if let Some(member) = self.members.iter_mut().find(|member| member.id == joined) {
+                member.assignment = Some(super::consumer_protocol::assignment_bytes(assigned));
+            }
+            return Some(joined);
         }
         let joining_others = !self.members.is_empty();
         if joining_others && self.members.len() >= MAX_MEMBERS_PER_GROUP {
@@ -1160,6 +1231,7 @@ impl ConsumerGroup {
             assignment: None,
             session_deadline: now + session_window,
             session_window,
+            in_process: true,
         });
         if !joining_others {
             // The generation this join forms, elected and stamped exactly as every other
@@ -1168,6 +1240,10 @@ impl ConsumerGroup {
             self.form_generation(now);
             self.state = GroupState::Stable;
             self.rebalance_deadline = None;
+        } else {
+            // A group that is GATHERING a rebalance has one more member in it now, and this
+            // one has rejoined: the generation forms as soon as they all have.
+            self.gather_rejoins(now);
         }
         if let Some(member) = self
             .members
@@ -1227,7 +1303,7 @@ mod tests {
 
     use super::{
         ConsumerGroup, GroupState, IN_PROCESS_POLL_WINDOW_MS, MAX_COMMITTED_PARTITIONS_PER_GROUP,
-        MIN_SESSION_TIMEOUT_MS,
+        MAX_REBALANCE_BARRIER, MIN_SESSION_TIMEOUT_MS,
     };
 
     /// The topic the consumer below subscribes to, and the client it goes by.
@@ -1417,6 +1493,153 @@ mod tests {
             group.commit_offset("", TOPIC, 0, 9, now),
             "case \"a partition already held\": expected its position to be moved"
         );
+    }
+
+    /// The join a CLIENT of the brokers sends: no member id yet, the consumer protocol, and
+    /// the windows a client states for itself.
+    fn client_join(group: &str) -> ::kafka_protocol::messages::JoinGroupRequest {
+        use ::kafka_protocol::messages::join_group_request::JoinGroupRequestProtocol;
+        use ::kafka_protocol::messages::{GroupId, JoinGroupRequest};
+        use ::kafka_protocol::protocol::StrBytes;
+
+        JoinGroupRequest::default()
+            .with_group_id(GroupId(StrBytes::from_string(group.to_string())))
+            .with_member_id(StrBytes::from_static_str(""))
+            .with_session_timeout_ms(30_000)
+            .with_rebalance_timeout_ms(60_000)
+            .with_protocol_type(StrBytes::from_static_str("consumer"))
+            .with_protocols(vec![JoinGroupRequestProtocol::default()
+                .with_name(StrBytes::from_static_str("range"))
+                .with_metadata(::bytes::Bytes::new())])
+    }
+
+    /// RULE: a member rejoins the rebalance in flight at its next contact with the
+    /// coordinator, and an in-process consumer's next PASS is that contact — so a client
+    /// joining a group such a consumer holds is answered as soon as that pass is made, the
+    /// consumer keeps the membership it holds however long the rebalance barrier is, and the
+    /// generation is led by the member that states an assignment for the group (the client),
+    /// never by a consumer that sends no `SyncGroup`.
+    ///
+    /// The rows differ along what the rule generalises over: how many in-process consumers
+    /// hold the group before the client joins it, and whether the client's join is polled
+    /// before or well past the coordinator's own rebalance barrier.
+    #[test]
+    fn a_client_joining_a_group_an_in_process_consumer_holds_is_answered_on_its_next_pass() {
+        // (case, the in-process consumers holding the group, how long after the join the
+        // client polls its answer)
+        let rows: Vec<(&str, Vec<&str>, Duration)> = vec![
+            ("one in-process consumer", vec![CLIENT], Duration::ZERO),
+            (
+                "two in-process consumers",
+                vec![CLIENT, "lambda-event-source-mapping-77c01b2a"],
+                Duration::ZERO,
+            ),
+            (
+                "polled past the rebalance barrier",
+                vec![CLIENT],
+                MAX_REBALANCE_BARRIER + Duration::from_secs(1),
+            ),
+        ];
+        let group_id = "orders-readers";
+        let topics = vec![TOPIC.to_string()];
+        for (case, holders, polled_after) in rows {
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut group = ConsumerGroup::default();
+            for holder in &holders {
+                group
+                    .admit_consumer(holder, &topics, &assigned(), now)
+                    .unwrap_or_else(|| panic!("case {case:?}: the group must admit {holder:?}"));
+            }
+            // The client's join starts a rebalance: every member is asked to rejoin, so the
+            // coordinator holds this call while it gathers them.
+            let joining = group
+                .begin_join(&client_join(group_id), "a-wire-client", now)
+                .unwrap_or_else(|code| {
+                    panic!("case {case:?}: the client's join must be admitted, got error {code}")
+                });
+            assert!(
+                group.poll_join(&joining, now).is_none(),
+                "case {case:?}: the join must be held while the rebalance is still gathering \
+                 the group's members"
+            );
+            // Each in-process consumer's next PASS rejoins that rebalance.
+            let passed = now + Duration::from_millis(500);
+            for holder in &holders {
+                group
+                    .admit_consumer(holder, &topics, &assigned(), passed)
+                    .unwrap_or_else(|| panic!("case {case:?}: the pass of {holder:?} must join"));
+            }
+            let answered = group
+                .poll_join(&joining, passed + polled_after)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the join must be answered once every member has rejoined"
+                    )
+                });
+            assert_eq!(
+                answered.error_code, 0,
+                "case {case:?}: expected the join to be answered, got error {}",
+                answered.error_code
+            );
+            assert_eq!(
+                answered.leader.as_str(),
+                joining.member_id.as_str(),
+                "case {case:?}: expected the client to lead the generation it joined (it is the \
+                 member that states an assignment), got {:?}",
+                answered.leader.as_str()
+            );
+            let held: Vec<String> = group
+                .described_members()
+                .iter()
+                .map(|member| member.client_id.clone())
+                .collect();
+            for holder in &holders {
+                assert!(
+                    held.contains(&(*holder).to_string()),
+                    "case {case:?}: expected the group to keep the in-process consumer \
+                     {holder:?} it holds, got {held:?}"
+                );
+            }
+            assert_eq!(
+                held.len(),
+                holders.len() + 1,
+                "case {case:?}: expected the client beside every consumer the group held, got \
+                 {held:?}"
+            );
+            // And once the client has stated the generation's assignment — the leader's own
+            // `SyncGroup`, which is what puts a formed generation into force — each of those
+            // consumers commits into the group again: a member the group holds is one whose
+            // position it takes.
+            let synced = ::kafka_protocol::messages::SyncGroupRequest::default()
+                .with_group_id(::kafka_protocol::messages::GroupId(
+                    ::kafka_protocol::protocol::StrBytes::from_string(group_id.to_string()),
+                ))
+                .with_generation_id(answered.generation_id)
+                .with_member_id(::kafka_protocol::protocol::StrBytes::from_string(
+                    joining.member_id.clone(),
+                ));
+            group
+                .begin_sync(&synced, passed)
+                .unwrap_or_else(|code| {
+                    panic!("case {case:?}: the leader's sync must be taken, got error {code}")
+                });
+            assert_eq!(
+                group.state(),
+                GroupState::Stable,
+                "case {case:?}: expected the generation to be in force once its leader stated \
+                 the assignment, got {:?}",
+                group.state()
+            );
+            for holder in &holders {
+                let member = group
+                    .admit_consumer(holder, &topics, &assigned(), passed)
+                    .unwrap_or_else(|| panic!("case {case:?}: {holder:?} must still be a member"));
+                assert!(
+                    group.commit_offset(&member, TOPIC, 0, 3, passed),
+                    "case {case:?}: expected the group to take the position {holder:?} handled"
+                );
+            }
+        }
     }
 
     /// RULE: an in-process consumer renews its membership once per POLL, so it holds the group

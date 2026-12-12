@@ -127,6 +127,15 @@ const KAFKA_EVENT_SOURCE: &str = "aws:kafka";
 /// reader of a broker's queue takes its own default from ([`super::mq_poller`]).
 const DEFAULT_BATCHING_WINDOW: Duration = Duration::from_millis(500);
 
+/// The SHORTEST span between two passes of one poller.
+///
+/// An EMULATOR-CHOSEN floor, not a Lambda setting: a batch whose window ran out while the pass
+/// was being made asks for the next pass at once ([`next_pass_in`]), and this is what keeps
+/// "at once" from being a loop that takes the two stores' locks without handing the runtime
+/// back. It is far inside every window a mapping can state, so a batch is still handed over on
+/// the pass that follows the one its window ran out on.
+const MIN_PASS_GAP: Duration = Duration::from_millis(20);
+
 /// The `timestampType` a record is reported with: whose clock its timestamp is — the
 /// producer's, or the broker's for a topic whose `message.timestamp.type` is `LogAppendTime`
 /// ("Topic-Level Configs", Apache Kafka documentation). They are the two values Apache Kafka's
@@ -358,8 +367,14 @@ pub fn drive_kafka_pollers_of<Eng: Send + Sync + 'static>(
     }
 }
 
-/// The poll loop of ONE mapping: a pass of its own, [`POLL_INTERVAL`] later another, until it
-/// stops wanting to be polled.
+/// The poll loop of ONE mapping: a pass at once, the next one when it is due, until the
+/// mapping stops wanting to be polled.
+///
+/// The FIRST pass is made straight away — a consumer that has just been attached to a topic
+/// reads it rather than idling a cadence out first — and each pass after it is made when the
+/// next one is due ([`next_pass_in`]): the cadence [`POLL_INTERVAL`] keeps, or sooner when a
+/// batch this pass left GATHERING becomes due before then, since what decides when a gathered
+/// batch is handed over is the mapping's own batching window and not this poller's cadence.
 async fn poll_one_mapping<Eng: Send + Sync + 'static>(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     mut claim: PollerClaim,
@@ -369,9 +384,6 @@ async fn poll_one_mapping<Eng: Send + Sync + 'static>(
     let mut session = PollSession::default();
     let state = ::engine::ServiceState::clone(&claim.state);
     loop {
-        // Every wake-up waits, which is what hands the runtime back between passes. No lock
-        // is held across it.
-        ::tokio::time::sleep(POLL_INTERVAL).await;
         // Whether this mapping still wants polling, and the claim's release, happen in ONE
         // critical section, so either this poller keeps the mapping or the call that re-arms
         // the pollers finds the claim free and starts one of its own.
@@ -391,7 +403,7 @@ async fn poll_one_mapping<Eng: Send + Sync + 'static>(
             stand_down(&mut session, engine, &state, &claim.uuid);
             return;
         }
-        poll_pass(
+        let gathering = poll_pass(
             callback,
             &mut session,
             engine,
@@ -400,7 +412,29 @@ async fn poll_one_mapping<Eng: Send + Sync + 'static>(
             SystemTime::now(),
         )
         .await;
+        // Every wake-up waits, which is what hands the runtime back between passes. No lock
+        // is held across it.
+        ::tokio::time::sleep(next_pass_in(gathering)).await;
     }
+}
+
+/// How long until the next pass: the cadence this poller keeps, or the shorter wait a batch
+/// left GATHERING asks for — never shorter than [`MIN_PASS_GAP`].
+///
+/// `gathering` is how long until the earliest batch this pass left gathering becomes due — the
+/// rest of its mapping's batching window — and `None` when it left none. A batch is handed over
+/// once "the maximum amount of time, in seconds, that Lambda spends gathering records before
+/// invoking the function" is up (`MaximumBatchingWindowInSeconds`), so a window that runs out
+/// before the cadence would wake this poller is what decides the next pass; a window longer
+/// than the cadence still gets a pass at the cadence, which is what gathers the records that
+/// arrived meanwhile. A window that has ALREADY run out asks for the next pass at once, which
+/// is the floor's job to bound: every wake-up waits, so the loop hands the runtime back and
+/// takes the stores' locks a bounded number of times however long a batch has been due.
+#[must_use]
+fn next_pass_in(gathering: Option<Duration>) -> Duration {
+    gathering.map_or(POLL_INTERVAL, |due_in| {
+        due_in.clamp(MIN_PASS_GAP, POLL_INTERVAL)
+    })
 }
 
 /// Take this poller's consumer out of the group it was reading as, if it joined one.
@@ -445,6 +479,9 @@ fn stand_down<Eng: Send + Sync + 'static>(
 ///
 /// No lock is held across an invocation: each step takes one store's lock, finishes with it
 /// and releases it before the next step takes another.
+///
+/// Answers how long until the earliest batch this pass left GATHERING becomes due, and `None`
+/// when it left none — which is what decides when the next pass is made ([`next_pass_in`]).
 async fn poll_pass<Eng: Send + Sync + 'static>(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     session: &mut PollSession,
@@ -452,19 +489,15 @@ async fn poll_pass<Eng: Send + Sync + 'static>(
     metrics: &FunctionMetrics,
     uuid: &str,
     now: SystemTime,
-) {
-    let Some(state) = service_state(engine) else {
-        return;
-    };
-    let Some(target) = ({
+) -> Option<Duration> {
+    let state = service_state(engine)?;
+    let target = ({
         let mut store = state.lock();
         // A mapping the clock has already moved into `Enabled` is polled, and one it has
         // removed is not.
         store.materialize_all(now);
         polling_target(&store, uuid)
-    }) else {
-        return;
-    };
+    })?;
     // The cluster's own log, as the service that owns clusters holds it. A cluster this
     // mapping cannot reach, or one holding none of the topics it names, is a connect failure
     // and no attempt at a batch: nothing is consumed, and the pass after it decides afresh.
@@ -472,7 +505,7 @@ async fn poll_pass<Eng: Send + Sync + 'static>(
         .and_then(|clusters| cluster_plane(&clusters, &target, now).map(|plane| (clusters, plane)));
     let Some((clusters, plane)) = plane else {
         record_attempt(&state, &target, LAST_PROCESSING_RESULT_CONNECTION_ERROR);
-        return;
+        return None;
     };
     let mut counts = EventCounts::default();
     let mut failure: Option<(String, bool)> = None;
@@ -481,6 +514,15 @@ async fn poll_pass<Eng: Send + Sync + 'static>(
     // the partitions it reads: the group is joined on the first pass and its session renewed on
     // every one after it ([`joined`]).
     joined(session, &clusters, &target, &plane, now);
+    // A batch gathers over a PARTITION this pass reads, so a partition the cluster no longer
+    // holds — a topic deleted and created again with fewer of them — leaves none gathering: its
+    // window is forgotten here rather than kept for a partition no pass will read again.
+    let reading: BTreeSet<String> = plane
+        .partitions
+        .iter()
+        .map(|(topic, partition)| partition_key(topic, *partition))
+        .collect();
+    session.opened.retain(|key, _| reading.contains(key));
     // PREPARED first, partition by partition: the read, the gather and the filter take the
     // stores' locks and make no function call, so every partition's batch is decided before any
     // of them is handed over.
@@ -596,6 +638,25 @@ async fn poll_pass<Eng: Send + Sync + 'static>(
         // yet.
         None => record_attempt(&state, &target, LAST_PROCESSING_RESULT_NO_RECORDS),
     }
+    gathering_due_in(session, target.batching_window, now)
+}
+
+/// How long until the EARLIEST batch the pass left gathering becomes due: the rest of the
+/// mapping's batching window, measured from the instant each of those batches first saw a
+/// record ([`PollSession::opened`]), and `None` when the pass left none gathering.
+///
+/// `Duration::ZERO` for a window that has already run out, which is a pass that is due now.
+#[must_use]
+fn gathering_due_in(
+    session: &PollSession,
+    window: Duration,
+    now: SystemTime,
+) -> Option<Duration> {
+    session
+        .opened
+        .values()
+        .map(|opened| window.saturating_sub(now.duration_since(*opened).unwrap_or_default()))
+        .min()
 }
 
 /// Join the mapping's consumer group as the member this poller's consumer is, or renew the

@@ -130,6 +130,14 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # it from, so the suite's framing and the broker's agree by construction rather than by a
 # second implementation.
 flate2 = "1"
+# A CLIENT LIBRARY of Apache Kafka, driven against a cluster's own socket by the suite that
+# proves this endpoint serves one: it negotiates the API versions it uses from the endpoint's
+# own `ApiVersions`, resolves the brokers from `Metadata` and dials the one it is sent to,
+# exactly as every other Kafka client library does — so what it reaches is what a client's
+# library reaches, rather than what a hand-framed request of this crate's own asks for. Pure
+# Rust, taken without its compression codecs (a batch's codec is the producer's choice and
+# this suite writes none).
+rskafka = { version = "0.6", default-features = false }
 
 [lints]
 workspace = true

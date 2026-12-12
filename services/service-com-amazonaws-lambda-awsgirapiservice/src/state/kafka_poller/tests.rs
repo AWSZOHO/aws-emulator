@@ -349,6 +349,86 @@ fn a_cluster_is_reached_in_the_region_its_own_arn_names() {
     }
 }
 
+/// RULE: a batch is handed over once the batching window it is gathering over is up
+/// ("the maximum amount of time, in seconds, that Lambda spends gathering records before
+/// invoking the function"), so the next pass of a poller that left a batch gathering is made
+/// when THAT window runs out — and at the poller's own cadence when it left none, or when the
+/// window is longer than the cadence, which is the pass that gathers whatever arrived
+/// meanwhile. Every pass waits, so a window that has already run out asks for the next pass at
+/// the floor rather than for one taken without waiting at all.
+///
+/// The rows differ along what the rule generalises over: whether a batch was left gathering at
+/// all, how much of its window is left (most of it, none of it, more than the cadence), and
+/// how many partitions were left gathering — the EARLIEST of them is what the next pass waits
+/// for.
+#[test]
+fn the_next_pass_is_due_when_the_earliest_gathering_batch_is() {
+    use super::{gathering_due_in, next_pass_in, PollSession, MIN_PASS_GAP, POLL_INTERVAL};
+
+    let opened = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    // (case, the window the mapping gathers over, how long ago each gathering batch opened,
+    // how long until the next pass)
+    let rows: Vec<(&str, Duration, Vec<Duration>, Duration)> = vec![
+        (
+            "nothing left gathering",
+            Duration::from_millis(500),
+            Vec::new(),
+            POLL_INTERVAL,
+        ),
+        (
+            "a batch that just opened",
+            Duration::from_millis(500),
+            vec![Duration::from_millis(100)],
+            Duration::from_millis(400),
+        ),
+        (
+            "a batch whose window has run out",
+            Duration::from_millis(500),
+            vec![Duration::from_millis(700)],
+            MIN_PASS_GAP,
+        ),
+        (
+            "a window longer than the cadence",
+            Duration::from_secs(20),
+            vec![Duration::from_millis(100)],
+            POLL_INTERVAL,
+        ),
+        (
+            "three partitions gathering, the earliest decides",
+            Duration::from_millis(500),
+            vec![
+                Duration::from_millis(100),
+                Duration::from_millis(350),
+                Duration::from_millis(200),
+            ],
+            Duration::from_millis(150),
+        ),
+        (
+            "three partitions gathering, one of them already due",
+            Duration::from_millis(500),
+            vec![
+                Duration::from_millis(100),
+                Duration::from_millis(900),
+                Duration::from_millis(200),
+            ],
+            MIN_PASS_GAP,
+        ),
+    ];
+    for (case, window, ages, expected) in rows {
+        let mut session = PollSession::default();
+        for (index, age) in ages.iter().enumerate() {
+            session
+                .opened
+                .insert(format!("{TOPIC}-{index}"), opened - *age);
+        }
+        let due = next_pass_in(gathering_due_in(&session, window, opened));
+        assert_eq!(
+            due, expected,
+            "case {case:?}: expected the next pass in {expected:?}, got {due:?}"
+        );
+    }
+}
+
 /// A stored mapping the rows above vary one member of.
 fn mapping_record() -> crate::state::EventSourceMappingRecord {
     let now = SystemTime::now();
