@@ -18,8 +18,13 @@
 //! The rows differ along what the rule generalises over: whether a pattern is a wildcard
 //! pattern or a full field name, the ORDER the covering and the covered pattern stand in, how
 //! many patterns the entity carries, the CASE of otherwise-overlapping patterns, and whether
-//! the patterns sit in one entity or in two. Checked on both payloads that state a profile
-//! configuration — the create and the update.
+//! the patterns sit together in one entity or one per entity. Checked on both payloads that
+//! state a profile configuration — the create and the update.
+//!
+//! Beside the overlap rule, the COUNTS a profile's lists are held to: CloudFront's published
+//! field-level encryption quotas for the encryption entities of one profile and the field
+//! patterns of one entity, each row at the count and one past it, refused with the modelled
+//! error for that list and its sentence.
 //!
 //! The harness is the profile lifecycle suite's, reused rather than copied.
 
@@ -27,7 +32,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES, MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS,
-    OVERLAPPING_FIELD_PATTERNS_MESSAGE,
+    OVERLAPPING_FIELD_PATTERNS_MESSAGE, TOO_MANY_ENCRYPTION_ENTITIES_MESSAGE,
+    TOO_MANY_FIELD_PATTERNS_MESSAGE,
 };
 
 use crate::distribution_lifecycle::{call, emulator, Answer, API_VERSION};
@@ -132,8 +138,8 @@ fn pattern_rows() -> Vec<(&'static str, Vec<&'static str>, bool)> {
     ]
 }
 
-/// A create whose entity carries overlapping patterns is refused, and the same patterns split
-/// across two entities are stored: the rule is about ONE entity's patterns.
+/// A create whose entity carries overlapping patterns is refused, and the same patterns one
+/// per profile are stored: the rule is about the patterns of ONE entity.
 #[tokio::test]
 async fn an_entity_may_not_carry_overlapping_field_patterns() {
     let router = emulator();
@@ -188,107 +194,95 @@ async fn an_entity_may_not_carry_overlapping_field_patterns() {
             "case {case}: the refused create stored a profile"
         );
 
-        // The SAME patterns, one per entity, describe which key encrypts each field — so the
-        // service stores that profile, which is what makes the ENTITY the scope of the rule.
-        let split = Profile::new(
-            case,
-            &format!("overlap-split-{index}"),
-            Some("the field pattern overlap suite"),
-            patterns
-                .iter()
-                .enumerate()
-                .map(|(position, pattern)| {
-                    let key = if position % 2 == 0 {
-                        &first_key
-                    } else {
-                        &second_key
-                    };
-                    Entity::new(key, &format!("provider-{position}"), &[pattern])
-                })
-                .collect(),
-        );
-        let accepted = create_profile(&router, &split.xml()).await;
-        assert_eq!(
-            accepted.status, 201,
-            "case {case}: expected HTTP 201 with one pattern per entity, got {} with {}",
-            accepted.status, accepted.raw
-        );
+        // The SAME patterns, one per entity, describe which key encrypts each field — so each
+        // of them is stored, which is what makes the entity's own pattern set the scope of
+        // the rule. A profile carries one encryption entity, so the entities are split over
+        // one profile each.
+        for (position, pattern) in patterns.iter().enumerate() {
+            let key = if position % 2 == 0 {
+                &first_key
+            } else {
+                &second_key
+            };
+            let split = Profile::new(
+                case,
+                &format!("overlap-split-{index}-{position}"),
+                Some("the field pattern overlap suite"),
+                vec![Entity::new(key, &format!("provider-{position}"), &[pattern])],
+            );
+            let accepted = create_profile(&router, &split.xml()).await;
+            assert_eq!(
+                accepted.status, 201,
+                "case {case}: expected HTTP 201 with the pattern {pattern:?} alone in its \
+                 entity, got {} with {}",
+                accepted.status, accepted.raw
+            );
+        }
     }
 }
 
-/// The counts a profile's lists are held to are checked BEFORE the patterns are compared with
-/// one another, so what admitting a profile costs is bounded: a list past its count is refused
-/// with the modelled error for that list, and the count itself is admissible.
+/// One profile configuration: `entities` encryption entities, each carrying `patterns`
+/// disjoint field patterns, so nothing here is refused for overlapping instead.
+fn sized_profile(case: &str, reference: &str, key: &str, entities: usize, patterns: usize) -> Profile {
+    let named: Vec<Vec<String>> = (0..entities)
+        .map(|entity| {
+            (0..patterns)
+                .map(|pattern| format!("field-{entity}-{pattern}"))
+                .collect()
+        })
+        .collect();
+    Profile::new(
+        case,
+        reference,
+        Some("the field pattern count suite"),
+        named
+            .iter()
+            .enumerate()
+            .map(|(entity, fields)| {
+                Entity::new(
+                    key,
+                    &format!("provider-{entity}"),
+                    &fields.iter().map(String::as_str).collect::<Vec<_>>(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The counts a profile's lists are held to, on the CREATE: a list past the count CloudFront
+/// publishes for it is refused with the modelled error for that list and its sentence, and the
+/// count itself is admissible. The counts are checked BEFORE the patterns are compared with
+/// one another, so what admitting a profile costs is bounded, and the refusal writes nothing.
 #[tokio::test]
 async fn the_lists_of_a_profile_are_held_to_their_counts() {
     let router = emulator();
     let key = upload_key(&router, 3).await;
 
-    // (case, how many entities, how many patterns in each, the error code or `None` for a
-    // configuration the service stores) — each list at its count and one past it.
-    let rows: Vec<(&str, usize, usize, Option<&str>)> = vec![
-        ("one entity of one pattern", 1, 1, None),
-        (
-            "entities at the count",
-            MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES,
-            1,
-            None,
-        ),
-        (
-            "one entity past the count",
-            MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES + 1,
-            1,
-            Some("TooManyFieldLevelEncryptionEncryptionEntities"),
-        ),
-        (
-            "patterns at the count",
-            1,
-            MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS,
-            None,
-        ),
-        (
-            "one pattern past the count",
-            1,
-            MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS + 1,
-            Some("TooManyFieldLevelEncryptionFieldPatterns"),
-        ),
-    ];
-
-    for (index, (case, entities, patterns, refusal)) in rows.into_iter().enumerate() {
-        let before = listed_profile_ids(&router).await;
-        // Disjoint full field names, so nothing here is refused for overlapping instead.
-        let named: Vec<Vec<String>> = (0..entities)
-            .map(|entity| {
-                (0..patterns)
-                    .map(|pattern| format!("field-{entity}-{pattern}"))
-                    .collect()
-            })
-            .collect();
-        let profile = Profile::new(
+    for (index, row) in count_rows().into_iter().enumerate() {
+        let CountRow {
             case,
-            &format!("counts-{index}"),
-            Some("the field pattern overlap suite"),
-            named
-                .iter()
-                .enumerate()
-                .map(|(entity, fields)| {
-                    Entity::new(
-                        &key,
-                        &format!("provider-{entity}"),
-                        &fields.iter().map(String::as_str).collect::<Vec<_>>(),
-                    )
-                })
-                .collect(),
-        );
+            entities,
+            patterns,
+            refusal,
+        } = row;
+        let before = listed_profile_ids(&router).await;
+        let profile = sized_profile(case, &format!("counts-{index}"), &key, entities, patterns);
         let answer = create_profile(&router, &profile.xml()).await;
         match refusal {
-            Some(code) => {
+            Some((code, message)) => {
                 assert_eq!(
                     (answer.status, answer.error_code()),
                     (400, code),
-                    "case {case}: expected a 400 {code}, got {} / {:?}",
+                    "case {case}: expected a 400 {code}, got {} / {:?} with {}",
                     answer.status,
-                    answer.error_code()
+                    answer.error_code(),
+                    answer.raw
+                );
+                assert_eq!(
+                    answer.root().find_text("Message"),
+                    Some(message),
+                    "case {case}: expected the sentence {message:?}, got {:?}",
+                    answer.root().find_text("Message")
                 );
                 assert_eq!(
                     listed_profile_ids(&router).await,
@@ -303,6 +297,160 @@ async fn the_lists_of_a_profile_are_held_to_their_counts() {
             ),
         }
     }
+}
+
+/// The same counts on the UPDATE, because a configuration is held to them on every payload
+/// that states one: a configuration past a count is refused with the same error and sentence
+/// and the stored profile is left exactly as it was — the configuration it last accepted, at
+/// the version token the caller still holds.
+#[tokio::test]
+async fn an_update_past_a_count_is_refused_and_leaves_the_profile_alone() {
+    let router = emulator();
+    let key = upload_key(&router, 4).await;
+
+    let stored = sized_profile("the stored profile", "counts-update", &key, 1, 2);
+    let created = create_profile(&router, &stored.xml()).await;
+    assert_eq!(
+        created.status, 201,
+        "expected HTTP 201 from CreateFieldLevelEncryptionProfile, got {} with {}",
+        created.status, created.raw
+    );
+    let id = created
+        .root()
+        .find_text("Id")
+        .expect("the created profile reports an id")
+        .to_string();
+    let mut current = created.header("etag").to_string();
+
+    for row in count_rows() {
+        let CountRow {
+            case,
+            entities,
+            patterns,
+            refusal,
+        } = row;
+        // The stored profile keeps its own name and caller reference, so only the counts
+        // differ from the configuration it already holds.
+        let body = Profile {
+            case: case.to_string(),
+            ..sized_profile(case, "counts-update", &key, entities, patterns)
+        };
+        let answer = update_profile(&router, &id, &body.xml(), &current).await;
+        match refusal {
+            Some((code, message)) => {
+                assert_eq!(
+                    (answer.status, answer.error_code()),
+                    (400, code),
+                    "case {case}: expected a 400 {code} from the update, got {} / {:?} with {}",
+                    answer.status,
+                    answer.error_code(),
+                    answer.raw
+                );
+                assert_eq!(
+                    answer.root().find_text("Message"),
+                    Some(message),
+                    "case {case}: expected the sentence {message:?}, got {:?}",
+                    answer.root().find_text("Message")
+                );
+                let read = get_profile_config(&router, &id).await;
+                assert_eq!(
+                    read.header("etag"),
+                    current,
+                    "case {case}: the refused update minted a new version: {}",
+                    read.raw
+                );
+                stored.assert_matches(read.root(), "after the refused update", &read.raw);
+            }
+            None => {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case}: expected HTTP 200 from the update, got {} with {}",
+                    answer.status, answer.raw
+                );
+                // The accepted update moved the version on, so the configuration this suite
+                // compares against is put back for the rows that follow.
+                let restored =
+                    update_profile(&router, &id, &stored.xml(), answer.header("etag")).await;
+                assert_eq!(
+                    restored.status, 200,
+                    "case {case}: expected the restoring update to land, got {} with {}",
+                    restored.status, restored.raw
+                );
+                current = restored.header("etag").to_string();
+            }
+        }
+    }
+}
+
+/// One count case: the shape of the configuration submitted, and what the service answers.
+struct CountRow {
+    /// What this row is a case of, named in every assertion it drives.
+    case: &'static str,
+    /// How many encryption entities the configuration carries.
+    entities: usize,
+    /// How many field patterns each of those entities carries.
+    patterns: usize,
+    /// The modelled error code and the sentence it carries, or `None` for a configuration the
+    /// service stores.
+    refusal: Option<(&'static str, &'static str)>,
+}
+
+/// The rows both count cases run over: each list at the count CloudFront publishes for it, one
+/// past it and well past it, with the modelled error and the sentence the service answers
+/// with.
+fn count_rows() -> Vec<CountRow> {
+    let too_many_entities = Some((
+        "TooManyFieldLevelEncryptionEncryptionEntities",
+        TOO_MANY_ENCRYPTION_ENTITIES_MESSAGE,
+    ));
+    let too_many_patterns = Some((
+        "TooManyFieldLevelEncryptionFieldPatterns",
+        TOO_MANY_FIELD_PATTERNS_MESSAGE,
+    ));
+    vec![
+        CountRow {
+            case: "one entity of one pattern",
+            entities: 1,
+            patterns: 1,
+            refusal: None,
+        },
+        CountRow {
+            case: "entities at the count",
+            entities: MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES,
+            patterns: 1,
+            refusal: None,
+        },
+        CountRow {
+            case: "one entity past the count",
+            entities: MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES + 1,
+            patterns: 1,
+            refusal: too_many_entities,
+        },
+        CountRow {
+            case: "well past the entity count",
+            entities: MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES + 4,
+            patterns: 1,
+            refusal: too_many_entities,
+        },
+        CountRow {
+            case: "patterns at the count",
+            entities: 1,
+            patterns: MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS,
+            refusal: None,
+        },
+        CountRow {
+            case: "one pattern past the count",
+            entities: 1,
+            patterns: MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS + 1,
+            refusal: too_many_patterns,
+        },
+        CountRow {
+            case: "well past the pattern count",
+            entities: 1,
+            patterns: MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS * 3,
+            refusal: too_many_patterns,
+        },
+    ]
 }
 
 /// An UPDATE is held to the same rule, and the profile it would have moved is left exactly as

@@ -206,11 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // "The maximum number of encryption entities for field-level encryption have been
-        // created." / "The maximum number of field patterns for field-level encryption have
-        // been created." A profile's entities are stored whole inside its record and are what
-        // the admission below compares with one another, so both counts are held to what this
-        // service admits BEFORE anything walks them.
+        // CloudFront publishes a count for the encryption entities of ONE profile and for the
+        // field patterns of ONE entity, and a configuration past either is refused with the
+        // modelled error for that list. A profile's entities are stored whole inside its
+        // record and are what the admission below compares with one another, so both counts
+        // are held to the published ones BEFORE anything walks them.
         match crate::state::field_level_encryption_profile_over_quota(&config) {
             Some(crate::state::FieldLevelEncryptionProfileQuota::EncryptionEntities) => {
                 return Err(

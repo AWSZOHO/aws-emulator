@@ -30,8 +30,8 @@
 //! Neither half of the rule is a property of one request document's FORM, so each suite below
 //! drives it from a table whose rows differ along what the rule generalises over: how many
 //! entries a list carries (one, two, three, five), whether the submitted sequence is in
-//! ascending order, descending order or neither, whether an entry repeats, how many entities
-//! carry those lists, which optional sections a configuration carries at all (both, one, the
+//! ascending order, descending order or neither, whether an entry repeats, which key an
+//! entity names, which optional sections a configuration carries at all (both, one, the
 //! other, neither), and which value each required flag is submitted with (both settings).
 //!
 //! The harness (the router, the request helpers and the element scanner), the profile rows and
@@ -197,8 +197,8 @@ async fn a_profile_reports_its_field_patterns_in_the_order_submitted() {
         upload_key(&router, 2).await,
     ];
 
-    // Rows differing in how many entities carry the patterns, how many patterns an entity
-    // carries, and where the submitted sequence sits relative to a sorted one.
+    // Rows differing in how many patterns an entity carries, which key it names, and where
+    // the submitted sequence sits relative to a sorted one.
     let rows: Vec<Profile> = vec![
         Profile::new(
             "one entity, two patterns submitted descending",
@@ -227,14 +227,14 @@ async fn a_profile_reports_its_field_patterns_in_the_order_submitted() {
             )],
         ),
         Profile::new(
-            "three entities, each with its own pattern order",
+            "one entity, five patterns in no order at all",
             "ref-order-entities",
             None,
-            vec![
-                Entity::new(&keys[2], "provider-three", &["ssn", "credit-card"]),
-                Entity::new(&keys[0], "provider-one", &["dob"]),
-                Entity::new(&keys[1], "provider-two", &["postcode", "account-number"]),
-            ],
+            vec![Entity::new(
+                &keys[2],
+                "provider-three",
+                &["ssn", "credit-card", "dob", "postcode", "account-number"],
+            )],
         ),
     ];
 

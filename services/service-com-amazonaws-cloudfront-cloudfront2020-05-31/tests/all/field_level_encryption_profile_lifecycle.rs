@@ -28,18 +28,19 @@
 //! * a refusal stores nothing: the caller reference it named is still free afterwards.
 //!
 //! The table rows differ along everything these rules generalise over: the number of
-//! encryption entities (none, one, several), the number and form of the field patterns under
-//! each (a plain field name, a wildcard, a long name), whether a comment is carried at all
-//! and whether it is empty, ASCII or XML metacharacters, and the published comment bound,
-//! one inside it and one past it.
+//! encryption entities a profile may carry (none, and the one its published count admits),
+//! the number and form of the field patterns under it (a plain field name, a wildcard, a long
+//! name, the count one entity admits), whether a comment is carried at all and whether it is
+//! empty, ASCII or XML metacharacters, and the published comment bound, one inside it and one
+//! past it.
 //!
 //! The harness (the router, the request helpers and the element scanner) is the distribution
 //! lifecycle suite's, and the public key a profile encrypts with is uploaded through the
 //! public key suite's create helper — reused rather than copied.
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
-    MAX_FIELD_LEVEL_ENCRYPTION_PROFILE_COMMENT, NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
-    NO_SUCH_PUBLIC_KEY_MESSAGE,
+    MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS, MAX_FIELD_LEVEL_ENCRYPTION_PROFILE_COMMENT,
+    NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE, NO_SUCH_PUBLIC_KEY_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -370,15 +371,21 @@ pub(crate) fn is_wire_timestamp(value: &str) -> bool {
 
 /// The configurations every case below is run over, built over the public keys `keys` holds.
 ///
-/// The rows span what the rules generalise over: no encryption entity at all, one, and
-/// several; one field pattern and several; the forms a pattern takes (a plain field name, a
-/// trailing wildcard, a long name, one carrying XML metacharacters); and the comment forms
-/// (absent, empty, plain ASCII, XML metacharacters, and the published 128-character bound)
-/// cycled across them.
+/// The rows span what the rules generalise over: no encryption entity at all and the one a
+/// profile may carry, over each of the uploaded keys; one field pattern, several, and the
+/// number a single entity admits; the forms a pattern takes (a plain field name, a trailing
+/// wildcard, a long name, one carrying XML metacharacters); and the comment forms (absent,
+/// empty, plain ASCII, XML metacharacters, and the published 128-character bound) cycled
+/// across them.
 pub(crate) fn table(keys: &[String]) -> Vec<Profile> {
     // "The comment cannot be longer than 128 characters": the bound itself is admissible, so
     // one row sits exactly on it.
     let on_the_bound = "c".repeat(MAX_FIELD_LEVEL_ENCRYPTION_PROFILE_COMMENT);
+    // The patterns one entity may carry at its published count, all of them disjoint so the
+    // row is admitted rather than refused for overlapping.
+    let at_the_pattern_count: Vec<String> = (0..MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS)
+        .map(|position| format!("field-{position}"))
+        .collect();
     vec![
         // "Quantity: Number of field pattern items": a profile may carry none at all, and
         // the wrapper then states zero with no `Items` beside it.
@@ -400,23 +407,27 @@ pub(crate) fn table(keys: &[String]) -> Vec<Profile> {
             )],
         ),
         Profile::new(
-            "two entities over two keys",
-            "fle-profile-pair",
+            "one entity, patterns carrying XML metacharacters",
+            "fle-profile-markup",
             Some("tags <field> & \"quotes\" and 'apostrophes'"),
-            vec![
-                Entity::new(&keys[0], "provider-one", &["SSN"]),
-                Entity::new(&keys[2], "provider-three", &["Secret*", "Token"]),
-            ],
+            vec![Entity::new(
+                &keys[2],
+                "provider-three",
+                &["E<F>&G", "Secret*", "Token"],
+            )],
         ),
         Profile::new(
-            "three entities, the comment exactly on the bound",
-            "fle-profile-trio",
+            "one entity at the field pattern count, the comment exactly on the bound",
+            "fle-profile-patterns-at-count",
             Some(on_the_bound.as_str()),
-            vec![
-                Entity::new(&keys[0], "provider-one", &["A*"]),
-                Entity::new(&keys[1], "provider-two", &["B", "C", "D"]),
-                Entity::new(&keys[2], "provider-three", &["E<F>&G"]),
-            ],
+            vec![Entity::new(
+                &keys[0],
+                "provider-one",
+                &at_the_pattern_count
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            )],
         ),
     ]
 }
@@ -581,74 +592,69 @@ async fn create_persists_the_profile_every_read_then_reports() {
 /// A wrapper whose `Quantity` disagrees with its `Items` describes no list at all, and the
 /// create is refused with the error the operation models for it
 /// (`InconsistentQuantities`, 400) — over the `EncryptionEntities` wrapper and over the
-/// `FieldPatterns` wrapper each entity carries, whichever disagrees. The refusal stores
-/// nothing: the caller reference it named is still free, so the corrected request is accepted
-/// under it.
+/// `FieldPatterns` wrapper the entity carries, whichever disagrees. The sentence names the
+/// element CloudFront words that wrapper's refusal with — `EncryptionEntity` for the entities
+/// and `FieldPatterns` for an entity's patterns — beside the declared and the supplied count,
+/// and carries nothing else out of the request. The refusal stores nothing: the caller
+/// reference it named is still free, so the corrected request is accepted under it.
 #[tokio::test]
 async fn a_wrapper_whose_quantity_disagrees_with_its_items_is_refused() {
     let router = emulator();
     let keys = upload_keys(&router).await;
 
     // Each row breaks ONE wrapper of an otherwise well-formed configuration, and the rows
-    // span the ways a quantity can disagree: too high, too low, zero beside a carried list,
-    // and the nested wrapper of the first and of a later entity.
-    let mut rows: Vec<(String, Profile)> = Vec::new();
+    // span the ways a quantity can disagree: one too high, zero beside a carried list, a
+    // quantity stated beside no list at all, and the nested wrapper overstated and
+    // understated. (the element the refusal names, the declared count, the supplied count,
+    // the configuration)
+    let mut rows: Vec<(&str, i32, usize, Profile)> = Vec::new();
 
     let mut overstated = Profile::new(
-        "EncryptionEntities Quantity one too high",
+        "the entities Quantity one too high",
         "fle-profile-quantity-high",
         None,
         vec![Entity::new(&keys[0], "provider-one", &["CreditCard"])],
     );
     overstated.entities_quantity += 1;
-    rows.push(("EncryptionEntities".to_string(), overstated));
-
-    let mut understated = Profile::new(
-        "EncryptionEntities Quantity one too low",
-        "fle-profile-quantity-low",
-        Some("two entities, one declared"),
-        vec![
-            Entity::new(&keys[0], "provider-one", &["SSN"]),
-            Entity::new(&keys[1], "provider-two", &["Token"]),
-        ],
-    );
-    understated.entities_quantity -= 1;
-    rows.push(("EncryptionEntities".to_string(), understated));
+    rows.push(("EncryptionEntity", 2, 1, overstated));
 
     let mut zeroed = Profile::new(
-        "EncryptionEntities Quantity zero beside a carried list",
+        "the entities Quantity zero beside a carried list",
         "fle-profile-quantity-zero",
         None,
         vec![Entity::new(&keys[2], "provider-three", &["Card*"])],
     );
     zeroed.entities_quantity = 0;
-    rows.push(("EncryptionEntities".to_string(), zeroed));
+    rows.push(("EncryptionEntity", 0, 1, zeroed));
 
-    let mut first_patterns = Profile::new(
-        "the first entity's FieldPatterns Quantity too high",
-        "fle-profile-patterns-first",
+    let mut stated_without_items = Profile::new(
+        "an entities Quantity stated beside no list at all",
+        "fle-profile-quantity-itemless",
+        Some("one declared, none carried"),
+        Vec::new(),
+    );
+    stated_without_items.entities_quantity = 1;
+    rows.push(("EncryptionEntity", 1, 0, stated_without_items));
+
+    let mut patterns_overstated = Profile::new(
+        "the entity's FieldPatterns Quantity too high",
+        "fle-profile-patterns-high",
         None,
-        vec![
-            Entity::new(&keys[0], "provider-one", &["A", "B"]),
-            Entity::new(&keys[1], "provider-two", &["C"]),
-        ],
+        vec![Entity::new(&keys[0], "provider-one", &["A", "B"])],
     );
-    first_patterns.entities[0].patterns_quantity = 7;
-    rows.push(("FieldPatterns".to_string(), first_patterns));
+    patterns_overstated.entities[0].patterns_quantity = 7;
+    rows.push(("FieldPatterns", 7, 2, patterns_overstated));
 
-    let mut later_patterns = Profile::new(
-        "a later entity's FieldPatterns Quantity too low",
-        "fle-profile-patterns-later",
+    let mut patterns_understated = Profile::new(
+        "the entity's FieldPatterns Quantity too low",
+        "fle-profile-patterns-low",
         Some(""),
-        vec![
-            Entity::new(&keys[0], "provider-one", &["A"]),
-            Entity::new(&keys[1], "provider-two", &["B", "C", "D"]),
-        ],
+        vec![Entity::new(&keys[1], "provider-two", &["B", "C", "D"])],
     );
-    later_patterns.entities[1].patterns_quantity = 1;
-    rows.push(("FieldPatterns".to_string(), later_patterns));
+    patterns_understated.entities[0].patterns_quantity = 1;
+    rows.push(("FieldPatterns", 1, 3, patterns_understated));
 
-    for (wrapper, row) in rows {
+    for (element, declared, supplied, row) in rows {
         let refused = create_profile(&router, &row.xml()).await;
         assert_eq!(
             refused.status, 400,
@@ -663,9 +669,13 @@ async fn a_wrapper_whose_quantity_disagrees_with_its_items_is_refused() {
             refused.raw
         );
         let message = refused.root().find_text("Message").unwrap_or_default();
-        assert!(
-            message.contains(&wrapper),
-            "case {:?}: expected the refusal to name the {wrapper} wrapper, got {message:?}",
+        let expected = format!(
+            "The specified quantity of {element} ({declared}) does not match the actual \
+             quantity supplied ({supplied})."
+        );
+        assert_eq!(
+            message, expected,
+            "case {:?}: expected the sentence {expected:?}, got {message:?}",
             row.case
         );
 
@@ -689,8 +699,8 @@ async fn a_wrapper_whose_quantity_disagrees_with_its_items_is_refused() {
 
 /// An encryption entity names the public key its matching fields are encrypted with, so an id
 /// no stored public key carries names no key at all and the create is refused
-/// (`NoSuchPublicKey`, 404) — whichever entity names it. The refusal stores nothing, so the
-/// same request is refused the same way again.
+/// (`NoSuchPublicKey`, 404). The refusal stores nothing, so the same request is refused the
+/// same way again.
 #[tokio::test]
 async fn an_entity_naming_no_stored_public_key_is_refused() {
     let router = emulator();
@@ -698,7 +708,7 @@ async fn an_entity_naming_no_stored_public_key_is_refused() {
 
     // The rows span the ways an id can name no stored key: a well-shaped id of the public key
     // namespace that was never minted, an id of ANOTHER CloudFront namespace, a value of no
-    // CloudFront shape at all, and a bad id in a LATER entity rather than the first.
+    // CloudFront shape at all, and an id the request leaves empty.
     let rows: Vec<Profile> = vec![
         Profile::new(
             "a never-minted public key id",
@@ -719,13 +729,14 @@ async fn an_entity_naming_no_stored_public_key_is_refused() {
             vec![Entity::new("not-a-public-key", "provider-one", &["Token"])],
         ),
         Profile::new(
-            "the second entity names no stored key",
-            "fle-profile-second-unknown",
+            "a stored key id in another case",
+            "fle-profile-key-case",
             None,
-            vec![
-                Entity::new(&keys[0], "provider-one", &["A"]),
-                Entity::new("K3QPWXYZABCDEF", "provider-two", &["B", "C"]),
-            ],
+            vec![Entity::new(
+                &keys[0].to_lowercase(),
+                "provider-one",
+                &["B", "C"],
+            )],
         ),
     ];
 

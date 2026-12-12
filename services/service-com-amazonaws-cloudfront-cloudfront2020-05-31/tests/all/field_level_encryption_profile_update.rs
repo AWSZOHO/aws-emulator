@@ -34,13 +34,13 @@
 //! `GetFieldLevelEncryptionProfile` and `GetFieldLevelEncryptionProfileConfig` — so neither
 //! can drift from what the update stored.
 //!
-//! The rows differ along everything these rules generalise over: the number of encryption
-//! entities the update submits (none, one, several) and which public keys they name, the
-//! number and form of the field patterns under each, whether the comment is absent, empty,
-//! ASCII, XML metacharacters or exactly on the published bound, the form the `If-Match`
-//! header takes, and which wrapper's quantity disagrees. The configuration writer, the
-//! readers and the table are the crate's own, in `field_level_encryption_profile_lifecycle.rs`;
-//! the recorded case is one row.
+//! The rows differ along everything these rules generalise over: whether the update submits
+//! an encryption entity at all and which public key it names, the number and form of the
+//! field patterns under it, whether the comment is absent, empty, ASCII, XML metacharacters
+//! or exactly on the published bound, the form the `If-Match` header takes, and which
+//! wrapper's quantity disagrees. The configuration writer, the readers and the table are the
+//! crate's own, in `field_level_encryption_profile_lifecycle.rs`; the recorded case is one
+//! row.
 
 use std::collections::BTreeSet;
 
@@ -175,22 +175,19 @@ async fn assert_stored(
 ///
 /// Every member an update may move, moved: the name, the comment in each of its forms
 /// (added, replaced, emptied, left out, and exactly on the published bound), and the
-/// encryption entities taken from none to several and back, over different keys, provider
-/// ids and field-pattern shapes.
+/// encryption entity taken away and put back, over different keys, provider ids and
+/// field-pattern shapes.
 fn targets(row: &Profile, keys: &[String]) -> Vec<Profile> {
     let on_the_bound = "c".repeat(MAX_FIELD_LEVEL_ENCRYPTION_PROFILE_COMMENT);
     let entity_sets: Vec<Vec<Entity>> = vec![
         Vec::new(),
         vec![Entity::new(&keys[1], "provider-updated", &["Updated-Field"])],
-        vec![
-            Entity::new(&keys[0], "provider-one", &["Card*", "SSN"]),
-            Entity::new(&keys[2], "provider-three", &[&"L".repeat(64), "A<B>&C"]),
-        ],
-        vec![
-            Entity::new(&keys[2], "provider-three", &["Only"]),
-            Entity::new(&keys[1], "provider-two", &["X", "Y", "Z"]),
-            Entity::new(&keys[0], "provider-one", &["Secret*"]),
-        ],
+        vec![Entity::new(
+            &keys[0],
+            "provider-one",
+            &["Card*", "SSN", &"L".repeat(64)],
+        )],
+        vec![Entity::new(&keys[2], "provider-three", &["A<B>&C", "Only"])],
     ];
     let comments: Vec<Option<String>> = vec![
         Some("updated once".to_string()),
@@ -629,13 +626,9 @@ async fn an_update_whose_configuration_the_create_would_refuse_is_refused() {
             },
         ),
         (
-            "a second entity naming an unknown key",
+            "a distribution id where a public key id belongs",
             Profile {
-                entities_quantity: 2,
-                entities: vec![
-                    Entity::new(&present, "provider-one", &["CreditCard"]),
-                    Entity::new("K3ALSONEVERMI1", "provider-two", &["SSN"]),
-                ],
+                entities: vec![Entity::new("EDFDVBD6EXAMPLE", "provider-two", &["SSN"])],
                 ..row.clone()
             },
         ),

@@ -1394,18 +1394,24 @@ pub const TOO_MANY_QUERY_STRINGS_IN_ORIGIN_REQUEST_POLICY_MESSAGE: &str =
 /// A `FieldLevelEncryptionProfileConfig` reaches its required `EncryptionEntities` wrapper
 /// and the `FieldPatterns` wrapper each entity in it carries, so the walk covers the nested
 /// ones too rather than only the outermost.
+///
+/// What the sentence NAMES is the element CloudFront words that wrapper's refusal with, and
+/// nothing else travels out of the request but the two counts: the entities wrapper's
+/// refusal names the counted member `EncryptionEntity` ([`ENCRYPTION_ENTITY_ELEMENT`]) and an
+/// entity's pattern wrapper names `FieldPatterns` ([`FIELD_PATTERNS_ELEMENT`]), so neither
+/// sentence carries a path, an index or a value the caller sent.
 pub fn field_level_encryption_profile_quantity_mismatch(
     config: &FieldLevelEncryptionProfileConfig,
 ) -> Option<String> {
     let entities = &config.encryption_entities;
-    let mut counts: Vec<(String, i32, usize)> = vec![(
-        "EncryptionEntities".to_string(),
+    let mut counts: Vec<(&str, i32, usize)> = vec![(
+        ENCRYPTION_ENTITY_ELEMENT,
         entities.quantity,
         items_len(&entities.items),
     )];
     for entity in entities.items.as_deref().unwrap_or_default() {
         counts.push((
-            format!("EncryptionEntities.Items[{}].FieldPatterns", entity.public_key_id),
+            FIELD_PATTERNS_ELEMENT,
             entity.field_patterns.quantity,
             items_len(&entity.field_patterns.items),
         ));
@@ -1486,15 +1492,28 @@ pub enum FieldLevelEncryptionProfileQuota {
     FieldPatterns,
 }
 
-/// The sentence `TooManyFieldLevelEncryptionEncryptionEntities` carries, which is the one the
-/// model states for the condition.
+/// The sentence `TooManyFieldLevelEncryptionEncryptionEntities` carries on the wire: it states
+/// that serving the request would take the profile past the number of encryption entities it
+/// may hold, and carries no value out of the request.
 pub const TOO_MANY_ENCRYPTION_ENTITIES_MESSAGE: &str =
-    "The maximum number of encryption entities for field-level encryption have been created.";
+    "Processing your request will cause you to exceed the maximum number of encryption \
+     entities allowed in a field level encryption profile.";
 
-/// The sentence `TooManyFieldLevelEncryptionFieldPatterns` carries, which is the one the model
-/// states for the condition.
+/// The sentence `TooManyFieldLevelEncryptionFieldPatterns` carries on the wire, worded as
+/// [`TOO_MANY_ENCRYPTION_ENTITIES_MESSAGE`] is but over the scope the count is held in — one
+/// encryption entity — and likewise entirely fixed text.
 pub const TOO_MANY_FIELD_PATTERNS_MESSAGE: &str =
-    "The maximum number of field patterns for field-level encryption have been created.";
+    "Processing your request will cause you to exceed the maximum number of field patterns \
+     allowed in a field level encryption encryption entity.";
+
+/// The element `EncryptionEntities` states a quantity OF: the member name
+/// `EncryptionEntityList` declares, which is what a refusal counting those elements names.
+pub const ENCRYPTION_ENTITY_ELEMENT: &str = "EncryptionEntity";
+
+/// The element an entity's pattern-wrapper refusal names, which is the wrapper member
+/// `EncryptionEntity$FieldPatterns` itself — read as [`ENCRYPTION_ENTITY_ELEMENT`] is, from
+/// CloudFront's own sentence for that wrapper.
+pub const FIELD_PATTERNS_ELEMENT: &str = "FieldPatterns";
 
 
 /// Whether any of `patterns` is covered by a PREFIX pattern among them.

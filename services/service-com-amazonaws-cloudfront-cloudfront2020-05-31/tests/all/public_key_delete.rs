@@ -472,9 +472,9 @@ enum ReferenceKind {
     /// A key group listing `before` other key ids, then the subject, then `after` others —
     /// `KeyGroupConfig$Items`, "a list of the identifiers of the public keys in the key group".
     KeyGroup { before: usize, after: usize },
-    /// A field-level encryption profile whose entity list carries `before` entities naming other
-    /// keys, then one naming the subject — `EncryptionEntity$PublicKeyId`.
-    Profile { before: usize },
+    /// A field-level encryption profile whose one encryption entity names the subject beside
+    /// `patterns` field patterns — `EncryptionEntity$PublicKeyId`.
+    Profile { patterns: usize },
 }
 
 /// A public key another stored record references cannot be deleted, and once that record has let
@@ -508,12 +508,12 @@ async fn a_key_a_stored_record_references_cannot_be_deleted() {
             },
         },
         Reference {
-            case: "a profile whose only encryption entity names the key",
-            kind: ReferenceKind::Profile { before: 0 },
+            case: "a profile whose encryption entity names the key",
+            kind: ReferenceKind::Profile { patterns: 1 },
         },
         Reference {
-            case: "a profile whose second encryption entity names the key",
-            kind: ReferenceKind::Profile { before: 1 },
+            case: "a profile naming the key under several field patterns",
+            kind: ReferenceKind::Profile { patterns: 3 },
         },
     ];
 
@@ -564,12 +564,15 @@ async fn a_key_a_stored_record_references_cannot_be_deleted() {
                 .xml();
                 (id, etag, released)
             }
-            ReferenceKind::Profile { before } => {
-                let mut entities: Vec<Entity> = filler[..before]
-                    .iter()
-                    .map(|key| Entity::new(key, "provider-filler", &["Filler"]))
+            ReferenceKind::Profile { patterns } => {
+                let named: Vec<String> = (0..patterns)
+                    .map(|position| format!("CreditCard-{position}"))
                     .collect();
-                entities.push(Entity::new(&subject, "provider-subject", &["CreditCard"]));
+                let entities = vec![Entity::new(
+                    &subject,
+                    "provider-subject",
+                    &named.iter().map(String::as_str).collect::<Vec<_>>(),
+                )];
                 let profile = Profile::new(
                     case,
                     "public-key-in-use-profile",

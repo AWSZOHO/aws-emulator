@@ -1152,19 +1152,26 @@ pub const MAX_FIELD_LEVEL_ENCRYPTION_CONTENT_TYPE_PROFILES: usize = 100;
 
 /// The most ENCRYPTION ENTITIES one field-level encryption profile may carry.
 ///
-/// CHOSEN by this emulator, for the same reason as
-/// [`MAX_FIELD_LEVEL_ENCRYPTION_QUERY_ARG_PROFILES`]: the entities are stored whole inside the
-/// profile record, so this is what bounds one profile's contribution to the store — and what
-/// bounds the work admitting one costs ([`field_level_encryption_profile_overlapping_field_patterns`]
-/// compares the patterns of each entity with one another). A request past it is refused with
-/// the modelled `TooManyFieldLevelEncryptionEncryptionEntities` ("The maximum number of
-/// encryption entities for field-level encryption have been created.").
-pub const MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES: usize = 100;
+/// CloudFront's published quota is one encryption entity — one public key with the field
+/// patterns it encrypts — in a single field-level encryption profile (the Amazon CloudFront
+/// Developer Guide's "Quotas", quotas on field-level encryption), and a request carrying more
+/// is refused with the modelled `TooManyFieldLevelEncryptionEncryptionEntities`. The entities
+/// are stored whole inside the profile record, so this also bounds one profile's contribution
+/// to the store and the work admitting it costs
+/// ([`field_level_encryption_profile_overlapping_field_patterns`] compares the patterns of
+/// each entity with one another).
+pub const MAX_FIELD_LEVEL_ENCRYPTION_ENCRYPTION_ENTITIES: usize = 1;
 
-/// The most FIELD PATTERNS one encryption entity may carry, bounded for the same reasons and
-/// refused with the modelled `TooManyFieldLevelEncryptionFieldPatterns` ("The maximum number
-/// of field patterns for field-level encryption have been created.").
-pub const MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS: usize = 100;
+/// The most FIELD PATTERNS one encryption entity may carry.
+///
+/// CloudFront's published quota is 10 field patterns in one encryption entity (the Amazon
+/// CloudFront Developer Guide's "Quotas", quotas on field-level encryption), and the modelled
+/// refusal names the same scope — a request past it is refused with
+/// `TooManyFieldLevelEncryptionFieldPatterns`. The patterns are stored whole inside the
+/// profile record, so this also bounds one entity's contribution to the store and the work
+/// admitting it costs ([`field_level_encryption_profile_overlapping_field_patterns`] compares
+/// an entity's patterns with one another).
+pub const MAX_FIELD_LEVEL_ENCRYPTION_FIELD_PATTERNS: usize = 10;
 
 /// The `PriceClass` reported for a distribution whose stored configuration names none:
 /// the class that covers every CloudFront edge location, which is what
