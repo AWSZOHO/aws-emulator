@@ -250,26 +250,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let cursor = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::PageCursor::from_token(token).ok_or_else(|| {
-                ListDataAutomationProjectsError::Modeled(
-                    ListDataAutomationProjectsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(
-                                "nextToken is not a token this service issued".to_string(),
-                            ),
-                            field_list: Some(vec![ValidationExceptionField {
-                                name: "nextToken".to_string(),
-                                message: "must be a nextToken returned by a previous \
-                                          ListDataAutomationProjects call"
-                                    .to_string(),
-                            }]),
-                        },
-                    ),
-                )
-            })?),
-        };
+        // The decode and its refusal are `crate::state`'s, shared by every listing of
+        // this service, so each accepts exactly the tokens the others issue.
+        let cursor = crate::state::cursor_from_token(input.next_token.as_deref(), Self::NAME)
+            .map_err(ListDataAutomationProjectsErrorModeled::ValidationException)?;
 
         // `resourceOwner` selects whose projects to list and defaults to the
         // caller's own account. Every project this emulator stores was created
@@ -305,28 +289,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 .any(|item| item.library_arn == filter.library_arn)
                         })
                     })
-                    .filter(|record| cursor.as_ref().is_none_or(|c| c.precedes(*record)))
                     .collect()
             } else {
                 Vec::new()
             };
 
-        // `maxResults` caps the page; absent, the server's own page limit does, so a
-        // listing never serialises more than one modeled-maximum page. The modeled
-        // range is 1..1000, so a value reaching this handler is in range; clamping
-        // to 1 at the bottom keeps a page honest if that ever changes.
-        let limit = input
-            .max_results
-            .unwrap_or(crate::state::PROJECT_PAGE_LIMIT)
-            .clamp(1, crate::state::PROJECT_PAGE_LIMIT) as usize;
-        let page = &matching[..limit.min(matching.len())];
-
-        // A token is handed back only when something is left AFTER this page, so the
-        // last page of a listing never carries one.
-        let next_token = page
-            .last()
-            .filter(|_| matching.len() > page.len())
-            .map(|record| crate::state::PageCursor::after(*record).to_token());
+        // Resuming after the cursor, cutting the page to size and deciding whether a
+        // token follows it is `crate::state`'s page assembly, shared by every listing of
+        // this service.
+        let (page, next_token) = crate::state::page_of(
+            matching,
+            cursor.as_ref(),
+            input.max_results,
+            crate::state::PROJECT_PAGE_LIMIT,
+        );
 
         Ok(ListDataAutomationProjectsOutput {
             projects: page.iter().map(|record| record.to_summary()).collect(),

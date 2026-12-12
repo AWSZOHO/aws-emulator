@@ -14,8 +14,8 @@
 //! `InvokeBlueprintOptimizationAsync` mints and `GetBlueprintOptimizationStatus`
 //! reports, plus
 //! the few helpers more than one of those handlers needs: minting a resource ARN,
-//! resolving the request's region, and the listing order and opaque `nextToken`
-//! codec the paginated lists (`ListBlueprints`, `ListDataAutomationProjects`) share.
+//! resolving the request's region, and the listing order, the opaque `nextToken`
+//! codec and the page assembly every paginated list of this service shares.
 //! Operation BEHAVIOUR stays in `src/ops/<operation>.rs`; only the
 //! shared records and their projections live here.
 
@@ -28,6 +28,7 @@ use crate::ops::types::{
     DataAutomationLibrary, DataAutomationLibraryConfiguration, DataAutomationLibraryItem,
     DataAutomationLibrarySummary, DataAutomationProject, DataAutomationProjectSummary,
     EntityTypeInfo, OverrideConfiguration, StandardOutputConfiguration, Tag,
+    ValidationException, ValidationExceptionField,
 };
 
 /// How a project's STORED configuration becomes the EFFECTIVE configuration a read
@@ -1292,7 +1293,8 @@ impl PageCursor {
     }
 
     /// Parse a token this service minted. `None` for anything else — the caller
-    /// answers that with the modeled `ValidationException`.
+    /// answers that with the modeled `ValidationException`, which
+    /// [`cursor_from_token`] builds.
     pub fn from_token(token: &str) -> Option<Self> {
         let decoded =
             String::from_utf8(::aws_smithy_types::base64::decode(token).ok()?).ok()?;
@@ -1309,4 +1311,78 @@ impl PageCursor {
             resource_arn: resource_arn.to_string(),
         })
     }
+}
+
+/// A reference to a listed record is listed the same way the record is, so one page
+/// assembly serves a listing that pages over records borrowed out of the store and one
+/// that pages over records it folded for the call.
+impl<R: ListedResource> ListedResource for &R {
+    fn order_key(&self) -> (i64, u32, &str) {
+        (**self).order_key()
+    }
+}
+
+/// What a listing of this service answers for a `nextToken` it did not issue. One
+/// sentence for every listing, since it reports one condition.
+pub const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "nextToken is not a token this service issued";
+
+/// The input member a `nextToken` refusal names in its `fieldList`.
+pub const NEXT_TOKEN_FIELD: &str = "nextToken";
+
+/// Resolve the `nextToken` a paginated request carries into the cursor the page is taken
+/// after: `None` when the request names none, and the modelled `ValidationException` for
+/// a token this service did not issue, naming `nextToken` and the operation that issues
+/// the tokens it resumes from (`operation` is the listing's own
+/// `smithy_server_runtime::Operation::NAME`). One decode and one refusal for every
+/// listing, so no two of them can disagree about which tokens they accept.
+pub fn cursor_from_token(
+    next_token: Option<&str>,
+    operation: &str,
+) -> Result<Option<PageCursor>, ValidationException> {
+    match next_token {
+        None => Ok(None),
+        Some(token) => match PageCursor::from_token(token) {
+            Some(cursor) => Ok(Some(cursor)),
+            None => Err(ValidationException {
+                message: Some(UNISSUED_NEXT_TOKEN_MESSAGE.to_string()),
+                field_list: Some(vec![ValidationExceptionField {
+                    name: NEXT_TOKEN_FIELD.to_string(),
+                    message: format!(
+                        "must be a nextToken returned by a previous {operation} call"
+                    ),
+                }]),
+            }),
+        },
+    }
+}
+
+/// Take ONE page out of a listing's ordered records: the records after `cursor`, cut to
+/// the page size the request asked for or, where it asked for none, to `page_limit` (the
+/// largest page that listing serves), together with the token a later call resumes from —
+/// minted from the last record of the page, and only while a record is left after it, so
+/// the last page of a listing carries none.
+///
+/// Every paginated listing of this service assembles its page here, so the page size a
+/// request can reach, where a page boundary falls and when a listing is finished are one
+/// rule rather than one per listing. `max_results` is bounded by the modelled `@range`
+/// before a handler ever sees it; clamping to at least one keeps a page honest if that
+/// ever changes.
+pub fn page_of<T: ListedResource>(
+    ordered: Vec<T>,
+    cursor: Option<&PageCursor>,
+    max_results: Option<i32>,
+    page_limit: i32,
+) -> (Vec<T>, Option<String>) {
+    let mut matching: Vec<T> = ordered
+        .into_iter()
+        .filter(|record| cursor.is_none_or(|cursor| cursor.precedes(record)))
+        .collect();
+    let limit = max_results.unwrap_or(page_limit).clamp(1, page_limit) as usize;
+    let more_remains = matching.len() > limit;
+    matching.truncate(limit);
+    let next_token = matching
+        .last()
+        .filter(|_| more_remains)
+        .map(|record| PageCursor::after(record).to_token());
+    (matching, next_token)
 }
