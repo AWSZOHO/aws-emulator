@@ -240,16 +240,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the key it has (`crate::state::customer_managed_key`). The same check
         // `CreateEventBus` makes, so both writers of a bus's key admit exactly the same
         // identifiers.
-        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+        if let Some(reason) = crate::state::customer_managed_key::unresolvable_alias(
             ctx,
             &region,
             input.kms_key_identifier.as_deref(),
         )
         .await
         {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::customer_managed_key::unresolved_alias_reason(&named),
-            ));
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
 
         // Encrypting the events on a bus means having a data key generated under the

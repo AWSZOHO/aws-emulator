@@ -230,16 +230,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // keeps the key it has (`crate::state::customer_managed_key`). The same check
         // `CreateArchive` makes, so both writers of an archive's key admit exactly the
         // same identifiers.
-        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+        if let Some(reason) = crate::state::customer_managed_key::unresolvable_alias(
             ctx,
             &region,
             input.kms_key_identifier.as_deref(),
         )
         .await
         {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::customer_managed_key::unresolved_alias_reason(&named),
-            ));
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
 
         // Sealing what an archive keeps means having a data key generated under the

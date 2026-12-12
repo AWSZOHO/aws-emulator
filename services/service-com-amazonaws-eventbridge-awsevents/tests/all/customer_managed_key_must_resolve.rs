@@ -13,10 +13,12 @@
 //! an identifier in either ALIAS spelling names no key by itself: it names a pointer this
 //! account and Region either hold one of or do not, and EventBridge resolves it through KMS
 //! before it writes anything. An alias nothing holds resolves to no key, so the call is
-//! refused with HTTP 400 `ValidationException` naming the KMS resource the identifier names,
-//! and no resource state changes: a refused create leaves no resource and a refused update
-//! leaves the resource on the key it had. An alias that IS held resolves to the key it points
-//! at and the identical configuration is accepted, in both spellings.
+//! refused with HTTP 400 `ValidationException` whose sentence carries the answer KMS itself gave
+//! — the ALIAS it holds none of, named by its alias ARN, and KMS's own fault of it, inside this
+//! service's `Parameter … is not valid.` clause — and no resource state changes: a refused
+//! create leaves no resource and a refused update leaves the resource on the key it had. An
+//! alias that IS held resolves to the key it points at and the identical configuration is
+//! accepted, in both spellings.
 //!
 //! And: "if you do not specify a customer managed key identifier, EventBridge uses an Amazon
 //! Web Services owned key to encrypt events on the event bus" (the same member), so the EMPTY
@@ -219,21 +221,35 @@ async fn given_alias(router: &MultiServiceRouter, case: &str, alias_name: &str, 
     .await;
 }
 
-/// The reason clause a refusal of an identifier KMS resolves nothing for carries, beside the
-/// sibling refusal of the same member ("Specified KMS Key is not symmetric." for a key of the
-/// wrong kind, asserted by `tests/all/customer_managed_key_must_be_symmetric.rs`): the same
-/// subject, with the fault that fails this rule. Written out here rather than imported, so a
-/// refusal stating something else cannot pass.
+/// The FIXED suffix every refusal of an identifier KMS resolves nothing for ends with: this
+/// service states its parameter clause AROUND the answer KMS itself gave, so the sentence closes
+/// after that answer. Written out here rather than imported, so a refusal stating something else
+/// cannot pass.
+const NOT_VALID_SUFFIX: &str = " is not valid.";
+
+/// The FIXED prefix such a refusal opens with: the parameter clause, then the ALIAS KMS answered
+/// it holds none of — named by its alias ARN, the spelling the identifier is resolved in — and
+/// KMS's own fault of that resource. What stands between this prefix and [`NOT_VALID_SUFFIX`] is
+/// the relayed call's own facts (the called service, the status it answered with and that call's
+/// identifier), which differ per call.
+///
+/// Beside the sibling refusal of the same member ("Parameter <resource> is not valid. Reason:
+/// Specified KMS Key is not symmetric." for a key of the wrong kind, asserted by
+/// `tests/all/customer_managed_key_must_be_symmetric.rs`): a missing ALIAS is KMS's answer and is
+/// worded as one, so the two faults cannot be confused.
+fn unresolved_prefix(identifier: &str) -> String {
+    format!("Parameter Alias {} is not found.", named_resource(identifier))
+}
+
+/// The reason clause the sibling refusal of the same member carries, which a refusal of a
+/// MISSING alias must NOT carry: the defect this suite pins is the two being collapsed into one
+/// wording.
 const KEY_DOES_NOT_EXIST: &str = "Specified KMS Key does not exist.";
 
-/// The whole sentence a configuration whose alias resolves to nothing is refused with: the KMS
-/// resource the identifier names, and the fault of that resource.
-fn unresolved_message(identifier: &str) -> String {
-    format!(
-        "Parameter {} is not valid. Reason: {KEY_DOES_NOT_EXIST}",
-        named_resource(identifier)
-    )
-}
+/// What the clause between the prefix and the suffix must name: the service whose answer the
+/// sentence carries. The rest of that clause — the status, the call's own identifier — is the
+/// relayed call's own and differs per call, so only the service is pinned here.
+const RELAYED_SERVICE_CLAUSE: &str = "Service: Kms";
 
 /// The three resources of this service that carry a customer managed key, which is everywhere
 /// the rule holds.
@@ -328,8 +344,8 @@ impl Resource {
     /// The refusal clause this resource's calls open with: a connection's refusals name the
     /// call that failed first (`Failed to <verb> the connection(s).`), which a bus's and an
     /// archive's do not.
-    fn refusal(self, writer: Writer, identifier: &str) -> String {
-        let reason = unresolved_message(identifier);
+    fn refusal_prefix(self, writer: Writer, identifier: &str) -> String {
+        let reason = unresolved_prefix(identifier);
         match self {
             Self::Connection => {
                 let verb = match writer {
@@ -341,6 +357,46 @@ impl Resource {
             Self::Bus | Self::Archive => reason,
         }
     }
+}
+
+/// Asserts that `answered` is the refusal an identifier whose alias resolves to nothing carries:
+/// the fixed prefix this resource's writer opens with, the fixed suffix it closes with, the
+/// relayed call that produced the answer in between — and none of the sibling fault's reason
+/// clause anywhere in it.
+fn assert_refused_for_the_missing_alias(
+    case: &str,
+    resource: Resource,
+    writer: Writer,
+    identifier: &str,
+    answered: &Value,
+) {
+    let expected = resource.refusal_prefix(writer, identifier);
+    let message = answered["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(&expected),
+        "case {case:?}: expected the message to start {expected:?}, got {message:?}"
+    );
+    assert!(
+        message.ends_with(NOT_VALID_SUFFIX),
+        "case {case:?}: expected the message to end {NOT_VALID_SUFFIX:?}, got {message:?}"
+    );
+    // Between the two: the call whose answer the sentence carries. Its own identifier differs
+    // per call, which is why the middle is not compared as a literal, but it is the called
+    // service that must be named there — the sentence is KMS's answer, not this service's own
+    // reason clause.
+    let middle = message
+        .strip_prefix(&expected)
+        .and_then(|rest| rest.strip_suffix(NOT_VALID_SUFFIX))
+        .unwrap_or_default();
+    assert!(
+        middle.contains(RELAYED_SERVICE_CLAUSE),
+        "case {case:?}: expected the relayed call to name {RELAYED_SERVICE_CLAUSE:?}, got \
+         {middle:?}"
+    );
+    assert!(
+        !message.contains(KEY_DOES_NOT_EXIST),
+        "case {case:?}: a missing ALIAS must not be reported as a missing key, got {message:?}"
+    );
 }
 
 /// What the resource `name` reports its customer managed key as: `Some(identifier)` for one on
@@ -449,8 +505,8 @@ fn unresolvable_aliases() -> Vec<(&'static str, String)> {
 
 /// RULE: an identifier naming an alias this account and Region hold none of resolves to no
 /// key, so every writer of a `KmsKeyIdentifier` refuses it with HTTP 400 `ValidationException`
-/// naming the KMS resource it names — and nothing is written: a refused create leaves no
-/// resource, and a refused update leaves the resource on the key it had.
+/// carrying KMS's own answer about the missing ALIAS — and nothing is written: a refused create
+/// leaves no resource, and a refused update leaves the resource on the key it had.
 #[tokio::test]
 async fn an_alias_no_alias_holds_is_refused_by_every_writer_of_a_key_identifier() {
     let router = emulator();
@@ -504,11 +560,8 @@ async fn an_alias_no_alias_holds_is_refused_by_every_writer_of_a_key_identifier(
                     json!("ValidationException"),
                     "case {case:?}: expected ValidationException, got {answered}"
                 );
-                let expected = resource.refusal(writer, identifier);
-                assert_eq!(
-                    answered["message"],
-                    json!(expected),
-                    "case {case:?}: expected the message {expected:?}, got {answered}"
+                assert_refused_for_the_missing_alias(
+                    case, resource, writer, identifier, &answered,
                 );
 
                 let reported = reported_key(&router, case, resource, &name).await;
@@ -634,12 +687,7 @@ async fn deleting_the_alias_turns_the_identical_configuration_into_a_refusal() {
             "case {case:?}: the same configuration must be refused once the alias is gone, \
              got {status}: {answered}"
         );
-        let expected_message = resource.refusal(Writer::Update, alias);
-        assert_eq!(
-            answered["message"],
-            json!(expected_message),
-            "case {case:?}: expected the message {expected_message:?}, got {answered}"
-        );
+        assert_refused_for_the_missing_alias(case, resource, Writer::Update, alias, &answered);
 
         // Held again, the identical call goes through: the alias is what moved.
         given_alias(&router, case, alias, &key_arn).await;

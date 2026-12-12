@@ -215,16 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and Region hold none of resolves to no key, so it is refused before the
         // connection exists (`crate::state::customer_managed_key`). The same check every
         // other writer of a `KmsKeyIdentifier` in this service makes.
-        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+        if let Some(reason) = crate::state::customer_managed_key::unresolvable_alias(
             ctx,
             &region,
             input.kms_key_identifier.as_deref(),
         )
         .await
         {
-            return Err(crate::scaffolded::Scaffolded::validation(refused(
-                &crate::state::customer_managed_key::unresolved_alias_reason(&named),
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(refused(&reason)));
         }
         // Encrypting a connection means having a data key generated under the key it
         // names, which only a symmetric encryption key can produce — so an identifier

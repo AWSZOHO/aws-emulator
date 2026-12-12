@@ -213,16 +213,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // connection keeps the key it has (`crate::state::customer_managed_key`). The
         // same check `CreateConnection` makes, so both writers of a connection's key
         // admit exactly the same identifiers.
-        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+        if let Some(reason) = crate::state::customer_managed_key::unresolvable_alias(
             ctx,
             &region,
             input.kms_key_identifier.as_deref(),
         )
         .await
         {
-            return Err(crate::scaffolded::Scaffolded::validation(refused(
-                &crate::state::customer_managed_key::unresolved_alias_reason(&named),
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(refused(&reason)));
         }
         // Encrypting a connection means having a data key generated under the key it
         // names, which only a symmetric encryption key can produce — so an identifier

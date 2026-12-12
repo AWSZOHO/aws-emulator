@@ -12,7 +12,7 @@
 //! asked of the identifier, in this order, because the second has no answer until the first
 //! does.
 //!
-//! WHETHER THE ALIAS IT NAMES RESOLVES AT ALL ([`unresolvable_alias_violation`]). "The
+//! WHETHER THE ALIAS IT NAMES RESOLVES AT ALL ([`unresolvable_alias`]). "The
 //! identifier can be the key Amazon Resource Name (ARN), KeyId, key alias, or key alias ARN"
 //! (the same doc), so an identifier in either alias spelling names no key by itself: it names
 //! an ALIAS, a pointer this account and Region either hold one of or do not, and KMS is what
@@ -35,9 +35,17 @@
 //! That is why such a configuration is REFUSED rather than stored: the resource would
 //! otherwise be reported as encrypted under a key that can encrypt nothing, or under one that
 //! cannot be reached at all, and the error the caller made would surface on each later
-//! publication, or never, instead of at the call that asked for it. Each refusal names the
-//! KMS resource the identifier names in the one spelling that says which account and Region
-//! it is in, which is the spelling every read of the resource reports its key back under.
+//! publication, or never, instead of at the call that asked for it.
+//!
+//! The two refusals are WORDED differently, because only one of them is this service's own
+//! judgement. A key of the wrong KIND is a fact this service reads itself, so it states its own
+//! reason clause about the KMS resource the identifier names, in the one spelling that says
+//! which account and Region it is in — the spelling every read of the resource reports its key
+//! back under. An ALIAS that resolves to nothing is KMS's answer, reached by CALLING KMS, so
+//! the refusal carries that answer's own sentence verbatim inside the envelope the SDK layer
+//! which relayed the call states around it ([`unresolved_alias_reason`]): a caller then reads
+//! which KMS resource was not found — an alias, rather than a key — and can tell an alias it
+//! has yet to create from a key reference it has to repair.
 //!
 //! The emulator refuses only what it can SHOW, so each of these is evidence of nothing and
 //! lets the configuration through, as the key-policy checks of this service do: no KMS in
@@ -65,22 +73,39 @@ pub fn not_symmetric_reason(identifier: &str) -> String {
     format!("Parameter {identifier} is not valid. Reason: Specified KMS Key is not symmetric.")
 }
 
-/// What a write refuses an identifier whose ALIAS KMS holds no alias for with: the KMS
-/// resource the identifier names, and the fault of that resource.
-///
-/// The same sentence as [`not_symmetric_reason`]'s, the other verdict this module takes on the
-/// same member, down to which resource the parameter clause names and in which spelling
-/// ([`kms_key_identifier`]) — so the two refusals of one member read alike and differ only in
-/// the reason clause, which states the fault of the KMS resource the identifier resolved
-/// against: there is no such resource to resolve to.
-pub fn unresolved_alias_reason(identifier: &str) -> String {
-    format!("Parameter {identifier} is not valid. Reason: {KEY_DOES_NOT_EXIST}")
-}
+/// The name the SDK layer that resolves a key identifier reports KMS under: what the relayed
+/// call's envelope names as the service that answered.
+const KMS_RELAY_SERVICE: &str = "Kms";
 
-/// The reason clause of a refusal of an identifier KMS resolves nothing for, beside
-/// [`not_symmetric_reason`]'s "Specified KMS Key is not symmetric.": the same subject, with the
-/// fault that fails this rule.
-const KEY_DOES_NOT_EXIST: &str = "Specified KMS Key does not exist.";
+/// What a write refuses an identifier whose ALIAS KMS holds no alias for with: this service's
+/// parameter clause wrapped around the answer KMS ITSELF gave about that resource.
+///
+/// Unlike [`not_symmetric_reason`], the other verdict this module takes on the same member,
+/// nothing of the reason is worded here: the alias is resolved by CALLING KMS, so the sentence
+/// KMS answered travels verbatim — naming the ALIAS it holds none of, in the spelling it
+/// resolved ([`kms_key_identifier`]) — followed by the envelope the SDK layer that relayed the
+/// call states around a failed call: the service it was made to, the status that service
+/// answered with, that call's own identifier and how many attempts it took
+/// (`service_common::relayed_refusal`, the workspace's one rendering of that envelope). The
+/// status and the identifier are the ones the relayed ANSWER carried, so the message describes
+/// the call that was actually made.
+///
+/// That is what lets a caller tell the two faults apart: an identifier whose alias is missing
+/// reports the missing ALIAS, while one whose key fails this service's own rule reports the key
+/// — so handling keyed on the text takes the branch that matches the fault.
+pub fn unresolved_alias_reason(refused: &::service_common::kms_key::RefusedKeyLookup) -> String {
+    format!(
+        "Parameter {answered}{envelope} is not valid.",
+        answered = refused.message,
+        envelope = ::service_common::relayed_refusal::relay_envelope_of(
+            ::service_common::relayed_refusal::RelayedCall::once(
+                KMS_RELAY_SERVICE,
+                refused.status,
+            ),
+            &refused.request_id,
+        ),
+    )
+}
 
 /// The `alias/<name>` an identifier names an alias by, in either spelling the member admits —
 /// and `None` for an identifier naming a key DIRECTLY, by its id or its key ARN.
@@ -95,13 +120,15 @@ fn alias_named_by(identifier: &str) -> Option<&str> {
     resource.starts_with(kms_store::ALIAS_PREFIX).then_some(resource)
 }
 
-/// The KMS resource an identifier names, when the ALIAS it names resolves to NO key — and
-/// `None` when it resolves, when the identifier names a key directly, and for every answer
+/// The sentence a write is refused with when the ALIAS an identifier names resolves to NO key —
+/// and `None` when it resolves, when the identifier names a key directly, and for every answer
 /// that is evidence of nothing.
 ///
-/// The resource is answered (rather than a bare verdict) because it is what the refusal names
-/// ([`unresolved_alias_reason`]): the one spelling that says which account and Region the
-/// resource is in ([`kms_key_identifier`]).
+/// The whole refusal is answered (rather than a bare verdict) because it carries what KMS itself
+/// said about the resource the identifier names ([`unresolved_alias_reason`]), which no caller
+/// of this function can word for itself. The identifier KMS is asked about is the one spelling
+/// that says which account and Region the resource is in ([`kms_key_identifier`]), so that is
+/// the spelling its answer names.
 ///
 /// "The identifier can be the key Amazon Resource Name (ARN), KeyId, key alias, or key alias
 /// ARN" (the member's own documentation), so an identifier in either alias spelling does not
@@ -135,8 +162,8 @@ pub async fn unresolvable_alias(
     let identifier = identifier.filter(|identifier| !identifier.is_empty())?;
     let named = kms_key_identifier(region, identifier);
     alias_named_by(&named)?;
-    ::service_common::kms_key::key_lookup_refusal(ctx, region, &named).await?;
-    Some(named)
+    let refused = ::service_common::kms_key::key_lookup_refusal(ctx, region, &named).await?;
+    Some(unresolved_alias_reason(&refused))
 }
 
 /// Why the key `identifier` names cannot encrypt a resource of this service — or `None`
@@ -172,4 +199,99 @@ pub fn non_symmetric_key_violation<Eng: Send + Sync + 'static>(
     // holds for it is an AES key used for encryption and decryption, which is the one kind
     // a data key can be generated under.
     (!key.is_symmetric_encryption()).then(|| not_symmetric_reason(&named))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{not_symmetric_reason, unresolved_alias_reason};
+    use ::service_common::kms_key::RefusedKeyLookup;
+
+    /// RULE: a refusal of an identifier whose alias resolves to no key states this service's
+    /// parameter clause around KMS's OWN sentence and the facts of the call it came from — so
+    /// the resource the message names, and the fault it states of it, are KMS's answer rather
+    /// than anything this service worded for it.
+    ///
+    /// The rows differ along what the rule generalises over: the KMS resource the answer names,
+    /// the error class the sentence came under, the status that answer carried and its
+    /// identifier.
+    #[test]
+    fn an_unresolved_alias_is_refused_with_the_answer_kms_gave() {
+        // (case, the answer KMS gave, the whole sentence the write is refused with)
+        let rows: &[(&str, RefusedKeyLookup, &str)] = &[
+            (
+                "an alias this account and Region hold none of",
+                RefusedKeyLookup {
+                    code: "NotFoundException".to_string(),
+                    message: "Alias arn:aws:kms:eu-west-2:000000000000:alias/absent is not \
+                              found."
+                        .to_string(),
+                    status: 400,
+                    request_id: "11111111-2222-4333-8444-555555555555".to_string(),
+                },
+                "Parameter Alias arn:aws:kms:eu-west-2:000000000000:alias/absent is not found. \
+                 (Service: Kms, Status Code: 400, Request ID: \
+                 11111111-2222-4333-8444-555555555555) (SDK Attempt Count: 1) is not valid.",
+            ),
+            (
+                "an alias named by a path segment, answered under another status",
+                RefusedKeyLookup {
+                    code: "NotFoundException".to_string(),
+                    message: "Alias arn:aws:kms:us-east-1:000000000000:alias/team/absent is \
+                              not found."
+                        .to_string(),
+                    status: 404,
+                    request_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".to_string(),
+                },
+                "Parameter Alias arn:aws:kms:us-east-1:000000000000:alias/team/absent is not \
+                 found. (Service: Kms, Status Code: 404, Request ID: \
+                 aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee) (SDK Attempt Count: 1) is not valid.",
+            ),
+            (
+                "an alias spelling KMS cannot resolve at all",
+                RefusedKeyLookup {
+                    code: "InvalidArnException".to_string(),
+                    message: "Invalid arn us-east-1".to_string(),
+                    status: 400,
+                    request_id: "99999999-8888-4777-8666-555555555555".to_string(),
+                },
+                "Parameter Invalid arn us-east-1 (Service: Kms, Status Code: 400, Request ID: \
+                 99999999-8888-4777-8666-555555555555) (SDK Attempt Count: 1) is not valid.",
+            ),
+        ];
+        for (case, refused, expected) in rows {
+            let sentence = unresolved_alias_reason(refused);
+            assert_eq!(
+                sentence, *expected,
+                "case {case:?}: expected {expected:?}, got {sentence:?}"
+            );
+        }
+    }
+
+    /// RULE: the missing-alias refusal and the wrong-kind refusal are DISTINCT sentences, so a
+    /// caller reading the text can tell an alias it has yet to create from a key it has to
+    /// repair.
+    #[test]
+    fn the_two_verdicts_on_one_member_are_worded_apart() {
+        let identifier = "arn:aws:kms:eu-west-2:000000000000:alias/absent";
+        let absent = unresolved_alias_reason(&RefusedKeyLookup {
+            code: "NotFoundException".to_string(),
+            message: format!("Alias {identifier} is not found."),
+            status: 400,
+            request_id: "11111111-2222-4333-8444-555555555555".to_string(),
+        });
+        let wrong_kind = not_symmetric_reason(identifier);
+        assert_ne!(
+            absent, wrong_kind,
+            "case \"the two verdicts\": expected distinct sentences, got {absent:?} for both"
+        );
+        assert!(
+            absent.contains("Alias ") && absent.contains(" is not found."),
+            "case \"a missing alias\": expected the answer to name the missing alias, got \
+             {absent:?}"
+        );
+        assert!(
+            !absent.contains("Reason: Specified KMS Key does not exist."),
+            "case \"a missing alias\": expected no key-not-found reason, got {absent:?}"
+        );
+    }
 }

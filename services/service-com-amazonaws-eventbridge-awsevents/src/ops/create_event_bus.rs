@@ -234,16 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that resolves to nothing (`crate::state::customer_managed_key`). Asked first
         // of the two verdicts on the value, because the key's own kind below is a fact of
         // the key the identifier resolved to.
-        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+        if let Some(reason) = crate::state::customer_managed_key::unresolvable_alias(
             ctx,
             &region,
             input.kms_key_identifier.as_deref(),
         )
         .await
         {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::customer_managed_key::unresolved_alias_reason(&named),
-            ));
+            return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
 
         // Encrypting the events on a bus means having a data key generated under the
