@@ -451,23 +451,59 @@ impl TrailRecord {
 /// Why a caller-supplied trail identifier could not be read at all.
 ///
 /// Each variant names the modelled error the handler answers with, so every
-/// operation refuses the same malformed identifier the same way.
+/// operation refuses the same malformed identifier the same way:
+/// [`Self::is_arn_syntax`] is what tells the two modelled shapes apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentifierRejection {
-    /// Shaped like an ARN but not a CloudTrail trail ARN ⇒
-    /// `CloudTrailARNInvalidException` (HTTP 400).
+    /// Shaped like an ARN but not read as a trail ARN at all — another service's ARN,
+    /// a missing field, an empty Region or account, a trail ARN whose name part is no
+    /// trail name, or a CloudTrail resource type whose refusal the service states as
+    /// an invalid ARN ⇒ `CloudTrailARNInvalidException` (HTTP 400).
     InvalidArn(String),
     /// A bare name outside the documented trail-name rules ⇒
     /// `InvalidTrailNameException` (HTTP 400).
-    InvalidName(String),
+    ///
+    /// Carries the name AND the sentence for the one rule it broke, because an
+    /// operation that words this class its own way names the value instead of the rule
+    /// ([`Self::message_naming_the_name`]).
+    InvalidName { name: String, rule: String },
+    /// A WELL-FORMED CloudTrail resource ARN naming a resource that is not a trail.
+    /// Nothing about the ARN's syntax is wrong — the value simply names no trail — so
+    /// it is a trail-identifier refusal ⇒ `InvalidTrailNameException` (HTTP 400),
+    /// carrying the sentence the service states for the resource type that was written
+    /// (see [`non_trail_resource_rejection`]).
+    NotTrailArn(String),
 }
 
 impl IdentifierRejection {
+    /// Whether this is a refusal of the ARN — `CloudTrailARNInvalidException` — as
+    /// opposed to a refusal of the trail identifier it spells, which every operation
+    /// that reads a trail identifier answers with `InvalidTrailNameException`.
+    pub fn is_arn_syntax(&self) -> bool {
+        matches!(self, Self::InvalidArn(_))
+    }
+
     /// The refusal text: built from the request, naming the value and the rule it
     /// broke, so a caller can fix the request from it alone.
     pub fn message(self) -> String {
         match self {
-            Self::InvalidArn(message) | Self::InvalidName(message) => message,
+            Self::InvalidArn(message) | Self::NotTrailArn(message) => message,
+            Self::InvalidName { rule, .. } => rule,
+        }
+    }
+
+    /// The same refusal as an operation that names the VALUE it could not read rather
+    /// than the rule that value broke words it.
+    ///
+    /// `DescribeTrails` is the operation that does: its recorded answer to a
+    /// `trailNameList` entry that is no trail name names the entry
+    /// ([`invalid_trail_name_message`]), where the operations taking ONE identifier
+    /// state the rule. Every other class reads as it does everywhere else — an entry
+    /// written as an ARN is refused as the ARN it was written as.
+    pub fn message_naming_the_name(self) -> String {
+        match self {
+            Self::InvalidName { name, .. } => invalid_trail_name_message(&name),
+            other => other.message(),
         }
     }
 }
@@ -537,19 +573,60 @@ pub fn sns_topic_arn(region: &str, topic: &str) -> String {
 /// the lookup ran in, because a trail name is scoped to one account and Region, so "no
 /// trail of this name here" is the whole refusal.
 ///
-/// Called with the request's OWN identifier member, as received, by the operations that
-/// take the member as a trail name to look up rather than resolving it to one Region's
-/// trail: `GetTrail`, `GetInsightSelectors`, `GetEventConfiguration` and
-/// `PutEventConfiguration`, each pinned by its own recorded refusal, plus the tag
-/// writes. Those never pass a value SYNTHESIZED from the identifier — an ARN the
-/// service expanded a bare name into — because the recorded refusal of each carries
-/// the bare name the request sent.
-pub fn unknown_trail_message(identifier: &str) -> String {
+/// Whichever subject an operation states, it does not depend on the FORM the caller
+/// wrote the identifier in: the operations that take the member as a trail NAME to look
+/// up — `GetTrail`, `GetInsightSelectors`, `GetEventConfiguration`,
+/// `PutEventConfiguration` and `PutInsightSelectors`, plus the tag writes — pass the
+/// trail NAME the identifier names, which for a trail ARN is its resource part, so a
+/// call by ARN and the same call by name are refused with one subject. The operations
+/// that resolve the identifier to ONE Region's trail to drive it pass that trail's ARN
+/// ([`trail_not_found_arn_message`]) for the same reason.
+pub fn unknown_trail_message(subject: &str) -> String {
     format!(
-        "Unknown trail: {identifier} for the user: {}",
+        "Unknown trail: {subject} for the user: {}",
         ::engine::emulator_account_id()
     )
 }
+
+/// The rule a trail name's CHARACTER SET states, as the service words it: the set of
+/// character classes it admits, the same shape as the adjacency sentence, rather than
+/// the model's parenthesised ranges.
+///
+/// Stated once because two classes of refusal carry it: a bare name written with a
+/// character the set does not admit, and — for the operations that judge their
+/// identifier by the trail-name rules — a value written as a CloudTrail ARN that names
+/// no trail, since no ARN is spelled from this set
+/// ([`IdentifierRejection::message_as_trail_name`]).
+pub const TRAIL_NAME_CHARSET_MESSAGE: &str =
+    "Trail name or ARN can only contain uppercase letters, lowercase letters, numbers, \
+     periods (.), hyphens (-), and underscores (_).";
+
+/// The refusal text for a value written as a CloudTrail ARN whose form is not a trail
+/// ARN's, naming the ARN the request supplied.
+///
+/// It is the trail's form of the sentence this service already states for the event data
+/// store ARN class ("The event data store ARN `<arn>` format is not valid."), which is
+/// how CloudTrail words a value that IS an ARN but not an ARN of the resource the
+/// operation addresses.
+pub fn trail_arn_format_message(arn: &str) -> String {
+    format!("Trail ARN {arn} format is not valid.")
+}
+
+/// The refusal text for a trail name the service could not read, naming the VALUE
+/// instead of the rule it broke.
+///
+/// `DescribeTrails` words a `trailNameList` entry that is no trail name this way, where
+/// the operations that take ONE trail identifier name the rule
+/// ([`validate_trail_name`]); its recorded answer to an entry under the documented
+/// minimum length is this sentence and not the length one.
+pub fn invalid_trail_name_message(name: &str) -> String {
+    format!("The trail name {name} is invalid.")
+}
+
+/// The refusal text for an identifier that holds no name at all, which the service
+/// states as its own rule rather than as a length: the recorded answer to an
+/// `UpdateTrail` whose `Name` is empty is this sentence, not the minimum-length one.
+pub const TRAIL_NAME_BLANK_MESSAGE: &str = "Trail name cannot be blank!";
 
 /// Check a bare trail name against the rules the model documents for
 /// `CreateTrailRequest$Name`:
@@ -564,7 +641,8 @@ pub fn unknown_trail_message(identifier: &str) -> String {
 /// bound, the bound and the name's own length — rather than restating every rule, so
 /// the caller can fix the name from the refusal alone. The rules are checked in the
 /// order they are listed above, so a name that breaks several is refused for the
-/// first.
+/// first; a BLANK name holds no name at all and is refused for that before any of them
+/// ([`TRAIL_NAME_BLANK_MESSAGE`]).
 ///
 /// That order is the order the real service applies them in, not an arbitrary one:
 /// a name whose last character is neither a letter nor a digit is refused for the
@@ -575,20 +653,20 @@ pub fn unknown_trail_message(identifier: &str) -> String {
 /// ill-formed name also breaks — is checked LAST of the character rules, and only
 /// a name that satisfies the edge and adjacency rules can be refused for it.
 pub fn validate_trail_name(name: &str) -> Result<(), IdentifierRejection> {
-    let reject = |message: String| Err(IdentifierRejection::InvalidName(message));
+    let reject = |rule: String| {
+        Err(IdentifierRejection::InvalidName {
+            name: name.to_string(),
+            rule,
+        })
+    };
 
-    let length = name.chars().count();
-    if length < TRAIL_NAME_MIN_LEN {
-        return reject(format!(
-            "Trail name too short. Minimum allowed length: {TRAIL_NAME_MIN_LEN} characters. \
-             Specified name length: {length} characters."
-        ));
+    // Blank is its own rule, ahead of the length bound: a value holding no name is not
+    // a name that is too short, and the recorded refusal of an empty identifier says so.
+    if name.trim().is_empty() {
+        return reject(TRAIL_NAME_BLANK_MESSAGE.to_string());
     }
-    if length > TRAIL_NAME_MAX_LEN {
-        return reject(format!(
-            "Trail name too long. Maximum allowed length: {TRAIL_NAME_MAX_LEN} characters. \
-             Specified name length: {length} characters."
-        ));
+    if let Some(rule) = trail_name_length_rule(name) {
+        return reject(rule);
     }
     // The two edges are separate rules, so a refusal names the edge that broke.
     if name
@@ -621,14 +699,7 @@ pub fn validate_trail_name(name: &str) -> Result<(), IdentifierRejection> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || TRAIL_NAME_PUNCTUATION.contains(&c))
     {
-        // The service states the charset rule as the set of character CLASSES it
-        // admits — the same shape as the adjacency sentence above — rather than by
-        // reciting the model's parenthesised ranges.
-        return reject(
-            "Trail name or ARN can only contain uppercase letters, lowercase letters, \
-             numbers, periods (.), hyphens (-), and underscores (_)."
-                .to_string(),
-        );
+        return reject(TRAIL_NAME_CHARSET_MESSAGE.to_string());
     }
     // "Not be in IP address format (for example, 192.168.5.4)" — a dotted quad is
     // exactly what `Ipv4Addr`'s parser accepts, and a name cannot hold the colons an
@@ -639,15 +710,71 @@ pub fn validate_trail_name(name: &str) -> Result<(), IdentifierRejection> {
     Ok(())
 }
 
+/// The LENGTH rule a trail name breaks, if it breaks one: the bounds the model
+/// documents for `CreateTrailRequest$Name` ("Be between 3 and 128 characters"), each
+/// stated with the bound and the name's own length.
+fn trail_name_length_rule(name: &str) -> Option<String> {
+    let length = name.chars().count();
+    if length < TRAIL_NAME_MIN_LEN {
+        return Some(trail_name_too_short_message(length));
+    }
+    if length > TRAIL_NAME_MAX_LEN {
+        return Some(format!(
+            "Trail name too long. Maximum allowed length: {TRAIL_NAME_MAX_LEN} characters. \
+             Specified name length: {length} characters."
+        ));
+    }
+    None
+}
+
+/// The sentence a name shorter than the documented minimum is refused with, stating the
+/// bound and the name's own length.
+///
+/// Its own function because it is the one name rule a `DescribeTrails` entry is held to
+/// as well ([`trail_name_list_entry`]), which is where the two readers differ.
+fn trail_name_too_short_message(length: usize) -> String {
+    format!(
+        "Trail name too short. Minimum allowed length: {TRAIL_NAME_MIN_LEN} characters. \
+         Specified name length: {length} characters."
+    )
+}
+
 /// Read a caller-supplied identifier as either a trail ARN or a bare trail name.
 ///
 /// A value that starts with `arn:` is read as an ARN — so a malformed ARN is
 /// refused as one rather than as a bad name — and anything else as a bare name.
 pub fn parse_trail_identifier(value: &str) -> Result<TrailIdentifier, IdentifierRejection> {
-    if value.starts_with("arn:") {
+    if value.starts_with(::service_common::arn::ARN_PREFIX) {
         return parse_trail_arn(value);
     }
     validate_trail_name(value)?;
+    Ok(TrailIdentifier::Name(value.to_string()))
+}
+
+/// Read one `DescribeTrails` `trailNameList` entry as the trail it selects.
+///
+/// `DescribeTrails` SELECTS the trails to report, so an entry that COULD name a trail
+/// and names none narrows the answer instead of failing the request; what it refuses is
+/// an entry it cannot read as a trail identifier at all. Which is why it reads an entry
+/// by a narrower rule than the operations that take ONE identifier: an entry written as
+/// an ARN is read as a trail ARN, exactly as they read it, while a bare name is held to
+/// the documented MINIMUM length and to nothing else.
+///
+/// That is what the recorded answers show: an entry shorter than the minimum is
+/// refused, while an entry past the documented MAXIMUM, and one the finer name rules
+/// would reject (the edges, adjacent punctuation, the character set, IP-address form),
+/// are answered with a selection that omits them.
+pub fn trail_name_list_entry(value: &str) -> Result<TrailIdentifier, IdentifierRejection> {
+    if value.starts_with(::service_common::arn::ARN_PREFIX) {
+        return parse_trail_arn(value);
+    }
+    let length = value.chars().count();
+    if length < TRAIL_NAME_MIN_LEN {
+        return Err(IdentifierRejection::InvalidName {
+            name: value.to_string(),
+            rule: trail_name_too_short_message(length),
+        });
+    }
     Ok(TrailIdentifier::Name(value.to_string()))
 }
 
@@ -670,6 +797,14 @@ pub fn cloudtrail_arn_fields(value: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// Read `arn:<partition>:cloudtrail:<region>:<account>:trail/<name>`.
+///
+/// Two refusals come out of here, and they are different answers: a value that is not
+/// read as a trail ARN at all — another service's ARN, a missing field, an empty Region
+/// or account, a trail ARN whose name part is no trail name — is
+/// [`IdentifierRejection::InvalidArn`], while a WELL-FORMED CloudTrail resource ARN
+/// naming another of this service's resource types is classified by
+/// [`non_trail_resource_rejection`]: nothing about such an ARN is malformed, it simply
+/// names no trail.
 fn parse_trail_arn(value: &str) -> Result<TrailIdentifier, IdentifierRejection> {
     // The refusal names the ARN the caller supplied, which is the one thing the
     // caller has to change — the way the service words it: "The ARN <arn> is
@@ -684,7 +819,18 @@ fn parse_trail_arn(value: &str) -> Result<TrailIdentifier, IdentifierRejection> 
         return reject();
     };
     let Some(name) = resource.strip_prefix(TRAIL_RESOURCE_PREFIX) else {
-        return reject();
+        // WHICH resource type the ARN names is read through this service's own
+        // classification of a resource ARN ([`parse_resource_arn`]), so the types it
+        // knows are stated once.
+        return match parse_resource_arn(value) {
+            Some(parsed) if parsed.kind != ResourceKind::Trail => {
+                Err(non_trail_resource_rejection(value, parsed.kind))
+            }
+            // A trail ARN whose resource is spelled some other way (`trail:<name>`, an
+            // empty name) is a trail ARN that is not well formed, and anything that
+            // names no CloudTrail resource type at all is no CloudTrail ARN.
+            _ => reject(),
+        };
     };
     if validate_trail_name(name).is_err() {
         return reject();
@@ -693,6 +839,33 @@ fn parse_trail_arn(value: &str) -> Result<TrailIdentifier, IdentifierRejection> 
         region: region.to_string(),
         name: name.to_string(),
     })
+}
+
+/// How a well-formed CloudTrail resource ARN that names a resource other than a trail
+/// is refused, by the resource TYPE written in it.
+///
+/// CloudTrail states this refusal per type, and the recorded answers are what each arm
+/// carries: an event data store ARN is judged as a trail NAME, which no ARN can satisfy
+/// because the trail-name character set holds neither `:` nor `/`
+/// ([`TRAIL_NAME_CHARSET_MESSAGE`]); a dashboard ARN is stated as a trail ARN whose
+/// form is not one ([`trail_arn_format_message`]); and a channel ARN is refused as an
+/// invalid ARN, the same answer a value that is no CloudTrail ARN at all gets. The
+/// answer is the same for every operation that reads a trail identifier, because it is
+/// a property of the value and not of the call.
+fn non_trail_resource_rejection(value: &str, kind: ResourceKind) -> IdentifierRejection {
+    match kind {
+        ResourceKind::EventDataStore => {
+            IdentifierRejection::NotTrailArn(TRAIL_NAME_CHARSET_MESSAGE.to_string())
+        }
+        ResourceKind::Dashboard => {
+            IdentifierRejection::NotTrailArn(trail_arn_format_message(value))
+        }
+        // Spelled out rather than `_`, so a resource kind added later is a compile
+        // error here rather than silently taking the channel's wording.
+        ResourceKind::Channel | ResourceKind::Trail => {
+            IdentifierRejection::InvalidArn(format!("The ARN {value} is invalid."))
+        }
+    }
 }
 
 /// The HTTP status every trail not-found refusal answers with.
@@ -715,8 +888,8 @@ pub const TRAIL_NOT_FOUND_STATUS: u16 = 400;
 /// is what the recorded refusals of `GetTrailStatus`, `DeleteTrail`, `StartLogging`,
 /// `StopLogging`, `UpdateTrail`, `GetEventSelectors` and `PutEventSelectors` carry: a
 /// bare name in the request, the fully-qualified trail ARN in the refusal. The
-/// operations whose own recording carries the identifier as RECEIVED instead take it
-/// from the request member ([`unknown_trail_message`]) and never come here.
+/// operations whose own recording names the trail by its NAME state that instead
+/// ([`unknown_trail_message`]) and never come here.
 pub fn trail_not_found_arn_message(region: &str, name: &str) -> String {
     unknown_trail_message(&trail_arn(region, name))
 }
@@ -2097,6 +2270,15 @@ impl EventConfigurationTargetRejection {
 pub const NO_SINGLE_EVENT_CONFIGURATION_RESOURCE_MESSAGE: &str =
     "You must specify either a trail or an event data store.";
 
+/// The same refusal as the Insights WRITE words it, which names the resources that
+/// write takes: configuring Insights on an event data store takes a source store AND a
+/// destination store ("To enable Insights on an event data store, you must provide both
+/// the EventDataStore and InsightsDestination parameters"), so the sentence names both
+/// where the read's names one.
+pub const NO_SINGLE_INSIGHTS_RESOURCE_MESSAGE: &str =
+    "You must specify either a trail, or a source event data store and a destination \
+     event data store for Insights.";
+
 /// Read the resource an event-configuration call addresses from the `TrailName`
 /// / `EventDataStore` pair.
 pub fn event_configuration_target(
@@ -2251,6 +2433,14 @@ impl AddressedTrail<'_> {
         let (name, region) = &self.key;
         trail_not_found_arn_message(region, name)
     }
+
+    /// The same refusal as the operations that name the trail by its NAME state it: the
+    /// name the identifier addressed — a trail ARN's resource part — so the subject is
+    /// the same whichever form the request wrote ([`unknown_trail_message`]).
+    pub fn not_found_name_message(&self) -> String {
+        let (name, _region) = &self.key;
+        unknown_trail_message(name)
+    }
 }
 
 /// What a mutating operation found for the identifier it was given.
@@ -2284,11 +2474,29 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
         identifier: &str,
         request_region: &str,
     ) -> Result<TrailKey, IdentifierRejection> {
-        let parsed = parse_trail_identifier(identifier)?;
-        Ok((
+        Ok(Self::key_of(parse_trail_identifier(identifier)?, request_region))
+    }
+
+    /// The registry key one `DescribeTrails` list entry selects.
+    ///
+    /// The same key an identifier addresses, read by that operation's own narrower rule
+    /// for an entry ([`trail_name_list_entry`]), so a selector it reads and an
+    /// identifier another operation addresses resolve to the one key.
+    pub fn selected_key(
+        &self,
+        entry: &str,
+        request_region: &str,
+    ) -> Result<TrailKey, IdentifierRejection> {
+        Ok(Self::key_of(trail_name_list_entry(entry)?, request_region))
+    }
+
+    /// The registry key a parsed identifier names: its trail name, and the Region it
+    /// pins or — for a bare name — the Region the call was made in.
+    fn key_of(parsed: TrailIdentifier, request_region: &str) -> TrailKey {
+        (
             parsed.name().to_string(),
             parsed.region().unwrap_or(request_region).to_string(),
-        ))
+        )
     }
 
     /// Resolve a caller-supplied identifier to a stored trail.

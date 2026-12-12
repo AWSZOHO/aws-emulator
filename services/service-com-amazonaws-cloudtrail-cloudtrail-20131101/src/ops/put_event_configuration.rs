@@ -473,18 +473,17 @@ fn configure_trail(
     // every other trail operation refuses it.
     let located = store
         .resolve_for_mutation(identifier, region)
-        .map_err(|rejection| match rejection {
-            crate::state::IdentifierRejection::InvalidArn(message) => {
+        .map_err(|rejection| {
+            if rejection.is_arn_syntax() {
                 PutEventConfigurationErrorModeled::CloudTrailARNInvalidException(
                     CloudTrailARNInvalidException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     },
                 )
-            }
-            crate::state::IdentifierRejection::InvalidName(message) => {
+            } else {
                 PutEventConfigurationErrorModeled::InvalidTrailNameException(
                     InvalidTrailNameException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     },
                 )
             }
@@ -514,15 +513,15 @@ fn configure_trail(
             )
             .into())
         }
-        crate::state::TrailForMutation::Absent { .. } => {
+        crate::state::TrailForMutation::Absent { name } => {
             // The model says 404 for a not-found trail; CloudTrail answers 400
             // (`crate::state::TRAIL_NOT_FOUND_STATUS`), and this operation's recorded
-            // refusal names the identifier the request sent, as it sent it — not an
-            // ARN expanded from it (`crate::state::unknown_trail_message`), which is
-            // the subject `GetEventConfiguration` states too.
+            // refusal names the trail by its NAME — the name the identifier addressed,
+            // whichever form the request wrote (`crate::state::unknown_trail_message`),
+            // which is the subject `GetEventConfiguration` states too.
             return Err(crate::scaffolded::Scaffolded::modeled_with_status(
                 PutEventConfigurationErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                    message: Some(crate::state::unknown_trail_message(identifier)),
+                    message: Some(crate::state::unknown_trail_message(&name)),
                 }),
                 crate::state::TRAIL_NOT_FOUND_STATUS,
             ))

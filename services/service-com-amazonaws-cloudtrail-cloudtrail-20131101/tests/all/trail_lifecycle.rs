@@ -410,9 +410,11 @@ async fn trail_names_follow_the_documented_name_rules() {
                 "InvalidTrailNameException",
             );
     }
-    // `DescribeTrails` is the exception, and not because the name rule is laxer
-    // there: it SELECTS the trails to report, so an entry that can name no trail
-    // matches none and narrows the answer instead of failing the request.
+    // `DescribeTrails` SELECTS the trails to report, so it holds an entry to the
+    // documented LENGTH bounds and to nothing else: a name the finer rules reject
+    // matches no trail and narrows the answer, while a name no trail name can be —
+    // shorter than the documented minimum — is an entry it cannot read and refuses the
+    // call.
     let described = emulator
         .call("DescribeTrails", &json!({"trailNameList": ["my--namespace"]}))
         .await;
@@ -424,6 +426,14 @@ async fn trail_names_follow_the_documented_name_rules() {
         Vec::<String>::new(),
         "case DescribeTrails with an invalid name: expected no trails, got {described:?}"
     );
+    emulator
+        .call("DescribeTrails", &json!({"trailNameList": ["ab"]}))
+        .await
+        .expect_error(
+            "DescribeTrails with a name under the documented minimum",
+            400,
+            "InvalidTrailNameException",
+        );
 }
 
 /// Every operation that takes a trail identifier accepts the trail's ARN as well as
@@ -456,9 +466,10 @@ async fn a_trail_identifier_is_a_name_or_a_trail_arn() {
     );
 
     // Not a trail ARN: the resource kind, the service, the field count and the
-    // embedded name are each read.
+    // embedded name are each read. A value whose ARN SYNTAX is wrong is refused as a
+    // bad ARN; a WELL-FORMED CloudTrail ARN of another resource kind is refused as the
+    // trail identifier it is not.
     let malformed = [
-        "arn:aws:cloudtrail:us-east-1:000000000000:eventdatastore/by-arn",
         "arn:aws:cloudtrail:us-east-1:000000000000:trail/my--namespace",
         "arn:aws:s3:::my-bucket",
         "arn:aws:cloudtrail:us-east-1:trail/by-arn",
@@ -474,6 +485,18 @@ async fn a_trail_identifier_is_a_name_or_a_trail_arn() {
                     &format!("{operation} with {identifier}"),
                     400,
                     "CloudTrailARNInvalidException",
+                );
+        }
+    }
+    for identifier in ["arn:aws:cloudtrail:us-east-1:000000000000:eventdatastore/by-arn"] {
+        for operation in ["GetTrail", "GetTrailStatus", "DeleteTrail"] {
+            emulator
+                .call(operation, &json!({"Name": identifier}))
+                .await
+                .expect_error(
+                    &format!("{operation} with {identifier}"),
+                    400,
+                    "InvalidTrailNameException",
                 );
         }
     }

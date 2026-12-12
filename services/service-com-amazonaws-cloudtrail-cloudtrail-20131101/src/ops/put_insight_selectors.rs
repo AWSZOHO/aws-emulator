@@ -492,31 +492,34 @@ fn invalid_selectors(message: impl Into<String>) -> PutInsightSelectorsError {
 /// REQUIRED ("To enable Insights on an event data store, you must provide both the
 /// EventDataStore and InsightsDestination parameters. You cannot use this parameter
 /// with the TrailName parameter").
+///
+/// Every way of breaking that rule carries ONE sentence
+/// ([`crate::state::NO_SINGLE_INSIGHTS_RESOURCE_MESSAGE`]), which is the sentence the
+/// recorded refusals of this operation carry: it states the two combinations the
+/// operation admits — a trail, or a source store with a destination store — so it is
+/// the answer to naming neither of them, naming both, and naming either in part.
 fn read_target(
     input: &PutInsightSelectorsInput,
 ) -> Result<InsightsTarget, PutInsightSelectorsError> {
+    let refused = || invalid_combination(crate::state::NO_SINGLE_INSIGHTS_RESOURCE_MESSAGE);
     let target = crate::state::event_configuration_target(
         input.trail_name.as_deref(),
         input.event_data_store.as_deref(),
     )
-    .map_err(|rejection| invalid_combination(rejection.message()))?;
+    .map_err(|_| refused())?;
 
     match target {
         crate::state::EventConfigurationTarget::Trail(name) => {
+            // A destination store logs the Insights events of a SOURCE store, so it is
+            // no part of the trail form.
             if input.insights_destination.is_some() {
-                return Err(invalid_combination(
-                    "InsightsDestination names the event data store that logs Insights \
-                     events, so it cannot be set with TrailName.",
-                ));
+                return Err(refused());
             }
             Ok(InsightsTarget::Trail(name))
         }
         crate::state::EventConfigurationTarget::EventDataStore(source) => {
             let Some(destination) = input.insights_destination.clone() else {
-                return Err(invalid_combination(
-                    "To enable Insights on an event data store, you must provide both the \
-                     EventDataStore and InsightsDestination parameters.",
-                ));
+                return Err(refused());
             };
             Ok(InsightsTarget::EventDataStore {
                 source,
@@ -638,18 +641,17 @@ fn locate_trail<'store>(
 ) -> Result<&'store mut crate::state::TrailRecord, PutInsightSelectorsError> {
     let located = store
         .resolve_for_mutation(identifier, region)
-        .map_err(|rejection| match rejection {
-            crate::state::IdentifierRejection::InvalidArn(message) => {
+        .map_err(|rejection| {
+            if rejection.is_arn_syntax() {
                 PutInsightSelectorsErrorModeled::CloudTrailARNInvalidException(
                     CloudTrailARNInvalidException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     },
                 )
-            }
-            crate::state::IdentifierRejection::InvalidName(message) => {
+            } else {
                 PutInsightSelectorsErrorModeled::InvalidTrailNameException(
                     InvalidTrailNameException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     },
                 )
             }
@@ -681,13 +683,13 @@ fn locate_trail<'store>(
         }
         crate::state::TrailForMutation::Absent { name } => {
             // The model says 404 for a not-found trail; CloudTrail answers 400
-            // (`crate::state::TRAIL_NOT_FOUND_STATUS`). The refusal names the trail by
-            // the ARN the identifier resolved to, the subject every trail operation's
-            // not-found refusal carries except the three whose own recordings echo the
-            // caller's identifier (`crate::state::trail_not_found_arn_message`).
+            // (`crate::state::TRAIL_NOT_FOUND_STATUS`). This operation's recorded
+            // refusal names the trail by its NAME — the name the identifier addressed,
+            // whichever form the request wrote (`crate::state::unknown_trail_message`) —
+            // where the operations that drive one Region's trail name that trail's ARN.
             return Err(crate::scaffolded::Scaffolded::modeled_with_status(
                 PutInsightSelectorsErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                    message: Some(crate::state::trail_not_found_arn_message(region, &name)),
+                    message: Some(crate::state::unknown_trail_message(&name)),
                 }),
                 crate::state::TRAIL_NOT_FOUND_STATUS,
             ))

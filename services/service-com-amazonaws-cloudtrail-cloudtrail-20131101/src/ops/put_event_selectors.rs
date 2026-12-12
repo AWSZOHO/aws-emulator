@@ -281,18 +281,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // thrown."
         let located = store
             .resolve_for_mutation(&input.trail_name, &region)
-            .map_err(|rejection| match rejection {
-                crate::state::IdentifierRejection::InvalidArn(message) => {
+            .map_err(|rejection| {
+                if rejection.is_arn_syntax() {
                     PutEventSelectorsErrorModeled::CloudTrailARNInvalidException(
                         CloudTrailARNInvalidException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
-                }
-                crate::state::IdentifierRejection::InvalidName(message) => {
+                } else {
                     PutEventSelectorsErrorModeled::InvalidTrailNameException(
                         InvalidTrailNameException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
                 }

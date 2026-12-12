@@ -12,12 +12,13 @@
 //! request:
 //!
 //! * an operation that takes the member as a trail name to LOOK UP — `GetTrail`,
-//!   `GetInsightSelectors`, `GetEventConfiguration`, `PutEventConfiguration` — names
-//!   the identifier the request supplied, in the form it supplied it, and never an ARN
-//!   the service expanded a bare name into;
+//!   `GetInsightSelectors`, `GetEventConfiguration`, `PutEventConfiguration`,
+//!   `PutInsightSelectors` — names the trail by its NAME, which for a trail ARN is the
+//!   ARN's resource part, never the whole ARN the caller wrote;
 //! * an operation that resolves the member to ONE Region's trail in order to drive or
 //!   configure it — the trail lifecycle, the logging switches and the event selectors —
 //!   names that trail's fully-qualified ARN, whichever form the caller wrote;
+//! * so neither subject depends on the FORM of the identifier the request carried;
 //! * either way the account slot is the calling account (emulator state, not request
 //!   input), the status is HTTP 400 and the code is `TrailNotFoundException`;
 //! * a refusal is the whole answer: nothing is minted, no logging flag moves, and the
@@ -26,8 +27,7 @@
 //! The rows differ along what the rules generalise over: the identifier's FORM (bare
 //! name, trail ARN), its length (each bound the model documents for a trail name), the
 //! punctuation and case it carries, the Region its ARN pins and the account id its ARN
-//! carries — the last two being the segments an expansion of a bare name would get
-//! wrong.
+//! carries — the last two being segments that are no part of either subject.
 
 use serde_json::{json, Value};
 
@@ -63,11 +63,11 @@ fn aggregations() -> Value {
 }
 
 /// The operations that take the trail identifier as a name to LOOK UP: their refusal
-/// names that identifier as the request wrote it. `mutating` marks the one that writes,
-/// which runs in the trail's home Region only.
+/// names the trail by its NAME. `mutating` marks the ones that write, which run in the
+/// trail's home Region only.
 ///
 /// (operation, mutating, request body naming `identifier`)
-fn name_echoing_requests(identifier: &str) -> Vec<(&'static str, bool, Value)> {
+fn name_naming_requests(identifier: &str) -> Vec<(&'static str, bool, Value)> {
     vec![
         ("GetTrail", false, json!({ "Name": identifier })),
         (
@@ -84,6 +84,14 @@ fn name_echoing_requests(identifier: &str) -> Vec<(&'static str, bool, Value)> {
             "PutEventConfiguration",
             true,
             json!({ "TrailName": identifier, "AggregationConfigurations": aggregations() }),
+        ),
+        (
+            "PutInsightSelectors",
+            true,
+            json!({
+                "TrailName": identifier,
+                "InsightSelectors": [{ "InsightType": INSIGHT_TYPE_VALUES[0] }],
+            }),
         ),
     ]
 }
@@ -106,13 +114,6 @@ fn arn_naming_requests(identifier: &str) -> Vec<(&'static str, Value)> {
             json!({
                 "TrailName": identifier,
                 "EventSelectors": [{ "IncludeManagementEvents": true, "ReadWriteType": "All" }],
-            }),
-        ),
-        (
-            "PutInsightSelectors",
-            json!({
-                "TrailName": identifier,
-                "InsightSelectors": [{ "InsightType": INSIGHT_TYPE_VALUES[0] }],
             }),
         ),
     ]
@@ -174,54 +175,58 @@ async fn expect_not_found_naming(
     );
 }
 
-/// The operations that look a trail identifier up name it as the REQUEST wrote it: a
-/// bare name stays a bare name, and an ARN keeps every segment the caller sent,
-/// including a Region and an account the service would not have derived.
+/// The operations that look a trail identifier up name the trail by its NAME: a bare
+/// name and the ARN form of the same trail are refused with ONE subject, and the Region
+/// and account segments an ARN carries are no part of it.
 #[tokio::test]
-async fn a_name_looked_up_is_echoed_as_the_request_wrote_it() {
+async fn a_name_looked_up_is_named_by_the_trail_it_addresses() {
     let emulator = Emulator::new();
     // One stored trail, so a refusal is "not this trail" and not "no trails at all".
     create_trail(&emulator, HOME_REGION, "echo-present").await;
 
-    // (case, the identifier, whether a write may take this row) — a write runs in the
-    // trail's home Region only, so an ARN from elsewhere is a home-Region refusal for
-    // it rather than a not-found.
-    let mut rows: Vec<(String, String, bool)> = absent_names()
+    // (case, the identifier, the trail name it addresses, whether a write may take
+    // this row) — a write runs in the trail's home Region only, so an ARN from
+    // elsewhere is a home-Region refusal for it rather than a not-found.
+    let mut rows: Vec<(String, String, String, bool)> = absent_names()
         .into_iter()
-        .map(|(case, name)| (case, name, true))
+        .map(|(case, name)| (case, name.clone(), name, true))
         .collect();
     rows.push((
         "a trail ARN in the caller's own Region".to_string(),
         trail_arn(HOME_REGION, "echo-absent"),
+        "echo-absent".to_string(),
         true,
     ));
     rows.push((
         "a trail ARN carrying another account's id".to_string(),
         format!("arn:aws:cloudtrail:{HOME_REGION}:{OTHER_ACCOUNT}:trail/echo-absent"),
+        "echo-absent".to_string(),
         true,
     ));
     rows.push((
         "a trail ARN whose name sits at the documented maximum".to_string(),
         trail_arn(HOME_REGION, &"e".repeat(TRAIL_NAME_MAX_LEN)),
+        "e".repeat(TRAIL_NAME_MAX_LEN),
         true,
     ));
     // A trail ARN pins its own Region, so a read made elsewhere resolves THAT Region's
-    // trail — and the refusal keeps the Region segment the request sent.
+    // trail — and names the trail by the name it addressed there.
     for region in ["eu-west-1", "ap-south-1", "us-west-2"] {
         rows.push((
             format!("a trail ARN in {region}, naming the trail stored here"),
             trail_arn(region, "echo-present"),
+            "echo-present".to_string(),
             false,
         ));
     }
 
-    for (case, identifier, writes_too) in rows {
-        for (operation, mutating, request) in name_echoing_requests(&identifier) {
+    for (case, identifier, name, writes_too) in rows {
+        for (operation, mutating, request) in name_naming_requests(&identifier) {
             if mutating && !writes_too {
                 continue;
             }
             let case = format!("{operation} with {case}");
-            expect_not_found_naming(&emulator, operation, &request, &identifier, &case).await;
+            expect_not_found_naming(&emulator, operation, &request, &name, &case).await;
         }
     }
 }
@@ -261,7 +266,7 @@ async fn a_refused_operation_leaves_the_registry_as_it_was() {
 
     // Drive every operation at an identifier naming nothing, writes included.
     for (case, name) in absent_names() {
-        for (operation, _mutating, request) in name_echoing_requests(&name) {
+        for (operation, _mutating, request) in name_naming_requests(&name) {
             let case = format!("{operation} with {case}");
             expect_not_found_naming(&emulator, operation, &request, &name, &case).await;
         }

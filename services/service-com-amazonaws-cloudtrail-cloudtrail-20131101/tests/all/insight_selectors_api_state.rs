@@ -29,6 +29,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudtrail_cloudtrail_20131101::ops::types::INSIGHT_TYPE_VALUES;
+use service_com_amazonaws_cloudtrail_cloudtrail_20131101::state::TRAIL_NAME_CHARSET_MESSAGE;
 
 use super::emulator::{Emulator, HOME_REGION};
 
@@ -380,14 +381,14 @@ async fn every_refusal_of_the_read_carries_the_wording_of_its_class() {
             json!({"TrailName": absent_trail_here.clone()}),
             400,
             "TrailNotFoundException",
-            format!("Unknown trail: {absent_trail_here} for the user: {account}"),
+            format!("Unknown trail: absent-trail for the user: {account}"),
         ),
         (
             "a trail ARN of another Region naming no trail",
             json!({"TrailName": absent_trail_there.clone()}),
             400,
             "TrailNotFoundException",
-            format!("Unknown trail: {absent_trail_there} for the user: {account}"),
+            format!("Unknown trail: absent-trail for the user: {account}"),
         ),
         (
             "a trail that exists with Insights never enabled",
@@ -400,11 +401,21 @@ async fn every_refusal_of_the_read_carries_the_wording_of_its_class() {
             ),
         ),
         (
-            "an ARN whose resource is not a trail",
+            "an ARN whose resource names no CloudTrail resource type",
             json!({"TrailName": not_a_trail_arn.clone()}),
             400,
             "CloudTrailARNInvalidException",
             format!("The ARN {not_a_trail_arn} is invalid."),
+        ),
+        (
+            // A WELL-FORMED CloudTrail ARN of another resource type: its syntax is not
+            // at fault, it simply names no trail — and an event data store ARN is
+            // judged as a trail NAME, which no ARN can satisfy.
+            "an ARN naming another CloudTrail resource type",
+            json!({"TrailName": absent_store_arn.clone()}),
+            400,
+            "InvalidTrailNameException",
+            TRAIL_NAME_CHARSET_MESSAGE.to_string(),
         ),
         (
             "an ARN of another service",

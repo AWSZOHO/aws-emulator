@@ -197,18 +197,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // change the trail, so it is resolved the way the other reads resolve it.
         let addressed = store
             .resolve_addressed(&input.trail_name, &region)
-            .map_err(|rejection| match rejection {
-                crate::state::IdentifierRejection::InvalidArn(message) => {
+            .map_err(|rejection| {
+                if rejection.is_arn_syntax() {
                     GetEventSelectorsErrorModeled::CloudTrailARNInvalidException(
                         CloudTrailARNInvalidException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
-                }
-                crate::state::IdentifierRejection::InvalidName(message) => {
+                } else {
                     GetEventSelectorsErrorModeled::InvalidTrailNameException(
                         InvalidTrailNameException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
                 }

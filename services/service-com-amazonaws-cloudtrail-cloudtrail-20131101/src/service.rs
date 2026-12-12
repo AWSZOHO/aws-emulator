@@ -130,6 +130,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// A clause of a class this service has a RECORDED answer for names the member path and
 /// the requirement it failed, and NOTHING of the value that was rejected:
 ///
+/// * a member the shape requires and the request left out names no value at all — the
+///   recorded answer to an `UpdateTrail` carrying no `Name` is `1 validation error
+///   detected: Value at 'name' failed to satisfy constraint: Member must not be null`,
+///   where the framework's own clause writes the literal token `null` in the value slot;
 /// * a violated `@pattern` states the pattern as the MODEL writes it, anchors included —
 ///   the recorded answer to a `ResourceArn` outside its pattern is `1 validation error
 ///   detected: Value at 'resourceArn' failed to satisfy constraint: Member must satisfy
@@ -146,7 +150,7 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///   it in the error that model declares.
 ///
 /// Every other class keeps the framework's own sentence ([`Violation::message`], value
-/// and all): these three are the classes this service has recorded wording for, and a
+/// and all): these four are the classes this service has recorded wording for, and a
 /// class with no recorded wording is better left as the framework states it than
 /// reworded on a guess.
 ///
@@ -160,10 +164,11 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///   divergence this fix removed. A service whose recorded answer differs on both
 ///   counts cannot call it.
 /// * `aws_smithy_schema_server::constraints::envelope` IS public, so the envelope could
-///   come from there — but it renders every clause through [`Violation::message`], whose
-///   only value-free form is `Value null at '<path>'` (an ABSENT member), not the
-///   recorded `Value at '<path>'`. There is no public seam for "this value, unquoted",
-///   because `Violation::requirement` is private and `vendor/` is read-only here.
+///   come from there — but it renders every clause through [`Violation::message`], which
+///   writes the literal token `null` in the value slot of an ABSENT member and quotes
+///   the value of every other class, not the recorded `Value at '<path>'`. There is no
+///   public seam for "the requirement, with no value", because `Violation::requirement`
+///   is private and `vendor/` is read-only here.
 ///
 /// MIGRATION NOTE (the one `services/common/src/validation.rs` asks every new inliner
 /// to leave): the same value-free clause rendering is inlined in
@@ -176,6 +181,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// and replaces every copy, this one included, with a call to it.
 fn clause(violation: &Violation) -> String {
     match &violation.kind {
+        ViolationKind::MissingRequiredMember => format!(
+            "Value at '{}' failed to satisfy constraint: Member must not be null",
+            violation.path
+        ),
         ViolationKind::Pattern(pattern) => format!(
             "Value at '{}' failed to satisfy constraint: Member must satisfy regular \
              expression pattern: {pattern}",
@@ -201,13 +210,14 @@ fn clause(violation: &Violation) -> String {
     }
 }
 
-/// Whether `violation` is a class this service rewords value-free: a violated `@pattern`,
-/// a violated `@range` bound, or a value outside an enumerated type's value set (see
-/// [`clause`] for the recorded answer behind each).
+/// Whether `violation` is a class this service rewords value-free: an absent `@required`
+/// member, a violated `@pattern`, a violated `@range` bound, or a value outside an
+/// enumerated type's value set (see [`clause`] for the recorded answer behind each).
 fn is_value_free(violation: &Violation) -> bool {
     matches!(
         violation.kind,
-        ViolationKind::Pattern(_)
+        ViolationKind::MissingRequiredMember
+            | ViolationKind::Pattern(_)
             | ViolationKind::MinValue(_)
             | ViolationKind::MaxValue(_)
             | ViolationKind::EnumValue(_)
@@ -773,11 +783,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //   the code and the message are replaced: a client branches on the code, and the
         //   message is the FIXED sentence CloudTrail words that error class with, which
         //   carries no part of the request ([`lookup_events_refusal`]);
-        // * a violated `@pattern`, a value outside a modelled `@range` bound, and a value
-        //   outside an enumerated type's value set are a `ValidationException` whose
-        //   clause names the member and the requirement WITHOUT the value that broke it
-        //   ([`value_free_envelope`]). The code stays the one the framework would have
-        //   answered — a client branches on the code, so only the wording changes.
+        // * a violated `@pattern`, a value outside a modelled `@range` bound, a value
+        //   outside an enumerated type's value set, and a `@required` member the request
+        //   left out are a `ValidationException` whose clause names the member and the
+        //   requirement WITHOUT the value that broke it — and, for an absent member,
+        //   without any value token at all ([`value_free_envelope`]). The code stays the
+        //   one the framework would have answered — a client branches on the code, so
+        //   only the wording changes.
         //
         // NOT reworded HERE: a page-size member (`MaxResults` / `MaxQueryResults`). A
         // dozen operations carry one and they model DIFFERENT errors for a bad limit

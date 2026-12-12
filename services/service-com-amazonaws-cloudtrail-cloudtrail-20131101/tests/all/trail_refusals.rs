@@ -9,15 +9,16 @@
 //! The three rules under test, each held by EVERY operation that takes a trail
 //! identifier rather than by one of them:
 //!
-//! * a value written as an ARN that is not a trail ARN
+//! * a value written as an ARN whose SYNTAX is not a trail ARN's
 //!   (`arn:<partition>:cloudtrail:<region>:<account>:trail/<name>`) is refused with
 //!   the modelled `CloudTrailARNInvalidException` (HTTP 400), naming the ARN as the
-//!   caller wrote it;
+//!   caller wrote it, while a WELL-FORMED CloudTrail ARN of another resource kind is
+//!   refused as the trail identifier it is not (`InvalidTrailNameException`);
 //! * a bare name outside the rules the model documents for `CreateTrailRequest$Name`
 //!   is refused with `InvalidTrailNameException` (HTTP 400), naming the ONE rule the
 //!   name broke;
 //! * a well-formed identifier that names no stored trail is refused with
-//!   `TrailNotFoundException`, naming the identifier and the account — with HTTP 400,
+//!   `TrailNotFoundException`, naming the trail and the account — with HTTP 400,
 //!   the status CloudTrail answers with, not the `@httpError(404)` its model
 //!   annotates (`state::TRAIL_NOT_FOUND_STATUS`).
 //!
@@ -25,6 +26,10 @@
 //! input error is a server fault.
 
 use serde_json::json;
+
+use service_com_amazonaws_cloudtrail_cloudtrail_20131101::state::{
+    trail_arn_format_message, TRAIL_NAME_CHARSET_MESSAGE,
+};
 
 use super::emulator::{Emulator, HOME_REGION};
 
@@ -154,7 +159,7 @@ async fn an_invalid_trail_name_is_refused_with_the_rule_it_broke() {
     }
 }
 
-/// A value written as an ARN that is not a trail ARN is refused with the modelled
+/// A value whose ARN SYNTAX is not a trail ARN's is refused with the modelled
 /// `CloudTrailARNInvalidException` (HTTP 400), and the refusal names the ARN the
 /// caller wrote — the rows differ in WHICH part of the ARN is wrong.
 #[tokio::test]
@@ -172,10 +177,6 @@ async fn a_malformed_trail_arn_is_refused_naming_the_arn() {
         (
             "a resource part missing the separating slash",
             format!("arn:aws:cloudtrail:us-west-2:{account}:trailwrong"),
-        ),
-        (
-            "another CloudTrail resource kind",
-            format!("arn:aws:cloudtrail:us-west-2:{account}:eventdatastore/probe"),
         ),
         (
             "another service's ARN",
@@ -213,6 +214,45 @@ async fn a_malformed_trail_arn_is_refused_naming_the_arn() {
         }
     }
 
+    // A WELL-FORMED CloudTrail resource ARN of another resource kind is a different
+    // refusal, stated per resource TYPE and the same on every operation that reads a
+    // trail identifier: an event data store ARN is judged as a trail NAME (the
+    // character-set rule, which no ARN satisfies), a dashboard ARN is stated as a trail
+    // ARN whose form is not one, and a channel ARN is refused as an invalid ARN.
+    // (the resource segment, the error code, the message)
+    let other_kinds: [(&str, &str, String); 3] = [
+        (
+            "eventdatastore/0b7f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e",
+            "InvalidTrailNameException",
+            TRAIL_NAME_CHARSET_MESSAGE.to_string(),
+        ),
+        (
+            "dashboard/probe-dashboard",
+            "InvalidTrailNameException",
+            trail_arn_format_message(&format!(
+                "arn:aws:cloudtrail:us-west-2:{account}:dashboard/probe-dashboard"
+            )),
+        ),
+        (
+            "channel/01234567890",
+            "CloudTrailARNInvalidException",
+            format!("The ARN arn:aws:cloudtrail:us-west-2:{account}:channel/01234567890 is invalid."),
+        ),
+    ];
+    for (resource, code, expected) in other_kinds {
+        let identifier = format!("arn:aws:cloudtrail:us-west-2:{account}:{resource}");
+        for operation in IDENTIFIER_OPERATIONS {
+            let case = format!("{operation} with {identifier}");
+            let reply = emulator.call(operation, &json!({"Name": identifier})).await;
+            reply.expect_error(&case, 400, code);
+            let actual = reply.message();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
     // A well-formed trail ARN is NOT refused as malformed: it resolves (and is a
     // not-found when it names no trail, which the next case pins).
     let well_formed = format!("arn:aws:cloudtrail:{HOME_REGION}:{account}:trail/probe-trail");
@@ -228,9 +268,9 @@ async fn a_malformed_trail_arn_is_refused_naming_the_arn() {
 
 /// A well-formed identifier that names no stored trail is a not-found, on every
 /// operation that takes one: HTTP 400 with `TrailNotFoundException`, naming the
-/// trail and the account the lookup ran in. `GetTrail` names the identifier as the
-/// caller wrote it; the four operations that resolve the identifier to one Region's
-/// trail name that trail's ARN.
+/// trail and the account the lookup ran in. `GetTrail` names the trail's NAME; the four
+/// operations that resolve the identifier to one Region's trail name that trail's ARN.
+/// Neither subject depends on the FORM the caller wrote the identifier in.
 #[tokio::test]
 async fn an_absent_trail_is_refused_as_not_found_naming_it() {
     let emulator = Emulator::new();
@@ -301,15 +341,16 @@ async fn an_absent_trail_is_refused_as_not_found_naming_it() {
             );
         }
 
-        // `GetTrail` resolves no ARN: it names the identifier as given.
+        // `GetTrail` resolves no ARN: it names the trail by its NAME, which an ARN
+        // request carries in its resource part.
         let case = format!("GetTrail with {case}");
+        let expected = format!("Unknown trail: {name} for the user: {account}");
         let reply = emulator.call("GetTrail", &json!({"Name": identifier})).await;
         reply.expect_error(&case, 400, "TrailNotFoundException");
         let actual = reply.message();
-        assert!(
-            actual.contains(&identifier) && actual.contains(account),
-            "case {case:?}: expected a refusal naming {identifier:?} and the account \
-             {account:?}, got {actual:?}"
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
         );
     }
 

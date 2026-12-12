@@ -214,18 +214,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not-found refusal names that trail's ARN.
         let key = store
             .addressed_key(&input.name, &region)
-            .map_err(|rejection| match rejection {
-                crate::state::IdentifierRejection::InvalidArn(message) => {
+            .map_err(|rejection| {
+                if rejection.is_arn_syntax() {
                     GetTrailStatusErrorModeled::CloudTrailARNInvalidException(
                         CloudTrailARNInvalidException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
-                }
-                crate::state::IdentifierRejection::InvalidName(message) => {
+                } else {
                     GetTrailStatusErrorModeled::InvalidTrailNameException(
                         InvalidTrailNameException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
                 }

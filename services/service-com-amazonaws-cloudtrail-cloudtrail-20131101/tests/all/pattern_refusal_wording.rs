@@ -117,7 +117,10 @@ async fn a_pattern_violation_states_the_member_and_the_expression_without_the_va
 
 /// A violation of a class this service has no recorded value-free wording for keeps the
 /// framework's own clause: it still states the member and the requirement under the same
-/// envelope, so the value-free rewording is the recorded classes and nothing wider.
+/// envelope, so the value-free rewording is the recorded classes and nothing wider. An
+/// absent `@required` member IS one of those classes — its clause carries no value token
+/// at all, which `tests/all/trail_identifier_classification.rs` pins exactly — so it is
+/// asserted here only for the member and the requirement it names.
 #[tokio::test]
 async fn a_violation_of_another_class_still_states_the_member_and_the_requirement() {
     let emulator = Emulator::new();

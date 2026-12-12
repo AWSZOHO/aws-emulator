@@ -219,17 +219,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
         // be deleted from here.
         let key = store
             .addressed_key(&input.name, &region)
-            .map_err(|rejection| match rejection {
-                crate::state::IdentifierRejection::InvalidArn(message) => {
+            .map_err(|rejection| {
+                if rejection.is_arn_syntax() {
                     DeleteTrailErrorModeled::CloudTrailARNInvalidException(
                         CloudTrailARNInvalidException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
-                }
-                crate::state::IdentifierRejection::InvalidName(message) => {
+                } else {
                     DeleteTrailErrorModeled::InvalidTrailNameException(InvalidTrailNameException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     })
                 }
             })?;

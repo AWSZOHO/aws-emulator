@@ -214,17 +214,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StopLogging<Eng> 
         // cannot be driven from here.
         let located = store
             .resolve_for_mutation(&input.name, &region)
-            .map_err(|rejection| match rejection {
-                crate::state::IdentifierRejection::InvalidArn(message) => {
+            .map_err(|rejection| {
+                if rejection.is_arn_syntax() {
                     StopLoggingErrorModeled::CloudTrailARNInvalidException(
                         CloudTrailARNInvalidException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
-                }
-                crate::state::IdentifierRejection::InvalidName(message) => {
+                } else {
                     StopLoggingErrorModeled::InvalidTrailNameException(InvalidTrailNameException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     })
                 }
             })?;

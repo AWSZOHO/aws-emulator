@@ -211,17 +211,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartLogging<Eng>
         // cannot be driven from here.
         let located = store
             .resolve_for_mutation(&input.name, &region)
-            .map_err(|rejection| match rejection {
-                crate::state::IdentifierRejection::InvalidArn(message) => {
+            .map_err(|rejection| {
+                if rejection.is_arn_syntax() {
                     StartLoggingErrorModeled::CloudTrailARNInvalidException(
                         CloudTrailARNInvalidException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
-                }
-                crate::state::IdentifierRejection::InvalidName(message) => {
+                } else {
                     StartLoggingErrorModeled::InvalidTrailNameException(InvalidTrailNameException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     })
                 }
             })?;

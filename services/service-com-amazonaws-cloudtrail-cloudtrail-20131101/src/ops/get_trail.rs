@@ -162,37 +162,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let store = state.lock();
 
-        // `Name` is either a bare trail name or a trail ARN; a malformed one is
-        // refused as whichever form it was written in.
-        let record = store
-            .resolve(&input.name, &region)
-            .map_err(|rejection| match rejection {
-                crate::state::IdentifierRejection::InvalidArn(message) => {
+        // `Name` is either a bare trail name or a trail ARN; a value that reads as
+        // neither is refused for the one it was written as, and an ARN of another
+        // CloudTrail resource names no trail.
+        let addressed = store
+            .resolve_addressed(&input.name, &region)
+            .map_err(|rejection| {
+                if rejection.is_arn_syntax() {
                     GetTrailErrorModeled::CloudTrailARNInvalidException(
                         CloudTrailARNInvalidException {
-                            message: Some(message),
+                            message: Some(rejection.message()),
                         },
                     )
-                }
-                crate::state::IdentifierRejection::InvalidName(message) => {
+                } else {
                     GetTrailErrorModeled::InvalidTrailNameException(InvalidTrailNameException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     })
                 }
-            })?
-            .ok_or_else(|| {
-                // The model says 404 for this error; CloudTrail answers 400. See
-                // `crate::state::TRAIL_NOT_FOUND_STATUS`. This operation's recorded
-                // refusal carries the identifier as the request sent it, where the
-                // operations that drive one Region's trail name that trail's ARN
-                // (`crate::state::trail_not_found_arn_message`).
-                crate::scaffolded::Scaffolded::modeled_with_status(
-                    GetTrailErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                        message: Some(crate::state::unknown_trail_message(&input.name)),
-                    }),
-                    crate::state::TRAIL_NOT_FOUND_STATUS,
-                )
             })?;
+        let Some(record) = addressed.record else {
+            // The model says 404 for this error; CloudTrail answers 400. See
+            // `crate::state::TRAIL_NOT_FOUND_STATUS`. This operation's recorded
+            // refusal names the trail by its NAME, where the operations that drive
+            // one Region's trail name that trail's ARN
+            // (`crate::state::trail_not_found_arn_message`).
+            return Err(crate::scaffolded::Scaffolded::modeled_with_status(
+                GetTrailErrorModeled::TrailNotFoundException(TrailNotFoundException {
+                    message: Some(addressed.not_found_name_message()),
+                }),
+                crate::state::TRAIL_NOT_FOUND_STATUS,
+            ));
+        };
 
         Ok(GetTrailOutput {
             trail: Some(record.to_trail()),

@@ -822,21 +822,19 @@ fn locate<'store>(
     }
 }
 
-/// The modelled refusal for an identifier that could not be read at all: a value
-/// shaped like an ARN that is not a trail ARN is refused as a bad ARN, and a bare
-/// name outside the documented name rules as a bad name.
+/// The modelled refusal for an identifier that could not be read at all: a value that
+/// is not read as a trail ARN is refused as a bad ARN, and every other unreadable
+/// identifier — a bare name outside the documented rules, or an ARN naming another
+/// CloudTrail resource — is a trail-name refusal.
 fn identifier_error(rejection: crate::state::IdentifierRejection) -> UpdateTrailErrorModeled {
-    match rejection {
-        crate::state::IdentifierRejection::InvalidArn(message) => {
-            UpdateTrailErrorModeled::CloudTrailARNInvalidException(CloudTrailARNInvalidException {
-                message: Some(message),
-            })
-        }
-        crate::state::IdentifierRejection::InvalidName(message) => {
-            UpdateTrailErrorModeled::InvalidTrailNameException(InvalidTrailNameException {
-                message: Some(message),
-            })
-        }
+    if rejection.is_arn_syntax() {
+        UpdateTrailErrorModeled::CloudTrailARNInvalidException(CloudTrailARNInvalidException {
+            message: Some(rejection.message()),
+        })
+    } else {
+        UpdateTrailErrorModeled::InvalidTrailNameException(InvalidTrailNameException {
+            message: Some(rejection.message()),
+        })
     }
 }
 

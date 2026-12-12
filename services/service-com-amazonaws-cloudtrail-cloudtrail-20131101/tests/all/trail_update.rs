@@ -362,9 +362,26 @@ async fn an_update_is_refused_without_changing_the_trail() {
             "InvalidTrailNameException",
         ),
         (
-            "an ARN that is not a trail ARN",
+            // A well-formed CloudTrail ARN of another resource kind is not a malformed
+            // ARN: an event data store ARN names no trail and is judged as a trail
+            // NAME, which no ARN satisfies.
+            "an ARN naming an event data store",
+            HOME_REGION,
+            json!({"Name": "arn:aws:cloudtrail:us-east-1:000000000000:eventdatastore/33333333-3333-4333-8333-333333333333"}),
+            400,
+            "InvalidTrailNameException",
+        ),
+        (
+            "an ARN naming a channel",
             HOME_REGION,
             json!({"Name": "arn:aws:cloudtrail:us-east-1:000000000000:channel/01234567890"}),
+            400,
+            "CloudTrailARNInvalidException",
+        ),
+        (
+            "an ARN of another service",
+            HOME_REGION,
+            json!({"Name": "arn:aws:s3:::a-bucket"}),
             400,
             "CloudTrailARNInvalidException",
         ),
@@ -557,8 +574,9 @@ async fn a_refused_trail_name_names_the_rule_it_broke() {
 /// at HTTP 400 — the status CloudTrail answers with, not the `@httpError(404)` its
 /// model annotates — naming the trail and the account the lookup ran in: the trail's
 /// ARN for the operations that resolve the identifier to one Region's trail
-/// (`UpdateTrail`, `GetTrailStatus`, `DeleteTrail`), and the identifier exactly as
-/// the caller wrote it for `GetTrail`, which resolves none.
+/// (`UpdateTrail`, `GetTrailStatus`, `DeleteTrail`), and the trail's NAME for
+/// `GetTrail`, which resolves none. Neither subject depends on the form the caller
+/// wrote.
 #[tokio::test]
 async fn an_unknown_trail_is_refused_naming_the_trail_and_the_account() {
     let emulator = Emulator::new();
@@ -583,7 +601,7 @@ async fn an_unknown_trail_is_refused_naming_the_trail_and_the_account() {
         let case = format!("GetTrail with the unknown trail {identifier}");
         reply.expect_error(&case, 400, "TrailNotFoundException");
         let message = reply.message();
-        let expected = format!("Unknown trail: {identifier} for the user: {account}");
+        let expected = format!("Unknown trail: absent-trail for the user: {account}");
         assert_eq!(
             message, expected,
             "case {case}: expected {expected:?}, got {message:?}"

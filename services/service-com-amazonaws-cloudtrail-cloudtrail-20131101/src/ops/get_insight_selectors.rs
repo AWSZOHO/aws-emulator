@@ -271,38 +271,36 @@ fn report_trail(
     identifier: &str,
     region: &str,
 ) -> Result<GetInsightSelectorsOutput, GetInsightSelectorsError> {
-    let record = store
-        .resolve(identifier, region)
-        .map_err(|rejection| match rejection {
-            crate::state::IdentifierRejection::InvalidArn(message) => {
+    let addressed = store
+        .resolve_addressed(identifier, region)
+        .map_err(|rejection| {
+            if rejection.is_arn_syntax() {
                 GetInsightSelectorsErrorModeled::CloudTrailARNInvalidException(
                     CloudTrailARNInvalidException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     },
                 )
-            }
-            crate::state::IdentifierRejection::InvalidName(message) => {
+            } else {
                 GetInsightSelectorsErrorModeled::InvalidTrailNameException(
                     InvalidTrailNameException {
-                        message: Some(message),
+                        message: Some(rejection.message()),
                     },
                 )
             }
-        })?
-        .ok_or_else(|| {
-            // The model says 404 for a not-found trail; CloudTrail answers 400
-            // (`crate::state::TRAIL_NOT_FOUND_STATUS`). The recorded response for THIS
-            // operation carries the identifier as the request sent it, plus the account
-            // the lookup ran in (issue
-            // `20261022T230533Z-cloudtrail-getinsightselectors-stub.md`: "Unknown trail:
-            // … for the user: …"), which is [`crate::state::unknown_trail_message`].
-            crate::scaffolded::Scaffolded::modeled_with_status(
-                GetInsightSelectorsErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                    message: Some(crate::state::unknown_trail_message(identifier)),
-                }),
-                crate::state::TRAIL_NOT_FOUND_STATUS,
-            )
         })?;
+    let Some(record) = addressed.record else {
+        // The model says 404 for a not-found trail; CloudTrail answers 400
+        // (`crate::state::TRAIL_NOT_FOUND_STATUS`). The recorded response for THIS
+        // operation names the trail by its NAME — the name the identifier addressed,
+        // whichever form the request wrote it in — plus the account the lookup ran in,
+        // which is [`crate::state::unknown_trail_message`].
+        return Err(crate::scaffolded::Scaffolded::modeled_with_status(
+            GetInsightSelectorsErrorModeled::TrailNotFoundException(TrailNotFoundException {
+                message: Some(addressed.not_found_name_message()),
+            }),
+            crate::state::TRAIL_NOT_FOUND_STATUS,
+        ));
+    };
 
     if record.insight_selectors.is_empty() {
         return Err(insight_not_enabled(

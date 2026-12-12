@@ -10,11 +10,12 @@
 //!
 //! The rules under test, each held over a SET of inputs rather than for one request:
 //!
-//! * a trail refusal's subject is the trail the operation RESOLVED the request to:
-//!   the fully-qualified trail ARN for every operation that resolves one Region's
-//!   trail to drive or configure it, and the identifier as the caller wrote it for the
-//!   operations that take it as a name to look up (`GetTrail`, `GetInsightSelectors`,
-//!   `GetEventConfiguration`, `PutEventConfiguration`);
+//! * a trail refusal's subject is the trail the operation RESOLVED the request to,
+//!   never the identifier as written: the fully-qualified trail ARN for every
+//!   operation that resolves one Region's trail to drive or configure it, and the
+//!   trail's NAME for the operations that take the identifier as a name to look up
+//!   (`GetTrail`, `GetInsightSelectors`, `GetEventConfiguration`,
+//!   `PutEventConfiguration`, `PutInsightSelectors`);
 //! * `CreateTrail`'s duplicate-name refusal names the trail the request asked for and
 //!   the ACCOUNT that already holds one of that name;
 //! * an invalid trail name is refused for the ONE rule it broke, with the rules
@@ -25,9 +26,10 @@
 //!   `InvalidEventSelectorsException`, not a generic `ValidationException`;
 //! * an Insights-not-enabled refusal names the resource the call addressed plus the
 //!   documented tail;
-//! * `DescribeTrails` SELECTS: an entry that names no trail of the account — a name
-//!   nothing carries, or a value that can name no trail at all — narrows the answer
-//!   instead of failing the request;
+//! * `DescribeTrails` SELECTS: an entry that names no trail OF THE ACCOUNT narrows the
+//!   answer instead of failing the request — a name the finer name rules would reject
+//!   included — while an entry it cannot read at all (an ARN it cannot read, a name
+//!   shorter than the documented minimum) refuses the call;
 //! * `PutEventConfiguration` judges the request's OWN parameters before it resolves
 //!   the resource they are for, so a call that states no configuration is refused on
 //!   the parameters whatever the registry holds, and a resource's absence is reported
@@ -46,7 +48,7 @@ use service_com_amazonaws_cloudtrail_cloudtrail_20131101::state::{
     event_data_store_arn, trail_arn, EventDataStoreRecord, EventDataStoreState,
     ADVANCED_SELECTOR_VALUES_PER_TRAIL_LIMIT, DATA_RESOURCES_PER_TRAIL_LIMIT,
     EVENT_SELECTORS_PER_TRAIL_LIMIT, MISSING_EVENT_DATA_STORE_CONFIGURATION_MESSAGE,
-    TRAIL_NAME_MAX_LEN, TRAIL_NAME_MIN_LEN,
+    TRAIL_NAME_CHARSET_MESSAGE, TRAIL_NAME_MAX_LEN, TRAIL_NAME_MIN_LEN,
 };
 
 use super::emulator::{Emulator, HOME_REGION};
@@ -138,18 +140,14 @@ fn arn_naming_requests(identifier: &str) -> Vec<(&'static str, Value)> {
             "PutEventSelectors",
             json!({ "TrailName": identifier, "EventSelectors": selectors(1) }),
         ),
-        (
-            "PutInsightSelectors",
-            json!({ "TrailName": identifier, "InsightSelectors": insights_statement() }),
-        ),
     ]
 }
 
 /// Every operation that takes the trail identifier as a name to LOOK UP, as a request
-/// naming `identifier`: these name that identifier as the request wrote it. Which
-/// subject each operation states is pinned per operation by its own recorded refusal;
+/// naming `identifier`: these name the trail by its NAME. Which subject each operation
+/// states is pinned per operation by its own recorded refusal;
 /// `tests/all/trail_not_found_identifier_echo.rs` holds the rule over both groups.
-fn name_echoing_requests(identifier: &str) -> Vec<(&'static str, Value)> {
+fn name_naming_requests(identifier: &str) -> Vec<(&'static str, Value)> {
     vec![
         ("GetTrail", json!({ "Name": identifier })),
         ("GetInsightSelectors", json!({ "TrailName": identifier })),
@@ -158,15 +156,19 @@ fn name_echoing_requests(identifier: &str) -> Vec<(&'static str, Value)> {
             "PutEventConfiguration",
             json!({ "TrailName": identifier, "AggregationConfigurations": aggregations() }),
         ),
+        (
+            "PutInsightSelectors",
+            json!({ "TrailName": identifier, "InsightSelectors": insights_statement() }),
+        ),
     ]
 }
 
 /// A well-formed identifier that names no trail is `TrailNotFoundException` (HTTP 400)
 /// whose subject is the trail the operation resolved: its fully-qualified ARN for
-/// every operation that resolves one Region's trail to drive or configure it, whichever
-/// form the caller wrote, and the identifier as given for the operations that take it
-/// as a name to look up. The rows differ in the identifier's FORM (bare name, trail
-/// ARN), its length (each published bound) and the Region it pins.
+/// every operation that resolves one Region's trail to drive or configure it, and the
+/// trail's NAME for the operations that take the identifier as a name to look up —
+/// each whichever form the caller wrote. The rows differ in the identifier's FORM (bare
+/// name, trail ARN), its length (each published bound) and the Region it pins.
 #[tokio::test]
 async fn a_trail_not_found_refusal_names_the_trail_the_operation_resolved() {
     let emulator = Emulator::new();
@@ -174,36 +176,41 @@ async fn a_trail_not_found_refusal_names_the_trail_the_operation_resolved() {
     // One stored trail, so a not-found is "not this trail" and not "no trails".
     create_trail(&emulator, HOME_REGION, "refusal-present").await;
 
-    // (case, the identifier, the trail ARN it resolves to)
-    let rows: Vec<(String, String, String)> = vec![
+    // (case, the identifier, the trail name it names, the trail ARN it resolves to)
+    let rows: Vec<(String, String, String, String)> = vec![
         (
             "a bare name nothing carries".to_string(),
+            "refusal-absent".to_string(),
             "refusal-absent".to_string(),
             trail_arn(HOME_REGION, "refusal-absent"),
         ),
         (
             format!("a bare name at the documented minimum of {TRAIL_NAME_MIN_LEN}"),
             "a".repeat(TRAIL_NAME_MIN_LEN),
+            "a".repeat(TRAIL_NAME_MIN_LEN),
             trail_arn(HOME_REGION, &"a".repeat(TRAIL_NAME_MIN_LEN)),
         ),
         (
             format!("a bare name at the documented maximum of {TRAIL_NAME_MAX_LEN}"),
+            "z".repeat(TRAIL_NAME_MAX_LEN),
             "z".repeat(TRAIL_NAME_MAX_LEN),
             trail_arn(HOME_REGION, &"z".repeat(TRAIL_NAME_MAX_LEN)),
         ),
         (
             "a bare name carrying every allowed punctuation".to_string(),
             "a.b_c-d9".to_string(),
+            "a.b_c-d9".to_string(),
             trail_arn(HOME_REGION, "a.b_c-d9"),
         ),
         (
             "a trail ARN in the caller's own Region".to_string(),
             trail_arn(HOME_REGION, "refusal-absent"),
+            "refusal-absent".to_string(),
             trail_arn(HOME_REGION, "refusal-absent"),
         ),
     ];
 
-    for (case, identifier, arn) in rows {
+    for (case, identifier, name, arn) in rows {
         let expected = format!("Unknown trail: {arn} for the user: {account}");
         for (operation, request) in arn_naming_requests(&identifier) {
             let case = format!("{operation} with {case}");
@@ -217,17 +224,17 @@ async fn a_trail_not_found_refusal_names_the_trail_the_operation_resolved() {
             );
         }
 
-        // The operations whose recorded refusal names the caller's identifier as
-        // written rather than resolving an ARN for it.
-        let echoed = format!("Unknown trail: {identifier} for the user: {account}");
-        for (operation, request) in name_echoing_requests(&identifier) {
+        // The operations whose recorded refusal names the trail by its NAME rather
+        // than by the ARN the identifier resolved to.
+        let named = format!("Unknown trail: {name} for the user: {account}");
+        for (operation, request) in name_naming_requests(&identifier) {
             let case = format!("{operation} with {case}");
             let reply = emulator.call(operation, &request).await;
             reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
             assert_eq!(
                 reply.message(),
-                echoed,
-                "case {case}: expected {echoed:?}, got {:?}",
+                named,
+                "case {case}: expected {named:?}, got {:?}",
                 reply.message()
             );
         }
@@ -780,9 +787,10 @@ async fn an_insights_not_enabled_refusal_names_the_resource_and_the_remedy() {
 }
 
 /// `DescribeTrails` SELECTS the trails to report: an entry that names no trail of the
-/// caller's account narrows the answer instead of failing the request — including an
-/// entry that can name no trail at all. The rows differ in which kinds of entry the
-/// list mixes.
+/// caller's account narrows the answer instead of failing the request, and so does a
+/// name the finer name rules would reject. An entry it cannot READ — an ARN it cannot
+/// read, or a name shorter than the documented minimum — refuses the whole call in the
+/// error its form belongs to. The rows differ in which kinds of entry the list mixes.
 #[tokio::test]
 async fn describe_trails_omits_every_entry_that_names_no_trail() {
     let emulator = Emulator::new();
@@ -790,21 +798,9 @@ async fn describe_trails_omits_every_entry_that_names_no_trail() {
     create_trail(&emulator, HOME_REGION, "described-two").await;
     let one = trail_arn(HOME_REGION, "described-one");
 
-    // Values that can name no trail at all: an ARN that is not a trail ARN, and
-    // names outside the documented name rules.
-    let unresolvable = [
-        "arn:aws:cloudtrail:bad".to_string(),
-        "arn:aws:s3:::a-bucket".to_string(),
-        format!("arn:aws:cloudtrail:{HOME_REGION}:000000000000:eventdatastore/x"),
-        "my--namespace".to_string(),
-        "ab".to_string(),
-        "192.168.5.4".to_string(),
-        "has space".to_string(),
-    ];
-
     // (case, trailNameList, the trail names the answer must carry — always
     //  name-sorted, however the request ordered them)
-    let mut rows: Vec<(String, Vec<String>, Vec<&str>)> = vec![
+    let rows: Vec<(String, Vec<String>, Vec<&str>)> = vec![
         (
             "one stored name".to_string(),
             vec!["described-one".to_string()],
@@ -834,20 +830,11 @@ async fn describe_trails_omits_every_entry_that_names_no_trail() {
             vec!["described-one"],
         ),
         (
-            "nothing but entries that name no trail".to_string(),
-            unresolvable.to_vec(),
+            "nothing but names no trail carries".to_string(),
+            vec!["no-such-trail".to_string(), "another-absent".to_string()],
             Vec::new(),
         ),
     ];
-    // One row per kind of unresolvable entry, each beside a stored name: the stored
-    // trail is still reported.
-    for entry in &unresolvable {
-        rows.push((
-            format!("a stored name beside {entry:?}"),
-            vec!["described-one".to_string(), entry.clone()],
-            vec!["described-one"],
-        ));
-    }
 
     for (case, list, expected) in rows {
         let reply = emulator
@@ -868,6 +855,116 @@ async fn describe_trails_omits_every_entry_that_names_no_trail() {
             "case {case}: expected {expected:?}, got {names:?}"
         );
     }
+
+    // An entry it cannot read refuses the call, in the error its own form belongs to:
+    // the ARN error for a value written as an ARN it cannot read, the trail-name error
+    // for a name shorter than the documented minimum — and it refuses the call whether
+    // it stands alone or beside entries that DO name a stored trail. The rows span the
+    // forms the rule generalises over: each ARN part, the resource types a CloudTrail
+    // ARN can name, and each length under the minimum.
+    // (the entry, the error code it carries, the message)
+    let min = TRAIL_NAME_MIN_LEN;
+    let unreadable: Vec<(String, &str, String)> = vec![
+        (
+            "arn:aws:cloudtrail:bad".to_string(),
+            "CloudTrailARNInvalidException",
+            "The ARN arn:aws:cloudtrail:bad is invalid.".to_string(),
+        ),
+        (
+            "arn:aws:s3:::a-bucket".to_string(),
+            "CloudTrailARNInvalidException",
+            "The ARN arn:aws:s3:::a-bucket is invalid.".to_string(),
+        ),
+        (
+            // A trail ARN naming no trail at all: the recorded entry form.
+            trail_arn(HOME_REGION, ""),
+            "CloudTrailARNInvalidException",
+            format!("The ARN {} is invalid.", trail_arn(HOME_REGION, "")),
+        ),
+        (
+            format!("arn:aws:cloudtrail:{HOME_REGION}:000000000000:eventdatastore/x"),
+            "InvalidTrailNameException",
+            TRAIL_NAME_CHARSET_MESSAGE.to_string(),
+        ),
+        (
+            "a".repeat(min - 1),
+            "InvalidTrailNameException",
+            format!("The trail name {} is invalid.", "a".repeat(min - 1)),
+        ),
+        (
+            "b".to_string(),
+            "InvalidTrailNameException",
+            "The trail name b is invalid.".to_string(),
+        ),
+    ];
+    for (entry, code, expected) in &unreadable {
+        for list in [
+            vec![entry.clone()],
+            vec!["described-one".to_string(), entry.clone()],
+        ] {
+            let case = format!("DescribeTrails with {list:?}");
+            let reply = emulator
+                .call("DescribeTrails", &json!({ "trailNameList": list }))
+                .await;
+            reply.expect_error(&case, 400, code);
+            assert_eq!(
+                reply.message(),
+                *expected,
+                "case {case}: expected {expected:?}, got {:?}",
+                reply.message()
+            );
+        }
+    }
+
+    // A name the FINER name rules would reject is not an entry the operation cannot
+    // read: it names no trail of the account, so it narrows the selection like any
+    // other unmatched selector. The rows differ in which rule beyond the minimum length
+    // the name breaks — the documented maximum included.
+    for entry in [
+        "my--namespace".to_string(),
+        "192.168.5.4".to_string(),
+        "has space".to_string(),
+        "-leading".to_string(),
+        "trailing.".to_string(),
+        "n".repeat(TRAIL_NAME_MAX_LEN + 1),
+    ] {
+        let list = vec!["described-one".to_string(), entry.clone()];
+        let case = format!("DescribeTrails with {list:?}");
+        let reply = emulator
+            .call("DescribeTrails", &json!({ "trailNameList": list }))
+            .await;
+        let names: Vec<String> = reply.expect_ok(&case)["trailList"]
+            .as_array()
+            .map(|trails| {
+                trails
+                    .iter()
+                    .map(|trail| trail["Name"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            names,
+            vec!["described-one".to_string()],
+            "case {case}: expected only the stored trail, got {names:?}"
+        );
+    }
+
+    // The registry is untouched by the refusals: both trails still report.
+    let described = emulator.call("DescribeTrails", &json!({})).await;
+    let names: Vec<String> = described.expect_ok("DescribeTrails after the refusals")["trailList"]
+        .as_array()
+        .map(|trails| {
+            trails
+                .iter()
+                .map(|trail| trail["Name"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        names,
+        vec!["described-one".to_string(), "described-two".to_string()],
+        "case DescribeTrails after the refusals: expected both trails, got {names:?}"
+    );
 }
 
 /// `PutEventConfiguration` judges the request's OWN parameters BEFORE it resolves the

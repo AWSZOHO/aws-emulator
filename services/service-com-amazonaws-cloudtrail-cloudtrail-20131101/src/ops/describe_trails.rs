@@ -201,22 +201,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             // Each entry names one trail, by bare name (this Region) or by ARN (the
             // ARN's Region): "a list of trail names, trail ARNs, or both, of the
-            // trails to describe". An entry that names no trail of the caller's
-            // account contributes nothing and refuses nothing — including an entry
-            // that can name no trail at all, which is one more selector that matches
-            // none. "If one or more trail names are specified, information is
-            // returned only if the names match the names of trails belonging only to
-            // the current Region and current account": this operation SELECTS, so an
-            // unmatched selector narrows the answer rather than failing it, which is
-            // why neither `CloudTrailARNInvalidException` nor
-            // `InvalidTrailNameException` is reachable here. Reporting runs over the
-            // registry so the answer stays name-sorted and carries each trail once
+            // trails to describe". An entry that names no trail OF THE ACCOUNT
+            // contributes nothing and refuses nothing — this operation SELECTS, so an
+            // unmatched selector narrows the answer rather than failing it. An entry it
+            // cannot read as a trail identifier at all is a different thing: not a
+            // selector the service could not match but a value it could not read, which
+            // is what the two errors this operation models are for
+            // (`CloudTrailARNInvalidException` for an ARN it cannot read,
+            // `InvalidTrailNameException` for a name it cannot), so the whole request is
+            // refused. Which values those are is this operation's own, narrower rule for
+            // an entry (`crate::state::trail_name_list_entry`). Reporting then runs over
+            // the registry so the answer stays name-sorted and carries each trail once
             // however often the request names it.
             let mut wanted = ::std::collections::BTreeSet::new();
             for identifier in &requested {
-                let Ok(key) = store.addressed_key(identifier, &region) else {
-                    continue;
-                };
+                let key = store
+                    .selected_key(identifier, &region)
+                    .map_err(|rejection| {
+                        if rejection.is_arn_syntax() {
+                            DescribeTrailsErrorModeled::CloudTrailARNInvalidException(
+                                CloudTrailARNInvalidException {
+                                    message: Some(rejection.message()),
+                                },
+                            )
+                        } else {
+                            // This operation names the ENTRY it could not read as a
+                            // trail name, where the operations taking one identifier
+                            // name the rule the name broke
+                            // (`crate::state::IdentifierRejection::message_naming_the_name`).
+                            DescribeTrailsErrorModeled::InvalidTrailNameException(
+                                InvalidTrailNameException {
+                                    message: Some(rejection.message_naming_the_name()),
+                                },
+                            )
+                        }
+                    })?;
                 if store.trails.contains_key(&key) {
                     wanted.insert(key);
                 }

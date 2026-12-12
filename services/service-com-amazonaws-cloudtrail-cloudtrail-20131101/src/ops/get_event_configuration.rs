@@ -262,34 +262,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::EventConfigurationTarget::Trail(identifier) => {
                 // A malformed identifier is refused as the form it was written
                 // in, the way every other trail operation refuses it.
-                let addressed = store.resolve(&identifier, &region).map_err(
-                    |rejection| match rejection {
-                        crate::state::IdentifierRejection::InvalidArn(message) => {
+                let addressed = store.resolve_addressed(&identifier, &region).map_err(
+                    |rejection| {
+                        if rejection.is_arn_syntax() {
                             GetEventConfigurationErrorModeled::CloudTrailARNInvalidException(
                                 CloudTrailARNInvalidException {
-                                    message: Some(message),
+                                    message: Some(rejection.message()),
                                 },
                             )
-                        }
-                        crate::state::IdentifierRejection::InvalidName(message) => {
+                        } else {
                             GetEventConfigurationErrorModeled::InvalidTrailNameException(
                                 InvalidTrailNameException {
-                                    message: Some(message),
+                                    message: Some(rejection.message()),
                                 },
                             )
                         }
                     },
                 )?;
-                let Some(record) = addressed else {
+                let Some(record) = addressed.record else {
                     // The model says 404 for a not-found trail; CloudTrail answers
                     // 400 (`crate::state::TRAIL_NOT_FOUND_STATUS`), and this
-                    // operation's recorded refusal names the identifier the request
-                    // sent, as it sent it — not an ARN expanded from it
+                    // operation's recorded refusal names the trail by its NAME — the
+                    // name the identifier addressed, whichever form the request wrote
                     // (`crate::state::unknown_trail_message`).
                     return Err(crate::scaffolded::Scaffolded::modeled_with_status(
                         GetEventConfigurationErrorModeled::TrailNotFoundException(
                             TrailNotFoundException {
-                                message: Some(crate::state::unknown_trail_message(&identifier)),
+                                message: Some(addressed.not_found_name_message()),
                             },
                         ),
                         crate::state::TRAIL_NOT_FOUND_STATUS,
