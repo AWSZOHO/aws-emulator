@@ -24,11 +24,10 @@
 //! records are produced over the Apache Kafka endpoint the cluster itself published.
 //!
 //! Nothing here waits for a span of wall clock: every observation is a CONDITION looked at again
-//! under a generous deadline — the sink holding the records, the group reporting the positions it
-//! has committed, and the group reporting the members it holds — so a loaded host delays a case
-//! instead of failing it.
-
-use std::time::Instant;
+//! under a bound taken from what the emulator ALLOWS the work and spent per step the work gets
+//! further ([`crate::msk_mapping_catch_up_and_header_bytes::Waiting`]) — the sink holding the
+//! records, the group reporting the positions it has committed, and the group reporting the
+//! members it holds — so a loaded host delays a case instead of failing it.
 
 use bytes::Bytes;
 use kafka_protocol::messages::{
@@ -41,11 +40,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_role_access::{allow, given_role, logs_only};
-use crate::event_source_mappings::{create_running_function_as, LOOK_AGAIN};
+use crate::event_source_mappings::create_running_function_as;
 use crate::msk_event_source_mapping_delivery::given_cluster;
 use crate::msk_mapping_catch_up_and_header_bytes::{
     committed, committed_reaching, emulator, given_enabled, given_table, handler_source,
-    published_bootstrap, sent, sink_holding, Client, Sent, BUDGET, CLUSTER_ARN_VARIABLE,
+    published_bootstrap, sent, sink_holding, Client, Sent, Waiting, CLUSTER_ARN_VARIABLE,
     CLUSTER_READS, FUNCTION_TIMEOUT, SINK_TABLE_VARIABLE, SINK_WRITES, TRIM_HORIZON,
 };
 
@@ -330,27 +329,32 @@ async fn a_mapping_joins_a_group_a_wire_consumer_already_holds() {
 /// answering every member it holds.
 ///
 /// What the group holds is the membership its consumers keep renewing, so the condition is
-/// looked at again under a generous deadline rather than read once: nothing here turns on how
-/// fast the host runs the poller whose consumer joins the group, and the assertions the caller
-/// makes are on the membership this answers.
+/// looked at again rather than read once, and the bound is the one every other wait of this
+/// chain is held to ([`Waiting`]): nothing here turns on how fast the host runs the poller whose
+/// consumer joins the group, and the assertions the caller makes are on the membership this
+/// answers.
 async fn group_holding_beside(
     client: &mut Client,
     case: &str,
     group: &str,
     held: &str,
 ) -> Vec<String> {
-    let deadline = Instant::now() + BUDGET;
+    let mut waiting = Waiting::on(case);
     loop {
         let members = group_members(client, case, group).await;
         if members.iter().any(|member| member == held) && members.len() >= 2 {
             return members;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the group {group:?} must hold the client's own member {held:?} and \
-             the mapping's consumer beside it, got {members:?}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
+        // Each member the group already reports is one join this wait no longer waits for.
+        let reached = members.len();
+        waiting
+            .look_again(reached, || {
+                format!(
+                    "the group {group:?} must hold the client's own member {held:?} and the \
+                     mapping's consumer beside it, got {members:?}"
+                )
+            })
+            .await;
     }
 }
 

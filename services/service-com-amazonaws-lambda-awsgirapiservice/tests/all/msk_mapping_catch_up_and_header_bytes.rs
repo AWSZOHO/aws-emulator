@@ -24,6 +24,11 @@
 //! the handler out of the event the poller handed it, and every record was produced over the
 //! cluster's own published bootstrap address with the protocol a client speaks — so a mapping
 //! that reports healthy and delivers nothing leaves the sink empty and the test fails.
+//!
+//! Nothing here waits for a span of wall clock: every observation is a CONDITION looked at again
+//! until it holds, and what bounds those looks is taken from what the emulator ALLOWS the work
+//! rather than picked ([`BUDGET`]) and spent per step the work gets further ([`Waiting`]) — so a
+//! loaded host delays a wait instead of failing it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -42,6 +47,9 @@ use kafka_protocol::records::{
     Compression, Record, RecordBatchEncoder, RecordEncodeOptions, TimestampType,
 };
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
+    HOST_WAIT_CEILING, PERMIT_WAIT,
+};
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -74,15 +82,31 @@ const CLIENT_ID: &str = "msk-catch-up-suite";
 pub(crate) const FUNCTION_TIMEOUT: i64 = 60;
 
 /// How long a wait for work nothing asked for — a cluster settling, a mapping settling, a batch
-/// read, the handler's own write landing — is given before the test is a failure. Well above
-/// every settle span the chain crosses and above several interpreted runs of the handler, so a
-/// failure means the work was not done at all.
+/// read, the handler's own write landing — is given with NOTHING further to show for it before
+/// the test is a failure.
+///
+/// Taken from what the emulator ALLOWS that work rather than picked here. A record reaches the
+/// handler through an invocation that may wait [`PERMIT_WAIT`] for its share of the run memory
+/// every run of this process shares, and then run for as long as [`HOST_WAIT_CEILING`]; the
+/// poller's next pass — the one that moves the committed position — comes only once the pass in
+/// flight has been answered. A bound below those two spans therefore fails a chain the emulator
+/// was still going to serve, which is what any figure picked under them does on a host whose
+/// runs are queued behind that one envelope. The span added to them covers the settle spans the
+/// chain crosses beside them: the cluster's, the sink table's, the function's, the mapping's and
+/// the poller's own interval.
+///
+/// It bounds a wait that has shown NO further progress and not the whole of one: a wait on
+/// several deliveries is a wait on several of those spans, which that one envelope may serve one
+/// after another, so each step is given the span the emulator allows it ([`Waiting`]). What a
+/// slower host then decides is how long the passes take, never whether they happen.
 ///
 /// `pub(crate)` here and below: the sibling suite over the INDEPENDENCE of one mapping's
 /// partitions ([`crate::msk_mapping_partitions_are_read_independently`]) stands its cluster, its
 /// topic, its sink and its mapping up through these same calls rather than writing a second copy
 /// of them.
-pub(crate) const BUDGET: Duration = Duration::from_secs(90);
+pub(crate) const BUDGET: Duration = PERMIT_WAIT
+    .saturating_add(HOST_WAIT_CEILING)
+    .saturating_add(Duration::from_secs(60));
 
 /// How long the paused mapping is WATCHED for a delivery it must not make. A negative
 /// observation has no condition to wait for, so this is a bound rather than a wait on the
@@ -154,6 +178,147 @@ pub(crate) fn emulator() -> MultiServiceRouter {
     router
 }
 
+/// ONE wait on work the emulator owes, held to [`BUDGET`] from the last look that found the work
+/// FURTHER ON rather than from the instant the wait opened.
+///
+/// Why from the progress and not from the start: the records one wait is on are delivered by
+/// invocations that share one run-memory envelope, so a wait on several of them is a wait on
+/// several spans the emulator may serve one after another. A wait that gave them one span between
+/// them would fail a chain that was still getting further whenever the host was loaded enough to
+/// queue those runs — which is a verdict on the host and not on the emulator. A chain that has
+/// STOPPED getting further still fails within one span, so no wait here can hang.
+pub(crate) struct Waiting {
+    /// The case the wait belongs to, which every failure it reports names.
+    case: String,
+    /// How far the work had got at the last look that found it further on.
+    reached: usize,
+    /// When a wait with nothing further to show is a failure. Read off the runtime's own clock,
+    /// so a test driving the spans states them rather than sleeping them out
+    /// ([`a_wait_spends_what_the_emulator_allows_the_work_per_step_it_gets_further`]).
+    deadline: ::tokio::time::Instant,
+}
+
+impl Waiting {
+    /// Open a wait on the work of `case`: [`BUDGET`] from now, which every look that finds the
+    /// work further on starts again.
+    pub(crate) fn on(case: &str) -> Self {
+        Self {
+            case: case.to_string(),
+            reached: 0,
+            deadline: ::tokio::time::Instant::now() + BUDGET,
+        }
+    }
+
+    /// Whether this wait is still inside its budget with the work `reached` steps along: a step
+    /// starts [`BUDGET`] again, so a wait that keeps getting further keeps going and one that has
+    /// got no further for that span is out of it.
+    pub(crate) fn within_budget(&mut self, reached: usize) -> bool {
+        let now = ::tokio::time::Instant::now();
+        if reached > self.reached {
+            self.reached = reached;
+            self.deadline = now + BUDGET;
+        }
+        now < self.deadline
+    }
+
+    /// Look again: `reached` is how far the work has got — how many of the things waited for are
+    /// there — and `detail` what a failure says about the last reading taken. The wait fails
+    /// once the work has got no further for [`BUDGET`].
+    pub(crate) async fn look_again(&mut self, reached: usize, detail: impl FnOnce() -> String) {
+        assert!(
+            self.within_budget(reached),
+            "case {:?}: {}",
+            self.case,
+            detail()
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+
+    /// The same, for a wait on ONE condition: such a wait has nothing part-done to show — the
+    /// condition holds or it does not — so it spends one span and no more.
+    pub(crate) async fn look_again_unchanged(&mut self, detail: impl FnOnce() -> String) {
+        self.look_again(0, detail).await;
+    }
+}
+
+/// RULE: a wait on work this emulator owes is bounded by what the emulator ALLOWS that work and
+/// never by a tighter figure — the span one delivery may take is the wait for a share of the run
+/// memory every run of this process shares ([`PERMIT_WAIT`]) and then the run itself
+/// ([`HOST_WAIT_CEILING`]) — and that span is spent PER STEP the work gets further, so a chain
+/// that keeps getting further is never failed for how long it has taken, while one that has
+/// stopped getting further is failed within one span.
+///
+/// The rows differ along what the rule generalises over: how many steps the work takes (none,
+/// one, several), whether it got further between two looks, and how long passed before each of
+/// them (a fraction of the span, the whole of it, past it). Nothing here sleeps out a span of the
+/// host's clock: every span is STATED and the runtime's own clock advanced over it, so the rows
+/// read the same on a loaded host as on an idle one.
+#[tokio::test(start_paused = true)]
+async fn a_wait_spends_what_the_emulator_allows_the_work_per_step_it_gets_further() {
+    let one_delivery = PERMIT_WAIT.saturating_add(HOST_WAIT_CEILING);
+    // The guard on the constant itself, which is what the defect this suite is fixed for broke:
+    // the rows below are what this test says about the waits.
+    assert!(
+        BUDGET >= one_delivery,
+        "a wait must be given at least the span the emulator allows one delivery, \
+         {one_delivery:?}, got {BUDGET:?}"
+    );
+    let past_the_span = BUDGET + Duration::from_millis(1);
+    /// How long passed before this look, how far the work has got by it, and whether the wait is
+    /// still inside its budget there.
+    type Look = (Duration, usize, bool);
+    // (the case, the looks one wait takes, in order)
+    let rows: Vec<(&str, Vec<Look>)> = vec![
+        (
+            "work that has got nowhere, looked at inside one span",
+            vec![
+                (BUDGET / 4, 0, true),
+                (BUDGET / 4, 0, true),
+                (BUDGET / 4, 0, true),
+            ],
+        ),
+        (
+            "work that has got nowhere for a whole span",
+            vec![(BUDGET / 2, 0, true), (past_the_span, 0, false)],
+        ),
+        (
+            "one step, looked at again inside the span after it",
+            vec![(BUDGET / 2, 1, true), (BUDGET / 2, 1, true)],
+        ),
+        (
+            "a step every half span, for longer than the whole budget",
+            vec![
+                (BUDGET / 2, 1, true),
+                (BUDGET / 2, 2, true),
+                (BUDGET / 2, 3, true),
+                (BUDGET / 2, 4, true),
+                (BUDGET / 2, 5, true),
+            ],
+        ),
+        (
+            "steps, then nothing further for a whole span",
+            vec![
+                (BUDGET / 2, 1, true),
+                (BUDGET / 2, 2, true),
+                (past_the_span, 2, false),
+            ],
+        ),
+    ];
+    for (case, looks) in rows {
+        let mut waiting = Waiting::on(case);
+        for (index, (passed, reached, inside)) in looks.into_iter().enumerate() {
+            ::tokio::time::advance(passed).await;
+            let answered = waiting.within_budget(reached);
+            assert_eq!(
+                answered, inside,
+                "case {case:?}: at look {index}, {passed:?} on with the work {reached} step(s) \
+                 along, the wait must report {inside} for being inside the budget {BUDGET:?}, \
+                 got {answered}"
+            );
+        }
+    }
+}
+
 /// One DynamoDB call (`awsJson1_0`, `DynamoDB_20120810.<Operation>`) that must answer 200.
 pub(crate) async fn dynamodb(
     router: &MultiServiceRouter,
@@ -210,18 +375,16 @@ pub(crate) async fn given_table(router: &MultiServiceRouter, case: &str, name: &
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no TableArn in {created}"))
         .to_string();
-    let deadline = Instant::now() + BUDGET;
+    let mut waiting = Waiting::on(case);
     loop {
         let described =
             dynamodb(router, case, "DescribeTable", &json!({ "TableName": name })).await;
         if described["Table"]["TableStatus"] == json!("ACTIVE") {
             return arn;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the sink table never became ACTIVE: {described}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
+        waiting
+            .look_again_unchanged(|| format!("the sink table never became ACTIVE: {described}"))
+            .await;
     }
 }
 
@@ -258,19 +421,28 @@ pub(crate) async fn sink_holding(
     table: &str,
     wanted: &[String],
 ) -> BTreeMap<String, Value> {
-    let deadline = Instant::now() + BUDGET;
+    let mut waiting = Waiting::on(case);
     loop {
         let held = sink(router, case, table).await;
         if wanted.iter().all(|key| held.contains_key(key)) {
             return held;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the mapping must deliver the records of {wanted:?} to its function, \
-             whose handler writes one sink item each; the sink holds {:?}",
-            held.keys().collect::<Vec<&String>>()
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
+        // Each record of `wanted` that has landed is one delivery this wait no longer waits for,
+        // so the span the emulator allows a delivery is spent per delivery and not shared out
+        // between them ([`Waiting`]).
+        let landed = wanted
+            .iter()
+            .filter(|key| held.contains_key(*key))
+            .count();
+        waiting
+            .look_again(landed, || {
+                format!(
+                    "the mapping must deliver the records of {wanted:?} to its function, whose \
+                     handler writes one sink item each; the sink holds {:?}",
+                    held.keys().collect::<Vec<&String>>()
+                )
+            })
+            .await;
     }
 }
 
@@ -976,18 +1148,28 @@ pub(crate) async fn committed_reaching(
     topic: &str,
     wanted: &[Option<i64>],
 ) {
-    let deadline = Instant::now() + BUDGET;
+    let mut waiting = Waiting::on(case);
     loop {
         let held = committed(client, case, group, topic, wanted.len() as i32).await;
         if held == wanted {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the group {group:?} must report the committed offsets {wanted:?} for \
-             {topic}, got {held:?}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
+        // Each partition already at the position wanted is one delivery and one commit this wait
+        // no longer waits for, so the span the emulator allows them is spent per partition
+        // ([`Waiting`]).
+        let reached = held
+            .iter()
+            .zip(wanted)
+            .filter(|(held, wanted)| held == wanted)
+            .count();
+        waiting
+            .look_again(reached, || {
+                format!(
+                    "the group {group:?} must report the committed offsets {wanted:?} for \
+                     {topic}, got {held:?}"
+                )
+            })
+            .await;
     }
 }
 
