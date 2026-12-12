@@ -260,12 +260,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .map(|member_arn| store.mint_resource_id(member_arn))
             .collect();
-        let channel = store.channels.get_mut(&input.channel_arn).ok_or_else(|| {
-            BatchCreateChannelMembershipErrorModeled::NotFoundException(NotFoundException {
-                code: Some("NotFound".to_string()),
-                message: Some(format!("channel {} not found", input.channel_arn)),
-            })
-        })?;
+        // A channel ARN this service cannot resolve names a channel scope the caller
+        // cannot reach, which is the crate's ONE channel-resolution gate and the modelled
+        // `ForbiddenException` it owes — not an absence this operation's
+        // `NotFoundException` reports — so the refusal cannot drift from the one every
+        // other channel-addressed write answers with.
+        let channel = store
+            .resolve_channel_mut(&input.channel_arn)
+            .map_err(forbidden)?;
         // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
         // elastic one has; memberships accepted for one would sit where no reader looks.
         if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
@@ -279,17 +281,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !caller_moderates {
             if channel.mode == "RESTRICTED" {
                 // Only administrators and moderators add members to a RESTRICTED channel.
-                return Err(forbidden());
+                return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
             }
             if !channel.is_member(&input.chime_bearer) {
                 // On an UNRESTRICTED channel the caller still has to belong to it.
-                return Err(forbidden());
+                return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
             }
         }
         // A HIDDEN membership is the moderators' own tool, as the model's `Type`
         // documentation states.
         if membership_type == "HIDDEN" && !caller_moderates {
-            return Err(forbidden());
+            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
 
         // Each member is written by the service's ONE membership write, so the batch
@@ -408,12 +410,13 @@ fn bad_request(message: String) -> BatchCreateChannelMembershipError {
     .into()
 }
 
-/// Refuse the caller with the modelled 403 for an action its role on the channel does not
-/// carry.
-fn forbidden() -> BatchCreateChannelMembershipError {
+/// Refuse the request with the modelled 403 and the sentence the refusal owes — a channel
+/// ARN this service resolves no channel for, or an action the caller's role on the channel
+/// it does resolve does not carry.
+fn forbidden(message: &str) -> BatchCreateChannelMembershipError {
     BatchCreateChannelMembershipErrorModeled::ForbiddenException(ForbiddenException {
         code: Some("Forbidden".to_string()),
-        message: Some(crate::state::INSUFFICIENT_ACCESS_MESSAGE.to_string()),
+        message: Some(message.to_string()),
     })
     .into()
 }
