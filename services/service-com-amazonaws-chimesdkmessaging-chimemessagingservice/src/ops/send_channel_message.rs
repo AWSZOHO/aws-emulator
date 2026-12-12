@@ -272,6 +272,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = crate::state::now_millis();
+        // What this request ASKS FOR, as the one value a replay of it is recognized by:
+        // every member that decides what message the send appends — the channel and
+        // sub-channel it goes to, the sender, the content and its type, the message type
+        // and persistence, the metadata, the push notification, the attributes and the
+        // target. Nothing else of the request decides the message: the token itself is the
+        // channel's ledger key, and no other member exists
+        // (`smithy_query(query="operation", operation="SendChannelMessage")`). The
+        // attributes are a MAP, whose iteration order is no part of its value, so they are
+        // rendered in sorted-key order; every list is rendered in the order the request
+        // carried it, which is part of its value.
+        let request = {
+            let sorted_attributes: Option<Vec<(&String, String)>> =
+                input.message_attributes.as_ref().map(|attributes| {
+                    let mut rendered: Vec<(&String, String)> = attributes
+                        .iter()
+                        .map(|(name, value)| (name, format!("{value:?}")))
+                        .collect();
+                    rendered.sort_unstable();
+                    rendered
+                });
+            crate::state::request_fingerprint(&format!(
+                "{:?}",
+                (
+                    &input.channel_arn,
+                    &input.chime_bearer,
+                    &input.sub_channel_id,
+                    &input.content,
+                    &input.content_type,
+                    &input.r#type,
+                    &input.persistence,
+                    &input.metadata,
+                    &input.push_notification,
+                    &sorted_attributes,
+                    &input.target,
+                )
+            ))
+        };
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
         // a value is an ARN, so one that names no channel — or an `x-amz-chime-bearer`
@@ -314,19 +351,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A replayed @idempotencyToken answers with the message the first send appended,
         // rather than appending a second copy of it.
-        if let Some(message_id) = channel.message_idempotency.get(&input.client_request_token) {
-            let existing = channel.message(message_id).ok_or_else(|| {
+        if let Some(remembered) = channel.message_idempotency.get(&input.client_request_token) {
+            let existing = channel.message(&remembered.result).ok_or_else(|| {
                 SendChannelMessageErrorModeled::ServiceFailureException(ServiceFailureException {
                     code: Some("ServiceFailure".to_string()),
                     message: Some(format!(
-                        "the idempotency record for message {message_id} has no message"
+                        "the idempotency record for message {} has no message",
+                        remembered.result
                     )),
                 })
             })?;
-            // An idempotency token stands for ONE request. The same token carrying
-            // different content is a DIFFERENT request, which cannot be answered with the
-            // first message and must not append a second: it is a conflict.
-            if existing.redacted || existing.content != input.content {
+            // An idempotency token stands for ONE request. The same token carrying a
+            // different message — other content, other attributes, another type, another
+            // target — is a DIFFERENT request, which cannot be answered with the first
+            // message and must not append a second: it is a conflict. So is a replay of a
+            // message whose content REDACTION has since taken away, because the message the
+            // first send produced is no longer there to answer with.
+            if existing.redacted || remembered.fingerprint != request {
                 return Err(SendChannelMessageErrorModeled::ConflictException(ConflictException {
                     code: Some("Conflict".to_string()),
                     message: Some(crate::state::TOKEN_CONFLICT_MESSAGE.to_string()),
@@ -368,7 +409,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             channel.last_message_millis = Some(now);
             // `append_message` is what keeps the channel's messages and its per-channel
             // idempotency records inside their caps, evicting oldest-first.
-            channel.append_message(message, input.client_request_token);
+            channel.append_message(message, input.client_request_token, request);
         }
 
         Ok(SendChannelMessageOutput {

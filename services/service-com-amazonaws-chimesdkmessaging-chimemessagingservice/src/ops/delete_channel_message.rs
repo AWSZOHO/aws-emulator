@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         channel
             .message_idempotency
-            .retain(|_, message_id| *message_id != input.message_id);
+            .retain(|_, remembered| remembered.result != input.message_id);
 
         Ok(DeleteChannelMessageOutput)
     }

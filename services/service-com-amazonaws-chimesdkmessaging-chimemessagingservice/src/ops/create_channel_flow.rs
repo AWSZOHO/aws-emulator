@@ -208,20 +208,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.app_instance_arn.clone(),
             input.client_request_token.clone(),
         );
+        // What this request ASKS FOR, as the one value a replay of it is recognized by:
+        // every member that decides what channel flow the create produces — its parent app
+        // instance, its name, the processors it declares in request order and its tags.
+        // Nothing else of the request decides the flow: the token itself is the ledger's
+        // key, and no other member exists
+        // (`smithy_query(query="operation", operation="CreateChannelFlow")`).
+        let request = crate::state::request_fingerprint(&format!(
+            "{:?}",
+            (
+                &input.app_instance_arn,
+                &input.name,
+                &input.processors,
+                &input.tags,
+            )
+        ));
 
         // A replayed `@idempotencyToken` answers with the result the first request
-        // produced, and it is answered BEFORE any processor is resolved: the replay is a
-        // fact this store already holds, so the answer must not depend on a processor's
-        // Lambda still being resolvable (nor pay a round trip per processor to say what
-        // was already decided). The guard is a temporary — nothing is awaited while it is
-        // held.
-        if let Some(first) = state
-            .lock()
-            .remembered_channel_flow(&idempotency_key)
-            .cloned()
-        {
+        // produced, and the same token carrying a DIFFERENT request is a CONFLICT rather
+        // than either of those — the rule `CreateChannel` and `SendChannelMessage` apply to
+        // their own tokens. Both are answered BEFORE any processor is resolved: what the
+        // token stands for is a fact this store already holds, so the answer must not depend
+        // on a processor's Lambda still being resolvable (nor pay a round trip per processor
+        // to say what was already decided). The guard is a temporary — nothing is awaited
+        // while it is held.
+        if let Some(remembered) = state.lock().remembered_channel_flow(&idempotency_key) {
+            if remembered.fingerprint != request {
+                return Err(token_conflict());
+            }
             return Ok(CreateChannelFlowOutput {
-                channel_flow_arn: Some(first),
+                channel_flow_arn: Some(remembered.result.clone()),
             });
         }
 
@@ -242,9 +258,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Checked again under the write lock the mint happens under: another request
         // carrying the same token can have been remembered while the processors above
         // were being resolved, and only one of the two may mint a flow.
-        if let Some(first) = store.remembered_channel_flow(&idempotency_key) {
+        if let Some(remembered) = store.remembered_channel_flow(&idempotency_key) {
+            if remembered.fingerprint != request {
+                return Err(token_conflict());
+            }
             return Ok(CreateChannelFlowOutput {
-                channel_flow_arn: Some(first.clone()),
+                channel_flow_arn: Some(remembered.result.clone()),
             });
         }
 
@@ -292,7 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 last_updated_millis: now,
             },
         );
-        store.remember_channel_flow(idempotency_key, arn.clone());
+        store.remember_channel_flow(idempotency_key, arn.clone(), request);
 
         // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty.
         // The pairs go to the family's shared directory, which is the one place any
@@ -321,6 +340,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// `ChimeArn`'s modelled maximum length, which the derived channel flow ARN must respect.
 const CHIME_ARN_MAX_LENGTH: usize = 1600;
+
+/// Refuse a request whose `@idempotencyToken` already stands for a DIFFERENT request, with
+/// the modelled 409 and the sentence this service words that refusal with
+/// ([`crate::state::TOKEN_CONFLICT_MESSAGE`]).
+fn token_conflict() -> CreateChannelFlowError {
+    CreateChannelFlowErrorModeled::ConflictException(ConflictException {
+        code: Some("Conflict".to_string()),
+        message: Some(crate::state::TOKEN_CONFLICT_MESSAGE.to_string()),
+    })
+    .into()
+}
 
 /// Refuse the request with this service's own client-input error, HTTP 400.
 fn bad_request(message: String) -> CreateChannelFlowError {

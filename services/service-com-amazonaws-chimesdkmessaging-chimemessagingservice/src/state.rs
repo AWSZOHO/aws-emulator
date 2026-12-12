@@ -400,9 +400,11 @@ pub struct ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// the caller's option, the map is additionally capped at
     /// [`MAX_STORED_CHANNEL_FLOWS`], so the store cannot grow with the request stream.
     pub channel_flows: HashMap<String, ChannelFlowRecord>,
-    /// `(AppInstanceArn, ClientRequestToken) -> ChannelArn`: the result the FIRST
-    /// `CreateChannel` carrying that `@idempotencyToken` produced, so a replay answers
-    /// with it instead of minting a second channel. The record is the recorded outcome
+    /// `(AppInstanceArn, ClientRequestToken) -> ChannelArn and request fingerprint`: the
+    /// result the FIRST `CreateChannel` carrying that `@idempotencyToken` produced, so a
+    /// replay answers with it instead of minting a second channel, and the fingerprint of
+    /// that request, so the same token carrying a DIFFERENT one is a conflict instead
+    /// ([`RememberedRequest`]). The record is the recorded outcome
     /// of that request, so it outlives the channel itself — which is why it is read and
     /// written through [`Self::remembered_channel`] / [`Self::remember_channel`], which
     /// keep the map inside [`MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS`].
@@ -528,8 +530,38 @@ impl StreamingConfigurationDirectory {
     }
 }
 
-/// What the FIRST request carrying an `@idempotencyToken` produced, so a replay of it
-/// answers with that result instead of minting a second resource.
+/// What the FIRST request carrying an `@idempotencyToken` produced, and the fingerprint of
+/// the request that produced it.
+///
+/// One token stands for one request ([`TOKEN_CONFLICT_MESSAGE`]), so answering a replay
+/// takes BOTH: the result to hand back, and enough of the first request to tell a replay
+/// of it from a different request carrying the same token. The request is kept as a
+/// [`request_fingerprint`] rather than as its members, so a remembered record is a fixed
+/// size however large the request was and nothing the caller sent is held a second time.
+#[derive(Debug, Clone)]
+pub struct RememberedRequest {
+    /// What the first request returned and a replay of it is answered with: the ARN of the
+    /// resource it minted, or the id of the message it appended.
+    pub result: String,
+    /// The fingerprint of that first request ([`request_fingerprint`]).
+    pub fingerprint: String,
+}
+
+/// A fixed-size fingerprint of a rendered request, so what one remembered idempotency
+/// record holds can never be request-sized however large the request was.
+///
+/// The caller renders every member of the request that DETERMINES the resource, with
+/// modelled defaults already resolved and every map rendered in sorted-key order (a map's
+/// iteration order is no part of its value, while a list's own order is). Two requests that
+/// differ in any of those members therefore fingerprint differently, which is what deciding
+/// a replay from a reused token needs. The mixing is SHA-256 from the maintained `sha2`
+/// crate — the same one every id this service mints is drawn from — so a caller-supplied
+/// value, including a `@sensitive` one, is not recoverable from what is stored.
+pub fn request_fingerprint(rendered: &str) -> String {
+    ::hex::encode(<sha2::Sha256 as sha2::Digest>::digest(rendered.as_bytes()))
+}
+
+/// The ledger of those records, keyed by the token's scope and the token itself.
 ///
 /// One type for every operation in this slice that models such a token, so the bound and
 /// the eviction order are stated once: the oldest record is dropped past
@@ -537,22 +569,26 @@ impl StreamingConfigurationDirectory {
 /// one and the map would otherwise grow with the request stream.
 #[derive(Debug, Default)]
 struct IdempotencyLedger {
-    /// `(resource scope, ClientRequestToken) -> the ARN that request returned`.
-    records: HashMap<(String, String), String>,
+    /// `(resource scope, ClientRequestToken) -> what that request produced`.
+    records: HashMap<(String, String), RememberedRequest>,
     /// The order those records were written in, so the oldest can be dropped first.
     order: VecDeque<(String, String)>,
 }
 
 impl IdempotencyLedger {
-    /// The ARN an earlier request with this key returned, if the record is still held.
-    fn remembered(&self, key: &(String, String)) -> Option<&String> {
+    /// What an earlier request with this key returned, if the record is still held.
+    fn remembered(&self, key: &(String, String)) -> Option<&RememberedRequest> {
         self.records.get(key)
     }
 
     /// Record what this request returned, dropping the oldest record once the ledger is
     /// at [`MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS`].
-    fn remember(&mut self, key: (String, String), arn: String) {
-        if self.records.insert(key.clone(), arn).is_none() {
+    fn remember(&mut self, key: (String, String), arn: String, fingerprint: String) {
+        let record = RememberedRequest {
+            result: arn,
+            fingerprint,
+        };
+        if self.records.insert(key.clone(), record).is_none() {
             self.order.push_back(key);
         }
         while self.order.len() > MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS {
@@ -631,28 +667,43 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     }
 
     /// The `ChannelArn` an earlier `CreateChannel` with this `(AppInstanceArn,
-    /// ClientRequestToken)` returned, if the record is still held.
-    pub fn remembered_channel(&self, key: &(String, String)) -> Option<&String> {
+    /// ClientRequestToken)` returned, and the fingerprint of the request it returned it
+    /// for, if the record is still held.
+    pub fn remembered_channel(&self, key: &(String, String)) -> Option<&RememberedRequest> {
         self.create_channel_idempotency.remembered(key)
     }
 
-    /// Record what this `CreateChannel` returned, dropping the oldest record once the
-    /// ledger is at [`MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS`].
-    pub fn remember_channel(&mut self, key: (String, String), channel_arn: String) {
-        self.create_channel_idempotency.remember(key, channel_arn);
+    /// Record what this `CreateChannel` returned, for the request `fingerprint` describes,
+    /// dropping the oldest record once the ledger is at
+    /// [`MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS`].
+    pub fn remember_channel(
+        &mut self,
+        key: (String, String),
+        channel_arn: String,
+        fingerprint: String,
+    ) {
+        self.create_channel_idempotency
+            .remember(key, channel_arn, fingerprint);
     }
 
     /// The `ChannelFlowArn` an earlier `CreateChannelFlow` with this `(AppInstanceArn,
-    /// ClientRequestToken)` returned, if the record is still held.
-    pub fn remembered_channel_flow(&self, key: &(String, String)) -> Option<&String> {
+    /// ClientRequestToken)` returned, and the fingerprint of the request it returned it
+    /// for, if the record is still held.
+    pub fn remembered_channel_flow(&self, key: &(String, String)) -> Option<&RememberedRequest> {
         self.create_channel_flow_idempotency.remembered(key)
     }
 
-    /// Record what this `CreateChannelFlow` returned, dropping the oldest record once the
-    /// ledger is at [`MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS`].
-    pub fn remember_channel_flow(&mut self, key: (String, String), channel_flow_arn: String) {
+    /// Record what this `CreateChannelFlow` returned, for the request `fingerprint`
+    /// describes, dropping the oldest record once the ledger is at
+    /// [`MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS`].
+    pub fn remember_channel_flow(
+        &mut self,
+        key: (String, String),
+        channel_flow_arn: String,
+        fingerprint: String,
+    ) {
         self.create_channel_flow_idempotency
-            .remember(key, channel_flow_arn);
+            .remember(key, channel_flow_arn, fingerprint);
     }
 
     /// The data streaming configurations `app_instance_arn` streams under, or `None` when
@@ -1261,8 +1312,11 @@ pub struct ChannelRecord {
     pub channel_flow_arn: Option<String>,
     /// Messages in the order they were accepted, which is ASCENDING `CreatedTimestamp`.
     pub messages: Vec<ChannelMessageRecord>,
-    /// `ClientRequestToken -> MessageId` for this channel's `SendChannelMessage` calls.
-    pub message_idempotency: HashMap<String, String>,
+    /// `ClientRequestToken -> what the send it was first carried on produced` for this
+    /// channel's `SendChannelMessage` calls: the `MessageId` a replay is answered with, and
+    /// the fingerprint of that first send, so the same token carrying a DIFFERENT message
+    /// is told from a replay of the first one ([`RememberedRequest`]).
+    pub message_idempotency: HashMap<String, RememberedRequest>,
     /// The channel's members, in the order they were added — the set `SendChannelMessage`
     /// and the privacy rule read, `ListChannelMemberships` pages and `SearchChannels`
     /// matches on.
@@ -1698,18 +1752,24 @@ impl ChannelRecord {
         &mut self,
         message: ChannelMessageRecord,
         client_request_token: String,
+        request_fingerprint: String,
     ) {
         let message_id = message.message_id.clone();
         self.messages.push(message);
-        self.message_idempotency
-            .insert(client_request_token, message_id);
+        self.message_idempotency.insert(
+            client_request_token,
+            RememberedRequest {
+                result: message_id,
+                fingerprint: request_fingerprint,
+            },
+        );
         while !self.messages.is_empty()
             && (self.messages.len() > MAX_MESSAGES_PER_CHANNEL
                 || self.stored_bytes() > MAX_MESSAGE_BYTES_PER_CHANNEL)
         {
             let evicted = self.messages.remove(0);
             self.message_idempotency
-                .retain(|_, id| *id != evicted.message_id);
+                .retain(|_, remembered| remembered.result != evicted.message_id);
         }
     }
 
@@ -2407,8 +2467,9 @@ pub fn pagination_token_exception(operation: &str, refusal: &NextTokenRefusal) -
 ///
 /// One token stands for one request: replaying it answers with the resource the first
 /// request produced, and reusing it for another request is a conflict rather than a second
-/// resource. Stated once here so `CreateChannel` and `SendChannelMessage` refuse a reused
-/// token identically.
+/// resource. Which requests count as the same one is [`request_fingerprint`]'s question.
+/// Stated once here so `CreateChannel`, `CreateChannelFlow` and `SendChannelMessage` refuse
+/// a reused token identically.
 pub const TOKEN_CONFLICT_MESSAGE: &str =
     "The provided ClientRequestToken is already associated with an existing resource.";
 

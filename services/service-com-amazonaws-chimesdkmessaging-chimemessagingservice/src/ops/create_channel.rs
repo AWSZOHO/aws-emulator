@@ -6,7 +6,8 @@
 //! [`crate::state::ComAmazonawsChimesdkmessagingChimemessagingserviceState::channels`],
 //! so `DescribeChannel`, `ListChannels`, `SendChannelMessage` and `DeleteChannel` all
 //! see the same record. Replaying the same `ClientRequestToken` answers with the ARN the
-//! first call minted.
+//! first call minted, and presenting it with a request asking for a DIFFERENT channel is
+//! the modelled conflict rather than either a second channel or that first ARN.
 //!
 //! The caller is the channel's first member and its first moderator, and `MemberArns` /
 //! `ModeratorArns` add the members and moderators the channel starts with — the same
@@ -277,35 +278,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.app_instance_arn.clone(),
             input.client_request_token.clone(),
         );
+        // What this request ASKS FOR, as the one value a replay of it is recognized by:
+        // every member that decides what channel the create produces — its parent app
+        // instance, the identity it is created by, its name, the mode and privacy with
+        // the modelled defaults already resolved, its metadata, the id the caller chose,
+        // the members and moderators it starts with, its elastic configuration, its
+        // expiration settings and its tags. Nothing else of the request decides the
+        // channel: the token itself is the ledger's key, and no other member exists
+        // (`smithy_query(query="operation", operation="CreateChannel")`).
+        let request = crate::state::request_fingerprint(&format!(
+            "{:?}",
+            (
+                &input.app_instance_arn,
+                &input.chime_bearer,
+                &input.name,
+                &mode,
+                &privacy,
+                &input.metadata,
+                &input.channel_id,
+                &input.member_arns,
+                &input.moderator_arns,
+                &input.elastic_channel_configuration,
+                &input.expiration_settings,
+                &input.tags,
+            )
+        ));
         let now = crate::state::now_millis();
         let mut store = state.lock();
 
         // A replayed @idempotencyToken answers with the result the first request
         // produced, rather than minting a second channel — and the same token carrying a
         // DIFFERENT request is a CONFLICT rather than either of those, which is the same
-        // rule `SendChannelMessage` applies to its own token. The comparison is against
-        // the stored channel, so a token whose channel was since deleted is still
-        // answered with the ARN it first returned.
-        if let Some(first) = store.remembered_channel(&idempotency_key).cloned() {
-            if let Some(existing) = store.channels.get(&first) {
-                let same_request = existing.name == input.name
-                    && existing.mode == mode
-                    && existing.privacy == privacy
-                    && existing.metadata == input.metadata
-                    && input
-                        .channel_id
-                        .as_ref()
-                        .is_none_or(|channel_id| *channel_id == existing.channel_id);
-                if !same_request {
-                    return Err(CreateChannelErrorModeled::ConflictException(ConflictException {
-                        code: Some("Conflict".to_string()),
-                        message: Some(crate::state::TOKEN_CONFLICT_MESSAGE.to_string()),
-                    })
-                    .into());
-                }
+        // rule `CreateChannelFlow` and `SendChannelMessage` apply to their own tokens. The
+        // comparison is against the REQUEST the token was first carried on, not against
+        // the channel as it stands now: a token whose channel was since deleted or updated
+        // is still answered with the ARN it first returned.
+        if let Some(remembered) = store.remembered_channel(&idempotency_key) {
+            if remembered.fingerprint != request {
+                return Err(CreateChannelErrorModeled::ConflictException(ConflictException {
+                    code: Some("Conflict".to_string()),
+                    message: Some(crate::state::TOKEN_CONFLICT_MESSAGE.to_string()),
+                })
+                .into());
             }
             return Ok(CreateChannelOutput {
-                channel_arn: Some(first),
+                channel_arn: Some(remembered.result.clone()),
             });
         }
 
@@ -461,7 +478,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store.channels.insert(arn.clone(), channel);
-        store.remember_channel(idempotency_key, arn.clone());
+        store.remember_channel(idempotency_key, arn.clone(), request);
 
         // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty.
         // The pairs go to the family's shared directory, which is the one place any
