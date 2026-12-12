@@ -38,15 +38,21 @@ const ACTION: &str = "DescribeVpcEndpointServices";
 /// about the report is tied to one Region.
 const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
-/// The PrivateLink endpoint domain Amazon Web Services publishes an INTERFACE endpoint
-/// service's base endpoint DNS name in: the `vpce` label under the DNS suffix of the Region's
-/// partition. Written out here, independently of the code that builds it.
-const ENDPOINT_DOMAIN: &str = "vpce.amazonaws.com";
+/// The PrivateLink endpoint domain an INTERFACE endpoint service's base endpoint DNS name is
+/// ANNOUNCED in: the `vpce` label Amazon Web Services publishes those names under, in the zone
+/// this emulator answers the request in ([`super::ec2_query::announced_zone`]) — a base endpoint
+/// DNS name being a name a consumer resolves and then dials. Written out here, independently of
+/// the code that builds it.
+fn endpoint_domain() -> String {
+    format!("vpce.{}", super::ec2_query::announced_zone())
+}
 
-/// The domain a GATEWAY endpoint service's base endpoint DNS name sits in: the service's own
-/// endpoint under the Region's partition, a gateway endpoint being reached through the service's
-/// prefix list in a route table rather than through PrivateLink.
-const GATEWAY_ENDPOINT_DOMAIN: &str = "amazonaws.com";
+/// The domain a GATEWAY endpoint service's base endpoint DNS name is announced in: the zone this
+/// emulator answers in and no PrivateLink label, a gateway endpoint being reached through the
+/// service's prefix list in a route table rather than through PrivateLink.
+fn gateway_endpoint_domain() -> String {
+    super::ec2_query::announced_zone().to_string()
+}
 
 /// The `ServiceType` member an interface endpoint service reports.
 const INTERFACE: &str = "Interface";
@@ -348,9 +354,9 @@ async fn one_row_per_endpoint_service_published_under_a_name() {
                     service.id
                 );
                 let domain = if *endpoint_type == INTERFACE {
-                    ENDPOINT_DOMAIN
+                    endpoint_domain()
                 } else {
-                    GATEWAY_ENDPOINT_DOMAIN
+                    gateway_endpoint_domain()
                 };
                 let expected_dns = vec![format!("{}.{region}.{domain}", row.dns_host)];
                 assert_eq!(
@@ -539,8 +545,9 @@ async fn the_two_endpoint_services_of_one_name_differ_only_in_what_the_type_deci
     // service's own endpoint for the gateway one, which is reached through a prefix list in a
     // route table and has no PrivateLink name of its own.
     let expected_gateway =
-        vec![format!("{}.{region}.{GATEWAY_ENDPOINT_DOMAIN}", both_ways.dns_host)];
-    let expected_interface = vec![format!("{}.{region}.{ENDPOINT_DOMAIN}", both_ways.dns_host)];
+        vec![format!("{}.{region}.{}", both_ways.dns_host, gateway_endpoint_domain())];
+    let expected_interface =
+        vec![format!("{}.{region}.{}", both_ways.dns_host, endpoint_domain())];
     assert_eq!(
         (gateway.base_dns_names.clone(), interface.base_dns_names.clone()),
         (expected_gateway.clone(), expected_interface.clone()),

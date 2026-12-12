@@ -372,9 +372,13 @@ async fn each_endpoint_service_is_configured_persisted_and_read_back() {
             "case {case:?}: expected the supported address types, got {body}"
         );
         // "The DNS names for the service": the base name an interface endpoint's own names sit
-        // under, and nothing for a service behind a Gateway Load Balancer.
+        // under — announced in the zone this emulator answers in, a name a consumer resolves and
+        // dials — and nothing for a service behind a Gateway Load Balancer.
         let expected_base_names: Vec<String> = if row.reported_type == "Interface" {
-            vec![format!("{service_id}.{REGION}.vpce.amazonaws.com")]
+            vec![format!(
+                "{service_id}.{REGION}.vpce.{}",
+                super::ec2_query::announced_zone()
+            )]
         } else {
             Vec::new()
         };

@@ -706,9 +706,8 @@ fn refused_requests() -> Vec<RefusedRequest> {
         });
     }
 
-    // A `@required` member the request did not carry at all: the value AWS's validation
-    // framework read for it — the literal `null` — is rendered between `Value` and `at`,
-    // however the rest of the body is shaped.
+    // A `@required` member the request did not carry at all: the clause names the member and
+    // the requirement alone, stating no value, however the rest of the body is shaped.
     for (label, body) in [
         ("an empty body", json!({})),
         ("a body carrying only tags", json!({ "tags": [] })),
@@ -718,7 +717,7 @@ fn refused_requests() -> Vec<RefusedRequest> {
             method: "POST",
             path: "/policies/probe-policy".to_string(),
             body: Some(body),
-            clause: "Value null at 'policyDocument' failed to satisfy constraint: Member must \
+            clause: "Value at 'policyDocument' failed to satisfy constraint: Member must \
                      not be null"
                 .to_string(),
             rejected: "null".to_string(),

@@ -361,11 +361,12 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
                 // reached — an interface endpoint through PrivateLink, whose names sit in the
                 // Region's PrivateLink domain, and a gateway endpoint through the service's
                 // own prefix list, which leaves the service's own endpoint as the one name
-                // there is for it.
+                // there is for it — announced in the zone this emulator answers in, a name a
+                // consumer resolves and dials.
                 let domain = if *endpoint_type == "Interface" {
-                    ENDPOINT_DOMAIN
+                    endpoint_domain()
                 } else {
-                    GATEWAY_ENDPOINT_DOMAIN
+                    gateway_endpoint_domain()
                 };
                 let expected_dns = vec![format!("{}.{region}.{domain}", row.dns_host)];
                 assert_eq!(
@@ -485,15 +486,20 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
     }
 }
 
-/// The PrivateLink endpoint domain AWS publishes an interface endpoint service's base endpoint
-/// DNS name in: the `vpce` label under the DNS suffix of the Region's partition. Written out
-/// here rather than read from the code that builds it, so the suite pins the published form.
-const ENDPOINT_DOMAIN: &str = "vpce.amazonaws.com";
+/// The PrivateLink endpoint domain an interface endpoint service's base endpoint DNS name is
+/// ANNOUNCED in: the `vpce` label Amazon Web Services publishes those names under, in the zone
+/// this emulator answers the request in ([`super::ec2_query::announced_zone`]). Written out here
+/// rather than read from the code that builds it, so the suite pins the announced form.
+fn endpoint_domain() -> String {
+    format!("vpce.{}", super::ec2_query::announced_zone())
+}
 
-/// The domain a GATEWAY endpoint service's one base endpoint DNS name sits in: the service's own
-/// endpoint under the Region's partition, there being no PrivateLink name for an endpoint that is
-/// reached through a prefix list in a route table rather than through PrivateLink.
-const GATEWAY_ENDPOINT_DOMAIN: &str = "amazonaws.com";
+/// The domain a GATEWAY endpoint service's one base endpoint DNS name is announced in: the zone
+/// this emulator answers in and no PrivateLink label, there being no PrivateLink name for an
+/// endpoint that is reached through a prefix list in a route table.
+fn gateway_endpoint_domain() -> String {
+    super::ec2_query::announced_zone().to_string()
+}
 
 /// The address families a GATEWAY endpoint service of `label` answers on: IPv4, and IPv6 when
 /// the Region publishes the service's IPv6 prefix list beside its IPv4 one — the lists a route
@@ -1244,7 +1250,10 @@ fn own_service(region: &str, zones: &[String], tag_value: &str) -> ServiceConfig
         availability_zone_ids: Some(Vec::new()),
         acceptance_required: Some(true),
         manages_vpc_endpoints: Some(false),
-        base_endpoint_dns_names: Some(vec![format!("{region}.vpce.amazonaws.com")]),
+        base_endpoint_dns_names: Some(vec![format!(
+            "{region}.vpce.{}",
+            super::ec2_query::announced_zone()
+        )]),
         private_dns_name: Some(format!("service.{region}.example.com")),
         private_dns_name_configuration: Some(PrivateDnsNameConfiguration {
             state: Some("pendingVerification".to_string()),
@@ -1403,12 +1412,12 @@ async fn dry_run_reports_nothing_and_answers_dry_run_operation() {
     );
 }
 
-/// The base endpoint DNS name reported for a service is the name the CATALOGUE publishes for
-/// it — a name a consumer reads off `DescribeVpcEndpointServices` — while the entries of an
-/// endpoint TO that service announce the host this emulator is reached at, which is the address
-/// a client resolves and dials (`vpc_endpoint_announced_dns_entries.rs` is the suite that rule
-/// belongs to). So the two reads answer two different questions, and neither reports the
-/// other's value.
+/// The base endpoint DNS name reported for a service is the name of the SERVICE — what a
+/// consumer reads off `DescribeVpcEndpointServices`, announced in the zone this emulator answers
+/// in — while the entries of an endpoint TO that service announce the host this emulator is
+/// reached at, which is the address a client resolves and dials
+/// (`vpc_endpoint_announced_dns_entries.rs` is the suite that rule belongs to). So the two reads
+/// answer two different questions, and neither reports the other's value.
 #[tokio::test]
 async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
     let router = super::ec2_query::emulator().0;
@@ -1475,9 +1484,9 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
              {dns_name:?}"
         );
     }
-    // The catalogue's own name is still the one AWS publishes for the service, in the
-    // PrivateLink endpoint domain of the Region.
-    let suffix = format!("{REGION}.{ENDPOINT_DOMAIN}");
+    // The catalogue's own name is still the name of the SERVICE — the Region's PrivateLink
+    // labels ahead of the zone this emulator answers in — rather than one endpoint's address.
+    let suffix = format!("{REGION}.{}", endpoint_domain());
     assert!(
         base.ends_with(&suffix),
         "case {case:?}: expected the base endpoint DNS name under {suffix:?}, got {base:?}"

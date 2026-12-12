@@ -267,6 +267,31 @@ pub fn announced_endpoint_host(ctx: &::smithy_server_runtime::OperationContext<'
     host
 }
 
+/// `published` as THIS emulator announces it: the name with the DNS suffix of the domain Amazon
+/// Web Services publishes its own endpoints under replaced by the zone this emulator answers in
+/// (`announced_zone`, as [`announced_endpoint_zone`] reads it) — a name published as
+/// `s3.us-west-2.amazonaws.com` is announced as `s3.us-west-2.localhost` to a caller that
+/// reached an address of this process.
+///
+/// The reading for a name a response publishes for a client to RESOLVE AND DIAL whose own SHAPE
+/// carries what it identifies — the base name the endpoint-specific names of a VPC endpoint
+/// extend (`ServiceDetail$BaseEndpointDnsNames`), which names the endpoint SERVICE in its
+/// leading labels. [`announced_endpoint_host`] is the other half of that reading, for a member
+/// whose whole value is one address; the shared one of which zone is this emulator's to announce
+/// in is `service_common::data_plane_addressing`, called rather than restated here, including
+/// the list of suffixes Amazon Web Services publishes its endpoints under.
+///
+/// A name that sits under NONE of those suffixes is already a name of this emulator's own and is
+/// returned as it stands, which is what makes this idempotent: a name minted in the announced
+/// zone and announced again is one name.
+pub fn announced_dns_name(published: &str, announced_zone: &str) -> String {
+    let name = published.trim_end_matches('.');
+    ::service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .map_or_else(|| name.to_string(), |stem| format!("{stem}.{announced_zone}"))
+}
+
 /// Every Region of the partition `region` belongs to, in Region-code order.
 ///
 /// Neither the Smithy model nor any operation of this emulator carries a Region catalog —

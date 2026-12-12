@@ -155,10 +155,11 @@ struct ServiceRow {
     /// publishes none. Written out here rather than derived, so the suite pins the names and not
     /// the code that builds them.
     private_dns_name: Option<&'static str>,
-    /// The base endpoint DNS name an interface endpoint's own names sit under: the service's
-    /// label in the PrivateLink endpoint domain AWS publishes for the Region, the `vpce` label
-    /// under the DNS suffix of its partition.
-    base_dns_name: &'static str,
+    /// The leading labels of the base endpoint DNS name an interface endpoint's own names sit
+    /// under: the service's label in host form and the Region, which sit ahead of the `vpce`
+    /// label Amazon Web Services publishes PrivateLink names under and of the zone this
+    /// emulator announces the name in.
+    base_dns_host: &'static str,
     /// Whether an endpoint to it takes an endpoint policy.
     policy_supported: bool,
 }
@@ -171,21 +172,21 @@ const SERVICE_ROWS: [ServiceRow; 5] = [
         case: "a one-component label",
         service_name: "com.amazonaws.us-west-2.logs",
         private_dns_name: Some("logs.us-west-2.amazonaws.com"),
-        base_dns_name: "logs.us-west-2.vpce.amazonaws.com",
+        base_dns_host: "logs.us-west-2",
         policy_supported: true,
     },
     ServiceRow {
         case: "the Docker registry label, reversed",
         service_name: "com.amazonaws.us-west-2.ecr.dkr",
         private_dns_name: Some("dkr.ecr.us-west-2.amazonaws.com"),
-        base_dns_name: "dkr.ecr.us-west-2.vpce.amazonaws.com",
+        base_dns_host: "dkr.ecr.us-west-2",
         policy_supported: true,
     },
     ServiceRow {
         case: "the AppStream streaming label, reversed",
         service_name: "com.amazonaws.us-west-2.appstream.streaming",
         private_dns_name: Some("streaming.appstream.us-west-2.amazonaws.com"),
-        base_dns_name: "streaming.appstream.us-west-2.vpce.amazonaws.com",
+        base_dns_host: "streaming.appstream.us-west-2",
         // The streaming data plane carries sessions rather than API calls, so it supports no
         // endpoint policy even though it publishes a private DNS name of its own — the two
         // facts of a service's offering are independent.
@@ -195,14 +196,14 @@ const SERVICE_ROWS: [ServiceRow; 5] = [
         case: "the AWS IoT Core data plane, which offers neither",
         service_name: "com.amazonaws.us-west-2.iot.data",
         private_dns_name: None,
-        base_dns_name: "data.iot.us-west-2.vpce.amazonaws.com",
+        base_dns_host: "data.iot.us-west-2",
         policy_supported: false,
     },
     ServiceRow {
         case: "a service of the aws.api family",
         service_name: "aws.api.us-west-2.emr-service-cell01",
         private_dns_name: Some("emr-service-cell01.us-west-2.api.aws"),
-        base_dns_name: "emr-service-cell01.us-west-2.vpce.amazonaws.com",
+        base_dns_host: "emr-service-cell01.us-west-2",
         policy_supported: true,
     },
 ];
@@ -248,10 +249,17 @@ async fn the_catalogue_reports_each_services_own_domain_and_offering() {
                     .collect()
             })
             .unwrap_or_default();
+        // The base name a consumer resolves and dials: the service's own labels, under the
+        // `vpce` label and the zone this emulator answers in.
+        let expected_base = format!(
+            "{}.vpce.{}",
+            row.base_dns_host,
+            super::ec2_query::announced_zone()
+        );
         assert!(
-            base_names.iter().any(|name| name == row.base_dns_name),
-            "case {case:?}: expected the base endpoint DNS name {:?} among {base_names:?}",
-            row.base_dns_name
+            base_names.contains(&expected_base),
+            "case {case:?}: expected the base endpoint DNS name {expected_base:?} among \
+             {base_names:?}"
         );
         assert_eq!(
             element(&body, "vpcEndpointPolicySupported").as_deref(),

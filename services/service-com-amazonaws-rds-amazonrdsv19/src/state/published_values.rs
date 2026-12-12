@@ -379,7 +379,9 @@ pub fn cross_region_source_not_found_message(subject: &str, source_region: &str)
 /// ([`cross_region_source_not_found_message`]), with the identifier the ARN carries and the
 /// region the source was looked up in as its two variable parts, rather than the region-less
 /// `DBInstance <id> not found.` sentence the calls that address an instance in the region of
-/// the call answer.
+/// the call answer. BOTH legs of that pair answer it — the stop resolves the source its ARN
+/// names before it reads the destination Region's own record — so one sentence words the miss
+/// of a source DB instance whichever of them was called.
 ///
 /// `source_region` is the region of the source the request resolved to
 /// (`source_db_instance_of`), so the sentence names the region the lookup actually consulted

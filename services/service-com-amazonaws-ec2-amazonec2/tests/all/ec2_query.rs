@@ -20,6 +20,22 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The EC2 API version a client sends in an ec2Query body.
 pub const API_VERSION: &str = "2016-11-15";
 
+/// The DNS zone this emulator may ANNOUNCE a name of its own in, for every call this harness
+/// makes: the suites run the service in process on no port at all, and every call here is
+/// addressed to one of Amazon Web Services' own regional endpoint hosts — which is no endpoint
+/// of this emulator's — so the zone is the one of the base a later request would address,
+/// `smithy_server_runtime::UNSERVED_URL_BASE` (a host RFC 6761 reserves so that nothing
+/// resolves it).
+///
+/// The suffix of every name a response publishes for a client to RESOLVE AND DIAL: a VPC
+/// endpoint's own `DnsEntry`, a Region's announced endpoint, and the base endpoint DNS names of
+/// an endpoint service.
+pub fn announced_zone() -> &'static str {
+    let base = smithy_server_runtime::UNSERVED_URL_BASE;
+    base.split_once("://")
+        .map_or(base, |(_, authority)| authority)
+}
+
 /// The emulator the tests drive: one shared engine with the EC2 service mounted on it,
 /// request authentication off (these tests sign nothing — they only carry the
 /// `Credential=` scope the envelope and the Region are read from). The engine is handed

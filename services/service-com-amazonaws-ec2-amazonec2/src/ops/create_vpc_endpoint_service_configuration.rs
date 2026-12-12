@@ -485,12 +485,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than assembled for this reply: a later describe reports the same strings.
         let service_name = state::account_endpoint_service_name(&region, &service_id);
         // "The DNS names for the service": the base name an interface endpoint's own names
-        // sit under. A Gateway Load Balancer endpoint mints no names and is reached as a
-        // route target, so a service behind one answers on none.
+        // sit under, announced in the zone this emulator answers this request in — a name a
+        // consumer resolves and dials. A Gateway Load Balancer endpoint mints no names and is
+        // reached as a route target, so a service behind one answers on none.
         let base_endpoint_dns_names = if interface {
             vec![state::account_endpoint_service_base_dns_name(
                 &region,
                 &service_id,
+                &state::announced_endpoint_zone(ctx),
             )]
         } else {
             Vec::new()
