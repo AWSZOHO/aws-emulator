@@ -8,6 +8,33 @@ Issue-Commit: e00316e866c76f5806c91e2219799d76a12fb4ed
 
 # codebuild__codepipeline__ecr: the image-tag-filtered and the permissionless-target EventBridge->CodePipeline ECR-push rules never let their checks reach a conclusion (2 causes)
 
+> _Worked and needs no further fixer: both causes are SERVED, so there is no divergence on any
+> graded value, and this report lives under things-that-now-work/ for that reason. A push an
+> ENABLED rule's `EventPattern` matches — the `detail.image-tag` list included — starts ONE
+> execution of the pipeline the rule targets under the role that target names,
+> `ListPipelineExecutions` reports its `pipelineExecutionId` outside the baseline and
+> `GetPipelineExecution` reports `artifactRevisions[0].revisionId` as the pushed image's digest;
+> a push the filter does not admit, a push to a repository no rule names, a rule that is not
+> ENABLED and a target role that does not allow `codepipeline:StartPipelineExecution` on that
+> pipeline each start nothing — including when the granted and the withheld rule target the SAME
+> pipeline, the topology Cause 2 describes.
+>
+> What does not settle is the CHECKS' own ABSENCE windows, quoted in the earlier report of the
+> same two keys (`20261127T152525Z-codebuild-codepipeline-ecr-an-ecr-image-push-still.md`): "NO
+> new pipelineExecutionId for at least 60 s" and "none for at least 90 s". Each is at or beyond
+> the harness's 60 s per-check cap, so no answer the emulator can give ends those loops early —
+> which is why both checks die inside `_assert_no_new_execution` while sleeping, and never on a
+> wire step. For Cause 2 that location is itself the evidence the delivery path works: the
+> check's positive control (the granted rule's push, retried for up to 170 s) has to have
+> SUCCEEDED for the run to reach the absence window it dies in at all.
+>
+> The evidence is `core/router/tests/all/ecr_push_triggers_its_pipeline.rs` (whose
+> `one_pipeline_behind_two_rules_is_started_only_through_the_granted_role` pins Cause 2's exact
+> two-rules-one-pipeline topology),
+> `core/router/tests/all/ecr_push_starts_its_pipeline_under_verified_signatures.rs` (the same
+> table on a router that verifies every signature) and
+> `core/router/tests/all/ecr_push_starts_an_approval_gated_pipeline.rs`._
+
 > _Note: this issue was identified against the code base at commit `e00316e866c76f5806c91e2219799d76a12fb4ed`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

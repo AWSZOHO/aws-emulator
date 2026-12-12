@@ -22,7 +22,9 @@
 //! The rows differ along what the rule generalises over: which tag the push carries against
 //! the tag the rule filters on, how many pushes are made (one image per push, each with its
 //! own digest), whether the repository the push names is the one the pattern names, and
-//! whether the target's role carries the grant the invocation needs.
+//! whether the target's role carries the grant the invocation needs — including the topology
+//! in which TWO rules target the SAME pipeline and only one of the two roles carries it, so
+//! the grant has to be decided per TARGET rather than per pipeline.
 //!
 //! Every "nothing was started" half is paired with a delivery that WAS observed on the same
 //! wiring — a sibling rule's pipeline, a later push of the named repository, or the same
@@ -775,6 +777,148 @@ fn a_target_role_without_the_start_permission_starts_nothing() {
             withheld,
             &withheld_baseline,
             "a target role that allows no codepipeline:StartPipelineExecution",
+        );
+    });
+}
+
+/// TWO rules whose targets are the SAME pipeline, each scoped to its own repository: the one
+/// whose target role allows `codepipeline:StartPipelineExecution` on that pipeline starts an
+/// execution of it, and the one whose role allows only another service's action starts none —
+/// so what decides a delivery is the ROLE THE INVOKING TARGET names, not whether the pipeline
+/// it addresses has been started through some other rule.
+///
+/// The dimension this adds to [`a_target_role_without_the_start_permission_starts_nothing`],
+/// which gives each rule a pipeline of its own: here one pipeline stands behind both roles, so
+/// a decision taken per pipeline — or cached from the rule that was granted — would start the
+/// withheld rule's push as well. The rows differ along which of the two repositories the push
+/// names, and every withheld push is followed by a push through the granted rule whose
+/// delivery IS observed, so an absence is attributable to the role rather than to a path that
+/// carries nothing at all.
+#[test]
+fn one_pipeline_behind_two_rules_is_started_only_through_the_granted_role() {
+    on_a_sized_thread(|| {
+        let emulator = Emulator::new();
+        let case = "two rules on one pipeline";
+        let granted_repository = "shared-good";
+        let withheld_repository = "shared-bad";
+        let tag = "live";
+        let bucket = "ecr-shared-artifacts";
+        let pipeline = "ecr-shared";
+
+        emulator.bucket(bucket);
+        for repository in [granted_repository, withheld_repository] {
+            emulator.ecr_ok(
+                case,
+                "CreateRepository",
+                &json!({ "repositoryName": repository }),
+            );
+        }
+        let pipeline_role = emulator.role("ecr-shared-pipeline-role", PIPELINE_TRUST);
+        // ONE pipeline, sourcing the repository the granted rule reacts to: both rules below
+        // address it, so its executions are where both halves of the differential show.
+        emulator.pipeline(
+            case,
+            pipeline,
+            &pipeline_role,
+            bucket,
+            granted_repository,
+            tag,
+        );
+        emulator.drained(case, pipeline);
+
+        let granting = emulator.role("ecr-shared-granting", EVENTS_TRUST);
+        emulator.allow(
+            "ecr-shared-granting",
+            "codepipeline:StartPipelineExecution",
+            &pipeline_arn(pipeline),
+        );
+        // The same trust, so EventBridge may assume this role too — and a grant of another
+        // service's action instead of the one the invocation performs.
+        let withholding = emulator.role("ecr-shared-withholding", EVENTS_TRUST);
+        emulator.allow("ecr-shared-withholding", "sqs:GetQueueAttributes", "*");
+
+        emulator.rule_for_push(
+            case,
+            "ecr-shared-granted-rule",
+            granted_repository,
+            tag,
+            &pipeline_arn(pipeline),
+            &granting,
+        );
+        emulator.rule_for_push(
+            case,
+            "ecr-shared-withheld-rule",
+            withheld_repository,
+            tag,
+            &pipeline_arn(pipeline),
+            &withholding,
+        );
+
+        // (case, the repository the push names, whether the rule matching it may start the
+        // pipeline)
+        let rows: [(&str, &str, bool); 4] = [
+            ("the granted rule's repository", granted_repository, true),
+            ("the withheld rule's repository", withheld_repository, false),
+            (
+                "the withheld rule's repository, pushed again",
+                withheld_repository,
+                false,
+            ),
+            (
+                "the granted rule's repository, pushed again",
+                granted_repository,
+                true,
+            ),
+        ];
+
+        let before_the_table = emulator.execution_ids(case, pipeline);
+        let mut baseline = before_the_table.clone();
+        let mut granted_pushes = 0usize;
+        for (index, (row, repository, starts)) in rows.into_iter().enumerate() {
+            let manifest = manifest_of(&format!("{row}-{index}"));
+            let digest = emulator.push(row, repository, &manifest, tag);
+            assert_eq!(
+                digest,
+                manifest_digest(&manifest),
+                "case {row:?}: the registry must store the manifest under the digest of its \
+                 own bytes, got {digest}"
+            );
+
+            if !starts {
+                nothing_started(
+                    &emulator,
+                    row,
+                    pipeline,
+                    &baseline,
+                    "a push whose rule's target role allows no \
+                     codepipeline:StartPipelineExecution",
+                );
+                continue;
+            }
+
+            let started = emulator.started_execution(row, pipeline, &baseline);
+            granted_pushes += 1;
+            let execution = emulator.execution(row, pipeline, &started);
+            assert_eq!(
+                artifact_revision(&execution).as_deref(),
+                Some(digest.as_str()),
+                "case {row:?}: the execution the granted rule started must report the digest \
+                 the push stored ({digest}), got {execution}"
+            );
+            emulator.drained(row, pipeline);
+            baseline = emulator.execution_ids(row, pipeline);
+        }
+
+        // Exactly the pushes delivered through the granted role started executions. Every
+        // withheld push was made before the closing granted one, whose delivery was observed
+        // to arrive, so an execution any of them had started would be in this set.
+        let ids = emulator.execution_ids(case, pipeline);
+        let started: BTreeSet<String> = ids.difference(&before_the_table).cloned().collect();
+        assert_eq!(
+            started.len(),
+            granted_pushes,
+            "case {case:?}: expected {granted_pushes} execution(s) of {pipeline}, one per push \
+             delivered through the granted role, got {started:?}"
         );
     });
 }
