@@ -925,6 +925,12 @@ pub(super) const PARAMETER_NOT_FOUND: &str = "ParameterNotFound";
 /// can't create duplicate parameters").
 pub(super) const PARAMETER_ALREADY_EXISTS: &str = "ParameterAlreadyExists";
 
+/// The error code Systems Manager refuses a request value with — a parameter value outside
+/// the length band Parameter Store holds one to is one — which the `AWS::SSM::Parameter`
+/// provider maps to a class of its own
+/// ([`crate::state::provisioner::Provisioner::handler_error_class`]).
+pub(crate) const SSM_VALIDATION_EXCEPTION: &str = "ValidationException";
+
 /// The Systems Manager operations the `AWS::SSM::Parameter` provider asks for, by name: the
 /// one call that "create[s] or update[s] a parameter in Parameter Store" and the one that
 /// removes it.
@@ -946,6 +952,11 @@ pub(super) const DELETE_PARAMETER: &str = "DeleteParameter";
 /// error CODE is left exactly as that service answered it, since the class the failure is
 /// reported under is decided from the code and never from this text.
 ///
+/// A refusal the provider maps NO verdict of its own for is reported through the plugin's
+/// GENERAL-SERVICE exception instead, whose sentence is fixed text around the operation alone
+/// and has no slot for the called service's message: that is the no-message form of this
+/// sentence, which [`unmapped_parameter_refusal`] reports such a refusal in.
+///
 /// Shared by every arm that reports a refusal this way — the `AWS::SSM::Parameter` provider
 /// here, the `AWS::SSM::Association` provider beside it ([`super::ssm_associations`]) and the
 /// `AWS::SSM::PatchBaseline` provider whose arms live beside the deployment algorithm
@@ -961,6 +972,37 @@ pub(in crate::state) fn handler_refusal(operation: &str, refusal: Refusal) -> Re
         )
     };
     Refusal { message, ..refusal }
+}
+
+/// How the `AWS::SSM::Parameter` provider reports a refusal of AWS Systems Manager it maps NO
+/// verdict of its own for — a request value that service would not store is one.
+///
+/// Such a refusal reaches the resource-provider plugin's GENERAL-SERVICE exception, whose
+/// sentence is FIXED text around its one variable part, the API operation the provider was
+/// carrying out, and carries no slot for the called service's message: so the reason says
+/// which downstream call did not happen and none of that service's own wording is passed off
+/// as the provider's, exactly as Cloud Control API's handler for the same type reports it
+/// (`service-com-amazonaws-cloudcontrol-cloudapiservice`'s `state::native`). It is the
+/// no-message form of [`handler_refusal`], so the two cannot drift apart.
+///
+/// Decided by the error CODE that service answered — the same code the class this refusal is
+/// filed under is decided from
+/// ([`crate::state::provisioner::Provisioner::handler_error_class`]) — so the sentence and the
+/// class cannot disagree about which refusals this provider maps nothing for. A refusal
+/// carrying any other code keeps the shared wording, and the two codes this provider DOES map
+/// a verdict for never reach here: a parameter already in use is CloudFormation's own sentence
+/// ([`already_in_use`]) and one Systems Manager no longer holds is the state a delete asks for.
+fn unmapped_parameter_refusal(operation: &str, refusal: Refusal) -> Refusal {
+    if refusal.code == SSM_VALIDATION_EXCEPTION {
+        return handler_refusal(
+            operation,
+            Refusal {
+                message: String::new(),
+                ..refusal
+            },
+        );
+    }
+    handler_refusal(operation, refusal)
 }
 
 /// The `AWS::SSM::Parameter` properties `PutParameter` takes under the SAME member name.
@@ -1015,7 +1057,7 @@ pub(super) async fn put_parameter(
             if refusal.code == PARAMETER_ALREADY_EXISTS {
                 return already_in_use(resource);
             }
-            handler_refusal(PUT_PARAMETER, refusal)
+            unmapped_parameter_refusal(PUT_PARAMETER, refusal)
         })?;
     Ok(Created::default())
 }
@@ -1037,7 +1079,7 @@ pub(super) async fn update_parameter(
     request.insert("Overwrite".to_string(), Value::Bool(true));
     call_ssm(ctx, region, PUT_PARAMETER, &Value::Object(request))
         .await
-        .map_err(|refusal| handler_refusal(PUT_PARAMETER, refusal))?;
+        .map_err(|refusal| unmapped_parameter_refusal(PUT_PARAMETER, refusal))?;
     Ok(Created::default())
 }
 
@@ -1055,7 +1097,7 @@ pub(super) async fn delete_parameter(
         // Judged on the error CODE, never on the message, which carries the request's own
         // parameter name.
         Err(refusal) if refusal.code == PARAMETER_NOT_FOUND => Ok(()),
-        Err(refusal) => Err(handler_refusal(DELETE_PARAMETER, refusal)),
+        Err(refusal) => Err(unmapped_parameter_refusal(DELETE_PARAMETER, refusal)),
     }
 }
 

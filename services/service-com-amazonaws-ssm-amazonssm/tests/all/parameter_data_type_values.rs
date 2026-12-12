@@ -839,18 +839,21 @@ async fn every_advanced_only_data_type_is_refused_on_the_standard_tier() {
 }
 
 #[tokio::test]
-async fn a_put_with_no_value_at_all_is_refused_under_a_data_type_that_states_a_form() {
+async fn a_blank_value_is_refused_under_a_data_type_that_states_a_form() {
     let router = router();
-    let name = "/data-type/empty-value";
+    // A value INSIDE the length band Parameter Store holds a parameter value to — the floor is
+    // one character — so what refuses this put is the data type's own form and not the band
+    // (`parameter_value_length_band`, which covers the value under the floor).
+    let name = "/data-type/blank-value";
     let (status, response) = call(
         &router,
         "PutParameter",
-        &json!({ "Name": name, "Type": "String", "Value": "", "DataType": INTEGER }),
+        &json!({ "Name": name, "Type": "String", "Value": " ", "DataType": INTEGER }),
     )
     .await;
     assert_eq!(
         status, 400,
-        "an empty value is no whole number, got {status} {response}"
+        "a blank value is no whole number, got {status} {response}"
     );
     assert_eq!(
         error_message(&response),

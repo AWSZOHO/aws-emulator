@@ -709,6 +709,19 @@ pub const STANDARD_VALUE_LIMIT: usize = 4 * 1024;
 /// limit of 8 KB" (same doc).
 pub const ADVANCED_VALUE_LIMIT: usize = 8 * 1024;
 
+/// The other end of the same band: the FEWEST characters a parameter value may carry.
+///
+/// `PutParameter$Value` targets `PSParameterValue`, a string the model gives no `@length`
+/// at all (`smithy_query(query="shape",shape="PSParameterValue")`), so the boundary walk
+/// holds the member to nothing and this floor is the service's to state
+/// ([`value_floor_message`]) exactly as the ceiling above it is. RECORDED BEHAVIOUR: a put
+/// of an empty value is refused for the floor, which the model does not declare.
+pub const MIN_VALUE_LENGTH: usize = 1;
+
+/// The member a `PutParameter` request carries its value under, as a constraint clause
+/// spells a member path (lowerCamel, `aws_smithy_schema_server::constraints::path`).
+pub const VALUE_MEMBER: &str = "value";
+
 /// How deep a parameter hierarchy may go: "Parameter hierarchies are limited to a
 /// maximum depth of fifteen levels" (`PutParameter`'s `Name` doc), which is what
 /// `HierarchyLevelLimitExceededException` reports.
@@ -1558,6 +1571,36 @@ pub fn value_limit_message(tier: &str) -> String {
              advanced-parameter tier. For more information, see {ADVANCED_PARAMETERS_GUIDE}"
         )
     }
+}
+
+/// What a value SHORTER than the floor Parameter Store holds one to
+/// ([`MIN_VALUE_LENGTH`]) is refused with: the boundary refusal of a broken length, in the
+/// framework's own envelope and clause, about the member the value came in under.
+///
+/// The floor is the one end of the value's length band the model does not declare, so the
+/// walk cannot refuse it and this states it instead — in the walk's own words, so a value
+/// short of its floor reads exactly like one that broke a MODELLED floor. The clause QUOTES
+/// the value, which is what every `PutParameter` clause does (`crate::service::refusal` lists
+/// the operations that withhold it, and this is not one of them) — and under a floor of ONE
+/// character the only value that reaches this refusal is the empty string, so the quoted half
+/// is that and never any part of a parameter's contents.
+///
+/// The ceiling of the same band is [`value_limit_message`], which Parameter Store words
+/// itself because what it states is a TIER's published content size rather than a
+/// constraint of the member.
+pub fn value_floor_message() -> String {
+    let clause = ::aws_smithy_schema_server::constraints::Violation {
+        path: VALUE_MEMBER.to_string(),
+        kind: ::aws_smithy_schema_server::constraints::ViolationKind::MinLength(
+            MIN_VALUE_LENGTH as i64,
+        ),
+        // The empty string, for the reason above: nothing a caller sent is echoed.
+        value: Some(String::new()),
+        sensitive: false,
+    }
+    .message();
+    ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
+        .unwrap_or(clause)
 }
 
 /// What a `Policies` document on a parameter that is not advanced is refused with:

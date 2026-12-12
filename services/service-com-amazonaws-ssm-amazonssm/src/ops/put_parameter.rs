@@ -564,9 +564,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `Name`'s length and `KeyId`'s pattern are MODELLED constraints, so the
         // centralized walk has already refused anything outside them. `Value`
-        // (`PSParameterValue`) carries NO modelled length, so its size is bounded here,
-        // against the limit of the tier this request resolves to — before anything
-        // matches a caller-supplied pattern against it. What is checked beyond that is
+        // (`PSParameterValue`) carries NO modelled length, so BOTH ends of its length band
+        // are bounded here: the floor in the walk's own words
+        // ([`crate::state::value_floor_message`]), and the ceiling against the limit of the
+        // tier this request resolves to — both before anything matches a caller-supplied
+        // pattern against it. What is checked beyond that is
         // what the model cannot say: every naming constraint, tier and quota rule the
         // operation's own documentation states.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -684,6 +686,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // parameter exactly as this put found it
         // ([`crate::state::parameter_image_validation`]).
         //
+        // The LENGTH BAND a value is held to is bounded at both ends, and only its ceiling is
+        // Parameter Store's own sentence about a tier's content size (below): the FLOOR is a
+        // constraint of the member that the model does not declare, so it is refused here in
+        // the boundary walk's own words ([`crate::state::value_floor_message`]) — before
+        // anything is read or written, so such a put mints no parameter and leaves an
+        // existing one with the value, the versions and the tags it had.
+        if crate::state::value_length(&input.value) < crate::state::MIN_VALUE_LENGTH {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::value_floor_message(),
+            ));
+        }
         // "Parameters can't be referenced or nested in the values of other parameters.
         // You can't include values wrapped in double brackets {{}} or
         // {{ssm:parameter-name}} in a parameter value."

@@ -1044,7 +1044,9 @@ async fn allowed_pattern_validates_the_value() {
     let cases: Vec<PatternCase<'_>> = vec![
         (r"^\d+$", "12345", true),
         (r"^\d+$", "12a45", false),
-        (r"^\d+$", "", false),
+        // A single space: inside the length band a parameter value is held to (its floor is
+        // one character, `parameter_value_length_band`), so what refuses it is the pattern.
+        (r"^\d+$", " ", false),
         (r"^[a-z]+$", "abc", true),
         (r"^[a-z]+$", "ABC", false),
         (r"^(dev|prod)$", "prod", true),

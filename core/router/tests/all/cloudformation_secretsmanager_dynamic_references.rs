@@ -108,14 +108,17 @@ pub(crate) const UNRESOLVED: &str = "Unable to resolve the dynamic reference";
 pub(crate) const NO_VALUE_FOR_THE_JSON_KEY: &str =
     "Could not find a value associated with JSONKey in SecretString";
 
-/// The two stable halves of the refusal the OWNING SERVICE answers a resolved value it will
-/// not hold with, as the resource's failure reason carries it: the call CloudFormation made
-/// for the resource, and the `PutParameter$Value` rule that value broke ("You can't include
-/// values wrapped in double brackets"). The `RequestToken` the reason also carries is minted
-/// per run, so it is no part of what is asserted.
-const PUT_PARAMETER: &str = "PutParameter";
-/// See [`PUT_PARAMETER`].
-const WRAPPED_IN_DOUBLE_BRACKETS: &str = "wrapped in double brackets";
+/// The stable half of the refusal the resource's failure reason carries when the OWNING
+/// SERVICE will not hold the resolved value: the `AWS::SSM::Parameter` provider reports a
+/// refusal it maps no verdict of its own for through the resource-provider plugin's
+/// general-service exception, whose sentence is FIXED text around the call CloudFormation made
+/// for the resource and carries no slot for that service's own message. The `RequestToken` the
+/// reason also carries is minted per run, so it is no part of what is asserted.
+const PUT_PARAMETER_FAILURE: &str = "Error occurred during operation 'PutParameter'.";
+
+/// The `HandlerErrorCode` that provider files such a refusal under, which is the class whose
+/// exception words the sentence above.
+const GENERAL_SERVICE_EXCEPTION: &str = "HandlerErrorCode: GeneralServiceException";
 
 /// The refusal Systems Manager models for a read of a name it holds no parameter under, which
 /// is what says nothing was created for a resource that failed.
@@ -1092,11 +1095,11 @@ async fn a_resolved_value_the_owning_service_refuses_fails_its_resource() {
         // names, so the failure recorded is the owning service's refusal of the value and
         // never the resolver's own diagnostic.
         assert!(
-            reasons.iter().any(|reason| reason.contains(PUT_PARAMETER)
-                && reason.contains(WRAPPED_IN_DOUBLE_BRACKETS)),
-            "case {case:?}: expected a resource failure carrying the owning service's own \
-             refusal of the value — {PUT_PARAMETER} and {WRAPPED_IN_DOUBLE_BRACKETS:?} — got \
-             {reasons:?}"
+            reasons.iter().any(|reason| reason.contains(PUT_PARAMETER_FAILURE)
+                && reason.contains(GENERAL_SERVICE_EXCEPTION)),
+            "case {case:?}: expected a resource failure carrying the provider's report of the \
+             call the owning service refused — {PUT_PARAMETER_FAILURE:?} under \
+             {GENERAL_SERVICE_EXCEPTION:?} — got {reasons:?}"
         );
         assert!(
             reasons.iter().all(|reason| !reason.contains(UNRESOLVED)),

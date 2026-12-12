@@ -300,6 +300,22 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::SSM::Parameter` provider maps none of AWS Systems Manager's request-value
+        // refusals — a parameter value outside the length band Parameter Store holds one to is
+        // one — so the plugin reports it under the same class for a service that failed, which
+        // is the class whose exception words the message this provider reports
+        // ([`super::handler_refusal`]). Recorded behaviour, read from the reason of the failed
+        // resource of a stack whose parameter is updated to an empty value (in the behavioral
+        // corpus `simparity-behavioral-aws-v1`, check `cloudformation__sns__sqs.obs-\
+        // cloudformation-3-notification-arns-stream-update-rollback-delete-and-stop-when-\
+        // cleared`, whose reason closes `HandlerErrorCode: GeneralServiceException`), and
+        // decided — as everywhere here — by the CODE that service answered rather than by its
+        // message, so every refusal it answers under that code is reported this way whichever
+        // property earned it. Its refusals carrying another code keep the class their own
+        // codes fall in, the already-existing parameter of its own create among them.
+        if matches!(self, Self::SsmParameter) && code == SSM_VALIDATION_EXCEPTION {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // The `AWS::CertificateManager::Certificate` provider maps none of Amazon Route 53's
         // refusals of the change batch it publishes the certificate's DNS validation record
         // with: that batch is another service's call, and the plugin reports an exception it
