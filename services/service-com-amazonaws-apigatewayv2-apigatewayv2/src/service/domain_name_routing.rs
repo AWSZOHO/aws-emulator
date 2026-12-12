@@ -99,6 +99,21 @@ impl MatchedHeaders for ::aws_smithy_runtime_api::http::Headers {
     }
 }
 
+/// The third shape: the header FIELD LINES a request head read off a core-owned socket of this
+/// service was parsed into (`crate::service::data_plane::FieldValues`), which is what the
+/// opening handshake a custom domain name's socket accepts carries its fields in
+/// (`crate::service::websocket::transport::Offer`). A field the client repeated is one entry
+/// per line it sent, in that order, so the reading sees every value a condition is matched
+/// against.
+impl MatchedHeaders for crate::service::data_plane::FieldValues {
+    fn values(&self, name: &str) -> Vec<&str> {
+        self.iter()
+            .filter(|(field, _)| field.eq_ignore_ascii_case(name))
+            .flat_map(|(_, values)| values.iter().map(String::as_str))
+            .collect()
+    }
+}
+
 /// Where a request for `path` carrying `headers` goes on the record `record`, or `None` when
 /// it reaches no api of the account at all.
 ///

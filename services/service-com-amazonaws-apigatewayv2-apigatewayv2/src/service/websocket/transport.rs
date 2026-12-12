@@ -53,6 +53,17 @@
 //!    connection's record: from then on its `ConnectionId` addresses a connection that no
 //!    longer exists.
 //!
+//! # The same connection through another front door
+//!
+//! An api's own socket is not the only address its WebSocket data plane is dialled at: a
+//! WEBSOCKET api published behind a CUSTOM DOMAIN NAME is reached at that record's own address,
+//! where the record's statement — a routing rule of it or one of its api mappings — names the
+//! api and the stage instead of the handshake's path doing so. That socket reads the request
+//! head for the same reason this one does ([`head_offered`]) and hands the opening handshake it
+//! finds to [`WebSocketPlane::serve`], so a connection opened there is decided, metered, logged
+//! and carried by the steps below and no others; what the two doors answer differently is only
+//! the AUTHORITY each stands for ([`Front`]).
+//!
 //! Every answer is computed from this service's own records — the api, its stage, the
 //! configuration that stage's deployment froze — read under the one shared store lock, and
 //! never while an integration is awaited; the authorization the connection request's route
@@ -125,31 +136,13 @@ pub async fn open_for_api<Eng: Send + Sync + 'static>(
     let shared = (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .ok_or_else(|| "this emulator's engine has no listener surface".to_string())?;
-    let state = crate::state::service_state(engine)
-        .ok_or_else(|| "this emulator's engine does not carry this service's store".to_string())?;
     let listeners = shared.listeners();
-    let registry = connections::registry(engine).ok_or_else(|| {
-        "this emulator's engine does not carry the WebSocket connection registry".to_string()
-    })?;
+    let plane = WebSocketPlane::of(engine, callback, identity)?;
+    let state = plane.state.clone();
+    let registry = plane.registry.clone();
     let handler = StageSocket {
-        state: state.clone(),
-        registry: registry.clone(),
+        plane,
         api_id: api_id.to_string(),
-        served_by: ServedBy {
-            callback,
-            identity,
-            // The stores the principal a presented credential speaks for is resolved in,
-            // taken from the engine here because a connection arriving on this socket has
-            // no engine handle of its own.
-            principals: crate::service::authorization::PrincipalStores::of(engine),
-            // And the records that say which api key admits a connection request whose route
-            // requires one, taken from the engine for the same reason.
-            api_keys: super::api_key::ApiKeyRecords::of(engine),
-        },
-        // The CloudWatch store this api's stages publish their own `AWS/ApiGateway` series
-        // to. `None` on an engine carrying no CloudWatch: the data plane then serves every
-        // call as it does otherwise and nothing is published.
-        metrics: metrics::cloudwatch_state(engine),
         // The core's own TLS server, for a client that dialled `wss://`. A core that cannot
         // prepare it leaves this `None`, and such a client is then refused at the first byte
         // rather than being answered in the clear.
@@ -174,20 +167,141 @@ pub async fn open_for_api<Eng: Send + Sync + 'static>(
 
 /// The handler the core hands each connection accepted on ONE api's socket.
 ///
+/// It carries the WEBSOCKET data plane this emulator serves connections from
+/// ([`WebSocketPlane`]) and the api its socket belongs to — the api is known from the socket
+/// itself, so no host or path has to name it.
+struct StageSocket {
+    plane: WebSocketPlane,
+    api_id: String,
+    upgrader: Option<TlsUpgrader>,
+}
+
+/// The WEBSOCKET data plane as a core-owned SOCKET of this service reaches it: everything
+/// serving one connection takes, built once when that socket is opened because a connection
+/// arriving on it has no request and no context of its own.
+///
 /// It carries the shared store (so every connection reads the same records the control plane
 /// writes), the WebSocket CONNECTION REGISTRY the `@connections` management API serves (so a
-/// connection this socket carries is the connection that API reports), and the api its
-/// socket belongs to — the api is known from the socket itself, so no host or path has to
-/// name it.
-struct StageSocket {
+/// connection a socket carries is the connection that API reports), the emulator the
+/// connection's calls are served by, and the CloudWatch store its stage publishes to.
+///
+/// Holding it in one value is what lets a front door OTHER than an api's own announced socket
+/// complete a handshake: a custom domain name's socket resolves the api and the stage from the
+/// RECORD it stands for ([`crate::service::domain_name_socket`]) and hands the connection here,
+/// so the connection request is then decided, metered, logged and carried by exactly the same
+/// steps as one that arrived on the api's own address ([`serve_handshake`]).
+#[derive(Clone)]
+pub(in crate::service) struct WebSocketPlane {
     state: ::engine::ServiceState<ServiceStore>,
     registry: ::engine::ServiceState<connections::ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState>,
-    api_id: String,
     served_by: ServedBy,
     /// The store the stage's own `AWS/ApiGateway` series are appended to, or `None` when this
     /// emulator carries no CloudWatch.
     metrics: Option<::engine::ServiceState<CloudWatchState>>,
-    upgrader: Option<TlsUpgrader>,
+}
+
+impl WebSocketPlane {
+    /// Reach this plane through the engine a socket is being opened on.
+    ///
+    /// `callback` is the in-process transport a route's integration is performed over and
+    /// `identity` this service's own vended identity, both taken from the operation that opens
+    /// the socket and kept for its whole life ([`ServedBy`]). `Err` names the record this
+    /// emulator does not carry, which is what the caller answers rather than announcing an
+    /// address that would serve nothing.
+    pub(in crate::service) fn of<Eng: Send + Sync + 'static>(
+        engine: &Eng,
+        callback: EmbeddedEmulator,
+        identity: ServiceIdentity,
+    ) -> Result<Self, String> {
+        let state = crate::state::service_state(engine).ok_or_else(|| {
+            "this emulator's engine does not carry this service's store".to_string()
+        })?;
+        let registry = connections::registry(engine).ok_or_else(|| {
+            "this emulator's engine does not carry the WebSocket connection registry".to_string()
+        })?;
+        Ok(Self {
+            state,
+            registry,
+            served_by: ServedBy {
+                callback,
+                identity,
+                // The stores the principal a presented credential speaks for is resolved in,
+                // taken from the engine here because a connection arriving on a socket has
+                // no engine handle of its own.
+                principals: crate::service::authorization::PrincipalStores::of(engine),
+                // And the records that say which api key admits a connection request whose
+                // route requires one, taken from the engine for the same reason.
+                api_keys: super::api_key::ApiKeyRecords::of(engine),
+            },
+            // The CloudWatch store an api's stages publish their own `AWS/ApiGateway` series
+            // to. `None` on an engine carrying no CloudWatch: the data plane then serves every
+            // call as it does otherwise and nothing is published.
+            metrics: metrics::cloudwatch_state(engine),
+        })
+    }
+
+    /// Serve the connection one opening handshake opened, on the api stage the socket's own
+    /// record already resolved for it.
+    ///
+    /// `front` says which front door the handshake arrived on, which is the one reading a
+    /// native listener has to make for itself ([`addressing_refusal`]); everything else about
+    /// the connection request is decided from this service's records, identically for every
+    /// front door.
+    pub(in crate::service) async fn serve(
+        &self,
+        front: Front,
+        handshaking: Handshaking,
+        conn: ListenerConn,
+    ) {
+        serve_handshake(self, &front, handshaking, conn).await;
+    }
+}
+
+/// WHICH front door of this service a connection arrived on, as the handshake's own addressing
+/// is read ([`addressing_refusal`]).
+///
+/// What differs between the doors is the AUTHORITY the socket answers for, and nothing else: a
+/// native listener is given neither of the core's own request-level readings, so the handler is
+/// where the `Host` is judged.
+#[derive(Debug, Clone)]
+pub(in crate::service) enum Front {
+    /// An api's OWN announced socket, whose address is this emulator's own: a `Host` that names
+    /// none of this emulator's binds names nothing this address serves, by the rule a core HTTP
+    /// listener applies to its own ports ([`super::endpoint_http::host_allowed`]).
+    ApiEndpoint,
+    /// A CUSTOM DOMAIN NAME's socket, which is dialled under a name of the CUSTOMER's own: no
+    /// allowlist of this emulator's addresses can hold that name, so the authority this address
+    /// answers for is the one the RECORD stands for
+    /// ([`crate::service::domain_name_socket::stands_for_host`]).
+    CustomDomainName(String),
+}
+
+impl Front {
+    /// Whether this front door ANSWERS FOR the authority a handshake named.
+    fn answers_for(&self, host: &str) -> bool {
+        match self {
+            Self::ApiEndpoint => super::endpoint_http::host_allowed(host),
+            Self::CustomDomainName(domain_name) => {
+                crate::service::domain_name_socket::stands_for_host(domain_name, host)
+            }
+        }
+    }
+}
+
+/// One opening handshake handed to this plane by the socket it arrived on: what the client
+/// said, every byte of it as it arrived, and the api stage that serves the connection request.
+pub(in crate::service) struct Handshaking {
+    /// The api whose stage serves the connection request, as the socket's own record resolved
+    /// it: the api the socket belongs to, or the api a custom domain name's statement names.
+    pub(in crate::service) api_id: String,
+    /// That api's stage, read off the handshake's path on the api's own socket and off the
+    /// record's statement on a custom domain name's.
+    pub(in crate::service) stage_name: String,
+    /// What the handshake OFFERED, already parsed off the wire.
+    pub(in crate::service) offer: Offer,
+    /// Every byte of the request head that was read, REPLAYED to the WebSocket implementation
+    /// so the handshake it completes is the one the client sent.
+    pub(in crate::service) head: Vec<u8>,
 }
 
 /// The EMULATOR this socket is served by, as a connection's decision reads it.
@@ -273,54 +387,36 @@ impl NativeHandler for StageSocket {
     fn serve(&self, conn: ListenerConn) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         // Owned clones before the future: the core's handler contract hands back a `'static`
         // future, so nothing may borrow `&self` across it.
-        let state = self.state.clone();
-        let registry = self.registry.clone();
+        let plane = self.plane.clone();
         let api_id = self.api_id.clone();
-        let served_by = self.served_by.clone();
-        let metrics = self.metrics.clone();
         let upgrader = self.upgrader.clone();
         Box::pin(async move {
-            serve_connection(state, registry, api_id, served_by, metrics, upgrader, conn).await;
+            serve_connection(plane, api_id, upgrader, conn).await;
         })
     }
 }
 
-/// Serve one accepted connection: negotiate encryption, decide the handshake, complete (or
-/// refuse) it, then carry frames until either side closes.
-// The handshake callback's `Err` is the REFUSAL RESPONSE the WebSocket implementation writes
-// (`http::Response<Option<String>>`), which is that dependency's own signature and is large
-// by the `http` crate's measure. Boxing it is not available: the callback's type is the one
-// `accept_hdr_async_with_config` takes.
-#[allow(clippy::result_large_err)]
+/// Serve one connection accepted on an API'S OWN socket: negotiate encryption, read the request
+/// head, and either hand the opening handshake it is to the plane ([`serve_handshake`]) or serve
+/// the ordinary HTTP request it is ([`super::endpoint_http`]).
 async fn serve_connection(
-    state: ::engine::ServiceState<ServiceStore>,
-    registry: ::engine::ServiceState<connections::ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState>,
+    plane: WebSocketPlane,
     api_id: String,
-    served_by: ServedBy,
-    metrics: Option<::engine::ServiceState<CloudWatchState>>,
     upgrader: Option<TlsUpgrader>,
     conn: ListenerConn,
 ) {
-    let callback = served_by.callback.clone();
+    let callback = plane.served_by.callback.clone();
     let Some(mut conn) = negotiated(conn, upgrader).await else {
         return;
     };
     // The request head is read HERE, before the WebSocket implementation sees it, because
     // the decision below is AWAITED; every byte read is replayed to that implementation, so
     // the handshake it completes is the one the client sent. See the module docs.
-    let Some(head) = request_head(&mut conn).await else {
+    let (head, offer) = head_offered(&mut conn).await;
+    let Some(offer) = offer else {
         // Bytes that are no request head at all are still ANSWERED, and the connection is
         // then ended orderly: a client that reads no status line cannot tell a refusal from
         // an address that serves nothing ([`super::conclusion`]).
-        super::conclusion::answered_plain(
-            conn,
-            super::endpoint_http::BAD_REQUEST,
-            super::endpoint_http::MALFORMED_REQUEST,
-        )
-        .await;
-        return;
-    };
-    let Some(offer) = Offer::of(&head) else {
         tracing::debug!(%api_id, "a connection opened with no readable HTTP request head");
         let conn: ListenerConn = Box::new(Prefixed::new(head, conn));
         super::conclusion::answered_plain(
@@ -341,6 +437,48 @@ async fn serve_connection(
         super::endpoint_http::serve(callback, conn).await;
         return;
     }
+    // The stage this handshake names, read the way the service endpoint reads it: the path's
+    // first segment, or the stage behind the endpoint marker a client that rewrote the
+    // announced URI into a path carries. A marker naming another api names no stage of this
+    // one, which is an address that serves nothing — the empty name resolves to no stage, so
+    // the decision below refuses it `403` exactly as an unknown stage name is refused.
+    let stage_name = super::stage_on_the_apis_socket(&api_id, offer.path()).unwrap_or_default();
+    serve_handshake(
+        &plane,
+        &Front::ApiEndpoint,
+        Handshaking {
+            api_id,
+            stage_name,
+            offer,
+            head,
+        },
+        conn,
+    )
+    .await;
+}
+
+/// Decide one opening handshake, complete (or refuse) it, and then carry frames until either
+/// side closes — the WHOLE of what a connection request comes to, shared by every front door
+/// this service completes a handshake on.
+// The handshake callback's `Err` is the REFUSAL RESPONSE the WebSocket implementation writes
+// (`http::Response<Option<String>>`), which is that dependency's own signature and is large
+// by the `http` crate's measure. Boxing it is not available: the callback's type is the one
+// `accept_hdr_async_with_config` takes.
+#[allow(clippy::result_large_err)]
+async fn serve_handshake(
+    plane: &WebSocketPlane,
+    front: &Front,
+    handshaking: Handshaking,
+    conn: ListenerConn,
+) {
+    let Handshaking {
+        api_id,
+        stage_name,
+        offer,
+        head,
+    } = handshaking;
+    let state = &plane.state;
+    let callback = plane.served_by.callback.clone();
     // One id for the CONNECTION REQUEST, minted by this socket: the event the `$connect`
     // route's integration is handed reports it, and so does the stage's access-log record of
     // the same call.
@@ -353,13 +491,15 @@ async fn serve_connection(
     let connection_id = state.lock().websocket_transport.mint_connection_id();
     let started = Instant::now();
     let decision = admission(
-        &state,
-        &served_by,
-        metrics,
-        &api_id,
-        &offer,
-        &connection_id,
-        &request_id,
+        plane,
+        &ConnectionRequest {
+            front,
+            api_id: &api_id,
+            stage_name: &stage_name,
+            offer: &offer,
+            connection_id: &connection_id,
+            request_id: &request_id,
+        },
     )
     .await;
     let (admitted, refusal) = match &decision.outcome {
@@ -437,7 +577,7 @@ async fn serve_connection(
             (None, None) => None,
         };
         access_logs::delivered(
-            &state,
+            state,
             &callback,
             connection,
             &access_logs::Served {
@@ -462,7 +602,14 @@ async fn serve_connection(
         }
         return;
     };
-    carry_frames(state, registry, callback, accepted, socket).await;
+    carry_frames(
+        state.clone(),
+        plane.registry.clone(),
+        callback,
+        accepted,
+        socket,
+    )
+    .await;
 }
 
 /// The status the `$connect` ROUTE's response carries when no integration named one: an api
@@ -538,31 +685,72 @@ fn subprotocol_tokens(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// The bytes of one HTTP request HEAD, read up to and including the blank line that ends it,
-/// or `None` for a client that sent none within [`MAX_HEAD_BYTES`].
+/// The bytes of one HTTP request head read off `conn`, and what they OFFER when they are a
+/// complete head this plane can read a request out of.
+///
+/// Every byte read is handed back, whether or not it ends in the blank line that ends a head:
+/// the caller REPLAYS them, so a client that sent more behind its handshake loses none of it,
+/// and bytes this reading could not read a request out of are the CALLER's to answer rather
+/// than lost here. `None` for anything that is no complete request head: nothing at all, a
+/// client that closed part way through one, and a head past [`MAX_HEAD_BYTES`] or
+/// [`HEAD_DEADLINE`].
+///
+/// What each caller does with that `None` is its own: an api's own socket ANSWERS it, because
+/// every connection there is the api's to answer and bytes that are no request head are a
+/// malformed one ([`serve_connection`]), while a custom domain name's socket replays them to
+/// the HTTP endpoint, which reads the request under its own bounds
+/// ([`crate::service::domain_name_socket`]).
+///
+/// `pub(in crate::service)` because that second socket reads the same head for the same reason
+/// — it has to know whether the connection it accepted is an opening handshake before it
+/// decides which of its two halves serves it.
+pub(in crate::service) async fn head_offered(
+    conn: &mut ListenerConn,
+) -> (Vec<u8>, Option<Offer>) {
+    let head = request_head(conn).await;
+    let offer = Offer::of(&head);
+    (head, offer)
+}
+
+/// The bytes of one HTTP request HEAD, read up to and including the blank line that ends it.
 ///
 /// Reading stops at the end of the head, and whatever arrived in the same chunk is kept in
-/// the answer: the caller replays every byte read, so a client that sent more behind its
-/// handshake loses none of it.
-async fn request_head(conn: &mut ListenerConn) -> Option<Vec<u8>> {
+/// the answer; a client that sent no complete head within [`MAX_HEAD_BYTES`] or within
+/// [`HEAD_DEADLINE`] — or closed first — is answered with everything that did arrive, which is
+/// what lets the caller hand those bytes on rather than drop them.
+async fn request_head(conn: &mut ListenerConn) -> Vec<u8> {
     /// The blank line that ends an HTTP request head (RFC 9112 §2.1).
     const HEAD_TERMINATOR: &[u8] = b"\r\n\r\n";
+    // ONE deadline over the whole head, taken before the first read: a client that dribbles a
+    // request line cannot hold the connection permit the core issued for it for longer than
+    // this, however few bytes it sends per read.
+    let deadline = ::tokio::time::Instant::now() + HEAD_DEADLINE;
     let mut head: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 1024];
     while head.len() < MAX_HEAD_BYTES {
-        match conn.read(&mut chunk).await {
-            Ok(0) | Err(_) => return None,
-            Ok(read) => head.extend_from_slice(&chunk[..read]),
+        match ::tokio::time::timeout_at(deadline, conn.read(&mut chunk)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return head,
+            Ok(Ok(read)) => head.extend_from_slice(&chunk[..read]),
         }
         if head
             .windows(HEAD_TERMINATOR.len())
             .any(|window| window == HEAD_TERMINATOR)
         {
-            return Some(head);
+            return head;
         }
     }
-    None
+    head
 }
+
+/// How long one request head is read for before this plane gives up on a client.
+///
+/// Stated rather than left unbounded, so a client that completes a connection and then
+/// dribbles — or sends nothing at all — cannot hold the connection permit the core issued for
+/// it. It is the span a custom domain name's socket already bounds its PRE-request phase by
+/// (`crate::service::domain_name_socket::HANDSHAKE_DEADLINE`, which is the core's own
+/// TLS-handshake deadline), read from there rather than restated, so one slow client costs the
+/// same wherever it dials and the two cannot drift.
+const HEAD_DEADLINE: Duration = crate::service::domain_name_socket::HANDSHAKE_DEADLINE;
 
 /// How many bytes of request head this data plane reads before giving up on a client.
 ///
@@ -583,7 +771,7 @@ const MAX_HEADER_FIELDS: usize = 96;
 /// Parsed by the maintained HTTP/1 parser (`httparse`, the one the WebSocket implementation
 /// itself reads a handshake with), so no request grammar is written here.
 #[derive(Debug, Clone)]
-struct Offer {
+pub(in crate::service) struct Offer {
     /// The method the request line names, kept because what distinguishes an opening
     /// handshake from an ordinary request begins with it (RFC 6455 §4.1: a `GET`).
     method: String,
@@ -637,7 +825,10 @@ impl Offer {
     /// question this service has ([`super::Handshake::is_opening`]) — so the socket and the
     /// service endpoint cannot disagree about what a handshake is. Everything else on this
     /// socket is an ordinary HTTP request ([`super::endpoint_http`]).
-    fn is_opening_handshake(&self) -> bool {
+    ///
+    /// `pub(in crate::service)` for the other front door that has to tell the two apart before
+    /// it serves the connection ([`crate::service::domain_name_socket`]).
+    pub(in crate::service) fn is_opening_handshake(&self) -> bool {
         let host = self.header(::http::header::HOST.as_str()).unwrap_or_default();
         let connection = self.header("connection");
         let upgrade = self.header("upgrade");
@@ -649,18 +840,28 @@ impl Offer {
             connection.as_deref(),
             upgrade.as_deref(),
             key.as_deref(),
+            &self.headers,
         )
         .is_opening()
     }
 
     /// The value this handshake carries for the header `name`, read case-insensitively as a
     /// header name is.
-    fn header(&self, name: &str) -> Option<String> {
+    pub(in crate::service) fn header(&self, name: &str) -> Option<String> {
         event::field(&self.headers, name)
     }
 
+    /// Every header FIELD LINE the handshake carried, as the reading of a request's headers
+    /// every statement of a custom domain name is matched against takes them
+    /// ([`crate::service::domain_name_routing::MatchedHeaders`]): which statement of a record
+    /// answers a request is read from its headers as well as its path, and a handshake is one
+    /// such request.
+    pub(in crate::service) fn fields(&self) -> &crate::service::data_plane::FieldValues {
+        &self.headers
+    }
+
     /// The path the handshake addressed, with its query string removed.
-    fn path(&self) -> &str {
+    pub(in crate::service) fn path(&self) -> &str {
         super::super::data_plane::path_of(&self.target)
     }
 
@@ -904,6 +1105,19 @@ impl Refusal {
     }
 }
 
+/// One CONNECTION REQUEST as the decision takes it: which front door it arrived on, the api
+/// stage that front door resolved for it, what the client offered, and the two ids this plane
+/// minted for the call before anything could refuse it.
+#[derive(Clone, Copy)]
+struct ConnectionRequest<'h> {
+    front: &'h Front,
+    api_id: &'h str,
+    stage_name: &'h str,
+    offer: &'h Offer,
+    connection_id: &'h str,
+    request_id: &'h str,
+}
+
 /// Whether this opening handshake is completed, from the api's own records and from what the
 /// connection request's own backend answered.
 ///
@@ -919,11 +1133,13 @@ impl Refusal {
 ///    a step that resolves nothing is `403` `{"message":"Forbidden"}`, which is what the
 ///    `execute-api` endpoint answers for a stage it does not serve;
 /// 2. the `DisableExecuteApiEndpoint` that stage's DEPLOYMENT froze has not turned this
-///    endpoint off — this socket is the DEFAULT endpoint the api announces, so a stage serving
-///    a deployment released while the member was set refuses every handshake on it `403`
-///    `{"message":"Forbidden"}`, and a stage keeps answering as it did until a deployment
+///    endpoint off — an api's OWN socket is the DEFAULT endpoint it announces, so a stage
+///    serving a deployment released while the member was set refuses every handshake on it
+///    `403` `{"message":"Forbidden"}`, and a stage keeps answering as it did until a deployment
 ///    released after the member changed is the one IT serves
-///    ([`super::super::data_plane::serves_default_endpoint_as_deployed`]);
+///    ([`super::super::data_plane::serves_default_endpoint_as_deployed`]); a handshake that
+///    arrived on a CUSTOM DOMAIN NAME is not on that endpoint and is served while the member is
+///    set, which is what the member exists for;
 /// 3. the AUTHORIZATION the `$connect` route carries is applied before anything that route
 ///    fronts ([`super::connect_authorization`]): a handshake that presents no credential to a
 ///    route whose `AuthorizationType` is `AWS_IAM` is `403`
@@ -949,7 +1165,7 @@ impl Refusal {
 ///
 /// The connection's own id is minted BEFORE the connection request is served, because the
 /// event that request is served with carries it: `$connect` is where a handler learns the
-/// id it will later address the client by. It is minted by the caller ([`serve_connection`]),
+/// id it will later address the client by. It is minted by the caller ([`serve_handshake`]),
 /// which is what lets a refusal before any stage resolved name the connection too.
 ///
 /// Every step from 1 on is also METERED on the stage it resolved ([`metrics`]): the connection
@@ -961,17 +1177,20 @@ impl Refusal {
 ///
 /// Nothing holds the store lock while a backend is awaited: every record the decision needs
 /// is read under one lock and owned from then on.
-async fn admission(
-    state: &::engine::ServiceState<ServiceStore>,
-    served_by: &ServedBy,
-    metrics_store: Option<::engine::ServiceState<CloudWatchState>>,
-    api_id: &str,
-    offer: &Offer,
-    connection_id: &str,
-    request_id: &str,
-) -> Decided {
+async fn admission(plane: &WebSocketPlane, call: &ConnectionRequest<'_>) -> Decided {
+    let ConnectionRequest {
+        front,
+        api_id,
+        stage_name,
+        offer,
+        connection_id,
+        request_id,
+    } = *call;
+    let state = &plane.state;
+    let served_by = &plane.served_by;
+    let metrics_store = plane.metrics.clone();
     let callback = &served_by.callback;
-    if let Some(refusal) = addressing_refusal(offer) {
+    if let Some(refusal) = addressing_refusal(offer, front) {
         return Decided::refused(None, refusal);
     }
     // What a route of this api that REQUIRES a credential of its caller gets on this surface: the
@@ -999,16 +1218,16 @@ async fn admission(
         .then(|| offer.head())
         .flatten()
         .and_then(|head| served_by.caller_identity(&head));
-    // The stage this handshake names, read the way the service endpoint reads it: the path's
-    // first segment, or the stage behind the endpoint marker a client that rewrote the
-    // announced URI into a path carries. A marker naming another api names no stage of this
-    // one, which is an address that serves nothing — the empty name below resolves to no
-    // stage, so `offered` refuses it `403` exactly as an unknown stage name is refused.
-    let stage_name = super::stage_on_the_apis_socket(api_id, offer.path()).unwrap_or_default();
+    // The stage this handshake is served by was resolved by the socket it arrived on
+    // ([`Handshaking::stage_name`]): the path's own stage segment on the api's own address, and
+    // the record's statement on a custom domain name's. A name that resolves to no stage —
+    // the empty one included — is refused `403` by `offered` below, exactly as an unknown stage
+    // name is refused.
     let offered = match offered(
         state,
+        front,
         api_id,
-        &stage_name,
+        stage_name,
         offer,
         connection_id,
         credential,
@@ -1026,7 +1245,7 @@ async fn admission(
     // A refusal from here on is METERED, so the publisher is built before the step that can
     // refuse: a handshake refused before a stage of the api resolved belongs to no stage and
     // is counted under none.
-    let metrics = StageMetrics::new(metrics_store, api_id, &stage_name);
+    let metrics = StageMetrics::new(metrics_store, api_id, stage_name);
     let per_route_connect = offered.per_route_connect;
     let route = per_route_connect.as_deref();
     // The connection request reached a deployed stage, which is one message of that stage;
@@ -1056,7 +1275,7 @@ async fn admission(
         .filter(|required| !required.awaits_the_authorizer())
     {
         if let Some((status, message)) =
-            super::api_key::refusal(&served_by.api_keys, required, api_id, &stage_name)
+            super::api_key::refusal(&served_by.api_keys, required, api_id, stage_name)
         {
             metrics.served(route, refused_connection(status));
             return Decided::refused(
@@ -1100,7 +1319,7 @@ async fn admission(
     {
         let metered = required.metered_by(decided_by_the_authorizer.as_ref());
         if let Some((status, message)) =
-            super::api_key::refusal(&served_by.api_keys, &metered, api_id, &stage_name)
+            super::api_key::refusal(&served_by.api_keys, &metered, api_id, stage_name)
         {
             metrics.served(route, refused_connection(status));
             return Decided::refused(Some(connection), Refusal::gateway(status, &message));
@@ -1274,6 +1493,7 @@ struct Offered {
 #[allow(clippy::too_many_arguments)]
 fn offered(
     state: &::engine::ServiceState<ServiceStore>,
+    front: &Front,
     api_id: &str,
     stage_name: &str,
     offer: &Offer,
@@ -1294,14 +1514,22 @@ fn offered(
         );
         return Err(forbidden());
     };
-    // This socket IS the api's DEFAULT `execute-api` endpoint — its address is the one the
+    // An api's OWN socket IS its DEFAULT `execute-api` endpoint — its address is the one the
     // api's `ApiEndpoint` announces — so it upgrades nothing for a stage whose DEPLOYMENT
     // froze that endpoint off: the handshake is refused `403` `{"message":"Forbidden"}` HERE,
     // under the same lock the stage was read and before the authorizer or the `$connect`
     // integration, so a client learns at once that the endpoint is off rather than waiting on
     // a backend nothing should have called
     // ([`super::super::data_plane::serves_default_endpoint_as_deployed`]).
-    if !super::super::data_plane::serves_default_endpoint_as_deployed(deployed) {
+    //
+    // A handshake that arrived on a CUSTOM DOMAIN NAME was not addressed at that endpoint at
+    // all, and the member exists to make exactly that the only way in: "to require that clients
+    // use a custom domain name to invoke your API, disable the default endpoint"
+    // (`Api$DisableExecuteApiEndpoint`), so such a handshake is served while the member is set —
+    // the same reading the HTTP plane makes of the same member (`super::super::invoke`).
+    if matches!(front, Front::ApiEndpoint)
+        && !super::super::data_plane::serves_default_endpoint_as_deployed(deployed)
+    {
         tracing::debug!(
             %api_id,
             stage = %stage_name,
@@ -1362,10 +1590,13 @@ fn offered(
 /// handler is where they live — exactly as the HTTP half of this same socket makes them
 /// ([`super::endpoint_http`]).
 ///
-/// 1. The `Host` the handshake was addressed by names the interface this socket was bound on
-///    ([`super::endpoint_http::host_allowed`], the DNS-rebinding guard: a page that resolved a
-///    name of its own to this address is addressing the socket by a name no bind of this
-///    emulator answers). A handshake carrying no `Host` at all names no address to check and is
+/// 1. The `Host` the handshake was addressed by names something this socket ANSWERS FOR
+///    ([`Front::answers_for`]): on an api's own address, one of this emulator's binds (the
+///    DNS-rebinding guard: a page that resolved a name of its own to this address is addressing
+///    the socket by a name no bind of this emulator answers), and on a custom domain name's
+///    address, the name the RECORD stands for, which is a name of the customer's own that no
+///    allowlist of this emulator's addresses can hold. A handshake carrying no `Host` at all
+///    names no address to check and is
 ///    left to the browser reading below, which has no self-origin to admit and so admits no
 ///    origin. A handshake naming a host this endpoint does not serve is refused the way an
 ///    `execute-api` endpoint refuses a call it serves no stage for: `403`
@@ -1389,14 +1620,15 @@ fn offered(
 ///
 /// A request carrying neither field is no browser's and is served, which is what lets an SDK,
 /// a CLI and a test harness reach the api at all.
-fn addressing_refusal(offer: &Offer) -> Option<Refusal> {
+fn addressing_refusal(offer: &Offer, front: &Front) -> Option<Refusal> {
     let authority = offer
         .header(::http::header::HOST.as_str())
         .unwrap_or_default();
     let named = ::service_common::data_plane_addressing::host_only(&authority);
-    if !named.is_empty() && !super::endpoint_http::host_allowed(named) {
+    if !named.is_empty() && !front.answers_for(named) {
         tracing::info!(
             host = %named,
+            ?front,
             "refusing a WebSocket handshake addressed by a host this socket does not serve"
         );
         return Some(Refusal::addressed_nowhere(

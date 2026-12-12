@@ -570,7 +570,7 @@ fn resolve<'s, 'r>(
     // A CUSTOM DOMAIN NAME first: such a host is a name the caller chose, so it names no api
     // of its own, and every addressing below would read its path as something it is not — the
     // api and the stage are the mapping's to name.
-    if let Some(arrival) = custom_domain_arrival::arrival(store, addressed) {
+    if let Some(arrival) = custom_domain_arrival::arrival_addressed(store, addressed) {
         return servable(store.apis.get(arrival.api_id)).map(|api| Resolved {
             api,
             invoke_path: Cow::Owned(arrival.invoke_path),

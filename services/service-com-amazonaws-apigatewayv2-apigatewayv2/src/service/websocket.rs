@@ -238,6 +238,12 @@ pub struct Handshake<'r> {
     connection: Option<&'r str>,
     upgrade: Option<&'r str>,
     key: Option<&'r str>,
+    /// The fields the handshake carries, read through the one trait every request shape of
+    /// this service implements: a routing rule of a CUSTOM DOMAIN NAME may condition which api
+    /// stage answers on a header (`RoutingRuleCondition$MatchHeaders`), so resolving a
+    /// handshake that arrived on such a name needs them
+    /// ([`super::invoke::custom_domain_arrival`]).
+    headers: &'r dyn super::domain_name_socket::routing::MatchedHeaders,
 }
 
 impl<'r> Handshake<'r> {
@@ -252,6 +258,7 @@ impl<'r> Handshake<'r> {
             connection: header_of(&parts.headers, "connection"),
             upgrade: header_of(&parts.headers, "upgrade"),
             key: header_of(&parts.headers, SEC_WEBSOCKET_KEY),
+            headers: &parts.headers,
         }
     }
 
@@ -268,6 +275,7 @@ impl<'r> Handshake<'r> {
             connection: req.headers().get("connection"),
             upgrade: req.headers().get("upgrade"),
             key: req.headers().get(SEC_WEBSOCKET_KEY),
+            headers: req.headers(),
         }
     }
 
@@ -275,14 +283,18 @@ impl<'r> Handshake<'r> {
     /// itself ([`transport`]) rather than received as a built request.
     ///
     /// The same six fields, so one rule ([`Self::is_opening`]) decides what an opening
-    /// handshake is wherever the bytes came from.
-    pub(crate) fn of_fields(
+    /// handshake is wherever the bytes came from, beside the `headers` every other reading
+    /// carries.
+    /// `pub(in crate::service)` rather than `pub(crate)`: the fields it takes are read through
+    /// this service's own request-field trait, which is of that visibility.
+    pub(in crate::service) fn of_fields(
         method: &'r str,
         host: &'r str,
         path: &'r str,
         connection: Option<&'r str>,
         upgrade: Option<&'r str>,
         key: Option<&'r str>,
+        headers: &'r dyn super::domain_name_socket::routing::MatchedHeaders,
     ) -> Self {
         Self {
             method,
@@ -291,6 +303,7 @@ impl<'r> Handshake<'r> {
             connection,
             upgrade,
             key,
+            headers,
         }
     }
 
@@ -329,23 +342,53 @@ struct Resolved<'s> {
     api: &'s Api,
     stage_name: String,
     stage: Option<&'s Stage>,
+    /// The CUSTOM DOMAIN NAME this handshake arrived on, when it arrived on one: the record
+    /// whose own statement named the api and the stage above, and the address a handshake made
+    /// there is sent on to ([`SwitchTo`]). `None` for a handshake addressed at the api's own
+    /// endpoint, which is what the `DisableExecuteApiEndpoint` of its serving deployment
+    /// governs — "to require that clients use a custom domain name to invoke your API, disable
+    /// the default endpoint" (`Api$DisableExecuteApiEndpoint`), so a handshake that came
+    /// through a domain name is served while that member is set.
+    through_a_domain_name: Option<ThroughADomainName>,
+}
+
+/// The CUSTOM DOMAIN NAME a handshake arrived on: the record's own name, the path the client
+/// addressed it at, and the `host:port` this emulator SERVES that record at — the address
+/// whose socket completes an opening handshake made there
+/// ([`crate::service::domain_name_socket`]), and `None` for a record no socket could be
+/// opened for.
+#[derive(Debug, Clone)]
+struct ThroughADomainName {
+    domain_name: String,
+    path: String,
+    served_at: Option<String>,
 }
 
 /// The WEBSOCKET api and stage `handshake` addresses, or `None` when it addresses none
 /// this service holds.
 ///
-/// Two addressings resolve, because a client reaches this emulator at a different host
+/// FOUR addressings resolve, because a client reaches this emulator at a different host
 /// than it reaches AWS at:
 ///
+/// * a CUSTOM DOMAIN NAME of the account, a host of the CALLER's own choosing: the `Host`
+///   names a `DomainName` of this account and that record's own statement — a routing rule
+///   whose conditions the handshake meets, or the api mapping whose base path its path begins
+///   with, as its `RoutingMode` admits — names the api and the stage, so the path is a BASE
+///   PATH rather than a stage name. It is read FIRST, because such a host names no api itself
+///   and every reading below would read its path as something it is not. The same reading the
+///   HTTP plane makes of the same addressing, and the same one the record's own socket makes
+///   ([`super::invoke::custom_domain_arrival`]);
 /// * the host's first label names the api, which is the addressing `Api$ApiEndpoint`
 ///   documents. A host that IS an `execute-api` endpoint but whose api id this service
 ///   does not hold resolves to nothing at all — that host belongs to another api (an API
 ///   Gateway REST api is reached on the same host shape and its own service claims it), so
 ///   reading its path as one of THIS service's stages would make two services claim one
 ///   request;
+/// * the endpoint MARKER a client that rewrote the announced URI into a path carries
+///   (`/_aws/execute-api/{api-id}/{stage}`), which names the api explicitly on any host;
 /// * a host that names no api at all — the emulator's own endpoint, which a WebSocket
 ///   client points at because `{api-id}.execute-api.{region}.amazonaws.com` resolves
-///   nowhere on the machine it runs on, or a custom domain fronting the api — is resolved
+///   nowhere on the machine it runs on — is resolved
 ///   by the stage segment of its path, the only part of such a handshake that names a
 ///   deployed stage. This is the same host-independent claim ApiGatewayManagementApi makes
 ///   over its own `@connections` path space. When two WebSocket apis hold a stage of that
@@ -362,7 +405,38 @@ fn resolve<'s>(
     if handshake.addresses_connections() {
         return None;
     }
-    // LOCAL-ENDPOINT style first, because its marker is unambiguous on any host: a client
+    // A CUSTOM DOMAIN NAME of the account FIRST, as the HTTP plane reads one
+    // ([`super::invoke::resolve`]): such a host is a name the caller chose, so it names no api
+    // of its own and every reading below would read its path as something it is not — the api
+    // and the stage are the record's statement's to name, through the one arrival reading both
+    // planes share ([`super::invoke::custom_domain_arrival`]).
+    if let Some(arrival) = super::invoke::custom_domain_arrival::arrival(
+        store,
+        Some(handshake.host),
+        handshake.path,
+        handshake.headers,
+    ) {
+        let api = store
+            .apis
+            .get(arrival.api_id)
+            .filter(|api| is_websocket(api))?;
+        // The stage the statement named, read off the path within the api it composed
+        // (`/{stage}/{under}`), so one statement of that composition serves both planes.
+        let stage_name = first_segment(&arrival.invoke_path)
+            .unwrap_or_default()
+            .to_string();
+        return Some(Resolved {
+            api,
+            stage: api.stages.get(stage_name.as_str()),
+            stage_name,
+            through_a_domain_name: Some(ThroughADomainName {
+                domain_name: arrival.domain_name.to_string(),
+                path: arrival.request_path.to_string(),
+                served_at: store.domain_name_transport.authority(arrival.domain_name),
+            }),
+        });
+    }
+    // LOCAL-ENDPOINT style next, because its marker is unambiguous on any host: a client
     // that resolves `{api-id}.execute-api.{region}.amazonaws.com` nowhere rewrites the
     // endpoint it was given into the emulator's own, carrying the api id in the path ahead
     // of the stage (`/_aws/execute-api/{api-id}/{stage}`). It is the SAME marker the HTTP
@@ -380,6 +454,7 @@ fn resolve<'s>(
             api,
             stage_name: stage_name.to_string(),
             stage: api.stages.get(stage_name),
+            through_a_domain_name: None,
         });
     }
     let stage_name = first_segment(handshake.path);
@@ -397,6 +472,7 @@ fn resolve<'s>(
                 api,
                 stage_name: stage_name.to_string(),
                 stage: api.stages.get(stage_name),
+                through_a_domain_name: None,
             })
         }
         None => {
@@ -413,6 +489,7 @@ fn resolve<'s>(
                 api,
                 stage_name: stage_name.to_string(),
                 stage: api.stages.get(stage_name),
+                through_a_domain_name: None,
             })
         }
     }
@@ -728,26 +805,76 @@ fn switch_to_the_apis_socket(socket: &ApisSocket) -> RtResponse {
     answer
 }
 
-/// Where a handshake made at this endpoint is sent: the api's own socket, in the two readings
-/// the answer needs.
+/// Where a handshake made at this endpoint is sent: the socket that completes it, in the two
+/// readings the answer needs.
 #[derive(Debug, Clone)]
 struct ApisSocket {
-    /// The api's announced socket with the stage this handshake addressed appended, and
-    /// nothing of the request in it — the reading this emulator's own log records.
+    /// The address of that socket with nothing of the request in it — the reading this
+    /// emulator's own log records.
     stage_address: String,
     /// The address the CLIENT is sent to: [`Self::stage_address`] with the query string the
     /// handshake carried.
     location: String,
 }
 
-/// The address a handshake made at this endpoint is sent to: the api's announced socket, the
-/// stage this handshake addressed, and the query string it carried.
+/// The address of the SOCKET that completes the handshake `resolved` addressed — what an
+/// admitted handshake made at this endpoint is sent to, since this endpoint can complete none
+/// itself (see the module docs).
 ///
-/// "The stage name is typically appended to this URI to form a complete path to a deployed
-/// API stage" (`Api$ApiEndpoint`), so the stage the handshake resolved is appended to the
-/// announced URI as given; the query string travels with it because a connection request's
-/// event reports it (`queryStringParameters`), so the re-made handshake has to carry what
-/// the first one did.
+/// TWO sockets of this service complete one, and which of them a handshake is sent to is the
+/// address it arrived at:
+///
+/// * a handshake addressed at the api's own endpoint is sent to the api's own announced socket
+///   with the stage it addressed appended — "the stage name is typically appended to this URI
+///   to form a complete path to a deployed API stage" (`Api$ApiEndpoint`), so the stage the
+///   handshake resolved is appended to the announced URI as given;
+/// * a handshake that arrived on a CUSTOM DOMAIN NAME is sent to the address THAT RECORD is
+///   served at, carrying the path the client addressed the name at, so the record's own
+///   statement names the api and the stage there exactly as it named them here
+///   ([`crate::service::domain_name_socket`]) — the connection a client of a custom domain
+///   name opens is served through that name's own front door. The scheme is the one a WEBSOCKET
+///   api is dialled by ([`crate::state::execute_api_scheme`]), the same scheme the api's own
+///   announced URI carries, so a client redirected from a `wss://` handshake is never sent to
+///   an unencrypted address.
+///
+/// A record no socket could be opened for is sent to the api's own announced socket instead:
+/// there is nothing of the record to dial, and the api's address completes the handshake the
+/// record would have.
+fn switch_address(resolved: &Resolved<'_>, stage: &Stage) -> String {
+    let at_the_api = || {
+        let announced = resolved.api.api_endpoint.trim_end_matches('/');
+        format!("{announced}/{}", stage.stage_name)
+    };
+    let Some(through) = resolved.through_a_domain_name.as_ref() else {
+        return at_the_api();
+    };
+    match through.served_at.as_deref() {
+        Some(authority) => format!(
+            "{}://{authority}{}",
+            crate::state::execute_api_scheme(crate::state::WEBSOCKET_PROTOCOL_TYPE),
+            through.path
+        ),
+        None => {
+            tracing::info!(
+                domain_name = %through.domain_name,
+                api_id = %resolved.api.api_id,
+                "this custom domain name stands for no address of this emulator, so a \
+                 handshake made through it is sent to the socket its api announces"
+            );
+            at_the_api()
+        }
+    }
+}
+
+/// The address a handshake made at this endpoint is sent to, and the query string it carried.
+///
+/// WHICH address is the one the socket that can complete this handshake is reached at, read
+/// when the handshake was resolved ([`switch_address`]): the api's own announced socket with
+/// the stage appended, and the address of the custom domain name the handshake arrived on for
+/// one that arrived on such a name.
+///
+/// The query string travels with it because a connection request's event reports it
+/// (`queryStringParameters`), so the re-made handshake has to carry what the first one did.
 ///
 /// That query string is the one part of the address the REQUEST decides, and a field value
 /// cannot carry every byte a URI can (the typed field encoder refuses the control characters
@@ -755,9 +882,7 @@ struct ApisSocket {
 /// stated: a client is then sent to the stage's address, which is this service's own records
 /// and always statable, rather than to no address at all.
 fn apis_socket_location(offered: &OfferedHandshake, req: &RtRequest) -> ApisSocket {
-    let announced = offered.announced.trim_end_matches('/');
-    let stage = offered.connection.stage_name.as_str();
-    let stage_address = format!("{announced}/{stage}");
+    let stage_address = offered.switch_address.clone();
     let location = match query_of(req.uri()).filter(|query| !query.is_empty()) {
         Some(query) => {
             let carried = format!("{stage_address}?{query}");
@@ -887,14 +1012,21 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
     };
     // The DEFAULT endpoint the handshake was made at serves nothing for a stage whose
     // deployment froze that endpoint off, so the upgrade is refused before the authorizer or
-    // the connection request's own backend is reached.
-    if let Some(refusal) = default_endpoint_refusal(
-        resolved.api,
-        &deployment.configuration,
-        &connection_id,
-        &request_id,
-    ) {
-        return Err(Box::new(refusal));
+    // the connection request's own backend is reached. A handshake that arrived on a CUSTOM
+    // DOMAIN NAME was not made at that endpoint at all, and the member exists to make exactly
+    // that the only way in — "to require that clients use a custom domain name to invoke your
+    // API, disable the default endpoint" (`Api$DisableExecuteApiEndpoint`) — so such a
+    // handshake is served while the member is set, the same reading the HTTP plane makes of
+    // the same member (`super::invoke`).
+    if resolved.through_a_domain_name.is_none() {
+        if let Some(refusal) = default_endpoint_refusal(
+            resolved.api,
+            &deployment.configuration,
+            &connection_id,
+            &request_id,
+        ) {
+            return Err(Box::new(refusal));
+        }
     }
     // A deployed stage: the handshake is authorized by the route that serves the connection
     // request, before anything that route fronts.
@@ -966,7 +1098,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
             dispatch::CONNECT_ROUTE_KEY,
         ),
         admission: dispatch::admission(&deployment.configuration),
-        announced: resolved.api.api_endpoint.clone(),
+        switch_address: switch_address(&resolved, stage),
         request_id,
         api_key,
     })
@@ -1078,8 +1210,12 @@ struct OfferedHandshake {
     /// reached no transport to obtain the backend's own decision over
     /// ([`refused_by_the_records`]).
     admission: dispatch::Admission,
-    /// The address this api IS reached at, for the refusal an admitted handshake earns here.
-    announced: String,
+    /// The address the socket that CAN complete this handshake is reached at, read when the
+    /// handshake was resolved ([`switch_address`]) and answered to an admitted one
+    /// ([`switch_to_the_apis_socket`]): the api's own announced address with the stage this
+    /// handshake addressed appended, and the address the custom domain name it arrived on is
+    /// served at for a handshake that arrived on one.
+    switch_address: String,
     /// The id of this connection REQUEST, minted with the connection's own and named by every
     /// answer about it: the event the `$connect` route's integration is handed reports it, and
     /// so does each refusal the two awaited steps produce.
@@ -1396,6 +1532,10 @@ mod tests {
 
     /// A handshake addressed at `host` with `path`, carrying the three fields of RFC 6455
     /// §4.1 as `connection` / `upgrade` / `key` spell them.
+    ///
+    /// The fields a CUSTOM DOMAIN NAME's routing rule would be matched against are the empty
+    /// set here: what these rows vary is the opening-handshake reading, which reads none of
+    /// them.
     fn handshake<'r>(
         method: &'r str,
         host: &'r str,
@@ -1404,6 +1544,8 @@ mod tests {
         upgrade: Option<&'r str>,
         key: Option<&'r str>,
     ) -> Handshake<'r> {
+        static NO_FIELDS: ::std::sync::LazyLock<http::HeaderMap> =
+            ::std::sync::LazyLock::new(http::HeaderMap::new);
         Handshake {
             method,
             host,
@@ -1411,6 +1553,7 @@ mod tests {
             connection,
             upgrade,
             key,
+            headers: &*NO_FIELDS,
         }
     }
 

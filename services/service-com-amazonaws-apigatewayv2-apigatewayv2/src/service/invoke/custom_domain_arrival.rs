@@ -49,17 +49,21 @@ use crate::state::ComAmazonawsApigatewayv2Apigatewayv2State as ServiceStore;
 ///
 /// The within-api path is OWNED, because it is COMPOSED — the stage the mapping names, then
 /// what the client carried under the base path — rather than a slice of the request.
+/// `pub(in crate::service)` because BOTH data planes of this service read a request addressed
+/// to a custom domain name the same way: the HTTP one ([`super::resolve`]) and the WEBSOCKET
+/// one, whose opening handshake made at this emulator's own endpoint names its api and its
+/// stage nowhere either ([`crate::service::websocket`]).
 #[derive(Debug)]
-pub(super) struct Arrival<'s, 'r> {
+pub(in crate::service) struct Arrival<'s, 'r> {
     /// The custom domain name the request was addressed to, which is what says it did NOT
     /// arrive on the api's own default `execute-api` endpoint.
-    pub(super) domain_name: &'s str,
+    pub(in crate::service) domain_name: &'s str,
     /// The api the statement of the record that answers this request names.
-    pub(super) api_id: &'s str,
+    pub(in crate::service) api_id: &'s str,
     /// `/{stage}/{path-under-the-base-path}`, the path within the api's endpoint — what the
     /// stage and the route are read from, exactly as for a request that reached the api's own
     /// endpoint host.
-    pub(super) invoke_path: String,
+    pub(in crate::service) invoke_path: String,
     /// The path the CLIENT addressed the custom domain name at, base path and all: the path of
     /// the request as it was sent, with nothing of the selection consumed out of it.
     ///
@@ -67,34 +71,49 @@ pub(super) struct Arrival<'s, 'r> {
     /// and which stage answer ([`Arrival::invoke_path`]), so the request path a handler behind
     /// the name is told about stays the one the client asked for
     /// (`crate::service::invoke::reported_path`).
-    pub(super) request_path: &'r str,
+    pub(in crate::service) request_path: &'r str,
 }
 
-/// What `addressed` reaches through the account's custom domain names, or `None` when it
-/// reaches none: a host that names no record of the account, and a request no statement of
-/// that record answers.
-pub(super) fn arrival<'s, 'r>(
+/// What a request `addressed` reaches through the account's custom domain names.
+pub(super) fn arrival_addressed<'s, 'r>(
     store: &'s ServiceStore,
     addressed: &Addressed<'r>,
+) -> Option<Arrival<'s, 'r>> {
+    arrival(store, addressed.host, addressed.path, addressed.headers)
+}
+
+/// What a request for `path` on the host `host` carrying `headers` reaches through the
+/// account's custom domain names, or `None` when it reaches none: a host that names no record
+/// of the account, and a request no statement of that record answers.
+///
+/// The three fields rather than one request shape, because the two data planes that ask are
+/// handed the request in different shapes — an already-parsed invoke
+/// ([`arrival_addressed`]) and an opening handshake's own head
+/// ([`crate::service::websocket`]) — and the reading is the same for both.
+pub(in crate::service) fn arrival<'s, 'r>(
+    store: &'s ServiceStore,
+    host: Option<&str>,
+    path: &'r str,
+    headers: &'r dyn crate::service::domain_name_socket::routing::MatchedHeaders,
 ) -> Option<Arrival<'s, 'r>> {
     let Addressing {
         record,
         path,
         carried,
-    } = addressed_record(store, addressed)?;
+    } = addressed_record(store, host, path)?;
     // A rule of the record may condition the selection on a FIELD of the request
     // (`RoutingRuleCondition$MatchHeaders`), `Host` among them, and a client that could not
     // state the name carried it in the PATH instead — so for such a request the name it carried
     // is what that field states ([`AddressedAs`]), and not the address it had to reach this
     // emulator at. Where the client DID state the host, its own field is read as it sent it.
     let addressed_as = AddressedAs {
-        sent: addressed.headers,
+        sent: headers,
         host: &record.domain_name,
     };
     let fields: &dyn crate::service::domain_name_socket::routing::MatchedHeaders = if carried {
         &addressed_as
     } else {
-        addressed.headers
+        headers
     };
     let served = crate::service::domain_name_socket::routing::target(record, path, fields)?;
     Some(Arrival {
@@ -148,7 +167,7 @@ const HOST_FIELD: &str = "host";
 /// leaving it unclaimed would answer it with the emulator declining to place an address the
 /// account itself created.
 pub(super) fn addresses_a_domain_name(store: &ServiceStore, addressed: &Addressed<'_>) -> bool {
-    addressed_record(store, addressed).is_some()
+    addressed_record(store, addressed.host, addressed.path).is_some()
 }
 
 /// The record a client CARRIED the custom domain name of in the reserved path namespace, and
@@ -215,7 +234,8 @@ fn named_record<'s>(store: &'s ServiceStore, host: &str) -> Option<&'s crate::st
 /// control plane.
 fn addressed_record<'s, 'p>(
     store: &'s ServiceStore,
-    addressed: &Addressed<'p>,
+    host: Option<&str>,
+    requested: &'p str,
 ) -> Option<Addressing<'s, 'p>> {
     if store.domain_names.is_empty() {
         return None;
@@ -223,17 +243,17 @@ fn addressed_record<'s, 'p>(
     // The name a client that resolves none of these hosts carried across, which is read
     // BEFORE the host: such a request states the emulator's own endpoint as its host, which
     // stands for no record at all.
-    if let Some((record, path)) = carried_domain_name(store, addressed.path) {
+    if let Some((record, path)) = carried_domain_name(store, requested) {
         return Some(Addressing {
             record,
             path,
             carried: true,
         });
     }
-    if addresses_another_plane(addressed.path) {
+    if addresses_another_plane(requested) {
         return None;
     }
-    let addressed_host = addressed.host?;
+    let addressed_host = host?;
     let host = ::service_common::data_plane_addressing::host_only(addressed_host);
     if host.is_empty() || ::emulator_server::is_loopback_host(host) {
         return None;
@@ -243,7 +263,7 @@ fn addressed_record<'s, 'p>(
     }
     named_record(store, host).map(|record| Addressing {
         record,
-        path: addressed.path,
+        path: requested,
         carried: false,
     })
 }

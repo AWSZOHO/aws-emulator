@@ -99,7 +99,12 @@ const NOT_THIS_DOMAIN_NAME: &str = "Misdirected Request";
 /// handshake its own TLS server runs: a client that completes TCP and then sends nothing, or
 /// stalls part way through the handshake, cannot hold the connection permit the core issued
 /// for it.
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
+///
+/// `pub(in crate::service)` because the READ of the request head that follows it is bounded by
+/// the same span, stated once here: that reading is shared with the api's own socket
+/// (`super::websocket::transport::HEAD_DEADLINE`), so one slow client costs the same wherever
+/// it dials.
+pub(in crate::service) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// How many DISTINCT certificates ONE connection loads key material for.
 ///
@@ -128,10 +133,14 @@ const MAX_CERTIFICATES_PRESENTED: usize =
 /// `callback` is the in-process transport a request accepted there is served over — the handle
 /// the operation that mints the domain name is given (`OperationContext::callback`), kept for
 /// the socket's whole life because a request arriving on it is served by this emulator's own
-/// front door.
+/// front door — and `identity` this service's own vended identity, which a credential presented
+/// to the socket is verified under: both are what the WEBSOCKET plane behind this address needs
+/// to serve a connection that has no request context of its own
+/// ([`super::websocket::transport::WebSocketPlane`]).
 pub async fn open_for_domain_name<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: EmbeddedEmulator,
+    identity: ::smithy_server_runtime::ServiceIdentity,
     domain_name: &str,
 ) -> Result<Opened, String> {
     let shared = (engine as &dyn ::std::any::Any)
@@ -143,7 +152,24 @@ pub async fn open_for_domain_name<Eng: Send + Sync + 'static>(
     let handler = DomainNameSocket {
         state: state.clone(),
         domain_name: domain_name.to_string(),
-        callback,
+        callback: callback.clone(),
+        // The WEBSOCKET data plane, for a client that DIALS a WebSocket api of this account
+        // through this record: an opening handshake accepted here is served by that plane, on
+        // the api stage the record's own statement names
+        // ([`super::websocket::transport::WebSocketPlane`]). An emulator carrying no connection
+        // registry leaves this `None`, and a handshake is then served as the ordinary HTTP
+        // request it is, which is what an address that can switch no protocol answers.
+        plane: match super::websocket::transport::WebSocketPlane::of(engine, callback, identity) {
+            Ok(plane) => Some(plane),
+            Err(reason) => {
+                ::tracing::warn!(
+                    %domain_name,
+                    %reason,
+                    "this custom domain name's address completes no WebSocket handshake"
+                );
+                None
+            }
+        },
         // The shared directory the key material of the certificate this domain name PRESENTS
         // lives in: that certificate is Certificate Manager's resource, in that service's
         // store, which this one cannot see.
@@ -205,6 +231,9 @@ struct DomainNameSocket {
     state: ::engine::ServiceState<ServiceStore>,
     domain_name: String,
     callback: EmbeddedEmulator,
+    /// The WEBSOCKET data plane an opening handshake accepted here is served by, and `None` on
+    /// an emulator that carries nothing to serve one from; see [`open_for_domain_name`].
+    plane: Option<super::websocket::transport::WebSocketPlane>,
     /// The shared directory the serving material of an imported Certificate Manager
     /// certificate lives in, and `None` on an engine that carries none.
     key_material: Option<::engine::ServiceState<CertificateKeyMaterialDirectory>>,
@@ -220,12 +249,44 @@ impl NativeHandler for DomainNameSocket {
         let callback = self.callback.clone();
         let upgrader = self.upgrader.clone();
         let key_material = self.key_material.clone();
+        let plane = self.plane.clone();
         Box::pin(async move {
-            let Some(conn) =
-                negotiated(conn, &state, &domain_name, key_material.as_ref(), upgrader).await
+            let Some(mut conn) = negotiated(conn, &state, &domain_name, key_material.as_ref(), upgrader).await
             else {
                 return;
             };
+            // WHICH of this address's two halves serves the connection, which only the request
+            // head says: an RFC 6455 OPENING HANDSHAKE switches the connection to another
+            // protocol and then carries frames both ways, and a request re-addressed at this
+            // emulator's own front door can do neither — that door serves one buffered request
+            // per call. So the head is read here, by the same reading the api's own socket makes
+            // of it, and a handshake the record answers for is handed to the WebSocket plane
+            // with every byte read replayed to it ([`websocket_stage`]); every other connection
+            // is served exactly as before, its bytes replayed to the HTTP endpoint, which reads
+            // the request the client sent.
+            let (head, offer) =
+                super::websocket::transport::head_offered(&mut conn).await;
+            let upgraded = offer
+                .as_ref()
+                .filter(|offer| offer.is_opening_handshake())
+                .and_then(|offer| websocket_stage(&state, &domain_name, offer));
+            if let (Some((api_id, stage_name)), Some(plane), Some(offer)) = (upgraded, plane, offer)
+            {
+                plane
+                    .serve(
+                        super::websocket::transport::Front::CustomDomainName(domain_name),
+                        super::websocket::transport::Handshaking {
+                            api_id,
+                            stage_name,
+                            offer,
+                            head,
+                        },
+                        conn,
+                    )
+                    .await;
+                return;
+            }
+            let conn: ListenerConn = Box::new(Prefixed::new(head, conn));
             let readdress: Readdress = Arc::new(move |parts: &::http::request::Parts| {
                 invoke_target(&state, &domain_name, parts)
             });
@@ -244,6 +305,46 @@ impl NativeHandler for DomainNameSocket {
             .await;
         })
     }
+}
+
+/// The WEBSOCKET api stage the record `domain_name` serves the opening handshake `offer` with,
+/// or `None` when this address answers it with no WebSocket connection at all.
+///
+/// A WebSocket api behind a custom domain name is DIALLED at that record's address — the client
+/// is handed `wss://{domain}/{base-path}` rather than the api's own `ApiEndpoint` — so what
+/// names the api and the stage is the record's own statement ([`routing::target`], the one
+/// reading every front door of a custom domain name shares), not the path's first segment: the
+/// handshake's path is the base path the statement matched, and a WEBSOCKET api routes by its
+/// `RouteSelectionExpression` rather than by path, so nothing under that base path names a
+/// stage.
+///
+/// `None` for every case this address completes no handshake for, each of which is then served
+/// as the ordinary HTTP request it is — and so answered by the reading that already decides it
+/// ([`invoke_target`]), rather than by a second refusal written here:
+///
+/// * a `Host` this socket does not answer for ([`stands_for_host`]), which the HTTP half
+///   answers [`MISDIRECTED_REQUEST`];
+/// * a record this store no longer holds, and a path no statement of it answers, which that
+///   half answers [`FORBIDDEN`];
+/// * a statement naming an api the account no longer holds, and one naming an HTTP api — an
+///   upgrade request to an HTTP api's stage is an ordinary request to that api's routes, which
+///   is that api's own data plane ([`super::invoke`]) and no handshake.
+fn websocket_stage(
+    state: &::engine::ServiceState<ServiceStore>,
+    domain_name: &str,
+    offer: &super::websocket::transport::Offer,
+) -> Option<(String, String)> {
+    let authority = offer.header(::http::header::HOST.as_str())?;
+    let host = ::service_common::data_plane_addressing::host_only(&authority);
+    if !stands_for_host(domain_name, host) {
+        return None;
+    }
+    let store = state.lock();
+    let record = store.domain_names.get(domain_name)?;
+    let served = routing::target(record, offer.path(), offer.fields())?;
+    let api = store.apis.get(served.api_id)?;
+    (api.protocol_type == crate::state::WEBSOCKET_PROTOCOL_TYPE)
+        .then(|| (served.api_id.to_string(), served.stage.to_string()))
 }
 
 /// The connection with encryption negotiated: terminated HERE under the certificate the
@@ -426,6 +527,22 @@ fn addressed_to_this_domain_name(domain_name: &str, parts: &::http::request::Par
         .or_else(|| parts.uri.host())
         .map(::service_common::data_plane_addressing::host_only)
         .unwrap_or_default();
+    stands_for_host(domain_name, host)
+}
+
+/// Whether the socket opened for the record `domain_name` ANSWERS FOR the authority `host`: the
+/// name it was opened for (a wildcard record standing for one label under its own suffix
+/// included, as `DomainName$DomainName` admits one), or the loopback address the socket landed
+/// on — which is what a client that was handed the published `host:port` sends.
+///
+/// `host` is a host with no userinfo or port, and an EMPTY one names no address at all: a
+/// request that states no authority states none of this record's.
+///
+/// `pub(in crate::service)` because BOTH halves of this socket make the reading — the HTTP half
+/// through [`addressed_to_this_domain_name`], and the opening handshake through the plane that
+/// completes it (`super::websocket::transport::Front`), which is given neither of the core's own
+/// request-level readings because the socket is a native listener.
+pub(in crate::service) fn stands_for_host(domain_name: &str, host: &str) -> bool {
     if host.is_empty() {
         return false;
     }

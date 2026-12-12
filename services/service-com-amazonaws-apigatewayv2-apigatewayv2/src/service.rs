@@ -415,15 +415,24 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for HttpApiDataPlane<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            if invoke::claims_request(&*self.engine, req) {
-                return invoke::serve(&*self.engine, req, ctx).await;
-            }
-            // A WebSocket opening handshake arriving at this emulator's own endpoint: the
-            // two steps API Gateway decides BEFORE it answers one — the `$connect` route's
-            // authorizer and that route's own integration — are performed over this same
-            // transport, and only the `101` an admitted handshake earns is beyond this seam.
+            // A WebSocket opening handshake FIRST: the two steps API Gateway decides BEFORE it
+            // answers one — the `$connect` route's authorizer and that route's own integration
+            // — are performed over this same transport, and only the `101` an admitted
+            // handshake earns is beyond this seam.
+            //
+            // Ahead of the HTTP plane's own claim because the two overlap on ONE request: the
+            // front door of a CUSTOM DOMAIN NAME is the account's, so the HTTP plane claims
+            // every request addressed to such a name — a handshake dialled through a name that
+            // fronts a WEBSOCKET api among them ([`invoke::claims_request`]), which that plane
+            // serves no api for. A handshake this plane resolves to a WEBSOCKET api's stage is
+            // this plane's to answer; an upgrade request to an HTTP api's stage resolves none
+            // here (`websocket::claims_request` reads only a WEBSOCKET api) and is served below
+            // as the ordinary request to that api's routes it is.
             if websocket::claims_request(&*self.engine, req) {
                 return websocket::serve_with_transport(&*self.engine, req, ctx).await;
+            }
+            if invoke::claims_request(&*self.engine, req) {
+                return invoke::serve(&*self.engine, req, ctx).await;
             }
             // Unreachable: `override_operation` names this only for a request the data
             // plane claims.

@@ -10,6 +10,24 @@ Issue-Commit: 70ba9b30ff737e251ece75b1ccb68cd2f4d57d0b
 
 > _Note: this issue was identified against the code base at commit `70ba9b30ff737e251ece75b1ccb68cd2f4d57d0b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _RESOLUTION: the capability this report names is implemented and tested — a WEBSOCKET api
+> published behind a custom domain name is SERVED at that record's own address (the record's
+> socket completes the RFC 6455 opening handshake on the api stage its own statement names,
+> carries the frames, and registers the connection the `@connections` management API then
+> delivers to and answers `410 GoneException` for once the peer closed), and a handshake made
+> under the record's name at this emulator's own endpoint is answered the address of the socket
+> that completes it. The rule and its span are held by
+> `services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/websocket_custom_domain_handshake.rs`._
+>
+> _Still open, and NOT this cause: the two recorded checks keep ending at the harness's 60 s cap
+> on the client's own DIAL (`_open_patiently`), because the value a client is handed for a custom
+> domain name (`DomainNameConfiguration$ApiGatewayDomainName`) is a port-less DNS host while a
+> resource listener's port is assigned by the core — so a client that resolves the published host
+> and dials it reaches no socket of this emulator. That addressing cause is filed on its own in
+> `issues/things-that-do-not-work/20261025T210904Z-acm-apigatewayv2-a-regional-custom-domain-never-presents.md`
+> and `issues/things-that-do-not-work/20261027T053233Z-apigatewayv2-9-net-new-root-causes-api-mapping.md`,
+> which every custom-domain data-plane check of the corpus waits on._
+
 ## Operation
 PostToConnection
 

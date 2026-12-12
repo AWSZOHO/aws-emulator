@@ -289,6 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let opened = crate::service::domain_name_socket::open_for_domain_name(
             &*self.engine,
             ctx.callback().clone(),
+            ctx.identity().clone(),
             &input.domain_name,
         )
         .await;
