@@ -162,10 +162,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = crate::state::page_size(input.max_results);
 
         let mut store = state.lock();
+        // The runs of a job are what this operation addresses (the model binds it under the
+        // job's run collection), and a listing whose job this account holds nothing under is
+        // refused about the job's name in the form THIS site words a job miss in — the same
+        // definite-article sentence the run read states — rather than the bare-kind sentence
+        // a lookup of the job itself states.
         if !store.jobs.contains_key(&input.name) {
             return Err(ListJobRunsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message("Job", &input.name)),
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
+                        "Job",
+                        &input.name,
+                    )),
                 },
             )
             .into());

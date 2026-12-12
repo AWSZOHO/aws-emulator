@@ -150,17 +150,25 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 ///
 /// A kind's sentence is a property of the RESOURCE, and almost every refusal is worded by
 /// the kind alone — but not quite every one: the recipe PUBLISH states the recipe sentence
-/// without its terminating period while every recipe read ends in one, the run-addressing
-/// operations state a missing JOB with the definite article where every job lookup states
-/// the bare kind (the run READ ending in a period and the run STOP not), and the
-/// project-session START states the project sentence without its terminating period while
-/// every project read ends in one, and the ruleset CREATE states a missing DATASET in the
-/// past tense where every dataset lookup states `wasn't found.`. What decides those is
-/// therefore the site the refusal is stated at, and a site off this list keeps its kind's
-/// form, so one row here can never reword another operation.
-const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 5] = [
+/// without its terminating period while every recipe read ends in one, the operations that
+/// address a job's RUNS state a missing JOB with the definite article and the kind in lower
+/// case where every lookup of the job itself states the bare kind (the run READ and the run
+/// LISTING ending in a period and the run STOP not), and the project-session START states
+/// the project sentence without its terminating period while every project read ends in one,
+/// and the ruleset CREATE states a missing DATASET in the past tense where every dataset
+/// lookup states `wasn't found.`. What decides those is therefore the site the refusal is
+/// stated at, and a site off this list keeps its kind's form, so one row here can never
+/// reword another operation.
+///
+/// The run sites are the operations the model binds UNDER the job's run collection
+/// (`GET /jobs/{Name}/jobRuns`, `GET /jobs/{Name}/jobRun/{RunId}`,
+/// `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun`); an operation bound at the job itself
+/// (`/jobs/{Name}`, `POST /jobs/{Name}/startJobRun`) is no run site and keeps the job
+/// kind's own sentence.
+const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 6] = [
     ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
     ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
+    ("ListJobRuns", "Job", NotFoundForm::ArticleSentence),
     ("StopJobRun", "Job", NotFoundForm::ArticlePredicate),
     (
         "StartProjectSession",

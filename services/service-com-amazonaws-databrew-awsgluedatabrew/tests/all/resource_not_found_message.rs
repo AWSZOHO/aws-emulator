@@ -144,7 +144,10 @@ fn not_found_cases() -> Vec<NotFoundCase> {
         NotFoundCase {
             case: "ListJobRuns",
             request: |name| ("GET", format!("/jobs/{}/jobRuns", label(name)), None),
-            expected: |name| format!("Job {name} wasn't found."),
+            // The runs of the job are what this operation addresses, so a missing job is
+            // stated in the run sites' definite-article form; see
+            // `tests/all/job_run_lookup_missing_job_wording.rs`.
+            expected: |name| missing_job_message(name),
             name_max: 240,
         },
         NotFoundCase {
@@ -402,8 +405,8 @@ fn pair_message(job: &str, run_id: &str) -> String {
     format!("Job Run with job name: {job} and runId: {run_id} was not found.")
 }
 
-/// The sentence a run lookup words a missing JOB with: the definite article and the kind in
-/// lower case, around the name the request carried.
+/// The sentence an operation addressing a job's RUNS words a missing JOB with: the definite
+/// article and the kind in lower case, around the name the request carried.
 fn missing_job_message(job: &str) -> String {
     format!("The job {job} wasn't found.")
 }
@@ -545,12 +548,11 @@ async fn each_sentence_varies_with_the_request_and_leaves_job_lookups_alone() {
         error_message(&other_job)
     );
 
-    // A lookup addressed by the job name ALONE is not a run lookup, so it keeps the
-    // sentence the job kind's own lookups state: the run lookup's two sentences reach the
-    // operation whose identifier is the pair, and no further.
+    // An operation bound at the JOB itself addresses no run, so it keeps the sentence the
+    // job kind's own lookups state: the run sites' sentences reach the operations bound
+    // under the job's run collection, and no further.
     for (case, method, uri) in [
         ("DescribeJob", "GET", "/jobs/absent-job"),
-        ("ListJobRuns", "GET", "/jobs/absent-job/jobRuns"),
         ("StartJobRun", "POST", "/jobs/absent-job/startJobRun"),
         ("DeleteJob", "DELETE", "/jobs/absent-job"),
     ] {

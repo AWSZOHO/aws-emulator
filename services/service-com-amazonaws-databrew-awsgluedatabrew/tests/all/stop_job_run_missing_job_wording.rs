@@ -3,10 +3,11 @@
 //! THE RULE UNDER TEST: a `ResourceNotFoundException` message is worded by the SITE that
 //! states it — the operation together with the kind of resource it addressed — so a refusal
 //! takes its kind's own sentence only where the site is not recorded wording it
-//! differently. The two run-addressing operations (`DescribeJobRun` and `StopJobRun`, which
-//! the model binds to `Name` + `RunId` path labels) state a missing JOB with the definite
-//! article and the kind in LOWER case, where every plain job lookup states the capitalised
-//! bare kind; the stop's sentence carries no terminating period while the read's does. The
+//! differently. The operations the model binds under a job's RUN collection
+//! (`DescribeJobRun` and `StopJobRun` on `Name` + `RunId`, and `ListJobRuns` on `Name`)
+//! state a missing JOB with the definite article and the kind in LOWER case, where every
+//! lookup of the job itself states the capitalised bare kind; the stop's sentence carries
+//! no terminating period while the read's and the listing's do. The
 //! only VARIABLE part of either sentence is the identifier the request looked the job up
 //! by, taken from the `Name` path label.
 //!
@@ -138,6 +139,18 @@ async fn the_neighbouring_sites_keep_their_own_sentences() {
         described.error_message()
     );
 
+    // The run LISTING of the same missing job states that same article sentence: it, too,
+    // addresses the job's runs rather than the job.
+    let listed = emulator
+        .call("GET", &format!("/jobs/{absent}/jobRuns"), None)
+        .await;
+    assert_eq!(
+        listed.error_message(),
+        described_missing_job_message(absent),
+        "case \"ListJobRuns of a missing job\": expected the run sites' article sentence, got {:?}",
+        listed.error_message()
+    );
+
     // The two run-addressing sentences differ only in that period, so the stop's is a
     // prefix of the read's and not the same string.
     let stopped = stop(&emulator, absent, run_id).await;
@@ -194,11 +207,10 @@ async fn the_neighbouring_sites_keep_their_own_sentences() {
         stopped_unknown.status, stopped_unknown.body
     );
 
-    // A lookup addressed by the job name ALONE is no run site, so it states the sentence
+    // An operation bound at the job itself addresses no run, so it states the sentence
     // the job kind's own lookups state.
     for (case, method, uri) in [
         ("DescribeJob", "GET", format!("/jobs/{absent}")),
-        ("ListJobRuns", "GET", format!("/jobs/{absent}/jobRuns")),
         ("StartJobRun", "POST", format!("/jobs/{absent}/startJobRun")),
         ("DeleteJob", "DELETE", format!("/jobs/{absent}")),
     ] {
