@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetStorageProfileForQueue
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetStorageProfileForQueue`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetStorageProfileForQueue::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +149,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetStorageProfileForQueue` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetStorageProfileForQueueErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetStorageProfileForQueue"))
+        // A read (`@readonly`): nothing here writes, so a later caller sees exactly what
+        // it would have seen had this call never happened.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetStorageProfileForQueueErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let store = state.lock();
+
+        // The profile is reached through the queue's own path
+        // (`/farms/{farmId}/queues/{queueId}/storage-profiles/{storageProfileId}`), so the
+        // levels are resolved in the order that path nests them and the 404 names the level
+        // that is missing.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(GetStorageProfileForQueueErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        }
+        let Some(queue) = store.queue(&input.farm_id, &input.queue_id) else {
+            return Err(GetStorageProfileForQueueErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+            )
+            .into());
+        };
+
+        // A queue's `allowedStorageProfileIds` is what names the storage profiles that queue
+        // works with, so a profile the queue does not allow is no more reachable through the
+        // queue's path than one its farm does not hold at all.
+        let allowed = queue
+            .allowed_storage_profile_ids
+            .as_deref()
+            .is_some_and(|allowed| allowed.contains(&input.storage_profile_id));
+        let Some(profile) = store
+            .storage_profile(&input.farm_id, &input.storage_profile_id)
+            .filter(|_| allowed)
+        else {
+            return Err(GetStorageProfileForQueueErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_STORAGE_PROFILE,
+                    &input.storage_profile_id,
+                ),
+            )
+            .into());
+        };
+
+        Ok(GetStorageProfileForQueueOutput {
+            storage_profile_id: profile.storage_profile_id.clone(),
+            display_name: profile.display_name.clone(),
+            os_family: profile.os_family.clone(),
+            // "The location of the files for the storage profile WITHIN THE QUEUE"
+            // (`smithy_query(query="doc", shape="GetStorageProfileForQueueResponse",
+            // member="fileSystemLocations")`): the queue-scoped view of the profile's
+            // locations rather than all of them, which is what `GetStorageProfile` reports.
+            // A profile carrying no list at all still carries none here.
+            file_system_locations: profile.file_system_locations.as_deref().map(|locations| {
+                locations_within_queue(
+                    locations,
+                    queue.required_file_system_location_names.as_deref(),
+                )
+            }),
+        })
     }
+}
+
+/// The locations of `locations` that lie within a queue requiring `required_names`, in the
+/// order the profile holds them.
+///
+/// A queue states the file system locations its work needs by NAME
+/// (`requiredFileSystemLocationNames`, "a list of the required file system location names in
+/// the queue"), and those names address locations of the storage profiles the queue allows.
+/// So a location lies within the queue exactly when the queue requires it by name, whatever
+/// type it is: a location the queue does not require belongs to the work of some other
+/// queue, even when one profile describes both. A queue requiring nothing therefore reaches
+/// none of the profile's locations, and a name the profile has no location for adds none.
+fn locations_within_queue(
+    locations: &[FileSystemLocation],
+    required_names: Option<&[String]>,
+) -> Vec<FileSystemLocation> {
+    let required_names = required_names.unwrap_or_default();
+    locations
+        .iter()
+        .filter(|location| required_names.contains(&location.name))
+        .cloned()
+        .collect()
 }
