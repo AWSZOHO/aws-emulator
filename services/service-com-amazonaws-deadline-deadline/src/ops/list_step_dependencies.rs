@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStepDependencies
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStepDependencies`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStepDependencies::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the steps one step of a job waits for — one end of the job's step dependency
+//! graph — a page at a time.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +154,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStepDependencies` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStepDependenciesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStepDependencies"))
+        // A report: the only writes it makes are the status moves the clock already made
+        // due on the job whose steps it reports (see `crate::state::Job::settle`).
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListStepDependenciesErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // A step is reached only through its own job, its queue and its farm, so each level
+        // this store does not hold is reported as that level.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(ListStepDependenciesErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        }
+        if store.queue(&input.farm_id, &input.queue_id).is_none() {
+            return Err(ListStepDependenciesErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+            )
+            .into());
+        }
+        let Some(job) = store.settled_job(&input.farm_id, &input.queue_id, &input.job_id) else {
+            return Err(ListStepDependenciesErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_JOB, &input.job_id),
+            )
+            .into());
+        };
+        if !job.steps.iter().any(|step| step.step_id == input.step_id) {
+            return Err(ListStepDependenciesErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_STEP, &input.step_id),
+            )
+            .into());
+        }
+
+        // Declared order: the edges are the ones this step's own declaration named, in that
+        // order, so paging over the list is stable and a page is the slice a token names.
+        let edges = job.step_dependencies(&input.step_id);
+        let ids: Vec<String> = edges.iter().map(|edge| edge.step_id.clone()).collect();
+        let (page, next_token) =
+            crate::state::page_keys(&ids, input.next_token.as_deref(), input.max_results).map_err(
+                |message| {
+                    ListStepDependenciesError::from(
+                        ListStepDependenciesErrorModeled::ValidationException(
+                            crate::state::field_validation_failed("nextToken", &message),
+                        ),
+                    )
+                },
+            )?;
+
+        let dependencies = page
+            .iter()
+            .filter_map(|step_id| edges.iter().find(|edge| &edge.step_id == step_id))
+            .map(|edge| StepDependency {
+                step_id: edge.step_id.clone(),
+                // Whether the wait this edge describes is over, which is the same answer
+                // the step at the other end of it reports for it.
+                status: edge.status.clone(),
+            })
+            .collect();
+
+        Ok(ListStepDependenciesOutput {
+            dependencies,
+            next_token,
+        })
     }
 }

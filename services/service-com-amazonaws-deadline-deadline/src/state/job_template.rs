@@ -12,8 +12,11 @@
 //! ## What is read
 //!
 //! An Open Job Description job template (`specificationVersion: jobtemplate-2023-09`)
-//! declares `steps`, each with a `name`, an optional `parameterSpace` and optional
-//! `stepEnvironments`, beside the job's own `jobEnvironments`. A step's tasks are one per
+//! declares `steps`, each with a `name`, an optional `parameterSpace`, optional
+//! `stepEnvironments` and optional `dependencies`, beside the job's own `jobEnvironments`.
+//! A step's `dependencies` name the OTHER steps of the same template it waits for
+//! (`dependencies: [{dependsOn: <step name>}]`), which is the job's step dependency graph.
+//! A step's tasks are one per
 //! point of its parameter space: the CARTESIAN PRODUCT of the values each
 //! `taskParameterDefinitions` entry declares, which is the space when the step associates
 //! its parameters no other way, and exactly one task with no parameters for a step that
@@ -36,9 +39,12 @@
 //!   comma-separated `<value>` / `<start>-<end>` / `<start>-<end>:<step>` items over
 //!   non-negative values, or a range carrying a `{{...}}` reference to be resolved from
 //!   elsewhere in the template;
+//! * a step whose `dependencies` are not a list of entries naming a step of this same
+//!   template, since an edge to a step that is not declared is an edge to nothing;
 //! * a name, a value or a count the model or the bounds below cannot carry: more than
-//!   [`MAX_TEMPLATE_STEPS`] steps, more than [`MAX_PARAMETERS_PER_STEP`] task parameters or
-//!   [`MAX_TEMPLATE_ENVIRONMENTS`] environments on one step, a step whose product is larger
+//!   [`MAX_TEMPLATE_STEPS`] steps, more than [`MAX_PARAMETERS_PER_STEP`] task parameters,
+//!   [`MAX_TEMPLATE_ENVIRONMENTS`] environments or [`MAX_TEMPLATE_STEPS`] dependencies on
+//!   one step, a step whose product is larger
 //!   than [`MAX_TASKS_PER_STEP`], a whole template whose steps together cost more than
 //!   [`MAX_TEMPLATE_TASK_BYTES`] of stored work, a step or environment name the `StepName` /
 //!   `EnvironmentId` shapes do not accept, or a parameter name or value the bounds below or
@@ -141,6 +147,9 @@ pub struct DeclaredStep {
     /// The names of the step's own environments, in declared order: a session running one
     /// of this step's tasks enters them after the job's.
     pub environments: Vec<String>,
+    /// The names of the steps this one declared a dependency on, in declared order: the
+    /// work this step waits for.
+    pub dependencies: Vec<String>,
     /// One entry per task, each the parameters that task runs with. A step with no
     /// parameter space declares exactly one task, with no parameters.
     pub tasks: Vec<HashMap<String, TaskParameterValue>>,
@@ -208,6 +217,14 @@ pub fn job_template_work(
         work.fully_read &= fully_read;
         work.steps.push(step);
     }
+    // A dependency is an edge between two steps of THIS template, so an edge naming a step
+    // the template does not declare is an edge this reader has not read: the work it
+    // describes is not the work the document describes.
+    work.fully_read &= work.steps.iter().all(|step| {
+        step.dependencies
+            .iter()
+            .all(|name| work.steps.iter().any(|other| &other.name == name))
+    });
     work.task_bytes = MAX_TEMPLATE_TASK_BYTES.saturating_sub(allowance);
     Ok(work)
 }
@@ -242,16 +259,57 @@ fn declared_step(declared: &Value, allowance: &mut usize) -> (DeclaredStep, bool
             Vec::new()
         }
     };
+    let dependencies = match dependency_names(declared.get("dependencies")) {
+        Some(names) => names,
+        None => {
+            fully_read = false;
+            Vec::new()
+        }
+    };
     let (tasks, tasks_read) = declared_tasks(declared.get("parameterSpace"), allowance);
     fully_read &= tasks_read;
     (
         DeclaredStep {
             name,
             environments,
+            dependencies,
             tasks,
         },
         fully_read,
     )
+}
+
+/// The step names a step's `dependencies` list declares, in declared order, or `None` when
+/// the list is not one this reader enumerates.
+///
+/// An Open Job Description step declares each edge as an entry naming the step it waits for
+/// (`dependencies: [{dependsOn: <step name>}]`), so an entry that names no step, or a
+/// `dependencies` that is not a list, is work this reader has not read. One step cannot
+/// depend on more steps than a template may declare ([`MAX_TEMPLATE_STEPS`]), which bounds
+/// the names one step stores the way every other list read out of a template is bounded.
+///
+/// An edge between two steps EXISTS once, so a name the list repeats is kept once, at the
+/// position it was first declared at: the graph is a set of edges, not a bag.
+fn dependency_names(declared: Option<&Value>) -> Option<Vec<String>> {
+    let declared = match declared {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(Value::Array(dependencies)) => dependencies,
+        Some(_) => return None,
+    };
+    if declared.len() > MAX_TEMPLATE_STEPS {
+        return None;
+    }
+    let mut names: Vec<String> = Vec::with_capacity(declared.len());
+    for dependency in declared {
+        let name = dependency.get("dependsOn")?.as_str()?;
+        if name.is_empty() || name.len() > MAX_STEP_NAME {
+            return None;
+        }
+        if !names.iter().any(|held| held == name) {
+            names.push(name.to_string());
+        }
+    }
+    Some(names)
 }
 
 /// The tasks a step's `parameterSpace` declares, and whether all of them were read.

@@ -227,9 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 updated_by: step.updated_by.clone(),
                 started_at: step.started_at().map(crate::state::timestamp),
                 ended_at: step.ended_at().map(crate::state::timestamp),
-                // Nothing in this store holds a dependency between steps, so there is no
-                // resolved or unresolved count to report.
-                dependency_counts: None,
+                // How many of this step's dependency edges are resolved and how many are
+                // not, in both directions; a step in no edge at all is in no dependency
+                // relationship, so it has no counts to report.
+                dependency_counts: job.step_dependency_counts(&step.step_id),
             });
         }
 

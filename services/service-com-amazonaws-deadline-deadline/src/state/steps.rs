@@ -288,6 +288,10 @@ pub struct Step {
     pub updated_by: Option<String>,
     /// The names of the step's own environments, in declared order.
     pub environments: Vec<String>,
+    /// The names of the steps this one declared a dependency on, in declared order: the
+    /// work it waits for, as its job's template named it. The edges are resolved to the
+    /// step ids of the job that holds both ends (see `super::step_dependencies`).
+    pub dependencies: Vec<String>,
     /// The step's tasks, in the order its parameter space enumerates them.
     pub tasks: Vec<Task>,
 }
@@ -482,6 +486,9 @@ impl ComAmazonawsDeadlineDeadlineState {
                 updated_at: None,
                 updated_by: None,
                 environments: declared.environments.clone(),
+                // The edges this step declared, as the template named them: the step the
+                // edge points at is resolved through the job that holds both of them.
+                dependencies: declared.dependencies.clone(),
                 tasks,
             });
         }
@@ -629,6 +636,10 @@ impl ComAmazonawsDeadlineDeadlineState {
                 updated_at: None,
                 updated_by: None,
                 environments: step.environments.clone(),
+                // The copy declares the same work, so it waits for the same steps — by
+                // name, which is what the template declared and what the copied steps
+                // carry.
+                dependencies: step.dependencies.clone(),
                 tasks,
             });
         }

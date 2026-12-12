@@ -31,6 +31,10 @@ pub use queue_environments::*;
 mod steps;
 pub use steps::*;
 
+/// The dependency graph a job's steps form, and what each edge of it waits for.
+mod step_dependencies;
+pub use step_dependencies::*;
+
 /// Reading the work \u2014 steps, tasks, environments \u2014 out of a job template.
 mod job_template;
 pub use job_template::*;

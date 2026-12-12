@@ -114,6 +114,9 @@ pub struct JobEntityStep {
     pub name: String,
     /// The names of the step's own environments, in declared order.
     pub environments: Vec<String>,
+    /// The names of the steps this one waits for, in declared order, as its job's template
+    /// declared them (see `super::step_dependencies`).
+    pub dependencies: Vec<String>,
 }
 
 /// One environment the assigned job's QUEUE holds, with the template that declares it.
@@ -221,6 +224,7 @@ impl ComAmazonawsDeadlineDeadlineState {
                     step_id: step.step_id.clone(),
                     name: step.name.clone(),
                     environments: step.environments.clone(),
+                    dependencies: step.dependencies.clone(),
                 })
                 .collect(),
             job_environments: job.environments.clone(),
@@ -345,7 +349,7 @@ pub fn step_details_entity(
         step_id: step_id.to_string(),
         schema_version,
         template: document_of(declared),
-        dependencies: declared_dependencies(declared, source),
+        dependencies: declared_dependencies(&source.steps[index], source),
         // As on `jobDetails`: no extension declaration is read out of a template, and this
         // service resolves no symbol table — the worker resolves the template's references
         // itself.
@@ -487,25 +491,22 @@ fn declared_environment(
     Ok((version, document_of(declared)))
 }
 
-/// The step ids one declared step depends on, in declared order.
+/// The step ids one step waits for, in declared order.
 ///
 /// An Open Job Description step declares its dependencies by step NAME
-/// (`dependencies: [{dependsOn: <name>}]`), and the entity reports them as `StepId`s
-/// (`DependenciesList`), so each name is resolved to the id of the step of THIS job that
-/// carries it. A name no step of the job carries names no dependency the job holds, and is
-/// left out rather than reported as an id that resolves to nothing.
-fn declared_dependencies(declared: &Value, source: &JobEntitySource) -> Vec<String> {
-    let Some(dependencies) = declared.get("dependencies").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    dependencies
+/// (`dependencies: [{dependsOn: <name>}]`, stored on the step when the job was created),
+/// and the entity reports them as `StepId`s (`DependenciesList`), so each name is resolved
+/// to the id of the step of THIS job that carries it. A name no step of the job carries
+/// names no dependency the job holds, and is left out rather than reported as an id that
+/// resolves to nothing.
+fn declared_dependencies(step: &JobEntityStep, source: &JobEntitySource) -> Vec<String> {
+    step.dependencies
         .iter()
-        .filter_map(|dependency| dependency.get("dependsOn").and_then(Value::as_str))
         .filter_map(|name| {
             source
                 .steps
                 .iter()
-                .find(|step| step.name == name)
+                .find(|step| &step.name == name)
                 .map(|step| step.step_id.clone())
         })
         .collect()
