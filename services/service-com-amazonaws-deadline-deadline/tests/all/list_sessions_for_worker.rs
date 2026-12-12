@@ -105,6 +105,11 @@ impl Scheduled {
     }
 
     /// Create a job of one step holding `tasks` tasks under this fixture's queue.
+    ///
+    /// The create answers 200, the status the recorded wire answers a minted job with and
+    /// the one every other create of this API answers with — not the stale 201 the on-disk
+    /// model's `@http` binding for `CreateJob` still declares (see `SUCCESS_STATUS` in
+    /// `src/ops/create_job.rs`, which the other suites of this crate assert alike).
     async fn job(&self, name: &str, tasks: i64) -> String {
         let (status, created) = self
             .emulator

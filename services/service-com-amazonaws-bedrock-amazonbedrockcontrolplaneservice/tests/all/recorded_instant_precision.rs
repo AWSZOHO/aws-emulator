@@ -24,6 +24,13 @@
 //!    write that minted it, the read of it, and the listing it appears in — so a member
 //!    reporting `createdAt` and one reporting `updatedAt` are both covered wherever they are
 //!    served.
+//! 3. The TEXT a reported instant is served as, over the same sub-second offsets as (1) but
+//!    driven through the HTTP response rather than the projection alone: a stored instant is
+//!    fixed in the store and the listing's rows and the read of the same revision must each
+//!    carry exactly the instant that offset's whole-millisecond truncation names. This is
+//!    what a strict RFC 3339 reader sees, and (1) alone cannot show it because a row there
+//!    never leaves the projection and the end-to-end rows of (2) read whatever offset the
+//!    host clock happened to hand over.
 
 use std::time::{Duration, SystemTime};
 
@@ -360,6 +367,141 @@ async fn a_guardrail_reports_its_instants_at_millisecond_resolution() {
             assert_eq!(
                 reported, listed,
                 "case {name:?} / {member}: the read and the listing report one instant"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 3. The TEXT a reported instant is served as, end to end.
+// ---------------------------------------------------------------------------------------
+
+/// The RFC 3339 text an instant of [`AT_SECONDS`] plus `millis` whole milliseconds must be
+/// served as.
+///
+/// The calendar half is rendered by the crate that owns calendars, from the WHOLE second
+/// alone; the fraction is this table's own, so a row pins the digits between the second and
+/// the `Z` independently of whatever renders them. A `date-time` fraction carries no
+/// trailing zero and a whole second carries no fraction at all — the form
+/// `aws_smithy_types` writes for every instant it states in full.
+fn expected_text(millis: u32) -> String {
+    let whole = ::aws_smithy_types::DateTime::from_secs(
+        i64::try_from(AT_SECONDS).expect("the table's second fits a wire timestamp"),
+    )
+    .fmt(::aws_smithy_types::date_time::Format::DateTime)
+    .expect("a whole second renders");
+    let seconds = whole.strip_suffix('Z').unwrap_or(&whole).to_string();
+    let digits = format!("{millis:03}");
+    let digits = digits.trim_end_matches('0');
+    if digits.is_empty() {
+        format!("{seconds}Z")
+    } else {
+        format!("{seconds}.{digits}Z")
+    }
+}
+
+/// Fix every instant the stored policy `policy_arn` holds — the draft's two, and the instant
+/// each version cut from it was taken at — at `at`.
+///
+/// The record is reached through the very store the handlers read
+/// (`bedrock::state::service_state` over the harness's shared engine), so what a row fixes
+/// is what the next request finds: that is what lets a row name the sub-second offset the
+/// response must report, instead of taking whichever one the host clock happened to hand the
+/// create.
+fn record_instants_at(emu: &Emulator, policy_arn: &str, at: SystemTime) {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    let mut store = state.lock();
+    let policy = store
+        .automated_reasoning_policy_mut(policy_arn)
+        .unwrap_or_else(|| panic!("the store must hold the policy {policy_arn}"));
+    policy.created_at = at;
+    policy.updated_at = at;
+    for version in policy.versions.values_mut() {
+        version.created_at = at;
+    }
+}
+
+#[tokio::test]
+async fn a_listed_summary_serves_a_recorded_instant_at_whole_milliseconds() {
+    let emu = emulator();
+    let created = create_policy(&emu, "served instant probe").await;
+    assert_eq!(
+        created.status, 200,
+        "CreateAutomatedReasoningPolicy must answer 200, got {} {:?}",
+        created.status, created.body
+    );
+    let policy_arn = created.text("policyArn");
+    let cut = create_policy_version(&emu, &policy_arn, &created.text("definitionHash")).await;
+    assert_eq!(
+        cut.status, 200,
+        "CreateAutomatedReasoningPolicyVersion must answer 200, got {} {:?}",
+        cut.status, cut.body
+    );
+    let versioned = format!("{policy_arn}:{}", cut.text("version"));
+
+    // Rows differ in the sub-second offset the store holds, spanning the span a millisecond
+    // truncation can move: the same table the projection is driven over, taken through the
+    // HTTP response this time.
+    for row in OFFSET_CASES {
+        let case = row.case;
+        record_instants_at(
+            &emu,
+            &policy_arn,
+            SystemTime::UNIX_EPOCH + Duration::new(AT_SECONDS, row.nanos),
+        );
+        let expected = expected_text(row.millis);
+
+        // The unversioned filter lists the policy's draft AND the version cut from it, so one
+        // listing carries both rows the summary projection serves.
+        let listing = emu
+            .call(
+                "GET",
+                &format!(
+                    "/automated-reasoning-policies?policyArn={}",
+                    label(&policy_arn)
+                ),
+                None,
+            )
+            .await;
+        assert_eq!(
+            listing.status, 200,
+            "case {case}: ListAutomatedReasoningPolicies must answer 200, got {} {:?}",
+            listing.status, listing.body
+        );
+        for (revision, arn) in [("draft", &policy_arn), ("version", &versioned)] {
+            let summary = row_named(
+                case,
+                &listing,
+                "policyArn",
+                "automatedReasoningPolicySummaries",
+                arn,
+            );
+            for member in ["createdAt", "updatedAt"] {
+                let text = row_text(case, &summary, member);
+                let view = format!("{case} / listed {revision} / {member}");
+                assert_millisecond_instant(&view, &text);
+                assert_eq!(
+                    text, expected,
+                    "case {view}: expected {expected:?}, got {text:?}"
+                );
+            }
+        }
+
+        // The read of the same revision serves the one text its listing row does.
+        let read = get_policy(&emu, &policy_arn).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case}: GetAutomatedReasoningPolicy must answer 200, got {} {:?}",
+            read.status, read.body
+        );
+        for member in ["createdAt", "updatedAt"] {
+            let text = read.text(member);
+            let view = format!("{case} / GetAutomatedReasoningPolicy / {member}");
+            assert_millisecond_instant(&view, &text);
+            assert_eq!(
+                text, expected,
+                "case {view}: expected {expected:?}, got {text:?}"
             );
         }
     }
