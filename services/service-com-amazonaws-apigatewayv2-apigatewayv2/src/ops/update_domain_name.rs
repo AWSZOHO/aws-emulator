@@ -211,10 +211,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 requested_configurations
                     .clone()
                     .unwrap_or_else(|| record.configurations.clone()),
-                input
-                    .mutual_tls_authentication
-                    .clone()
-                    .or_else(|| record.mutual_tls_authentication.clone()),
+                input.mutual_tls_authentication.clone().or_else(|| {
+                    record
+                        .mutual_tls_authentication
+                        .as_ref()
+                        .map(|held| held.configuration.clone())
+                }),
             )
         };
         let (configurations, mutual_tls) = patched;
@@ -228,6 +230,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(bad_request(&message));
         }
+
+        // A patch that CARRIES a truststore configures one, so that truststore is processed
+        // the way the create processes its own: the object is read and every certificate in
+        // it weighed, with no lock held, and the report replaces the one the record carried
+        // for the truststore it was rotated off. A patch that names none leaves both the
+        // configuration and its report exactly as they were. See
+        // `crate::state::mutual_tls_truststore`.
+        let patched_truststore = match input.mutual_tls_authentication {
+            Some(configuration) => Some(
+                crate::state::mutual_tls_truststore::resolve_truststore(
+                    ctx,
+                    &region,
+                    configuration,
+                    now,
+                )
+                .await,
+            ),
+            ::std::option::Option::None => ::std::option::Option::None,
+        };
 
         let mut store = state.lock();
 
@@ -251,8 +272,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(routing_mode) = routing_mode {
             record.routing_mode = routing_mode;
         }
-        if let Some(mutual_tls) = input.mutual_tls_authentication {
-            record.mutual_tls_authentication = Some(mutual_tls);
+        if let Some(truststore) = patched_truststore {
+            record.mutual_tls_authentication = Some(truststore);
         }
         if let Some(configurations) = requested_configurations {
             // The endpoints a domain name is served on only migrate when they actually

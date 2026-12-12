@@ -225,6 +225,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // A truststore is PROCESSED by the call that configures it: the warnings
+        // `MutualTlsAuthentication$TruststoreWarnings` reports are a property of the bundle's
+        // bytes, so the object the URI names is read and every certificate in it weighed
+        // before the record is written — and the report is then held on the record, so every
+        // later reader echoes the one this call produced. See
+        // `crate::state::mutual_tls_truststore`.
+        let processed_at = ::std::time::SystemTime::now();
+        let mutual_tls_authentication = match input.mutual_tls_authentication {
+            Some(configuration) => Some(
+                crate::state::mutual_tls_truststore::resolve_truststore(
+                    ctx,
+                    &region,
+                    configuration,
+                    processed_at,
+                )
+                .await,
+            ),
+            ::std::option::Option::None => ::std::option::Option::None,
+        };
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator — see the note in `create_api`.
             return Err(crate::scaffolded::Scaffolded::not_implemented(
@@ -355,7 +375,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             domain_name_id: domain_id,
             domain_name: input.domain_name.clone(),
             configurations,
-            mutual_tls_authentication: input.mutual_tls_authentication,
+            mutual_tls_authentication,
             routing_mode,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             // A domain name this service mints serves the endpoints the request named

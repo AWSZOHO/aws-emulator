@@ -101,6 +101,13 @@ http-body-util = "0.1"
 # Balancing crates terminate a listener's handshake with.
 rustls = { workspace = true }
 tokio-rustls = "0.26"
+# The PEM and X.509 readers a custom domain name's mutual-TLS TRUSTSTORE is processed with
+# (`src/state/mutual_tls_truststore.rs`): `MutualTlsAuthentication$TruststoreWarnings` reports
+# the certificates of the staged bundle API Gateway will not trust, which is a property of the
+# bundle's bytes — `rustls-pemfile` unwraps the PEM blocks and `x509-cert` decodes the DER in
+# one, so what is weighed is certificates a parser produced.
+rustls-pemfile = "2"
+x509-cert = "0.2"
 # Matches the header-value GLOB of a custom domain name's routing rule
 # (`RoutingRuleMatchHeaderValue$ValueGlob`) against the field a request carries, which is how a
 # routing rule conditions the api stage that serves the request: globset is the pure-Rust glob
@@ -241,6 +248,11 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # precondition is driven end to end against the owner of certificates on the same engine
 # rather than against an ARN written into a test. DEV-ONLY.
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
+# Amazon S3, mounted beside this one in the test harness: a custom domain name's mutual-TLS
+# TRUSTSTORE is an object THAT service holds, so `tests/all/domain_name_truststore_warnings.rs`
+# stages each bundle through its own `PutObject` and the warnings the control plane reports are
+# read off the object the service really fetched. DEV-ONLY.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Generates the certificate material a case imports into that service, the way a client
 # brings its own: something other than the code under test. DEV-ONLY.
 rcgen = "0.13"

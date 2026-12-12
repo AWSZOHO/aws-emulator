@@ -56,6 +56,10 @@ pub mod lambda_function_uri;
 pub mod listener_registry;
 pub mod model_reference;
 pub mod model_template;
+// The mutual-TLS TRUSTSTORE of a custom domain name: the bundle the caller staged in Amazon
+// S3, and the report on the certificates in it this service will not trust — one reading for
+// both writers of a truststore.
+pub mod mutual_tls_truststore;
 mod network;
 pub mod paging;
 pub mod parameter_mapping;
@@ -98,6 +102,10 @@ pub use patch::cleared_by_empty;
 /// Which of an integration's mapping maps its stored configuration carries whether or not
 /// they hold an entry — see [`integration_maps`], the one statement of that reading.
 pub use integration_maps::MaterializedIntegrationMaps;
+
+/// A custom domain name's mutual-TLS configuration and the warnings reading its truststore
+/// produced — see [`mutual_tls_truststore`], the one reading of a truststore.
+pub use mutual_tls_truststore::MutualTlsTruststore;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -3417,10 +3425,11 @@ pub struct DomainName {
     /// `DomainNameConfigurations` is a modelled list, not a map, so order is the
     /// caller's and is preserved.
     pub configurations: Vec<DomainNameEndpoint>,
-    /// The mutual-TLS truststore, held as the modelled INPUT shape: `TruststoreUri` and
-    /// `TruststoreVersion` are the caller's, while `TruststoreWarnings` is the service's
-    /// report on the truststore and is projected in [`DomainName::to_wire`].
-    pub mutual_tls_authentication: Option<wire::MutualTlsAuthenticationInput>,
+    /// The mutual-TLS truststore, held with the report reading it produced: `TruststoreUri`
+    /// and `TruststoreVersion` are the caller's, while `TruststoreWarnings` is this
+    /// service's report on the certificates of that truststore it will not trust (see
+    /// [`mutual_tls_truststore`]). Both are projected in [`DomainName::to_wire`].
+    pub mutual_tls_authentication: Option<MutualTlsTruststore>,
     /// One of `ROUTING_MODE_VALUES`.
     pub routing_mode: String,
     pub tags: BTreeMap<String, String>,
@@ -3632,19 +3641,10 @@ impl DomainName {
                     })
                     .collect(),
             ),
-            mutual_tls_authentication: self.mutual_tls_authentication.as_ref().map(|input| {
-                wire::MutualTlsAuthentication {
-                    truststore_uri: input.truststore_uri.clone(),
-                    truststore_version: input.truststore_version.clone(),
-                    // "A list of warnings that API Gateway returns while processing your
-                    // truststore. Invalid certificates produce warnings"
-                    // (`MutualTlsAuthentication$TruststoreWarnings`). Nothing was
-                    // fetched or parsed — the truststore is an S3 URL this emulator does
-                    // not read — so there is no warning to report and the list is empty
-                    // rather than invented.
-                    truststore_warnings: Some(Vec::new()),
-                }
-            }),
+            mutual_tls_authentication: self
+                .mutual_tls_authentication
+                .as_ref()
+                .map(MutualTlsTruststore::to_wire),
             routing_mode: Some(self.routing_mode.clone()),
             // "The collection of tags associated with a domain name" (`DomainName$Tags`):
             // the collection the resource carries, reported whether or not it holds

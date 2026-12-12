@@ -11447,6 +11447,7 @@ dependencies = [
  "rcgen",
  "regex",
  "rustls",
+ "rustls-pemfile",
  "serde_json",
  "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-apigateway-backplanecontrolservice",
@@ -11461,6 +11462,7 @@ dependencies = [
  "service-com-amazonaws-kinesis-kinesis-20131202",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sfn-awsstepfunctions",
  "service-com-amazonaws-sqs-amazonsqs",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
@@ -11472,6 +11474,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "url",
+ "x509-cert",
  "yaml-rust2",
  "zip",
 ]
