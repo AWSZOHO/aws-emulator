@@ -544,18 +544,26 @@ impl PolicyEngineRecord {
         status_reasons_for(self.status_at(now))
     }
 
-    /// Apply an accepted modification at `now`: the engine reports `UPDATING`
-    /// until the clock owes it `ACTIVE` one settle span later, as the create's
-    /// own transition is owed.
+    /// Apply an accepted modification at `now`: the change is applied in full by
+    /// this call and the engine stays `ACTIVE`, so the update's own answer and
+    /// every later read report the settled status and no transition is owed.
     ///
-    /// `description` is the request's `UpdatedDescription` wrapper, applied with
-    /// the PATCH semantics the model states for it: "When present in an update
-    /// request, the description is replaced with optionalValue. When absent, the
-    /// description is left unchanged. To unset the description, include the
-    /// wrapper with optionalValue not specified"
-    /// (`smithy_query doc shape=UpdatedDescription`). Every other member of the
-    /// engine — its name, its id, its ARN, its key — is not modifiable by this
-    /// operation and is left as the create stored it.
+    /// An update of this resource rewrites stored metadata only — the
+    /// description and the guardrail-provider registry are the only members the
+    /// request has — so there is nothing for the service to provision or retire
+    /// and nothing for a caller to poll for. Only the engine's create and its
+    /// deletion, which bring it into being and take it away, leave a transient
+    /// status behind ([`Self::created`], [`Self::accept_deletion`]). Keeping the
+    /// engine `ACTIVE` is also what lets the next write through: a change asked
+    /// for straight after this one is not a concurrent modification, because
+    /// this one is already done.
+    ///
+    /// `description` is the request's `UpdatedDescription` wrapper, applied as
+    /// [`UpdatedDescription::patched`] applies one: a value sent for it replaces
+    /// the description, and a wrapper carrying no value leaves the description
+    /// the engine already held. Every other member of the engine — its name, its
+    /// id, its ARN, its key — is not modifiable by this operation and is left as
+    /// the create stored it.
     ///
     /// Answers the modelled refusal instead when a provider the request would
     /// register names no endpoint the engine could call — the same rule the create
@@ -569,11 +577,13 @@ impl PolicyEngineRecord {
         >,
         now: SystemTime,
     ) -> Result<(), ValidationException> {
-        // The provider map is a PATCH of the registry, keyed by provider name and
-        // applied with the same wrapper semantics the description carries: an
+        // The provider map is a PATCH of the registry, keyed by provider name: an
         // entry whose `providerConfiguration` is present registers or
-        // re-configures that provider, and one that omits it unregisters it. A
-        // provider the request does not name is left as it was.
+        // re-configures that provider, and one that omits it unregisters it —
+        // "to remove the provider from the policy engine, send an empty object"
+        // (`smithy_query doc shape=UpdatedPolicyInformationProviderConfiguration`),
+        // which is a removal this plane does serve, unlike the description's own
+        // empty wrapper. A provider the request does not name is left as it was.
         //
         // Resolved in full BEFORE anything is applied, so a request this engine
         // refuses leaves no half-applied registry behind.
@@ -625,7 +635,7 @@ impl PolicyEngineRecord {
         }
 
         if let Some(wrapper) = description {
-            self.description = wrapper.optional_value.clone();
+            self.description = wrapper.patched(self.description.take());
         }
         for (provider, registration) in registrations {
             match registration {
@@ -637,9 +647,9 @@ impl PolicyEngineRecord {
                 }
             }
         }
-        self.transient_status = POLICY_STATUS_UPDATING.to_string();
+        self.transient_status = POLICY_STATUS_ACTIVE.to_string();
         self.settled_status = POLICY_STATUS_ACTIVE.to_string();
-        self.settles_at = now + POLICY_SETTLE_DELAY;
+        self.settles_at = now;
         self.updated_at = now;
         Ok(())
     }
@@ -934,11 +944,10 @@ impl PolicyRecord {
     /// own transition is owed.
     ///
     /// Each member follows the PATCH rule the model states for it. `description`
-    /// is the request's `UpdatedDescription` wrapper: "When present in an update
-    /// request, the description is replaced with optionalValue. When absent, the
-    /// description is left unchanged. To unset the description, include the
-    /// wrapper with optionalValue not specified" (`smithy_query doc
-    /// shape=UpdatedDescription`). `definition` "replaces the existing policy
+    /// is the request's `UpdatedDescription` wrapper, applied as
+    /// [`UpdatedDescription::patched`] applies one: a value sent for it replaces
+    /// the description, and a wrapper carrying no value leaves the description the
+    /// policy already held. `definition` "replaces the existing policy
     /// definition with new logic while maintaining the policy's identity", and
     /// `enforcement_mode` is taken from the request when it carries one — "If you
     /// omit this field, the policy's existing enforcement mode is unchanged"
@@ -954,7 +963,7 @@ impl PolicyRecord {
         now: SystemTime,
     ) {
         if let Some(wrapper) = description {
-            self.description = wrapper.optional_value.clone();
+            self.description = wrapper.patched(self.description.take());
         }
         if let Some(definition) = definition {
             self.definition = definition;

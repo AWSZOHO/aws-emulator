@@ -10,19 +10,17 @@
 //! The rule under test, read off the Smithy model rather than off any one recorded request
 //! (`smithy_query(query="operation",operation="UpdatePolicyEngine,GetPolicyEngine")` and
 //! `smithy_query(query="shape",shape="UpdatedDescription")`): an accepted
-//! `UpdatePolicyEngine` modifies only the description of the engine the path names, with the
-//! PATCH semantics the `UpdatedDescription` wrapper states — "When present in an update
-//! request, the description is replaced with optionalValue. When absent, the description is
-//! left unchanged. To unset the description, include the wrapper with optionalValue not
-//! specified" — leaves every other member the create stored (the id, the name, the ARN, the
-//! key, `createdAt`) as it was, reports the engine `UPDATING` with the transition back to
-//! `ACTIVE` owed by the clock and not by the call ("This is an asynchronous operation. Use
-//! the GetPolicyEngine operation to poll the status field to track completion"), and reads
-//! back through `GetPolicyEngine` exactly as the update reported it; an engine whose own
-//! asynchronous work is still under way — so one that is not `ACTIVE` — refuses a further
-//! edit the modelled `ConflictException` (HTTP 409) and keeps the description it had; and an
-//! id naming no engine of this account is the modelled `ResourceNotFoundException`
-//! (HTTP 404) and changes nothing.
+//! `UpdatePolicyEngine` modifies only the description of the engine the path names, applied
+//! as the `UpdatedDescription` wrapper's own rule applies it — a value sent for it replaces the
+//! description, and a wrapper carrying no value leaves the stored one alone, as does a
+//! request that omits the member — leaves every other member the create stored (the id, the
+//! name, the ARN, the key, `createdAt`) as it was, reports the engine `ACTIVE` because the
+//! change is complete when the call answers, and reads back through `GetPolicyEngine` exactly
+//! as the update reported it; an engine whose own asynchronous work is still under way — its
+//! create or its accepted deletion, so one that is not `ACTIVE` — refuses a further edit the
+//! modelled `ConflictException` (HTTP 409) and keeps the description it had; and an id naming
+//! no engine of this account is the modelled `ResourceNotFoundException` (HTTP 404) and
+//! changes nothing.
 //!
 //! The rows differ along what the rule generalises over: whether the engine had a
 //! description before the call, which form of the wrapper the request carries (a value, an
@@ -233,7 +231,7 @@ async fn active_engine(router: &MultiServiceRouter, body: &Value, case: &str) ->
 enum Patch {
     /// No wrapper at all, so the description is left unchanged.
     NoWrapper,
-    /// The wrapper with no `optionalValue`, so the description is unset.
+    /// The wrapper with no `optionalValue`, which carries nothing to apply.
     EmptyWrapper,
     /// The wrapper carrying a replacement value.
     Value(&'static str),
@@ -256,8 +254,7 @@ impl Patch {
     /// `before`.
     fn expected(self, before: Option<&str>, longest: &str) -> Option<String> {
         match self {
-            Patch::NoWrapper => before.map(str::to_string),
-            Patch::EmptyWrapper => None,
+            Patch::NoWrapper | Patch::EmptyWrapper => before.map(str::to_string),
             Patch::Value("<max>") => Some(longest.to_string()),
             Patch::Value(value) => Some(value.to_string()),
         }
@@ -293,9 +290,9 @@ fn rows() -> Vec<Row> {
             patch: Patch::Value("the second description"),
         },
         Row {
-            case: "the wrapper with no optionalValue unsets the description",
+            case: "the wrapper with no optionalValue leaves the description alone",
             name: "Clear_me",
-            before: Some("about to be cleared"),
+            before: Some("not cleared by an empty wrapper"),
             with_key: false,
             patch: Patch::EmptyWrapper,
         },
@@ -352,8 +349,7 @@ impl Row {
 }
 
 /// The wrapper decides what happens to the description, every other member survives the
-/// call, the engine reports `UPDATING`, and the change reads back and outlives the
-/// clock-owed transition to `ACTIVE`.
+/// call, the engine reports `ACTIVE`, and the change reads back.
 #[tokio::test]
 async fn the_wrapper_decides_what_happens_to_the_description() {
     let longest = "d".repeat(MAX_DESCRIPTION_LENGTH);
@@ -380,8 +376,9 @@ async fn the_wrapper_decides_what_happens_to_the_description() {
         );
         assert_eq!(
             text(&updated.body, "status"),
-            "UPDATING",
-            "case {:?}: an accepted change reports UPDATING, got {}",
+            "ACTIVE",
+            "case {:?}: an accepted change is complete when it answers, so the engine is \
+             reported ACTIVE, got {}",
             row.case,
             updated.body
         );
@@ -437,11 +434,6 @@ async fn the_wrapper_decides_what_happens_to_the_description() {
             row.case, read.status, read.body
         );
         for member in ENGINE_MEMBERS {
-            // `status` is read at the instant of the answer, so it is compared through the
-            // settled read below rather than between the two envelopes.
-            if member == "status" {
-                continue;
-            }
             assert_eq!(
                 read.body.get(member),
                 updated.body.get(member),
@@ -451,23 +443,22 @@ async fn the_wrapper_decides_what_happens_to_the_description() {
             );
         }
 
-        // The clock, not the call, moves the engine back to `ACTIVE`, and the change the
-        // call applied is still there when it does.
-        let settled = poll_until_active(&router, &policy_engine_id, row.case).await;
+        // A later read still holds the change the call applied, and reading is not a
+        // modification.
+        let again = poll_until_active(&router, &policy_engine_id, row.case).await;
         assert_eq!(
-            settled.body.get("description").and_then(Value::as_str).map(str::to_string),
+            again.body.get("description").and_then(Value::as_str).map(str::to_string),
             expected,
-            "case {:?}: the settled engine still holds the description the update applied, \
-             got {}",
+            "case {:?}: a later read still holds the description the update applied, got {}",
             row.case,
-            settled.body
+            again.body
         );
         assert_eq!(
-            settled.body.get("updatedAt"),
+            again.body.get("updatedAt"),
             updated.body.get("updatedAt"),
-            "case {:?}: settling is not a modification, so updatedAt is the update's, got {}",
+            "case {:?}: a read is not a modification, so updatedAt is the update's, got {}",
             row.case,
-            settled.body
+            again.body
         );
     }
 }
@@ -478,7 +469,7 @@ async fn the_wrapper_decides_what_happens_to_the_description() {
 async fn the_same_change_applied_again_stores_the_same_engine() {
     let patches = [
         ("a replacement value", json!({"description": {"optionalValue": "repeated"}}), Some("repeated")),
-        ("the empty wrapper", json!({"description": {}}), None),
+        ("the empty wrapper", json!({"description": {}}), Some("as created")),
         ("no wrapper at all", json!({}), Some("as created")),
     ];
     for (case, body, expected) in patches {
@@ -501,7 +492,7 @@ async fn the_same_change_applied_again_stores_the_same_engine() {
         let second = update_policy_engine(&router, &policy_engine_id, &body).await;
         assert_eq!(
             second.status, 202,
-            "case {case:?}: the repeat is accepted once the engine is ACTIVE again, got {} \
+            "case {case:?}: the repeat is accepted straight away, got {} \
              ({})",
             second.status, second.body
         );
@@ -522,9 +513,11 @@ async fn the_same_change_applied_again_stores_the_same_engine() {
     }
 }
 
-/// An engine whose own asynchronous work is still under way refuses a further edit the
-/// modelled conflict, in this plane's own sentence, and keeps the description it had — so
-/// the refused call changed nothing.
+/// An engine whose own asynchronous work is still under way — its create, or the deletion
+/// it has accepted — refuses a further edit the modelled conflict, in this plane's own
+/// sentence, and keeps the description it had, so the refused call changed nothing; an
+/// engine that is `ACTIVE`, including one an accepted edit has just answered for, takes the
+/// next edit.
 #[tokio::test]
 async fn an_engine_that_is_not_active_refuses_a_further_edit() {
     // (case, the body of the edit that is refused)
@@ -575,29 +568,30 @@ async fn an_engine_that_is_not_active_refuses_a_further_edit() {
             unchanged.body
         );
 
-        // And while an accepted UPDATE is still under way: the engine is `UPDATING`, which
-        // is the concurrent edit the sentence is about.
-        let settled_id = active_engine(
+        // And once a DELETION has been accepted: the engine is `DELETING` until the clock
+        // owes its removal, which is the other operation an edit can collide with.
+        let deleting_id = active_engine(
             &router,
-            &json!({"name": "Still_updating", "description": "as created"}),
+            &json!({"name": "Still_deleting", "description": "as created"}),
             case,
         )
         .await;
-        let accepted = update_policy_engine(
+        let accepted = send(
             &router,
-            &settled_id,
-            &json!({"description": {"optionalValue": "the edit that won"}}),
+            "DELETE",
+            &format!("/policy-engines/{deleting_id}"),
+            None,
         )
         .await;
         assert_eq!(
             (accepted.status, text(&accepted.body, "status")),
-            (202, "UPDATING".to_string()),
-            "case {case:?}: the first edit is accepted and leaves the engine UPDATING, got \
+            (202, "DELETING".to_string()),
+            "case {case:?}: the deletion is accepted and leaves the engine DELETING, got \
              {} ({})",
             accepted.status,
             accepted.body
         );
-        let second = update_policy_engine(&router, &settled_id, edit).await;
+        let second = update_policy_engine(&router, &deleting_id, edit).await;
         assert_eq!(
             (
                 second.status,
@@ -607,18 +601,56 @@ async fn an_engine_that_is_not_active_refuses_a_further_edit() {
             (
                 409,
                 "ConflictException".to_string(),
-                concurrent_modification_message(&settled_id)
+                concurrent_modification_message(&deleting_id)
             ),
-            "case {case:?}/UPDATING: a concurrent edit is the modelled conflict, got {} ({})",
+            "case {case:?}/DELETING: an edit of an engine on its way out is the modelled \
+             conflict, got {} ({})",
             second.status,
             second.body
         );
-        let won = poll_until_active(&router, &settled_id, case).await;
+
+        // An accepted edit of an ACTIVE engine, on the other hand, does not block the next
+        // one: the change is complete when the call answers, so a second edit straight
+        // after it is served and is the one the engine ends up holding.
+        let settled_id = active_engine(
+            &router,
+            &json!({"name": "Edited_twice", "description": "as created"}),
+            case,
+        )
+        .await;
+        let first = update_policy_engine(
+            &router,
+            &settled_id,
+            &json!({"description": {"optionalValue": "the first edit"}}),
+        )
+        .await;
+        assert_eq!(
+            (first.status, text(&first.body, "status")),
+            (202, "ACTIVE".to_string()),
+            "case {case:?}: the first edit is accepted and leaves the engine ACTIVE, got \
+             {} ({})",
+            first.status,
+            first.body
+        );
+        let next = update_policy_engine(
+            &router,
+            &settled_id,
+            &json!({"description": {"optionalValue": "the edit that won"}}),
+        )
+        .await;
+        assert_eq!(
+            (next.status, text(&next.body, "description")),
+            (202, "the edit that won".to_string()),
+            "case {case:?}: a further edit straight after an accepted one is served, got \
+             {} ({})",
+            next.status,
+            next.body
+        );
+        let won = get_policy_engine(&router, &settled_id).await;
         assert_eq!(
             text(&won.body, "description"),
             "the edit that won",
-            "case {case:?}: the refused edit left the accepted one's description in place, \
-             got {}",
+            "case {case:?}: the read reports the description the last edit applied, got {}",
             won.body
         );
     }

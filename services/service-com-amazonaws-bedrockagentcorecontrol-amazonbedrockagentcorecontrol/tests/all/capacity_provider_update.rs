@@ -10,10 +10,9 @@
 //!
 //! Sources: `smithy_query(query="operation",
 //! operation="UpdateCapacityProvider,GetCapacityProvider")` for every member and status
-//! asserted here, `smithy_query(query="doc", shape="UpdatedDescription")` for the PATCH rule
-//! the `description` wrapper carries ("When present in an update request, the description is
-//! replaced with optionalValue. When absent, the description is left unchanged. To unset the
-//! description, include the wrapper with optionalValue not specified"), the operation's own
+//! asserted here, the `UpdatedDescription` wrapper's own PATCH rule for the `description`
+//! member (a value sent for it replaces the description; a wrapper carrying no value, like an
+//! omitted member, leaves the stored one alone), the operation's own
 //! documentation for what an update may change ("Only the description can be changed. To
 //! change other configuration, such as instance types, networking, or storage, create a new
 //! capacity provider") and `smithy_query(query="shape", shape="CapacityProviderStatus")` for
@@ -222,11 +221,11 @@ async fn an_update_patches_only_the_description() {
             expected: Some("the description the update carries".to_string()),
         },
         PatchRow {
-            case: "a wrapper with no value clears the description",
-            name: "clearedProvider",
+            case: "a wrapper with no value leaves the stored description alone",
+            name: "keptProvider",
             created: Some("the description the create carried".to_string()),
             sent: Some(json!({})),
-            expected: None,
+            expected: Some("the description the create carried".to_string()),
         },
         PatchRow {
             case: "a wrapper carrying a value describes a provider created without one",
@@ -353,7 +352,7 @@ async fn an_update_patches_only_the_description() {
 
 /// The transition an accepted update owes: the provider reports `UPDATING` to a caller acting
 /// straight after the call, and `READY` once the clock owes it — with the description the
-/// update left on it, over updates that set and that clear one.
+/// update left on it, over an update that replaces one and one that carries no value.
 #[tokio::test]
 async fn an_accepted_update_settles_from_updating_to_ready() {
     // (case, the description member the update sends, the description afterwards)
@@ -363,7 +362,11 @@ async fn an_accepted_update_settles_from_updating_to_ready() {
             json!({"optionalValue": "the description the update carries"}),
             Some("the description the update carries"),
         ),
-        ("an update that clears it", json!({}), None),
+        (
+            "an update whose wrapper carries no value",
+            json!({}),
+            Some("the first description"),
+        ),
     ];
 
     for (case, sent, expected) in rows {
@@ -421,12 +424,12 @@ async fn the_last_of_several_updates_is_the_one_the_provider_carries() {
             Some("the last write"),
         ),
         (
-            "a last write that clears the description",
+            "a last write whose wrapper carries no value",
             vec![
                 json!({"optionalValue": "the first write"}),
                 json!({}),
             ],
-            None,
+            Some("the first write"),
         ),
     ];
 

@@ -7,9 +7,10 @@
 //! `GetCapacityProvider` and `ListCapacityProviders` answer from the one record this write
 //! touched.
 //!
-//! The description is the request's `UpdatedDescription` wrapper, applied with the PATCH
-//! semantics the model states for it: absent leaves the stored description alone, present
-//! replaces it with `optionalValue`, and present without `optionalValue` clears it
+//! The description is the request's `UpdatedDescription` wrapper, applied as
+//! [`crate::ops::types::UpdatedDescription::patched`] applies one: a value sent for it
+//! replaces the stored description, and a wrapper with no value in it leaves the stored
+//! description alone, as does a request that omits the member altogether
 //! ([`crate::state::CapacityProviderRecord::accept_update`]).
 //!
 //! The change is ACCEPTED rather than complete (HTTP 202): the provider reports `UPDATING`

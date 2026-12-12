@@ -197,10 +197,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // An engine whose own asynchronous create, update or deletion is still
-        // under way cannot take another change: the request collides with the
-        // operation already running on it, so it is refused the modelled 409 and
-        // the stored engine is left exactly as it was.
+        // An engine whose own asynchronous work is still under way — its create
+        // or its accepted deletion — cannot take another change: the request
+        // collides with the operation already running on it, so it is refused
+        // the modelled 409 and the stored engine is left exactly as it was.
         if record.status_at(now) != crate::state::POLICY_STATUS_ACTIVE {
             return Err(UpdatePolicyEngineErrorModeled::ConflictException(
                 crate::state::policy_engine_concurrent_modification(&input.policy_engine_id),
@@ -209,9 +209,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Accepted: the description and the guardrail-provider registry take the
-        // wrapper's PATCH semantics and the engine reports `UPDATING` until the
-        // clock owes it `ACTIVE` — "This is an asynchronous operation. Use the
-        // GetPolicyEngine operation to poll the status field to track completion".
+        // wrapper's PATCH semantics, and the change is complete when this call
+        // answers — nothing about an engine's metadata has to be provisioned —
+        // so the engine is reported `ACTIVE` and the next write is not refused
+        // as a collision with this one.
         record
             .accept_update(
                 input.description.as_ref(),

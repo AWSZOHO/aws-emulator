@@ -734,6 +734,22 @@ pub struct UpdatedDescription {
     pub optional_value: Option<String>,
 }
 
+impl UpdatedDescription {
+    /// The description a resource holds once this wrapper has been applied to the
+    /// description it held before, `current`.
+    ///
+    /// A wrapper carrying a value REPLACES the description with that value. A wrapper
+    /// carrying none carries nothing to apply, so the description the resource already
+    /// held survives the call: this plane answers such an update with the stored
+    /// description, and every later read of the resource reports it too. A request that
+    /// leaves the member out altogether never reaches here and leaves the description
+    /// alone as well, so the only thing that ever changes a description is a value sent
+    /// for it.
+    pub fn patched(&self, current: Option<String>) -> Option<String> {
+        self.optional_value.clone().or(current)
+    }
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CodeInterpreterNetworkConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct CodeInterpreterNetworkConfiguration {

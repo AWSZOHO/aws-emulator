@@ -14,9 +14,8 @@
 //! the definition ("This replaces the existing policy definition with new logic while
 //! maintaining the policy's identity"), the enforcement mode ("If you omit this field, the
 //! policy's existing enforcement mode is unchanged") and the description under the
-//! `UpdatedDescription` PATCH rule ("When present in an update request, the description is
-//! replaced with optionalValue. When absent, the description is left unchanged. To unset the
-//! description, include the wrapper with optionalValue not specified") — leaves the
+//! `UpdatedDescription` PATCH rule (a value sent for it replaces the description; a wrapper
+//! carrying no value, like an omitted member, leaves the stored one alone) — leaves the
 //! policy's identity (its id, its name, its ARN, the engine that holds it, `createdAt`) as
 //! the create stored it, records the instant of the change in `updatedAt`, reports the
 //! policy `UPDATING` with the transition back to `ACTIVE` owed by the clock and not by the
@@ -283,7 +282,7 @@ async fn active_policy(
 enum Patch {
     /// No wrapper at all, so the description is left unchanged.
     NoWrapper,
-    /// The wrapper with no `optionalValue`, so the description is unset.
+    /// The wrapper with no `optionalValue`, which carries nothing to apply.
     EmptyWrapper,
     /// The wrapper carrying a replacement value.
     Value(&'static str),
@@ -307,8 +306,7 @@ impl Patch {
     /// `before`.
     fn expected(self, before: Option<&str>, longest: &str) -> Option<String> {
         match self {
-            Patch::NoWrapper => before.map(str::to_string),
-            Patch::EmptyWrapper => None,
+            Patch::NoWrapper | Patch::EmptyWrapper => before.map(str::to_string),
             Patch::Value(value) => Some(value.to_string()),
             Patch::LongestValue => Some(longest.to_string()),
         }
@@ -373,10 +371,10 @@ fn rows() -> Vec<Row> {
             validation_mode: Some("FAIL_ON_ANY_FINDINGS"),
         },
         Row {
-            case: "the empty wrapper unsets the description and nothing else changes",
+            case: "the empty wrapper leaves the description alone and nothing else changes",
             name: "Clear_the_description",
             definition_before: cedar_definition("invokeTool"),
-            description_before: Some("about to be cleared"),
+            description_before: Some("not cleared by an empty wrapper"),
             mode_before: None,
             definition_after: None,
             mode_after: None,

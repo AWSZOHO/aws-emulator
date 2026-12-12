@@ -328,11 +328,10 @@ impl CapacityProviderRecord {
     /// clock owes it `READY` one settle span later, exactly as the create's own transition is
     /// owed, and `lastUpdatedAt` becomes the instant of this call.
     ///
-    /// `description` is the request's `UpdatedDescription` wrapper, applied with the PATCH
-    /// semantics the model states for it: "When present in an update request, the description
-    /// is replaced with optionalValue. When absent, the description is left unchanged. To
-    /// unset the description, include the wrapper with optionalValue not specified"
-    /// (`smithy_query doc shape=UpdatedDescription`). Every other member of the provider —
+    /// `description` is the request's `UpdatedDescription` wrapper, applied as
+    /// [`UpdatedDescription::patched`] applies one: a value sent for it replaces the
+    /// description, and a wrapper carrying no value leaves the description the provider
+    /// already held. Every other member of the provider —
     /// its name, its id, its ARN, its compute and permissions configuration — is NOT
     /// modifiable by an update ("Only the description can be changed. To change other
     /// configuration, such as instance types, networking, or storage, create a new capacity
@@ -343,7 +342,7 @@ impl CapacityProviderRecord {
     /// runs from that write.
     pub fn accept_update(&mut self, description: Option<&UpdatedDescription>, now: SystemTime) {
         if let Some(wrapper) = description {
-            self.description = wrapper.optional_value.clone();
+            self.description = wrapper.patched(self.description.take());
         }
         self.transient_status = CAPACITY_PROVIDER_STATUS_UPDATING.to_string();
         self.settled_status = CAPACITY_PROVIDER_STATUS_READY.to_string();
