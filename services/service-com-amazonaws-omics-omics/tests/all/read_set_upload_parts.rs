@@ -1433,7 +1433,8 @@ pub(crate) fn md5_hex(content: &[u8]) -> String {
 
 /// Every member reported for one file of an ingested read set.
 /// Source: `smithy_query(query="shape",shape="FileInformation")` -> totalParts, partSize,
-/// contentLength, s3Access; plus the `md5` the service reports for an ingested file.
+/// contentLength, s3Access; plus the `md5` the service reports for an ingested read set
+/// file (see `smithy-model/LOCAL-ADDITIONS.md`).
 const READ_SET_FILE_MEMBERS: &[&str] = &[
     "totalParts",
     "partSize",

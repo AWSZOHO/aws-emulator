@@ -118,6 +118,21 @@ pub const REFERENCE_IMPORT_SOURCE_STATUS_FINISHED: &str = "FINISHED";
 /// The `ReferenceImportJobItemStatus` of a source that did not.
 pub const REFERENCE_IMPORT_SOURCE_STATUS_FAILED: &str = "FAILED";
 
+/// The `statusMessage` an import job carries once every source it named was imported.
+///
+/// Fixed text, as the service words the message of a job that finished its work: it names
+/// the outcome and carries nothing of the request. Inside the modelled `JobStatusMessage`
+/// length (1..127) and shared by the reference and read set import jobs, which report the
+/// same member of the same shape for the same outcome.
+pub const IMPORT_JOB_COMPLETED_MESSAGE: &str = "The job completed successfully.";
+
+/// The `statusMessage` one SOURCE of such a job carries once it was imported, worded the
+/// same way: fixed text naming that source's own outcome.
+///
+/// A source that was NOT imported keeps the message naming the condition that stopped it
+/// (one of the values above), so every source of a terminal job says what became of it.
+pub const IMPORT_SOURCE_COMPLETED_MESSAGE: &str = "The source job has completed successfully.";
+
 /// What every operation that resolves a modelled `ReferenceId` answers when the store it
 /// was asked in holds no reference under it.
 ///
@@ -234,13 +249,19 @@ impl ReferenceFile {
 /// reference store publishes no access point of its own — neither
 /// `CreateReferenceStore`'s response nor `GetReferenceStore`'s models one — so there is no
 /// location to name rather than one standing for an address nothing serves.
+///
+/// So is the per-file digest: a read of a reference's files carries no digest inside the
+/// block — the digest of what the reference holds is its own `md5`, the member
+/// `GetReferenceMetadata` models as required and reports from the source file it was
+/// imported from — so the block is reported with the members the model declares and
+/// nothing beside them.
 pub fn reference_file_information(file: &ReferenceFile) -> FileInformation {
     FileInformation {
         total_parts: Some(file.total_parts()),
         part_size: Some(REFERENCE_FILE_PART_SIZE),
         content_length: Some(file.content_length()),
         s3_access: None,
-        md5: Some(file.md5.clone()),
+        md5: None,
     }
 }
 
@@ -596,6 +617,9 @@ impl ComAmazonawsOmicsOmicsState {
                         self.references.insert(reference_key, reference);
                         let source = &mut job.sources[index];
                         source.status = REFERENCE_IMPORT_SOURCE_STATUS_FINISHED.to_string();
+                        // What became of this source, in the service's own wording for a
+                        // source that finished its work.
+                        source.status_message = Some(IMPORT_SOURCE_COMPLETED_MESSAGE.to_string());
                         source.reference_id = Some(reference_id);
                         imported += 1;
                     }
@@ -615,6 +639,13 @@ impl ComAmazonawsOmicsOmicsState {
                 _ => REFERENCE_IMPORT_JOB_STATUS_COMPLETED_WITH_FAILURES,
             }
             .to_string();
+            // And the message that status is reported with: a job that imported every
+            // source it named says so in the service's own fixed wording. A job that did
+            // not import every source carries no job-level message of its own — what
+            // stopped it is a property of the individual sources, and each failed source
+            // reports the condition that stopped IT.
+            job.status_message = (failed == 0 && imported > 0)
+                .then(|| IMPORT_JOB_COMPLETED_MESSAGE.to_string());
             job.completion_time_ms = Some(completed_at_ms);
             self.reference_import_jobs.insert(key, job);
         }

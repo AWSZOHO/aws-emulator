@@ -121,7 +121,6 @@ fn cache_cases() -> Vec<CacheCase> {
             case: "only the required location",
             request: json!({ "cacheS3Location": CACHE_LOCATION }),
             expected: json!({
-                "cacheS3Uri": CACHE_LOCATION,
                 // The documented defaults, applied because the request named neither.
                 "cacheBehavior": DEFAULT_CACHE_BEHAVIOR,
                 "cacheBucketOwnerId": ACCOUNT,
@@ -133,7 +132,6 @@ fn cache_cases() -> Vec<CacheCase> {
             request: json!({ "cacheS3Location": CACHE_LOCATION, "name": "autumn cohort" }),
             expected: json!({
                 "name": "autumn cohort",
-                "cacheS3Uri": CACHE_LOCATION,
                 "cacheBehavior": DEFAULT_CACHE_BEHAVIOR,
             }),
             absent: vec!["description", "tags"],
@@ -146,7 +144,6 @@ fn cache_cases() -> Vec<CacheCase> {
             }),
             expected: json!({
                 "description": "task outputs for the autumn cohort",
-                "cacheS3Uri": CACHE_LOCATION,
             }),
             absent: vec!["name", "tags"],
         },
@@ -154,7 +151,7 @@ fn cache_cases() -> Vec<CacheCase> {
             // The modelled `S3UriForBucketOrObject` pattern admits a bucket with no key.
             case: "a bucket-only location",
             request: json!({ "cacheS3Location": "s3://omics-emulator-cache" }),
-            expected: json!({ "cacheS3Uri": "s3://omics-emulator-cache" }),
+            expected: json!({}),
             absent: vec!["name", "description", "tags"],
         },
         CacheCase {
@@ -163,7 +160,7 @@ fn cache_cases() -> Vec<CacheCase> {
             request: json!({
                 "cacheS3Location": "s3://omics.emulator.cache/runs/cohort/2026/",
             }),
-            expected: json!({ "cacheS3Uri": "s3://omics.emulator.cache/runs/cohort/2026/" }),
+            expected: json!({}),
             absent: vec!["name", "description", "tags"],
         },
         CacheCase {
@@ -173,7 +170,6 @@ fn cache_cases() -> Vec<CacheCase> {
                 "cacheBucketOwnerId": "123456789012",
             }),
             expected: json!({
-                "cacheS3Uri": CACHE_LOCATION,
                 "cacheBucketOwnerId": "123456789012",
             }),
             absent: vec!["name", "description", "tags"],
@@ -181,13 +177,13 @@ fn cache_cases() -> Vec<CacheCase> {
         CacheCase {
             case: "one tag",
             request: json!({ "cacheS3Location": CACHE_LOCATION, "tags": tag_map(1) }),
-            expected: json!({ "cacheS3Uri": CACHE_LOCATION, "tags": tag_map(1) }),
+            expected: json!({ "tags": tag_map(1) }),
             absent: vec!["name", "description"],
         },
         CacheCase {
             case: "tags at the documented bound",
             request: json!({ "cacheS3Location": CACHE_LOCATION, "tags": tag_map(MAX_TAGS) }),
-            expected: json!({ "cacheS3Uri": CACHE_LOCATION, "tags": tag_map(MAX_TAGS) }),
+            expected: json!({ "tags": tag_map(MAX_TAGS) }),
             absent: vec!["name", "description"],
         },
         CacheCase {
@@ -203,7 +199,6 @@ fn cache_cases() -> Vec<CacheCase> {
             expected: json!({
                 "name": "everything named",
                 "description": "every optional member",
-                "cacheS3Uri": "s3://omics-emulator-cache/everything/",
                 "cacheBehavior": "CACHE_ALWAYS",
                 "cacheBucketOwnerId": "999999999999",
                 "tags": tag_map(3),
@@ -217,7 +212,7 @@ fn cache_cases() -> Vec<CacheCase> {
         cases.push(CacheCase {
             case: behavior,
             request: json!({ "cacheS3Location": CACHE_LOCATION, "cacheBehavior": behavior }),
-            expected: json!({ "cacheS3Uri": CACHE_LOCATION, "cacheBehavior": behavior }),
+            expected: json!({ "cacheBehavior": behavior }),
             absent: vec!["name", "description", "tags"],
         });
     }
@@ -233,6 +228,40 @@ fn request_for(case: &CacheCase) -> Value {
         Value::String(format!("cache-{}", case.case)),
     );
     Value::Object(body)
+}
+
+/// The S3 location a row's create asked for.
+fn requested_location(case: &CacheCase) -> &str {
+    case.request
+        .get("cacheS3Location")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {:?}: the row names no cacheS3Location", case.case))
+}
+
+/// Assert the cache reported in `body` lives under the location the create asked for, with
+/// a path segment of its OWN: the service stores a cache's data in a per-cache
+/// subdirectory of the requested location, so `cacheS3Uri` is that prefix followed by one
+/// non-empty, cache-specific segment and a trailing separator. The segment's VALUE is
+/// generated per cache, so nothing here asserts a particular one.
+fn reported_cache_s3_uri(case: &str, requested: &str, body: &Value) -> String {
+    let reported = body
+        .get("cacheS3Uri")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: the read reported no cacheS3Uri, got {body:?}"))
+        .to_string();
+    let prefix = format!("{}/", requested.trim_end_matches('/'));
+    let segment = reported.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a cacheS3Uri under {prefix:?}, got {reported:?}")
+    });
+    let segment = segment.strip_suffix('/').unwrap_or_else(|| {
+        panic!("case {case:?}: expected a cacheS3Uri ending in '/', got {reported:?}")
+    });
+    assert!(
+        !segment.is_empty() && !segment.contains('/'),
+        "case {case:?}: expected ONE non-empty path segment of the cache's own under \
+         {prefix:?}, got {reported:?}"
+    );
+    reported
 }
 
 /// Create a cache that must succeed, and return its id.
@@ -256,6 +285,9 @@ async fn a_created_run_cache_reads_back_from_state() {
     // rather than answering with the most recent one.
     let mut created = Vec::new();
     let mut ids = std::collections::BTreeSet::new();
+    // Every location reported below, so two caches created against ONE prefix are seen to
+    // be reported at two locations.
+    let mut locations = std::collections::BTreeSet::new();
     for cache in &cases {
         let (status, body) = create_cache(&router, &request_for(cache)).await;
         let id = created_id(cache.case, status, &body);
@@ -295,6 +327,14 @@ async fn a_created_run_cache_reads_back_from_state() {
         assert_timestamp(cache.case, "creationTime", &body);
         assert_members(cache.case, "GetRunCache", &cache.expected, &body);
         assert_absent(cache.case, &cache.absent, &body);
+        // The cache's own location: the requested prefix plus the segment the service
+        // stores THIS cache's data under.
+        let location = reported_cache_s3_uri(cache.case, requested_location(cache), &body);
+        assert!(
+            locations.insert(location.clone()),
+            "case {:?}: location {location} was already reported for another cache",
+            cache.case
+        );
         assert_members(
             cache.case,
             "GetRunCache",

@@ -478,12 +478,21 @@ async fn each_file_of_a_reference_serves_the_bytes_it_was_ingested_or_derived_as
                 "case {case:?}: {file}'s parts must add up to the length the metadata \
                  reports, got {reported:?}"
             );
-            assert_eq!(
-                reported.get("md5").and_then(Value::as_str),
-                Some(md5_hex(&whole).as_str()),
-                "case {case:?}: {file}'s parts must add up to the digest the metadata \
-                 reports, got {reported:?}"
+            // A file block carries only the members `FileInformation` declares, so the
+            // digest of what the reference holds is reported where the model puts one:
+            // the reference's OWN md5, which is the digest of its source file.
+            assert!(
+                reported.get("md5").is_none(),
+                "case {case:?}: FileInformation declares no md5 member, got {reported:?}"
             );
+            if *file == REFERENCE_FILE_SOURCE {
+                assert_eq!(
+                    metadata.get("md5").and_then(Value::as_str),
+                    Some(md5_hex(&whole).as_str()),
+                    "case {case:?}: the reference's md5 must be the digest of the bytes its \
+                     source file serves, got {metadata:?}"
+                );
+            }
 
             // A part past the ones the file is served in addresses nothing of it.
             let past = i32::try_from(total_parts + 1).expect("a part number the model admits");

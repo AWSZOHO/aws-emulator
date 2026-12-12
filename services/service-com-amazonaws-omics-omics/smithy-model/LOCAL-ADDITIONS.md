@@ -20,13 +20,11 @@ serializer. The same mechanism is used by
 
 ## `FileInformation.md5`
 
-- **What AWS does**: every read of a read set's files reports, beside each file's
-  size and part layout, the MD5 digest of that file as the service ingested it.
+- **What AWS does**: a read of a READ SET's files reports, beside each file's size
+  and part layout, the MD5 digest of that file as the service ingested it —
   `GetReadSetMetadata` reports `files.source1`, `files.source2` and `files.index`
-  through `FileInformation`, and `GetReferenceMetadata` reports `files.source` and
-  `files.index` through the same shape. A client that uploads a file and later
-  reads the read set back uses the digest to confirm that what it reads is what it
-  uploaded.
+  through `FileInformation`. A client that stages or uploads a file and later reads
+  the read set back uses the digest to confirm that what it reads is what it sent.
 - **What the snapshot declares**: `FileInformation` with `totalParts`, `partSize`,
   `contentLength` and `s3Access`, and no member for the file's digest.
 - **Where it is declared**: `src/ops/types/read_set_file_information.rs`, generated
@@ -40,6 +38,13 @@ serializer. The same mechanism is used by
 - **What the member carries**: the digest of the bytes the file was ingested with
   (`crate::state::content_md5`, `crate::state::ReadSetSource::md5`), so a read
   reports the digest of what this emulator actually stored for that file.
+- **Where it is NOT reported**: a read of a REFERENCE's files
+  (`GetReferenceMetadata`, whose `files.source` and `files.index` are the same
+  shape) carries no digest inside the file block — the recorded response does not,
+  and the digest of a reference's content is the reference-level `md5` the model
+  declares as required. `crate::state::reference_file_information` therefore leaves
+  the member unset, which is what keeps that response to the members the model
+  declares.
 
 ## What else is in the overlay
 
@@ -52,7 +57,9 @@ type, generated from the snapshot in `src/ops/types/shared_types.rs` — declare
 the structure it is with no member of it restated.
 
 `tests/all/read_set_upload_parts.rs` pins the member on the wire, over a set of
-uploaded files. If the snapshot is ever refreshed WITH `md5` on
-`FileInformation`, the local declaration should give way to the modelled shape:
-delete `read_set_file_information.rs` and its overlay entry and let
-`shared_types.rs` declare the shape again.
+uploaded files, and `tests/all/read_set_imports.rs` over a set of imported ones;
+`tests/all/reference_imports.rs` pins its absence from a reference's file blocks.
+If the snapshot is ever refreshed WITH `md5` on `FileInformation`, the local
+declaration should give way to the modelled shape: delete
+`read_set_file_information.rs` and its overlay entry and let `shared_types.rs`
+declare the shape again.

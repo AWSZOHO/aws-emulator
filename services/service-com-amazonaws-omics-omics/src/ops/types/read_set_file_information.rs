@@ -8,12 +8,12 @@
 //! reports `files.source` and `files.index` — so what it declares is what every read of a
 //! file block puts on the wire.
 //!
-//! It is declared here rather than beside the other shared shapes because AWS answers
-//! with one member the published model snapshot does not declare, and that snapshot is
-//! kept as shipped (see `smithy-model/LOCAL-ADDITIONS.md`):
+//! It is declared here rather than beside the other shared shapes because AWS answers a
+//! READ SET's file block with one member the published model snapshot does not declare,
+//! and that snapshot is kept as shipped (see `smithy-model/LOCAL-ADDITIONS.md`):
 //!
 //! * `md5` — the MD5 digest of the file as the service ingested it, which a client uses
-//!   to confirm that the file it reads back is the file it uploaded.
+//!   to confirm that the file it reads back is the file it sent.
 //!
 //! So the type is generated, like every other modelled shape of this crate, from a model
 //! file — the small overlay `smithy-model/local-additions.json`, which restates the four
@@ -24,7 +24,9 @@
 //!
 //! The VALUE of the added member is not decided here: it is the digest of the bytes the
 //! file was ingested with ([`crate::state::content_md5`]), so a file reports the digest
-//! of what this emulator actually stored for it.
+//! of what this emulator actually stored for it — and it is left unset where the service
+//! reports no digest in the block at all, which is what a REFERENCE's files are read with
+//! ([`crate::state::reference_file_information`]).
 #![allow(unused_imports)]
 
 use super::*;
@@ -41,6 +43,6 @@ pub struct FileInformation {
     pub content_length: Option<i64>,
     pub s3_access: Option<ReadSetS3Access>,
     /// The member the snapshot does not declare: the MD5 digest of the file as the
-    /// service ingested it.
+    /// service ingested it, reported for a read set's files and unset for a reference's.
     pub md5: Option<String>,
 }

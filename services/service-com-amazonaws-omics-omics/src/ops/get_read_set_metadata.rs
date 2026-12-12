@@ -232,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subject_id: Some(read_set.subject_id.clone()),
             sample_id: Some(read_set.sample_id.clone()),
             status: read_set.status.clone(),
-            name: Some(read_set.name.clone()),
+            name: read_set.name_output(),
             description: read_set.description.clone(),
             file_type: read_set.file_type.clone(),
             creation_time: crate::state::timestamp(read_set.creation_time_ms),

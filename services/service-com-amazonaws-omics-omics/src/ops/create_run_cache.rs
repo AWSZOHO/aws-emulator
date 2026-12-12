@@ -274,7 +274,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: id.clone(),
             name: input.name,
             description: input.description,
-            cache_s3_uri: input.cache_s3_location,
+            // The cache's data lives under a subdirectory of the location the request
+            // named, so the cache carries its OWN location: the requested prefix plus a
+            // segment generated for this cache alone, derived once here and stored, so
+            // every later read reports the same place and two caches created against one
+            // prefix are not reported as sharing it.
+            cache_s3_uri: crate::state::run_cache_s3_uri(
+                &input.cache_s3_location,
+                &crate::state::fresh_uuid(),
+            ),
             cache_behavior: input
                 .cache_behavior
                 .unwrap_or_else(|| crate::state::DEFAULT_CACHE_BEHAVIOR.to_string()),

@@ -30,8 +30,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     ContainerRegistryMap, DefinitionRepository, DefinitionRepositoryDetails, ETag, FileInformation,
-    ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access, ReferenceFiles, SequenceInformation,
-    SequenceStoreS3Access, ShareDetails, SseConfig, WorkflowParameter,
+    ImportReadSetSourceItem, ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access,
+    ReferenceFiles, SequenceInformation, SequenceStoreS3Access, ShareDetails, SourceFiles, SseConfig,
+    WorkflowParameter,
 };
 
 /// What this service derives from the bytes of a read set it ingested: the per-file
@@ -47,6 +48,11 @@ pub use reference_stores::*;
 /// The reference genomes a reference store holds and the import jobs that put them there.
 mod references;
 pub use references::*;
+
+/// The read sets an import job brings into a sequence store from Amazon S3, and the jobs
+/// themselves.
+mod read_set_imports;
+pub use read_set_imports::*;
 
 /// The definition archive a workflow create carried, kept so a run has something to carry
 /// out.
@@ -855,9 +861,15 @@ impl Workflow {
         parameter_template_output(&self.parameter_template)
     }
 
-    /// `tags` as the wire shape wants it: omitted when none were ever set.
+    /// `tags` as every read of a workflow reports it: the map the workflow carries,
+    /// EMPTY when it carries none rather than absent.
+    ///
+    /// The member is always on the wire for a workflow — a caller reading a workflow it
+    /// created with no tags is handed an empty map, not a null — so the two readers of
+    /// this record (`CreateWorkflow` and `GetWorkflow`) report the same member for the
+    /// same workflow and an SDK caller never has to tell "no tags" from "nothing said".
     pub fn tags_output(&self) -> Option<HashMap<String, String>> {
-        tags_output(&self.tags)
+        Some(reported_tags(&self.tags))
     }
 
     /// `definitionRepositoryDetails` for the repository the create named.
@@ -1269,6 +1281,17 @@ impl ReadSet {
     pub fn tags_output(&self) -> Option<HashMap<String, String>> {
         tags_output(&self.tags)
     }
+
+    /// `name` as the wire shapes want it: the name this read set carries, and ABSENT for
+    /// one that carries none.
+    ///
+    /// A read set formed by a direct upload always has a name (`CreateMultipartReadSetUpload`
+    /// requires it), while an import source's `name` is optional, so a read set an import
+    /// formed can carry none — and the modelled `ReadSetName` admits no empty string, so
+    /// the member is left out rather than reported blank.
+    pub fn name_output(&self) -> Option<String> {
+        (!self.name.is_empty()).then(|| self.name.clone())
+    }
 }
 
 /// One file of a read set: the content uploaded from one `ReadSetPartSource`, what
@@ -1290,7 +1313,7 @@ pub struct ReadSetSource {
     /// ([`READ_SET_UPLOAD_PART_SIZE`]), not the length of any part a caller sent.
     pub part_size: i64,
     /// The MD5 digest of [`ReadSetSource::content`], from [`content_md5`]: the digest of
-    /// the file as it was ingested.
+    /// the file as it was ingested, which this service reports for a read set's files.
     pub md5: String,
     /// The digest of this file's sequence data under the ETag algorithm family of the
     /// store that holds the read set, from [`e_tag_digest`]; empty when that family names
@@ -1329,8 +1352,8 @@ impl ReadSetSource {
 ///
 /// `s3Access` carries the location the file was ingested to, which the ingest derived
 /// from the store's access point alias and the ids of the store and the read set, and
-/// `md5` the digest of the ingested bytes — the member the service reports for a file
-/// although this service's on-disk `FileInformation` does not declare it (see
+/// `md5` the digest of the ingested bytes — the member the service reports for a read
+/// set's file although this service's on-disk `FileInformation` does not declare it (see
 /// `types::read_set_file_information`). Either is omitted for a record that carries
 /// none, which is what a read set whose files are gone (a deleted one) holds.
 fn file_information(file: &ReadSetSource) -> FileInformation {
@@ -1374,7 +1397,9 @@ pub struct RunCache {
     pub arn: String,
     pub name: Option<String>,
     pub description: Option<String>,
-    /// The S3 location the create named, reported back as `cacheS3Uri`.
+    /// The S3 location this cache's data lives at, reported as `cacheS3Uri`: the
+    /// location the create named with this cache's own path segment appended
+    /// ([`run_cache_s3_uri`]), derived once where the cache was created.
     pub cache_s3_uri: String,
     /// The default cache behavior in force, which is [`DEFAULT_CACHE_BEHAVIOR`] when
     /// the create named none.
@@ -1790,11 +1815,15 @@ pub fn is_terminal_run_status(status: &str) -> bool {
 
 /// A tag map as the wire shapes want it: omitted when empty.
 fn tags_output(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
-    (!tags.is_empty()).then(|| {
-        tags.iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
-    })
+    (!tags.is_empty()).then(|| reported_tags(tags))
+}
+
+/// A tag map for a response member that is ALWAYS on the wire: the map itself, which is
+/// empty when the resource carries no tags.
+fn reported_tags(tags: &BTreeMap<String, String>) -> HashMap<String, String> {
+    tags.iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 /// Which operation an idempotency token was presented to. The token namespace is
@@ -1807,6 +1836,7 @@ pub enum IdempotencyScope {
     CreateSequenceStore,
     CreateReferenceStore,
     StartReferenceImportJob,
+    StartReadSetImportJob,
     CreateRunCache,
     CreateRunGroup,
     StartRunBatch,
@@ -1835,6 +1865,10 @@ pub struct ComAmazonawsOmicsOmicsState {
     /// reason. Each record names the reference store it imports into, so one store's jobs
     /// are the records that name it.
     pub reference_import_jobs: BTreeMap<u64, ReferenceImportJob>,
+    /// Every read set import job, keyed by its numeric id, in creation order for the same
+    /// reason. Each record names the sequence store it imports into, so one store's jobs
+    /// are the records that name it.
+    pub read_set_import_jobs: BTreeMap<u64, ReadSetImportJob>,
     /// Every multipart read set upload, keyed by its numeric upload id, in creation
     /// order for the same reason. Each record names the sequence store it writes into,
     /// so one store's uploads are the records that name it.
@@ -1866,6 +1900,7 @@ pub struct ComAmazonawsOmicsOmicsState {
     next_reference_store_id: u64,
     next_reference_id: u64,
     next_reference_import_job_id: u64,
+    next_read_set_import_job_id: u64,
     next_multipart_read_set_upload_id: u64,
     next_read_set_id: u64,
     next_run_cache_id: u64,
@@ -1894,6 +1929,9 @@ impl ComAmazonawsOmicsOmicsState {
         // A reference import job reaches its terminal status — and its sources become the
         // references the import read for them — under the same rule.
         self.settle_reference_imports(now_ms);
+        // A read set import job reaches its terminal status — and its sources become the
+        // read sets the import read for them — under that same rule.
+        self.settle_read_set_imports(now_ms);
         // The batches settle LAST: a batch's own end state is read off the runs it submitted,
         // so it is graded on the statuses every other reader would report, and the runs this
         // settles INTO the store are settled as they are inserted.
@@ -1961,6 +1999,8 @@ impl ComAmazonawsOmicsOmicsState {
             .retain(|_, upload| numeric_id(&upload.sequence_store_id) != Some(key));
         self.read_sets
             .retain(|_, read_set| numeric_id(&read_set.sequence_store_id) != Some(key));
+        self.read_set_import_jobs
+            .retain(|_, job| numeric_id(&job.sequence_store_id) != Some(key));
         Some(store)
     }
 
@@ -2333,6 +2373,9 @@ impl ComAmazonawsOmicsOmicsState {
             IdempotencyScope::StartReferenceImportJob => {
                 self.reference_import_jobs.contains_key(&id)
             }
+            IdempotencyScope::StartReadSetImportJob => {
+                self.read_set_import_jobs.contains_key(&id)
+            }
             IdempotencyScope::CreateRunCache => self.run_caches.contains_key(&id),
             IdempotencyScope::CreateRunGroup => self.run_groups.contains_key(&id),
             IdempotencyScope::StartRunBatch => self.run_batches.contains_key(&id),
@@ -2356,6 +2399,7 @@ impl ComAmazonawsOmicsOmicsState {
             let sequence_stores = &self.sequence_stores;
             let reference_stores = &self.reference_stores;
             let reference_import_jobs = &self.reference_import_jobs;
+            let read_set_import_jobs = &self.read_set_import_jobs;
             let run_caches = &self.run_caches;
             let run_groups = &self.run_groups;
             let run_batches = &self.run_batches;
@@ -2366,6 +2410,9 @@ impl ComAmazonawsOmicsOmicsState {
                 IdempotencyScope::CreateReferenceStore => reference_stores.contains_key(id),
                 IdempotencyScope::StartReferenceImportJob => {
                     reference_import_jobs.contains_key(id)
+                }
+                IdempotencyScope::StartReadSetImportJob => {
+                    read_set_import_jobs.contains_key(id)
                 }
                 IdempotencyScope::CreateRunCache => run_caches.contains_key(id),
                 IdempotencyScope::CreateRunGroup => run_groups.contains_key(id),
@@ -2596,6 +2643,20 @@ pub fn run_output_uri(output_uri: &str, id: &str, output_uri_prefix_mode: &str) 
         return output_uri.to_string();
     }
     format!("{}/{id}", output_uri.trim_end_matches('/'))
+}
+
+/// Where ONE run cache's data lives: the S3 location the create named, with that cache's
+/// own path segment appended.
+///
+/// The service stores a cache's data under a per-cache subdirectory of the location the
+/// request named, and reports that subdirectory as the cache's `cacheS3Uri`, so two caches
+/// created against one prefix are reported at two locations and a client that keys cached
+/// outputs by the URI can tell them apart. `segment` is the cache's own generated segment,
+/// minted once where the cache is created and stored on the record, so every later read of
+/// that cache reports the same location; the trailing separator is what makes the reported
+/// value a prefix objects live under rather than an object's own key.
+pub fn run_cache_s3_uri(cache_s3_location: &str, segment: &str) -> String {
+    format!("{}/{segment}/", cache_s3_location.trim_end_matches('/'))
 }
 
 /// Mixed into every [`fresh_uuid`] so two calls in the same nanosecond still differ.
@@ -2865,6 +2926,10 @@ pub enum AuditOutcome {
     /// A reference import job was minted and stored against a reference store: the clock
     /// owes it the terminal status its sources establish.
     ReferenceImportJobStarted,
+    /// A read set import job was minted and stored against a sequence store, under the same
+    /// rule: the clock owes it the terminal status its sources establish, which is where
+    /// each imported source becomes a read set of that store.
+    ReadSetImportJobStarted,
     /// A stored sequence store was removed from the store, with everything held inside it.
     SequenceStoreDeleted,
     /// A stored reference store was removed from the store, with the tags held on it.
@@ -2942,6 +3007,7 @@ impl AuditOutcome {
             Self::SequenceStoreCreated => "sequence-store-created",
             Self::ReferenceStoreCreated => "reference-store-created",
             Self::ReferenceImportJobStarted => "reference-import-job-started",
+            Self::ReadSetImportJobStarted => "read-set-import-job-started",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
             Self::ReferenceStoreDeleted => "reference-store-deleted",
             Self::ReferenceDeleted => "reference-deleted",

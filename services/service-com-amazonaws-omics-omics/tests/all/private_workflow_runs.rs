@@ -517,11 +517,12 @@ fn workflow_cases() -> Vec<WorkflowCase> {
     let zip: &[u8] = b"PK\x03\x04 emulator workflow definition archive";
     let zip_b64 = base64::encode(zip);
     let mut cases = vec![
-        // Only the one required member: nothing else may appear from nowhere.
+        // Only the one required member: nothing else may appear from nowhere — except
+        // `tags`, which a workflow always reports, EMPTY when the create named none.
         WorkflowCase {
             case: "requestId-only",
             request: json!({ "requestId": "req-minimal" }),
-            expected: json!({ "type": "PRIVATE" }),
+            expected: json!({ "type": "PRIVATE", "tags": {} }),
             absent: vec![
                 "name",
                 "description",
@@ -533,7 +534,6 @@ fn workflow_cases() -> Vec<WorkflowCase> {
                 "storageCapacity",
                 "storageType",
                 "accelerators",
-                "tags",
             ],
         },
         // The low published bound of `storageCapacity`, an accelerator, one tag and one

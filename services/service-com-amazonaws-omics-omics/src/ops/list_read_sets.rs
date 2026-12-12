@@ -192,7 +192,7 @@ fn reported(read_set: &crate::state::ReadSet) -> ReadSetListItem {
         subject_id: Some(read_set.subject_id.clone()),
         sample_id: Some(read_set.sample_id.clone()),
         status: read_set.status.clone(),
-        name: Some(read_set.name.clone()),
+        name: read_set.name_output(),
         description: read_set.description.clone(),
         reference_arn: read_set.reference_arn.clone(),
         file_type: read_set.file_type.clone(),

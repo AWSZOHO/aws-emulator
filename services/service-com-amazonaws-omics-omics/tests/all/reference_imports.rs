@@ -38,7 +38,8 @@ use std::time::Instant;
 use md5::Digest as _;
 use serde_json::{json, Value};
 use service_com_amazonaws_omics_omics::state::{
-    REFERENCE_FILE_PART_SIZE, SOURCE_FILE_ABSENT_MESSAGE, SOURCE_FILE_NOT_FASTA_MESSAGE,
+    IMPORT_JOB_COMPLETED_MESSAGE, IMPORT_SOURCE_COMPLETED_MESSAGE, REFERENCE_FILE_PART_SIZE,
+    SOURCE_FILE_ABSENT_MESSAGE, SOURCE_FILE_NOT_FASTA_MESSAGE,
 };
 
 use crate::private_workflow_runs::{assert_members, assert_timestamp, error_code, tag_map, ACCOUNT};
@@ -190,15 +191,15 @@ fn md5_hex(bytes: &[u8]) -> String {
     hex::encode(md5::Md5::digest(bytes))
 }
 
-/// The `FileInformation` the service must report for a file of `content`: its length, the
-/// parts it is served in and the digest of it. `totalParts` is one for every file here —
-/// each is far below one part of [`REFERENCE_FILE_PART_SIZE`].
+/// The `FileInformation` the service must report for a file of `content`: its length and
+/// the parts it is served in — the members the model declares for the shape, and no digest
+/// of the file, which `FileInformation` models no member for. `totalParts` is one for
+/// every file here — each is far below one part of [`REFERENCE_FILE_PART_SIZE`].
 fn expected_file(content: &[u8]) -> Value {
     json!({
         "totalParts": 1,
         "partSize": REFERENCE_FILE_PART_SIZE,
         "contentLength": content.len(),
-        "md5": md5_hex(content),
     })
 }
 
@@ -438,9 +439,12 @@ fn expected_source(source: &SourceCase) -> Value {
     if source.tags > 0 {
         expected["tags"] = tag_map(source.tags);
     }
-    if let Some(message) = source.status_message {
-        expected["statusMessage"] = json!(message);
-    }
+    // Every source of a terminal job says what became of IT: a source that imported
+    // carries the service's fixed wording for a source that finished its work, a source
+    // that did not the condition that stopped it.
+    expected["statusMessage"] = json!(source
+        .status_message
+        .unwrap_or(IMPORT_SOURCE_COMPLETED_MESSAGE));
     expected
 }
 
@@ -491,8 +495,10 @@ async fn every_imported_source_becomes_a_reference_read_back_from_state() {
             "id": job_id,
             "referenceStoreId": store,
             "roleArn": ROLE_ARN,
-            // Every source imported, so the job's own status is the complete one.
+            // Every source imported, so the job's own status is the complete one, with
+            // the message the service words that outcome with.
             "status": "COMPLETED",
+            "statusMessage": IMPORT_JOB_COMPLETED_MESSAGE,
             "creationTime": started.get("creationTime").cloned().unwrap_or(Value::Null),
         }),
         &settled,
@@ -617,6 +623,12 @@ async fn a_jobs_status_is_what_its_sources_established() {
             &json!({ "status": "FAILED" }),
             &settled,
         );
+        // A job that imported nothing carries no job-level message: what stopped it is a
+        // property of its sources, and the source below names the condition.
+        assert!(
+            settled.get("statusMessage").is_none(),
+            "case {case:?}: expected no job-level statusMessage, got {settled:?}"
+        );
         let entry = settled
             .get("sources")
             .and_then(Value::as_array)
@@ -655,6 +667,12 @@ async fn a_jobs_status_is_what_its_sources_established() {
         "GetReferenceImportJob",
         &json!({ "status": "COMPLETED_WITH_FAILURES" }),
         &settled,
+    );
+    // Not every source imported, so the job carries no job-level message either: each
+    // source reports its own outcome.
+    assert!(
+        settled.get("statusMessage").is_none(),
+        "case {case:?}: expected no job-level statusMessage, got {settled:?}"
     );
     let entries = settled
         .get("sources")
