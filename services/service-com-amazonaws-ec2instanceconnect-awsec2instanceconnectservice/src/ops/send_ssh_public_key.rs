@@ -38,8 +38,10 @@
 //!    stopped, terminated or on its way to either); an instance that is still LAUNCHING takes
 //!    the key, which its guest is served once it has come up
 //!    ([`crate::state::InstanceState::blocks_connect`]);
-//! 8. the `AvailabilityZone` the caller named, which by then names a zone, is the
-//!    instance's, else `InvalidArgsException`;
+//! 8. the `AvailabilityZone` the caller named, which by then names a zone, is the zone the
+//!    instance's owner reported it was launched in, else `InvalidArgsException`; an instance
+//!    whose zone nobody reported contradicts no zone the caller can name
+//!    ([`crate::state::Instance::launched_outside`]);
 //! 9. the key is stored against (instance id, OS user), replacing whatever was there and
 //!    restarting the 60-second lifetime, and it lands on the MACHINE it was pushed at so a
 //!    program inside the guest can read it ([`crate::state::instance_guest`]); `Success: true`
@@ -374,16 +376,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `AvailabilityZone` is optional (the service resolves the zone itself when it is
         // absent), and a value naming no zone at all was already refused for its name above.
-        // A value that DOES name a zone, but not the instance's, is likewise a parameter
-        // that is not valid: `InvalidArgsException`, HTTP 400.
+        // A value that DOES name a zone, but not the zone the instance's owner REPORTED it
+        // was launched in, is likewise a parameter that is not valid: `InvalidArgsException`,
+        // HTTP 400. The refusal states which zone the instance was launched in, so it is
+        // taken only against a zone that was reported: for an instance whose zone nobody
+        // reported nothing contradicts the caller's zone, the same way an unreadable
+        // lifecycle state and a half-reported tag set establish nothing
+        // (`crate::state::Instance::launched_outside`).
         if let Some(zone) = input.availability_zone.as_deref() {
-            if zone != instance.availability_zone {
+            if let Some(launched_in) = instance.launched_outside(zone) {
                 return Err(SendSSHPublicKeyErrorModeled::InvalidArgsException(
                     InvalidArgsException {
                         message: Some(format!(
                             "AvailabilityZone {zone} is not the Availability Zone of instance \
-                             {}, which was launched in {}",
-                            instance.instance_id, instance.availability_zone
+                             {}, which was launched in {launched_in}",
+                            instance.instance_id
                         )),
                     },
                 )

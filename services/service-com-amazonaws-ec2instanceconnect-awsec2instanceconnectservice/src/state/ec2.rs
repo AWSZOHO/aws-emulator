@@ -111,6 +111,13 @@ fn client(
 /// the Nitro System, which is a second question only EC2's instance-type catalog can answer
 /// ([`instance_type_is_nitro`]) and which stays UNESTABLISHED where that catalog establishes
 /// no answer.
+///
+/// EVERY member of that record is only as established as EC2's answer made it: a member EC2
+/// did not report is carried back as unreported rather than as a value standing in for it, so
+/// nothing this service answers later rests on a fact EC2 never stated — the lifecycle state
+/// that decides every other answer leaves the whole lookup unanswered, and the zone
+/// ([`reported_zone`]), the instance type and the tag set ([`known_tags`]) are carried as
+/// absent.
 pub async fn instance(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -170,17 +177,21 @@ pub async fn instance(
         return InstanceLookup::Unanswered;
     };
 
+    // The instance type is EC2's to report too, and a type it did not report is carried back
+    // as unreported rather than as a type-shaped value: `InstanceType` names a type, so the
+    // empty string is not one of them.
     let instance_type = reported
         .instance_type()
         .map(|instance_type| instance_type.as_str().to_string())
-        .unwrap_or_default();
+        .filter(|instance_type| !instance_type.is_empty());
     // Whether that type supports the serial console is EC2's instance-type catalog's to
     // establish, and an answer it does not establish is carried back AS unestablished: a
     // catalog answer with no hypervisor on it (a bare metal type runs none at all) states
     // nothing about the Nitro System, so it is not read as the fact that the type is not
     // Nitro — the same rule the lifecycle state above and the account-level grant
     // ([`serial_console_access_enabled`]) are held to.
-    let serial_console_supported = instance_type_is_nitro(ctx, region, &instance_type).await;
+    let serial_console_supported =
+        instance_type_is_nitro(ctx, region, instance_type.as_deref()).await;
 
     // The instance's tags are EC2's too (`Instance$Tags`), and a key push is authorized over
     // them, so the set EC2 reported is carried back — as a set that is KNOWN only where EC2
@@ -189,16 +200,30 @@ pub async fn instance(
 
     InstanceLookup::Owned(Instance {
         instance_id: instance_id.to_string(),
-        availability_zone: reported
-            .placement()
-            .and_then(|placement| placement.availability_zone())
-            .unwrap_or_default()
-            .to_string(),
+        availability_zone: reported_zone(reported),
         instance_type,
         state,
         serial_console_supported,
         tags,
     })
+}
+
+/// The Availability Zone EC2 reported an instance was launched in (`Instance$Placement`,
+/// `Placement$AvailabilityZone`), and `None` where it reported none.
+///
+/// A push may name the zone its instance was launched in, and refusing one states, as a fact,
+/// which zone that is — a fact only EC2 can establish. An answer carrying no `Placement`, or
+/// a placement carrying no zone, establishes none, so it is carried back UNESTABLISHED rather
+/// than as the empty string: the same rule the lifecycle state above and the tag set below are
+/// read by, and the empty string could not be the zone of anything anyway, since the modelled
+/// `AvailabilityZone` member is 6..32 characters long. A value EC2 reported stands as
+/// reported; an empty one names no zone, so it establishes none either.
+fn reported_zone(reported: &::aws_sdk_ec2::types::Instance) -> Option<String> {
+    reported
+        .placement()
+        .and_then(|placement| placement.availability_zone())
+        .filter(|zone| !zone.is_empty())
+        .map(str::to_string)
 }
 
 /// The tag set EC2 reported for an instance, where it reported it IN FULL, and `None` where it
@@ -221,7 +246,7 @@ fn known_tags(reported: &[::aws_sdk_ec2::types::Tag]) -> Option<BTreeMap<String,
 
 /// Whether `instance_type` runs on the AWS Nitro System, as EC2's instance-type catalog
 /// reports it (`InstanceTypeInfo$Hypervisor`); `None` when EC2 did not answer, so the
-/// capability is not established.
+/// capability is not established — a type nothing reported at all included.
 ///
 /// A catalog row carrying NO hypervisor is one of those unanswered cases rather than a
 /// negative one: `InstanceTypeInfo$Hypervisor` names the hypervisor a type runs on, so a type
@@ -230,11 +255,9 @@ fn known_tags(reported: &[::aws_sdk_ec2::types::Tag]) -> Option<BTreeMap<String,
 pub async fn instance_type_is_nitro(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    instance_type: &str,
+    instance_type: Option<&str>,
 ) -> Option<bool> {
-    if instance_type.is_empty() {
-        return None;
-    }
+    let instance_type = instance_type.filter(|instance_type| !instance_type.is_empty())?;
     let described = client(ctx, region)
         .describe_instance_types()
         .instance_types(::aws_sdk_ec2::types::InstanceType::from(instance_type))
@@ -281,6 +304,66 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How EC2 reported an instance's placement: no `Placement` at all, a placement carrying
+    /// no `AvailabilityZone`, or one carrying `Some(zone)`.
+    fn described(placement: Option<Option<&str>>) -> ::aws_sdk_ec2::types::Instance {
+        let mut builder = ::aws_sdk_ec2::types::Instance::builder();
+        if let Some(zone) = placement {
+            let mut placement = ::aws_sdk_ec2::types::Placement::builder();
+            if let Some(zone) = zone {
+                placement = placement.availability_zone(zone);
+            }
+            builder = builder.placement(placement.build());
+        }
+        builder.build()
+    }
+
+    /// One row of the placement table: what the case is called, the placement EC2 reported
+    /// (the outer `Option` is the placement, the inner one its zone), and the zone that is
+    /// then established.
+    type PlacementRow = (
+        &'static str,
+        Option<Option<&'static str>>,
+        Option<&'static str>,
+    );
+
+    /// The zone of an instance is the one EC2 reported in its placement, and is UNESTABLISHED
+    /// where EC2 reported no placement, a placement with no zone, or a zone that names none —
+    /// never the empty string, which the modelled `AvailabilityZone` (6..32 characters) could
+    /// not be.
+    #[test]
+    fn a_zone_is_established_only_where_ec2_reported_one() {
+        let rows: Vec<PlacementRow> = vec![
+            ("no placement reported at all", None, None),
+            ("a placement carrying no zone", Some(None), None),
+            ("a placement carrying an empty zone", Some(Some("")), None),
+            (
+                "a placement carrying a zone",
+                Some(Some("us-east-1a")),
+                Some("us-east-1a"),
+            ),
+            (
+                "a placement carrying a zone of another region",
+                Some(Some("eu-west-1b")),
+                Some("eu-west-1b"),
+            ),
+            (
+                "a placement carrying a three-segment region's zone",
+                Some(Some("ap-northeast-1d")),
+                Some("ap-northeast-1d"),
+            ),
+        ];
+
+        for (case, placement, expected) in rows {
+            let expected = expected.map(str::to_string);
+            let zone = reported_zone(&described(placement));
+            assert_eq!(
+                zone, expected,
+                "case {case:?}: expected {expected:?}, got {zone:?}"
+            );
+        }
+    }
 
     /// One `Instance$Tags` entry as EC2 reports it, with either half left out when it is
     /// `None`.

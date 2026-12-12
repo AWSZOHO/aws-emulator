@@ -381,11 +381,25 @@ impl InstanceState {
 pub struct Instance {
     /// The instance id (`i-...`) the registry is keyed by.
     pub instance_id: String,
-    /// The Availability Zone the instance was launched in; a request that names a different
-    /// one is refused.
-    pub availability_zone: String,
-    /// The instance type, reported in the serial-console refusal.
-    pub instance_type: String,
+    /// The Availability Zone the instance was launched in, as whoever answered for the
+    /// instance REPORTED it, and `None` where nothing reported it.
+    ///
+    /// A zone nobody reported is not the fact that the instance is in some other zone: the
+    /// instance is EC2's resource and the zone it was launched in is EC2's to report
+    /// ([`ec2`]), so an answer carrying no `Placement$AvailabilityZone` leaves the zone
+    /// unestablished rather than standing in for one — the same way an unreadable lifecycle
+    /// state establishes nothing ([`ec2::InstanceLookup::Unanswered`]) and a half-reported
+    /// tag set is not known at all. The field is therefore optional rather than an empty
+    /// string: the modelled `AvailabilityZone` member is 6..32 characters long, so no zone a
+    /// caller can legally name equals the empty string, and comparing against one would
+    /// refuse every zone a caller can name — the instance's own included. What a push decides
+    /// on is [`Instance::launched_outside`], which refuses only a zone that disagrees with
+    /// one that WAS reported.
+    pub availability_zone: Option<String>,
+    /// The instance type, as whoever answered for the instance reported it, and `None` where
+    /// nothing reported it; named in the serial-console refusal
+    /// ([`Instance::serial_console_unsupported_type`]), which is the only answer it decides.
+    pub instance_type: Option<String>,
     /// The lifecycle state.
     pub state: InstanceState,
     /// Whether this instance type supports the EC2 serial console ("Only Nitro instance
@@ -399,7 +413,7 @@ pub struct Instance {
     /// ([`ec2::InstanceLookup::Unanswered`]) and an unanswered account-level grant falls back
     /// to [`ComAmazonawsEc2instanceconnectAwsec2instanceconnectserviceState::serial_console_access_enabled`]
     /// instead of refusing. What a push decides on is therefore
-    /// [`Instance::serial_console_unsupported`], which refuses only an established "no".
+    /// [`Instance::serial_console_unsupported_type`], which refuses only an established "no".
     pub serial_console_supported: Option<bool>,
     /// The instance's tags, as EC2 reports them (`Instance$Tags`), keyed by tag key — and
     /// `None` for a record whose tag set nothing reported.
@@ -433,25 +447,45 @@ impl Instance {
     ) -> Self {
         Self {
             instance_id: instance_id.into(),
-            availability_zone: availability_zone.into(),
-            instance_type: instance_type.into(),
+            availability_zone: Some(availability_zone.into()),
+            instance_type: Some(instance_type.into()),
             state,
             serial_console_supported: Some(serial_console_supported),
             tags: None,
         }
     }
 
-    /// Whether a serial-console key push at this instance is refused for its instance TYPE:
-    /// `EC2InstanceTypeInvalidException`, "Only Nitro instance types are currently supported".
+    /// The instance TYPE a serial-console key push at this instance is refused for:
+    /// `EC2InstanceTypeInvalidException`, "Only Nitro instance types are currently
+    /// supported". `None` where nothing refuses the push.
     ///
-    /// TRUE only where the capability is established as absent — a type whose owner reported
-    /// it runs on something other than the Nitro System. A capability nothing established
+    /// A type is named here only where the capability is established as absent — a type whose
+    /// owner reported it runs on something other than the Nitro System — and only where that
+    /// owner reported the type itself. A capability nothing established
     /// ([`Instance::serial_console_supported`] `None`) refuses nothing: the refusal states, as
     /// a fact, that the instance's type does not support the console, and that is a fact only
     /// whoever answered for the instance can establish.
     #[must_use]
-    pub fn serial_console_unsupported(&self) -> bool {
-        self.serial_console_supported == Some(false)
+    pub fn serial_console_unsupported_type(&self) -> Option<&str> {
+        self.instance_type
+            .as_deref()
+            .filter(|_| self.serial_console_supported == Some(false))
+    }
+
+    /// The Availability Zone the instance's owner reported it was launched in, where that
+    /// zone is NOT `named` — the established fact that refuses a push naming `named`.
+    ///
+    /// `None` means nothing refuses it: either `named` IS the zone that was reported, or
+    /// nothing reported the zone the instance was launched in at all. The refusal states, as
+    /// a fact, which zone the instance was launched in, and that is a fact only whoever
+    /// answered for the instance can establish — the same rule
+    /// [`Instance::serial_console_unsupported_type`] above and the lifecycle state in
+    /// [`ec2`] are held to.
+    #[must_use]
+    pub fn launched_outside(&self, named: &str) -> Option<&str> {
+        self.availability_zone
+            .as_deref()
+            .filter(|launched_in| *launched_in != named)
     }
 
     /// The same entry in another lifecycle state (a stop, a start, a termination).
@@ -796,4 +830,145 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsEc2instanceconnectAwsec2instanceconnectserviceState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A running Nitro entry whose zone is `reported`, or whose zone nothing reported when
+    /// that is `None` — the record [`ec2::instance`] builds from an answer carrying no
+    /// `Placement$AvailabilityZone`.
+    fn running(reported: Option<&str>) -> Instance {
+        let mut instance = Instance::new(
+            "i-0a1b2c3d4e5f60718",
+            "us-east-1a",
+            "m5.large",
+            InstanceState::Running,
+            /* serial_console_supported */ true,
+        );
+        instance.availability_zone = reported.map(str::to_string);
+        instance
+    }
+
+    /// One row of the zone table: what the case is called, the zone reported for the
+    /// instance (`None` where nothing reported one), the zone the caller named, and the zone
+    /// the refusal states (`None` for a push nothing refuses).
+    type ZoneRow = (&'static str, Option<&'static str>, &'static str, Option<&'static str>);
+
+    /// One row of the instance-type table: what the case is called, the type reported for the
+    /// instance, what its owner established about the serial console, and the type the
+    /// refusal names (`None` for a push nothing refuses).
+    type InstanceTypeRow = (
+        &'static str,
+        Option<&'static str>,
+        Option<bool>,
+        Option<&'static str>,
+    );
+
+    /// A zone the caller names is refused only where the instance's owner reported a
+    /// DIFFERENT one; a zone nobody reported refuses nothing, whatever the caller names.
+    #[test]
+    fn a_named_zone_is_refused_only_against_a_zone_that_was_reported() {
+        // The names span the forms the modelled `AvailabilityZone` pattern admits
+        // (^(\w+-){2,3}\d+\w+$: two- and three-segment region names, and a
+        // partition-qualified one).
+        let rows: Vec<ZoneRow> = vec![
+            ("the instance's own zone", Some("us-east-1a"), "us-east-1a", None),
+            (
+                "another zone of the same region",
+                Some("us-east-1a"),
+                "us-east-1b",
+                Some("us-east-1a"),
+            ),
+            (
+                "a zone of another region",
+                Some("eu-west-1b"),
+                "us-east-1b",
+                Some("eu-west-1b"),
+            ),
+            (
+                "a three-segment region name, named as reported",
+                Some("ap-northeast-1d"),
+                "ap-northeast-1d",
+                None,
+            ),
+            (
+                "a three-segment region name, another letter named",
+                Some("ap-northeast-1d"),
+                "ap-northeast-1a",
+                Some("ap-northeast-1d"),
+            ),
+            (
+                "a partition-qualified name, named as reported",
+                Some("us-gov-west-1a"),
+                "us-gov-west-1a",
+                None,
+            ),
+            (
+                "a partition-qualified name, another letter named",
+                Some("us-gov-west-1a"),
+                "us-gov-west-1b",
+                Some("us-gov-west-1a"),
+            ),
+            ("no zone reported, a zone named", None, "us-east-1a", None),
+            (
+                "no zone reported, another region's zone named",
+                None,
+                "ap-southeast-2c",
+                None,
+            ),
+        ];
+
+        for (case, reported, named, expected) in rows {
+            let instance = running(reported);
+            let refused_against = instance.launched_outside(named);
+            assert_eq!(
+                refused_against, expected,
+                "case {case:?}: expected the refusal to state {expected:?}, got \
+                 {refused_against:?}"
+            );
+        }
+    }
+
+    /// A serial-console push is refused for the instance type only where the type AND its
+    /// lack of serial-console support were both reported.
+    #[test]
+    fn an_instance_type_refuses_the_serial_console_only_where_it_was_reported_unsupported() {
+        // A row names the type reported for the instance, what its owner established about
+        // the console, and the type the refusal then names.
+        let rows: Vec<InstanceTypeRow> = vec![
+            ("a type reported as supported", Some("m5.large"), Some(true), None),
+            (
+                "a type reported as unsupported",
+                Some("m3.medium"),
+                Some(false),
+                Some("m3.medium"),
+            ),
+            (
+                "another type reported as unsupported",
+                Some("t1.micro"),
+                Some(false),
+                Some("t1.micro"),
+            ),
+            (
+                "a type reported, its support established by nothing",
+                Some("m5.large"),
+                None,
+                None,
+            ),
+            ("no type reported at all", None, None, None),
+        ];
+
+        for (case, instance_type, supported, expected) in rows {
+            let mut instance = running(Some("us-east-1a"));
+            instance.instance_type = instance_type.map(str::to_string);
+            instance.serial_console_supported = supported;
+            let refused_for = instance.serial_console_unsupported_type();
+            assert_eq!(
+                refused_for, expected,
+                "case {case:?}: expected the refusal to name {expected:?}, got {refused_for:?}"
+            );
+        }
+    }
 }

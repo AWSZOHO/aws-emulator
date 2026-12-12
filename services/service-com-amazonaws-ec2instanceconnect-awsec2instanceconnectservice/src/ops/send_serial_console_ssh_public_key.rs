@@ -32,7 +32,7 @@
 //!    ([`crate::state::InstanceState::blocks_connect`]);
 //! 8. its instance type is not one EC2's instance-type catalog establishes the serial console
 //!    does not support, else `EC2InstanceTypeInvalidException` — a capability that catalog
-//!    establishes no answer for refuses nothing ([`crate::state::Instance::serial_console_unsupported`]);
+//!    establishes no answer for refuses nothing ([`crate::state::Instance::serial_console_unsupported_type`]);
 //! 9. the key is stored against (instance id, serial port), replacing whatever was there and
 //!    restarting the 60-second lifetime, and `Success: true` comes back with a fresh
 //!    `RequestId`.
@@ -393,19 +393,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Only an instance type ESTABLISHED as one the serial console does not support
         // refuses a serial-console key: `EC2InstanceTypeInvalidException`. The capability is a
-        // fact of EC2's own instance-type catalog, and the refusal states that fact, so a
-        // capability nothing established refuses nothing — the same treatment the account's
-        // grant gets just above, and the same treatment a lifecycle state EC2 did not name
-        // gets in `crate::state::ec2`.
-        if instance.serial_console_unsupported() {
+        // fact of EC2's own instance-type catalog, and the refusal states that fact — naming
+        // the type it is stated about — so a capability nothing established refuses nothing,
+        // and neither does a type nothing reported: the same treatment the account's grant
+        // gets just above, and the same treatment a lifecycle state EC2 did not name gets in
+        // `crate::state::ec2`.
+        if let Some(instance_type) = instance.serial_console_unsupported_type() {
             return Err(
                 SendSerialConsoleSSHPublicKeyErrorModeled::EC2InstanceTypeInvalidException(
                     EC2InstanceTypeInvalidException {
                         message: Some(format!(
-                            "Instance type {} of instance {} is not supported for connecting \
-                             via the serial console. Only Nitro instance types are currently \
-                             supported.",
-                            instance.instance_type, instance.instance_id
+                            "Instance type {instance_type} of instance {} is not supported for \
+                             connecting via the serial console. Only Nitro instance types are \
+                             currently supported.",
+                            instance.instance_id
                         )),
                     },
                 )

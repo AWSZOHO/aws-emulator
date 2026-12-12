@@ -18,7 +18,9 @@
 //! 4. an `AvailabilityZone` naming no Availability Zone — a letter the Region its name
 //!    begins with does not publish — is refused for the NAME, carrying the value and
 //!    nothing else, and only a value that does name a zone is compared with the zone the
-//!    instance was launched in (`state::unrecognized_zone_message`).
+//!    instance was launched in (`state::unrecognized_zone_message`) — which is itself a
+//!    comparison only where the owner of the instance REPORTED that zone
+//!    (`state::Instance::launched_outside`).
 //!
 //! Rule 2 is pinned twice: once on the ANSWER (the error type and the clause it carries) and
 //! once on the ORDER — `a_request_refused_from_its_own_values_asks_the_owner_of_the_instance_nothing`
@@ -1155,6 +1157,93 @@ async fn an_availability_zone_that_names_a_zone_is_compared_with_the_instances_o
                 "case {case:?}: a zone that exists but is not the instance's is refused \
                  against the instance, so the refusal names it and the zone it was launched \
                  in, got {message:?}"
+            );
+            assert_eq!(
+                emulator.stored_key_count(),
+                0,
+                "case {case:?}: a refused push must store nothing"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_availability_zone_is_refused_only_against_a_zone_that_was_reported() {
+    let key = ssh_key("unreported-zone");
+    // (the zone reported for the instance — `None` where nothing reported one, which is what
+    // an owner's answer carrying no placement leaves behind — and the zone the request
+    // names). A zone the caller names is refused only where the instance was REPORTED
+    // launched in a different one; where nothing reported the instance's zone, no zone a
+    // caller may legally name contradicts it, so every row is served. The names span the
+    // forms the modelled `AvailabilityZone` pattern admits (^(\w+-){2,3}\d+\w+$,
+    // `smithy_query(query="operation",operation="SendSSHPublicKey")`): Regions of two and
+    // three segments, another partition, and letters on either side of the reported one.
+    let rows: [(Option<&str>, Option<&str>, bool); 11] = [
+        (None, None, true),
+        (None, Some("us-east-1a"), true),
+        (None, Some("us-east-1b"), true),
+        (None, Some("eu-west-1c"), true),
+        (None, Some("ap-northeast-1d"), true),
+        (None, Some("us-gov-west-1a"), true),
+        (Some("us-east-1a"), None, true),
+        (Some("us-east-1a"), Some("us-east-1a"), true),
+        (Some("us-east-1a"), Some("eu-west-1c"), false),
+        (Some("ap-northeast-1d"), Some("ap-northeast-1d"), true),
+        (Some("ap-northeast-1d"), Some("us-east-1a"), false),
+    ];
+
+    for (reported_zone, named_zone, should_succeed) in rows {
+        let case = format!("instance reported in {reported_zone:?}, request names {named_zone:?}");
+        let emulator = Emulator::new();
+        // The record the owner of the instance answered with: its zone is carried only where
+        // that owner reported one, so a registry entry can hold either.
+        let mut instance = running_instance(INSTANCE_ID, "us-east-1a");
+        instance.availability_zone = reported_zone.map(str::to_string);
+        emulator.register(instance);
+
+        let body = match named_zone {
+            Some(zone) => push_with_zone(zone, &key),
+            None => json!({
+                "InstanceId": INSTANCE_ID,
+                "InstanceOSUser": "ec2-user",
+                "SSHPublicKey": key,
+            }),
+        };
+        let (status, response) = emulator.call(SEND_SSH, &body).await;
+        let message = message_of(&response);
+
+        if should_succeed {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} ({response})"
+            );
+            let stored = {
+                let state = emulator.state();
+                let guard = state.lock();
+                guard
+                    .active_ssh_key(INSTANCE_ID, "ec2-user", Instant::now())
+                    .map(|stored| stored.public_key.clone())
+            };
+            assert_eq!(
+                stored.as_deref(),
+                Some(key.as_str()),
+                "case {case:?}: expected the key stored against the instance, got {stored:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} ({response})"
+            );
+            assert_eq!(
+                error_code(&response),
+                "InvalidArgsException",
+                "case {case:?}: expected InvalidArgsException, got {response}"
+            );
+            let reported = reported_zone.unwrap_or_default();
+            assert!(
+                message.contains(INSTANCE_ID) && message.contains(reported),
+                "case {case:?}: the refusal states which zone the instance was launched in, \
+                 so it names {INSTANCE_ID} and {reported:?}, got {message:?}"
             );
             assert_eq!(
                 emulator.stored_key_count(),
