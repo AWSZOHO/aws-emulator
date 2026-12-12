@@ -4,8 +4,11 @@
 //!
 //! Lists every group this caller sees — the reserved account-level `Default`
 //! group, which exists in every region without being created, plus the stored
-//! ones — honouring the `@paginated` contract: a `NextToken` only when the
-//! listing was truncated, and resuming from it returns the rest.
+//! ones — in ONE answer: "all active group details" is what this read serves,
+//! so it hands out no cursor and can resume from none. ANY `NextToken` is
+//! refused with `InvalidRequestException`
+//! ([`crate::state::GROUP_LISTING_PAGINATION_UNSUPPORTED_MESSAGE`]), for being a
+//! token at all rather than for not being one this read issued.
 //!
 //! ## Shape of an operation
 //!
@@ -145,59 +148,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = state.lock();
-        // Every group this caller sees, in `GroupName` order: the reserved
-        // account-level `Default` group — which exists in every region without
-        // being created — plus every stored one.
-        let region = crate::state::request_region(ctx.parts());
-        let visible = store.visible_groups(&region);
-        // A token this service issued names the group the next page starts at.
-        // One still inside the keyspace being walked is honoured even if that
-        // exact group has since been deleted, so a concurrent delete does not
-        // fail an in-flight paginator; one beyond it never came from here.
-        if let Some(token) = input.next_token.as_deref() {
-            let within_keyspace = visible
-                .last()
-                .is_some_and(|last| token <= last.group_name.as_str());
-            if !within_keyspace {
-                return Err(GetGroupsErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(crate::state::invalid_next_token_message(token)),
-                    },
-                )
-                .into());
-            }
+        // The modelled pagination is not served: this read answers with every
+        // group the caller sees in one listing, so it issues no cursor and can
+        // resume from none. ANY token is refused — for being a token at all
+        // rather than for not being one this read recognises — and that is
+        // settled before the store is read, because the request asks for paging
+        // this read does not serve whatever the store holds.
+        if input.next_token.is_some() {
+            return Err(GetGroupsErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(
+                        crate::state::GROUP_LISTING_PAGINATION_UNSUPPORTED_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
         }
 
-        // `visible` is in group-name order, so a token naming the next name
-        // resumes exactly where the last page stopped.
-        let remaining: Vec<&crate::state::GroupRecord> = match input.next_token.as_deref() {
-            Some(token) => visible
-                .iter()
-                .filter(|record| record.group_name.as_str() >= token)
-                .collect(),
-            None => visible.iter().collect(),
-        };
-
-        let next_token = remaining
-            .get(GROUPS_PAGE_SIZE)
-            .map(|record| record.group_name.clone());
-        let groups = remaining
+        // Every group this caller sees, in `GroupName` order: the reserved
+        // account-level `Default` group — which exists in every region without
+        // being created — plus every stored one. The listing is bounded by the
+        // store itself ([`crate::state::MAX_GROUPS`]), not by the request, so
+        // one answer carries all of them.
+        let region = crate::state::request_region(ctx.parts());
+        let groups = store
+            .visible_groups(&region)
             .iter()
-            .take(GROUPS_PAGE_SIZE)
             .map(|record| record.to_summary())
             .collect();
 
         Ok(GetGroupsOutput {
             groups: Some(groups),
-            next_token,
+            // No cursor is handed out, which is what makes the refusal above the
+            // whole of this read's pagination.
+            next_token: None,
         })
     }
 }
-
-/// How many `GroupSummary` values one page carries.
-///
-/// The model declares no page size for `GetGroups`, so this is the emulator's: a
-/// `NextToken` is emitted only when the listing exceeded it, and resuming from
-/// that token returns the remainder.
-pub const GROUPS_PAGE_SIZE: usize = 5;
 

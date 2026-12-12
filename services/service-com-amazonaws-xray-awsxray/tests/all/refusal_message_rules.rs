@@ -470,6 +470,12 @@ async fn a_malformed_trace_id_is_refused_with_the_services_template() {
                 ("BatchGetTraces", "/Traces", &batch),
                 ("GetTraceGraph", "/TraceGraph", &graph),
             ] {
+                // The graph read serves ONE id, so a list of two is refused on
+                // its arity before the ids are read at all (that rule is
+                // `client_error_surface.rs`'s).
+                if operation == "GetTraceGraph" && ids.len() > 1 {
+                    continue;
+                }
                 let refused = xray.call(path, &json!({"TraceIds": ids})).await;
                 assert_eq!(
                     (refused.status, refused.error_type.as_deref()),
@@ -528,41 +534,35 @@ async fn a_read_past_the_trace_id_limit_is_refused_with_the_phrase_that_states_i
     assert_eq!(put.status, 200, "the seed must be ingested, got {put:?}");
 
     // Rows differ in how far past the limit the list reaches, plus the two
-    // boundary rows at and below it.
+    // boundary rows at and below it. The GRAPH read is not a row: it serves ONE
+    // trace id, so its own arity rule refuses every list past one and this
+    // ceiling is never what answers it (`client_error_surface.rs`).
     for count in [1, MAX_TRACE_IDS_PER_CALL - 1, MAX_TRACE_IDS_PER_CALL] {
-        for (operation, path) in [("BatchGetTraces", "/Traces"), ("GetTraceGraph", "/TraceGraph")] {
-            let answer = xray
-                .call(path, &json!({"TraceIds": ids[..count]}))
-                .await;
-            assert_eq!(
-                answer.status, 200,
-                "{operation} with {count} id(s): a list at or inside the limit must be served, \
-                 got {answer:?}"
-            );
-        }
+        let answer = xray.call("/Traces", &json!({"TraceIds": ids[..count]})).await;
+        assert_eq!(
+            answer.status, 200,
+            "BatchGetTraces with {count} id(s): a list at or inside the limit must be served, \
+             got {answer:?}"
+        );
     }
     for count in [
         MAX_TRACE_IDS_PER_CALL + 1,
         MAX_TRACE_IDS_PER_CALL + 2,
         ids.len(),
     ] {
-        for (operation, path) in [("BatchGetTraces", "/Traces"), ("GetTraceGraph", "/TraceGraph")] {
-            let refused = xray
-                .call(path, &json!({"TraceIds": ids[..count]}))
-                .await;
-            assert_eq!(
-                (refused.status, refused.error_type.as_deref()),
-                (400, Some("InvalidRequestException")),
-                "{operation} with {count} ids: expected 400 InvalidRequestException, got \
-                 {refused:?}"
-            );
-            assert_eq!(
-                said(&refused),
-                expected,
-                "{operation} with {count} ids: expected {expected:?}, got {:?}",
-                said(&refused)
-            );
-        }
+        let refused = xray.call("/Traces", &json!({"TraceIds": ids[..count]})).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("InvalidRequestException")),
+            "BatchGetTraces with {count} ids: expected 400 InvalidRequestException, got \
+             {refused:?}"
+        );
+        assert_eq!(
+            said(&refused),
+            expected,
+            "BatchGetTraces with {count} ids: expected {expected:?}, got {:?}",
+            said(&refused)
+        );
     }
 }
 
@@ -712,17 +712,15 @@ async fn a_resource_arn_is_refused_only_for_its_arn_syntax() {
 async fn a_token_of_no_minted_form_is_refused_with_the_services_template() {
     let xray = Xray::new();
 
-    // Rows differ in how the token misses the minted FORM: prose, one digit
-    // short, one digit long, a non-hexadecimal digit, and a value of another
-    // service's token shape. A value that is of the minted form but whose check
-    // half does not verify was decoded and rejected rather than refused at the
-    // decoder's entry, so it carries the other cause clause and is asserted in
-    // `super::malformed_retrieval_token_message`.
+    // Rows differ in how the token misses the token ALPHABET: prose, a
+    // non-hexadecimal digit, a dashed identifier, and text carrying both. A value
+    // written in that alphabet was read as an encoded execution id and rejected
+    // by name — whatever its width — so it carries the other cause clause and is
+    // asserted in `super::malformed_retrieval_token_message`.
     let tokens = [
         ("prose", "sim2real-behav-not-a-real-token".to_string()),
-        ("one digit short", "a".repeat(31)),
-        ("one digit long", "a".repeat(33)),
         ("a non-hexadecimal digit", format!("{}g", "a".repeat(31))),
+        ("a non-hexadecimal digit in a long value", format!("{}z", "a".repeat(1_000))),
         ("a dashed identifier", "11111111-2222-3333-4444-555555".to_string()),
     ];
     for (label, token) in tokens {

@@ -8,11 +8,12 @@
 //! operation's own clause naming the parameter and the value the request
 //! submitted, then the clause of the execution-id decoder the value was handed
 //! to. The submitted value is the sentence's only variable, and WHICH decoder
-//! clause follows depends on how far the value got: a value that is not of the
-//! issued token form at all never decoded, so the clause states only that the
-//! execution id was invalid and names nothing; a value of the issued form whose
-//! integrity check does not verify WAS decoded and rejected, so the clause names
-//! the value it could not decode. Both classes are the same refusal class — 400
+//! clause follows depends on how far the value got: a value carrying a character
+//! outside the alphabet a token is encoded in never decoded, so the clause
+//! states only that the execution id was invalid and names nothing; a value
+//! written in that alphabet WAS read as an encoded execution id and rejected —
+//! for its width or for its integrity check — so the clause names the value it
+//! could not decode. Both classes are the same refusal class — 400
 //! `InvalidRequestException`, before any lookup.
 //!
 //! Rows differ along what that rule generalises over: how the value misses the
@@ -51,21 +52,22 @@ const TOKEN_READERS: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// The decoder's clause for a value that is not of the issued token form at all:
-/// fixed text, capitalised exactly this way, and naming no value.
+/// The decoder's clause for a value carrying a character outside the token
+/// alphabet: fixed text, capitalised exactly this way, and naming no value.
 const DECODER_CLAUSE: &str = "Invalid Execution Id";
 
-/// The decoder's clause for a value of the issued token form whose integrity
-/// check does not verify: fixed text, then the value the decoder could not
-/// decode.
+/// The decoder's clause for a value written in the token alphabet that the
+/// decode rejected: fixed text, then the value the decoder could not decode.
 const UNDECODABLE_CLAUSE: &str = "Invalid execution id provided: ";
 
 /// Which of the two bad-token classes a submitted value falls in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
-    /// Not of the issued token form at all.
+    /// Carrying a character outside the alphabet a token is encoded in, so it
+    /// never reached the decode.
     NotTokenForm,
-    /// Of the issued token form, but its integrity check does not verify.
+    /// Written in that alphabet, so it was read as an encoded execution id and
+    /// then rejected.
     Undecodable,
 }
 
@@ -187,12 +189,17 @@ async fn a_malformed_retrieval_token_is_refused_in_the_words_of_its_own_class() 
             miscased,
             Class::Undecodable,
         ),
-        // Widths either side of the minted one, a digit outside the alphabet,
-        // another id form, prose, and the longest value `RetrievalToken`'s
-        // modelled `@length` 0..1020 admits
-        // (`smithy_query(query="shape",shape="RetrievalToken")`).
-        ("one digit short of the minted width", "c".repeat(31), Class::NotTokenForm),
-        ("one digit past the minted width", "c".repeat(33), Class::NotTokenForm),
+        // Widths either side of the minted one, which the decode reads and
+        // rejects because every character is of the token alphabet.
+        ("one digit short of the minted width", "c".repeat(31), Class::Undecodable),
+        ("one digit past the minted width", "c".repeat(33), Class::Undecodable),
+        (
+            "the longest token the model allows, written in the alphabet",
+            "a".repeat(1_020),
+            Class::Undecodable,
+        ),
+        // A digit outside the alphabet, another id form and prose: none of them
+        // reaches the decode at all.
         (
             "a digit outside the hexadecimal alphabet",
             format!("{}z", "c".repeat(31)),
@@ -205,8 +212,8 @@ async fn a_malformed_retrieval_token_is_refused_in_the_words_of_its_own_class() 
         ),
         ("prose", "not-a-retrieval-token".to_string(), Class::NotTokenForm),
         (
-            "the longest token the model allows",
-            "c".repeat(1_020),
+            "the longest token the model allows, carrying characters outside the alphabet",
+            "z".repeat(1_020),
             Class::NotTokenForm,
         ),
     ];

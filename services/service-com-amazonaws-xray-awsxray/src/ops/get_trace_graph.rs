@@ -2,13 +2,17 @@
 
 //! @op GetTraceGraph
 //!
-//! Derives the topology of the NAMED traces from their stored segment
+//! Derives the topology of the NAMED trace from its stored segment
 //! documents, through the same derivation `GetServiceGraph` answers from
 //! ([`crate::state::service_graph`]) — with no time window, because the request
-//! names the traces rather than a timeframe. That derivation reports one node
+//! names the trace rather than a timeframe. That derivation reports one node
 //! per service the segments named, the `client` node of every root service, and
 //! one downstream node per subsegment whose `namespace` says the call left the
 //! process.
+//!
+//! One call graphs ONE trace: a `TraceIds` list naming more than one id is
+//! refused with `InvalidRequestException` (400) and [`SINGLE_TRACE_ID_ONLY`],
+//! before the ids are read and before any lookup.
 //!
 //! A trace id that is not stored is REFUSED with `InvalidRequestException`
 //! (400): unlike `BatchGetTraces`, whose output models `UnprocessedTraceIds`,
@@ -16,7 +20,7 @@
 //! that quietly left one out would claim the trace had no services.
 //!
 //! The pagination this operation MODELS is not available on it either: one call
-//! answers with the WHOLE graph of every trace it may name, so it hands out no
+//! answers with the WHOLE graph of the trace it names, so it hands out no
 //! `NextToken` and can resume from none — the same contract `BatchGetTraces`,
 //! the other read selected by an explicit list of trace ids, serves.
 //!
@@ -175,6 +179,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // This read serves the graph of ONE trace: a request naming more than
+        // one asks for a graph this read does not answer, which is settled by
+        // the ARITY of the list alone — before the ids in it are read and
+        // before any lookup, so a list of two ids the store holds is refused
+        // exactly as a list of two it does not.
+        if input.trace_ids.len() > 1 {
+            return Err(refuse(SINGLE_TRACE_ID_ONLY.to_string()));
+        }
+
         // Everything the requested list itself has to satisfy is found by the
         // one reading every read of a `TraceIds` list makes
         // ([`crate::state::trace_ids_fault`]), and this read refuses every fault
@@ -230,6 +243,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// What a requested trace id that is not stored is refused with.
 pub const TRACE_ID_NOT_FOUND: &str = "Trace id not found";
+
+/// What a request naming more than one trace id is refused with: entirely fixed
+/// text, because what is wrong is how many ids the list carries rather than
+/// which ones they are.
+pub const SINGLE_TRACE_ID_ONLY: &str = "Currently only one trace Id is supported";
 
 /// Refuse the request with the error this operation models for an invalid one.
 fn refuse(message: String) -> GetTraceGraphError {

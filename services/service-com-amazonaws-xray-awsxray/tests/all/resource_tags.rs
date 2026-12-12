@@ -497,7 +497,9 @@ async fn a_tagging_call_on_an_arn_naming_no_resource_is_refused_with_not_found()
     unknown_suffix.truncate(live.len() - 12);
     unknown_suffix.push_str("ffffffffffff");
 
-    // Rows differ in the FORM of the unresolvable ARN.
+    // Rows differ in the FORM of the unresolvable ARN. Every ARN-shaped row
+    // names THIS region: an ARN of another region is a different class, refused
+    // on the ARN itself (`client_error_surface.rs`).
     let cases: Vec<(&str, String)> = vec![
         ("a well-formed group ARN no group carries", unknown_suffix),
         ("the ARN of a deleted group", deleted.clone()),
@@ -509,7 +511,10 @@ async fn a_tagging_call_on_an_arn_naming_no_resource_is_refused_with_not_found()
             "a sampling-rule ARN, which this emulator stores none of",
             "arn:aws:xray:us-east-1:000000000000:sampling-rule/absent".to_string(),
         ),
-        ("another service's ARN", "arn:aws:s3:::some-bucket".to_string()),
+        (
+            "another service's ARN",
+            "arn:aws:s3:us-east-1::some-bucket".to_string(),
+        ),
         // `AmazonResourceName`'s published @length min is 1.
         ("the shortest ARN the model allows", "x".to_string()),
     ];

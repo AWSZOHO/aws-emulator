@@ -624,6 +624,25 @@ pub const MAX_SAMPLING_PERCENTAGE: f64 = 100.0;
 /// rather than partly served.
 pub const MAX_TRACE_IDS_PER_CALL: usize = 5;
 
+/// The most trace ids one `StartTraceRetrieval` call may name.
+///
+/// `TraceIdListForRetrieval` is modelled `@length` 0..100
+/// (`smithy_query(query="shape",shape="TraceIdListForRetrieval")`), so this
+/// tighter ceiling is the service's own: a retrieval is started for the ids one
+/// call may retrieve, and a longer list is refused outright
+/// ([`exceeding_maximum_retrieval_limit_message`]) rather than started for a
+/// subset of what was asked for.
+pub const MAX_TRACE_IDS_PER_RETRIEVAL: usize = 5;
+
+/// What a `StartTraceRetrieval` naming more than
+/// [`MAX_TRACE_IDS_PER_RETRIEVAL`] trace ids is refused with: fixed text plus
+/// the ceiling the request broke, which is the service's own limit and not a
+/// value of the request.
+#[must_use]
+pub fn exceeding_maximum_retrieval_limit_message() -> String {
+    format!("Exceeding maximum limit for retrieving traces: {MAX_TRACE_IDS_PER_RETRIEVAL}")
+}
+
 /// The most segment documents one `BatchGetTraces` response carries.
 ///
 /// The response is bounded by the REQUEST's own bounds: one call names at most
@@ -1466,6 +1485,46 @@ pub const UNKNOWN_SAMPLING_RULE_MESSAGE: &str = "Unknown rule";
 #[must_use]
 pub fn resource_not_found_message(resource_arn: &str) -> String {
     format!("Resource {resource_arn} not found")
+}
+
+/// What a tagging call whose `ResourceARN` names another region than the
+/// endpoint it reached is refused with.
+///
+/// Entirely fixed text: the ARN is a parameter of the request, and what is wrong
+/// with it is not its value but that it addresses a region this endpoint does
+/// not serve, so nothing of the request reaches the sentence. Recorded behaviour
+/// of the tagging surface — the refusal is taken on the ARN ahead of any
+/// lookup, so a caller that addressed the wrong endpoint is told to retry
+/// against the right one rather than that its resource does not exist.
+pub const CROSS_REGION_ARN_MESSAGE: &str = "Invalid ARN. Cross-region calls are not supported";
+
+/// Whether `resource_arn` is an ARN whose region field names a region other than
+/// `region`, the one the request was signed for.
+///
+/// Every taggable X-Ray resource is REGIONAL and its ARN carries the region it
+/// lives in (a group's minted ARN and `sampling_rule_arn` alike), so an ARN
+/// naming another region — the empty region included, which names no region this
+/// endpoint serves — addresses a resource no call to this endpoint can reach. A
+/// value that is not in ARN form at all carries no region to judge, so it is
+/// left to the resource lookup, which reports that it names nothing.
+#[must_use]
+pub fn is_cross_region_arn(resource_arn: &str, region: &str) -> bool {
+    arn_fields(resource_arn)
+        .is_some_and(|[_, _, _, arn_region, _, _]| arn_region != region)
+}
+
+/// What a call that would leave a resource carrying more than
+/// [`MAX_TAGS_PER_RESOURCE`] user tags is refused with.
+///
+/// Entirely fixed text, the published maximum included: the sentence states the
+/// ceiling the resultant tag set broke, and neither the tags supplied nor how
+/// many of them there were appears in it — so the same refusal reads the same
+/// way whatever the request carried. One sentence for every operation that
+/// applies tags, so `CreateGroup`, `CreateSamplingRule` and `TagResource` cannot
+/// word one rule three ways.
+#[must_use]
+pub fn too_many_user_tags_message() -> String {
+    format!("The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user tags.")
 }
 
 /// What identifies one group in the store: the region it lives in and its
@@ -3931,14 +3990,15 @@ impl Default for RateLimiter {
     }
 }
 
-/// The decoder clause a value that is not of the token form at all is refused
-/// with ([`malformed_retrieval_token_message`]): fixed text, capitalised exactly
-/// this way, naming no value, whatever the operation and whatever the value.
+/// The decoder clause a value carrying a character outside the token alphabet is
+/// refused with ([`malformed_retrieval_token_message`]): fixed text, capitalised
+/// exactly this way, naming no value, whatever the operation and whatever the
+/// value.
 pub const MALFORMED_RETRIEVAL_TOKEN_CAUSE: &str = "Invalid Execution Id";
 
-/// The decoder clause a value of the token form whose check does not verify is
-/// refused with ([`malformed_retrieval_token_message`]): fixed text, sentence
-/// cased, followed by the value the decoder could not decode.
+/// The decoder clause a value written in the token alphabet that the decode
+/// rejected is refused with ([`malformed_retrieval_token_message`]): fixed text,
+/// sentence cased, followed by the value the decoder could not decode.
 pub const UNDECODABLE_EXECUTION_ID_CAUSE: &str = "Invalid execution id provided: ";
 
 // ---------------------------------------------------------------------------

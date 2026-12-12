@@ -54,12 +54,12 @@ pub(crate) const TOKEN_READERS: [(&str, &str, &str); 3] = [
 /// turn, so a mutation that only re-cases a character is one of its rows.
 const MUTATIONS: &str = "0123456789abcdefABCDEF";
 
-/// The decoder's clause for a value that is not of the issued token form at all:
-/// fixed text, naming no value.
+/// The decoder's clause for a value carrying a character outside the token
+/// alphabet: fixed text, naming no value.
 const NOT_TOKEN_FORM_CLAUSE: &str = "Invalid Execution Id";
 
-/// The decoder's clause for a value of the issued token form whose integrity
-/// check does not verify: fixed text, then the value it could not decode.
+/// The decoder's clause for a value written in the token alphabet that the
+/// decode rejected: fixed text, then the value it could not decode.
 const UNDECODABLE_CLAUSE: &str = "Invalid execution id provided: ";
 
 /// The request body a reader needs to reach its token check: `TraceFormat` is a
@@ -72,7 +72,7 @@ pub(crate) fn body(path: &str, token: &str) -> Value {
     body
 }
 
-/// What a value of the issued form whose integrity check does not verify is
+/// What a value written in the token alphabet that the decode rejected is
 /// refused with: the submitted value in the outer clause and again in the
 /// decoder's.
 pub(crate) fn undecodable_message(member: &str, token: &str) -> String {
@@ -287,11 +287,12 @@ async fn each_bad_token_class_keeps_its_own_words() {
     let real = genuine_token(&xray, 22).await;
 
     // Both classes are the same refusal class — 400 `InvalidRequestException`,
-    // before any lookup — and they differ only in the decoder clause: a value of
-    // the issued form that was decoded and rejected names itself again, a value
-    // that is not of that form at all names nothing. Rows differ in how the value
-    // misses an issued one: re-cased, changed in value, and — for the contrast —
-    // of another width or another alphabet entirely.
+    // before any lookup — and they differ only in the decoder clause: a value
+    // written in the token alphabet was decoded and rejected, so it names itself
+    // again, while one carrying a character outside that alphabet never decoded
+    // and names nothing. Rows differ in how the value misses an issued one:
+    // re-cased, changed in value, of another width, and — for the contrast —
+    // outside the alphabet entirely.
     let undecodable = [
         (
             "an issued token with one of its letters re-cased",
@@ -305,12 +306,12 @@ async fn each_bad_token_class_keeps_its_own_words() {
             "the minted width and alphabet, carrying no check",
             "c".repeat(RETRIEVAL_TOKEN_HEX_DIGITS),
         ),
-    ];
-    let not_token_form = [
         (
             "one character short of the minted width",
             "c".repeat(RETRIEVAL_TOKEN_HEX_DIGITS - 1),
         ),
+    ];
+    let not_token_form = [
         (
             "a character outside the minted alphabet",
             format!("{}z", "c".repeat(RETRIEVAL_TOKEN_HEX_DIGITS - 1)),

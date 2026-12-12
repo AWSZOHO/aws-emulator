@@ -1064,18 +1064,13 @@ async fn a_group_is_created_read_listed_and_deleted_from_its_stored_record() {
 
 #[tokio::test]
 async fn a_next_token_appears_only_when_truncated_and_resumes_exactly_once() {
-    use service_com_amazonaws_xray_awsxray::ops::get_groups::GROUPS_PAGE_SIZE;
     use service_com_amazonaws_xray_awsxray::ops::get_trace_summaries::TRACE_SUMMARIES_PAGE_SIZE;
 
-    // Counts either side of one page, so a row exists where no token is due and
-    // rows where several pages are.
-    for count in [
-        0,
-        1,
-        GROUPS_PAGE_SIZE,
-        GROUPS_PAGE_SIZE + 1,
-        GROUPS_PAGE_SIZE * 2 + 2,
-    ] {
+    // `GetGroups` serves "all active group details" in ONE answer, so no count
+    // of groups makes it hand out a cursor: the rows below differ in how many
+    // groups the store holds, and each is answered whole and without a token
+    // (the refusal of a token supplied to it is `group_listing_single_page.rs`).
+    for count in [0, 1, 5, 6, 12] {
         let xray = Xray::new();
         // The reserved `Default` group is listed beside the created ones, so it
         // belongs in the expected listing of every row.
@@ -1096,45 +1091,24 @@ async fn a_next_token_appears_only_when_truncated_and_resumes_exactly_once() {
         }
         expected.sort();
 
-        let mut seen: Vec<String> = Vec::new();
-        let mut token: Option<String> = None;
-        let mut pages = 0;
-        loop {
-            let page = xray.get_groups(token.as_deref()).await;
-            assert_eq!(
-                page.status, 200,
-                "count {count}: GetGroups page {pages} must succeed, got {page:?}"
-            );
-            let names: Vec<String> = array(&page.body, "Groups")
-                .iter()
-                .filter_map(|group| group.get("GroupName").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect();
-            assert!(
-                names.len() <= GROUPS_PAGE_SIZE,
-                "count {count}: a page holds at most {GROUPS_PAGE_SIZE}, got {names:?}"
-            );
-            seen.extend(names);
-            token = page
-                .get("NextToken")
-                .as_str()
-                .map(str::to_string);
-            assert_eq!(
-                token.is_some(),
-                seen.len() < expected.len(),
-                "count {count}: a NextToken is due only while results remain, got {token:?} after {} of {}",
-                seen.len(),
-                expected.len()
-            );
-            pages += 1;
-            assert!(pages <= 10, "count {count}: pagination must terminate");
-            if token.is_none() {
-                break;
-            }
-        }
+        let listed = xray.get_groups(None).await;
+        assert_eq!(
+            listed.status, 200,
+            "count {count}: GetGroups must succeed, got {listed:?}"
+        );
+        let seen: Vec<String> = array(&listed.body, "Groups")
+            .iter()
+            .filter_map(|group| group.get("GroupName").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
         assert_eq!(
             seen, expected,
-            "count {count}: paging must yield every group exactly once in order, got {seen:?}"
+            "count {count}: one answer must carry every group exactly once in order, got {seen:?}"
+        );
+        assert!(
+            listed.get("NextToken").is_null(),
+            "count {count}: this read hands out no cursor, got {:?}",
+            listed.get("NextToken")
         );
     }
 

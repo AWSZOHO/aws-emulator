@@ -5,7 +5,10 @@
 //! Applies tags to the resource an `AmazonResourceName` names, as an upsert on
 //! the tag set that resource already holds: a key not yet present is added, a
 //! key already present has its value REPLACED, and every other tag is left
-//! alone. An ARN that names no stored resource is refused with
+//! alone. An ARN naming a region other than the one the request was signed for
+//! is refused with `InvalidRequestException` BEFORE any lookup
+//! ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region that
+//! names no stored resource is refused with
 //! `ResourceNotFoundException`; a call that would carry the resource past
 //! [`crate::state::MAX_TAGS_PER_RESOURCE`] with `TooManyTagsException`; and a
 //! key or value outside the documented character set, or a key using the
@@ -150,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(TagResourceErrorModeled::ThrottledException(ThrottledException {
@@ -160,6 +163,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
+
+        // The ARN is PARSED before it is resolved: a value naming another
+        // region addresses a resource no call to this endpoint can reach, which
+        // is the request being wrong about where it was sent rather than the
+        // resource being absent, so it is refused ahead of the lookup that
+        // would otherwise report it as merely missing.
+        let region = crate::state::request_region(ctx.parts());
+        if crate::state::is_cross_region_arn(&input.resource_arn, &region) {
+            return Err(TagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::CROSS_REGION_ARN_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         // Every tag is checked before any is stored: a refused call leaves the
         // resource's tag set exactly as it was.
@@ -199,11 +217,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if resulting > crate::state::MAX_TAGS_PER_RESOURCE {
             return Err(TagResourceErrorModeled::TooManyTagsException(
                 TooManyTagsException {
-                    message: Some(format!(
-                        "applying these tags would leave {resulting} tags on `{resource_arn}`, \
-                         past the maximum of {}",
-                        crate::state::MAX_TAGS_PER_RESOURCE
-                    )),
+                    // The one sentence every operation that applies tags states
+                    // for this class: the ceiling the RESULTANT tag set broke,
+                    // with nothing of the request in it.
+                    message: Some(crate::state::too_many_user_tags_message()),
                     resource_name: Some(resource_arn),
                 },
             )

@@ -5,7 +5,10 @@
 //! Removes the named keys from the tag set of the resource an
 //! `AmazonResourceName` names. A key the resource does not hold is not an
 //! error — removal is idempotent — and every key not named is left alone. An
-//! ARN that names no stored resource is refused with
+//! ARN naming another region than the request was signed for is refused with
+//! `InvalidRequestException` before any lookup
+//! ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an
+//! ARN of this region that names no stored resource is refused with
 //! `ResourceNotFoundException`, and a key using the reserved `aws:` prefix with
 //! `InvalidRequestException`, since system tags cannot be deleted. Every key is
 //! checked BEFORE any is removed, so a refused call changes nothing.
@@ -138,7 +141,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UntagResourceErrorModeled::ThrottledException(
@@ -150,6 +153,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The ARN is PARSED before it is resolved, exactly as on the other
+        // tagging operations: a value naming another region addresses a resource
+        // no call to this endpoint can reach.
+        let region = crate::state::request_region(ctx.parts());
+        if crate::state::is_cross_region_arn(&input.resource_arn, &region) {
+            return Err(UntagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::CROSS_REGION_ARN_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         // Checked before anything is removed: a refused call leaves the
         // resource's tag set exactly as it was. A key outside the documented

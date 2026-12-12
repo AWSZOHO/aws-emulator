@@ -8,9 +8,8 @@
 //! COLLECTION the request submitted — a list as `[<element>, …]` and a map as
 //! `{<key>=<value>, …}` — beside the lowerCamel member path and the maximum the
 //! model declares. A collection has no scalar rendering, so those two forms are
-//! the whole of it: a list's elements are quoted in the order the request sent
-//! them, and a map's entries in the order this service's own refusals state one,
-//! which is the reverse of the order the request wrote them.
+//! the whole of it: a list's elements and a map's entries alike are quoted in
+//! the order the request sent them.
 //!
 //! The rows below differ along what that rule generalises over: the FORM of the
 //! collection (map, list), which operation and member carries it, how deep in
@@ -65,11 +64,10 @@ fn submitted_object(entries: &[(&str, &str)]) -> String {
 }
 
 /// The map a request carried, as the clause about it quotes it: `{<key>=<value>,
-/// …}` over the entries in the reverse of the order they were written.
+/// …}` over the entries in the order they were written.
 fn quoted_as_submitted(entries: &[(&str, &str)]) -> String {
     let rendered: Vec<String> = entries
         .iter()
-        .rev()
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
     format!("{{{}}}", rendered.join(", "))

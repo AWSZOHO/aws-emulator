@@ -63,6 +63,14 @@
 //! ([`quoting_submitted_maps`]), under the same bounds and in the order this
 //! service states one ([`in_this_services_entry_order`]).
 //!
+//! A LIST whose elements are STRUCTURES is rebuilt from the built input like any
+//! other list, but the restoring walk above records only the request's
+//! string-rendered leaves, so such a list reaches a clause as the framework's
+//! count summary too. The walk that renders a COMPOSITE value answers it
+//! ([`quoting_submitted_collections`]): a list renders as `[<element>, …]` in
+//! the order the request sent it and a structure as
+//! `<ShapeName>(<member>=<value>, …)`, which is the form AWS quotes one in.
+//!
 //! # The member a constraint broken by a collection's ELEMENTS is stated at
 //!
 //! The same seam owns one more thing it is the only place that can: the
@@ -466,7 +474,8 @@ fn probe<O: Operation>(
         return None;
     }
     let restored =
-        service_common::validation::with_submitted_values(violations, &input, O::INPUT_SCHEMA);
+        service_common::validation::with_submitted_values(violations.clone(), &input, O::INPUT_SCHEMA);
+    let restored = quoting_submitted_collections(restored, violations, &input, O::INPUT_SCHEMA);
     Some(PreDispatchRefusal::Invalid(RefusedValues {
         violations: quoting_submitted_maps(restored, req),
         input_schema: O::INPUT_SCHEMA,
@@ -477,6 +486,62 @@ fn probe<O: Operation>(
         submitted_lists: service_common::validation::submitted_lists(&input, O::INPUT_SCHEMA),
     }))
 }
+
+/// `violations` with every clause about a COLLECTION whose elements have no
+/// string rendering of their own quoting the collection the request carried,
+/// where the framework's walk stored its own summary of its SIZE.
+///
+/// The restoring walk above rebuilds a list of SCALARS from the leaves it
+/// recorded, and a list of STRUCTURES has no such leaves at the list's own
+/// position — so a `@length` clause about one keeps the `<n> items` summary,
+/// which is not a value any caller sent. The walk that renders a composite
+/// answers it (`service_common::validation::with_submitted_echoes`, over the
+/// same built input and the same schema), and the restoring rule itself is
+/// `service_common`'s (`quoting_the_submitted_collection`, which touches ONLY a
+/// length clause whose stored value is a size summary), so this layer chooses
+/// nothing about the rendering, the bounds or the wording.
+fn quoting_submitted_collections(
+    restored: Vec<Violation>,
+    violations: Vec<Violation>,
+    input: &dyn aws_smithy_schema::serde::SerializableStruct,
+    schema: &'static Schema,
+) -> Vec<Violation> {
+    let echoed = service_common::validation::with_submitted_echoes_over(
+        violations,
+        input,
+        schema,
+        RECORDED_POSITIONS,
+    );
+    restored
+        .into_iter()
+        .zip(echoed)
+        .map(|(violation, (_, echo))| {
+            service_common::validation_message::quoting_the_submitted_collection(violation, echo)
+        })
+        .collect()
+}
+
+/// How many member positions the echo walk above records from one request.
+///
+/// Stated here rather than taken from `service_common`'s own default because
+/// that default is a flat count, and the longest collection this service's
+/// inputs DECLARE reaches past it: `TagList` is `@length` 0..200 of `Tag`, whose
+/// shape declares two members
+/// (`smithy_query(query="shape",shape="TagList,Tag")`), so a request ONE element
+/// past that bound presents 402 leaf positions, one per `Tag` beside them and
+/// the list's own — and a walk that stopped short of them would answer a count
+/// no clause could quote for the very member the refusal is about. Derived from
+/// the MODEL, so nothing about it is sized by the request.
+const RECORDED_POSITIONS: usize = (MAX_TAG_LIST_LENGTH + 1) * (TAG_MEMBERS + 1) + 64;
+
+/// The modelled maximum of `TagList`, the longest collection any input of this
+/// service declares (`smithy_query(query="shape",shape="TagList")`).
+const MAX_TAG_LIST_LENGTH: usize = 200;
+
+/// How many members `Tag` declares — `Key` and `Value`
+/// (`smithy_query(query="shape",shape="Tag")`) — each a leaf position of the walk
+/// above.
+const TAG_MEMBERS: usize = 2;
 
 /// `violations` with every clause about a MAP member quoting the map the request
 /// carried, where the framework's walk stored its own summary of its SIZE.
@@ -506,31 +571,15 @@ fn quoting_submitted_maps(violations: Vec<Violation>, req: &RtRequest) -> Vec<Vi
 }
 
 /// The entries of one map in the order THIS service states them in a clause: the
-/// reverse of the order the request wrote them.
+/// order the request wrote them.
 ///
-/// Source: the refusals recorded for this service, which state a map's entries
-/// back-to-front — the order a renderer that pushes each entry it reads onto the
-/// HEAD of a list walks them in. It is a fact about this service's own renderer,
-/// which is why it is stated here: a service states the order it quotes a map in
-/// ([`service_common::submitted_collections::MapEntryOrder`], beside
-/// `in_submitted_order` for a service whose recordings show the order sent), and
-/// everything else about the clause is shared.
-///
-/// Taken over the REQUEST's order rather than over the keys, which the refusals
-/// this is read from cannot tell apart (their keys were sent in ascending order,
-/// so back-to-front and descending-by-key render the same text): the order a
-/// clause quotes is a rendering of what the request carried, so the order it was
-/// carried in is what this reads. A refusal of a map whose keys were NOT sent in
-/// order is what would separate the two, and the day one is recorded this is the
-/// one function that changes.
+/// Source: the refusals recorded for this service, which quote an attribute map
+/// in the order its entries were SENT. It is a fact about this service's own
+/// renderer, which is why it is stated here: a service states the order it
+/// quotes a map in ([`service_common::submitted_collections::MapEntryOrder`]),
+/// and everything else about the clause is shared.
 fn in_this_services_entry_order(entries: &[(String, String)]) -> Option<Vec<(&str, &str)>> {
-    Some(
-        entries
-            .iter()
-            .rev()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect(),
-    )
+    service_common::submitted_collections::in_submitted_order(entries)
 }
 
 /// The refusal for the value the submitted body carries under `member`, when it

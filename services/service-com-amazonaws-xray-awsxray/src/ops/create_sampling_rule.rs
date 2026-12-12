@@ -247,11 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|tag| (tag.key, tag.value))
             .collect();
         if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(invalid(format!(
-                "{} tags were supplied, past the maximum of {} per resource",
-                tags.len(),
-                crate::state::MAX_TAGS_PER_RESOURCE
-            )));
+            // The one sentence every operation that applies tags states for this
+            // class, with nothing of the request in it.
+            return Err(invalid(crate::state::too_many_user_tags_message()));
         }
 
         // Between that read and the write the service spends its own span

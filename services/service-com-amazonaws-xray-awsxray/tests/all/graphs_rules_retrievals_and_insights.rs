@@ -40,8 +40,8 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_xray_awsxray::ops::types::Insight;
 use service_com_amazonaws_xray_awsxray::state::{
-    ComAmazonawsXrayAwsxrayState, MAX_WINDOW_FUTURE_SKEW_SECONDS, TRACE_RETRIEVAL_BURST,
-    TRACE_RETRIEVAL_RATE_PER_SECOND,
+    ComAmazonawsXrayAwsxrayState, MAX_TRACE_IDS_PER_RETRIEVAL, MAX_WINDOW_FUTURE_SKEW_SECONDS,
+    TRACE_RETRIEVAL_BURST, TRACE_RETRIEVAL_RATE_PER_SECOND,
 };
 
 use crate::trace_ingest_and_groups::{array, close, root_document, trace_id, Answer, Xray};
@@ -742,8 +742,10 @@ async fn the_trace_graph_is_per_trace_and_an_unstored_trace_id_is_refused() {
     let fanned = trace_id(102);
     let unstored = trace_id(199);
 
-    // Rows differ in how many stored traces are asked for: the per-trace graph
-    // carries exactly the services of the traces named, never the whole store.
+    // Rows differ in WHICH stored trace is asked for: the per-trace graph
+    // carries exactly the services of the trace named, never the whole store.
+    // One id per row, because this read serves exactly one
+    // (`client_error_surface.rs` holds that rule).
     let rows: Vec<(&str, Vec<String>, Vec<&str>)> = vec![
         (
             "one trace",
@@ -752,11 +754,6 @@ async fn the_trace_graph_is_per_trace_and_an_unstored_trace_id_is_refused() {
             // so `frontend` appears twice: the service, and the clients that
             // sent it the request.
             vec!["backend", "db", "frontend", "frontend"],
-        ),
-        (
-            "two traces",
-            vec![chain.clone(), fanned.clone()],
-            vec!["backend", "cache", "db", "frontend", "frontend"],
         ),
         (
             "another trace alone",
@@ -789,18 +786,15 @@ async fn the_trace_graph_is_per_trace_and_an_unstored_trace_id_is_refused() {
         "no trace at all must be refused, got {none:?}"
     );
 
-    // The frontend served one request in the chain trace and two across both, so
-    // the counts are the named traces' own.
+    // The frontend served one request in each of the two traces, and the graph
+    // of each carries only its own: a count is the named trace's own.
     let one = xray
         .call("/TraceGraph", &json!({"TraceIds": [chain.clone()]}))
         .await;
-    let both = xray
-        .call(
-            "/TraceGraph",
-            &json!({"TraceIds": [chain.clone(), fanned.clone()]}),
-        )
+    let other = xray
+        .call("/TraceGraph", &json!({"TraceIds": [fanned.clone()]}))
         .await;
-    for (label, answer, expected) in [("one trace", &one, 1), ("two traces", &both, 2)] {
+    for (label, answer, expected) in [("one trace", &one, 1), ("the other trace", &other, 1)] {
         let services = array(&answer.body, "Services").to_vec();
         let frontend = service_named(&services, "frontend").expect("the frontend node is present");
         let actual = stat(frontend, None, "TotalCount");
@@ -810,15 +804,9 @@ async fn the_trace_graph_is_per_trace_and_an_unstored_trace_id_is_refused() {
         );
     }
 
-    // An id that is not stored is refused, whether it is alone or beside a
-    // stored one — unlike BatchGetTraces, which reports it as unprocessed.
-    for (label, ids) in [
-        ("an unstored id alone", vec![unstored.clone()]),
-        (
-            "an unstored id beside a stored one",
-            vec![chain.clone(), unstored.clone()],
-        ),
-    ] {
+    // An id that is not stored is refused — unlike BatchGetTraces, which reports
+    // it as unprocessed.
+    for (label, ids) in [("an unstored id alone", vec![unstored.clone()])] {
         let answer = xray
             .call("/TraceGraph", &json!({"TraceIds": ids.clone()}))
             .await;
@@ -1279,13 +1267,25 @@ async fn start_trace_retrieval_mints_a_stored_token_and_throttles_past_the_budge
 }
 
 #[tokio::test]
-async fn start_trace_retrieval_honours_the_modelled_trace_id_bound() {
-    // The modelled @length bound on TraceIds is 0..100: the maximum is accepted
-    // and one past it is refused before the handler runs.
-    for (label, count, accepted) in [
-        ("an empty list", 0_usize, true),
-        ("the modelled maximum of ids", 100, true),
-        ("one id past the modelled maximum", 101, false),
+async fn start_trace_retrieval_honours_the_trace_id_bounds_it_is_held_to() {
+    // Two bounds, each refused in its own voice: the modelled @length 0..100 on
+    // `TraceIds`, which the request layer refuses before the handler runs, and
+    // the service's own ceiling on the traces ONE retrieval may be started for
+    // (`client_error_surface.rs` holds that rule over a table).
+    for (label, count, expected) in [
+        ("an empty list", 0_usize, Some(200)),
+        (
+            "as many ids as one retrieval may name",
+            MAX_TRACE_IDS_PER_RETRIEVAL,
+            Some(200),
+        ),
+        (
+            "one id past that ceiling",
+            MAX_TRACE_IDS_PER_RETRIEVAL + 1,
+            Some(400),
+        ),
+        ("the modelled maximum of ids", 100, Some(400)),
+        ("one id past the modelled maximum", 101, Some(400)),
     ] {
         let xray = Xray::new();
         let base = now() - 600.0;
@@ -1298,17 +1298,11 @@ async fn start_trace_retrieval_honours_the_modelled_trace_id_bound() {
                 &json!({"TraceIds": ids, "StartTime": base, "EndTime": base + 60.0}),
             )
             .await;
-        if accepted {
-            assert_eq!(
-                answer.status, 200,
-                "case {label:?}: a list inside the modelled bound must be accepted, got {answer:?}"
-            );
-        } else {
-            assert_eq!(
-                answer.status, 400,
-                "case {label:?}: a list past the modelled bound must be refused, got {answer:?}"
-            );
-        }
+        assert_eq!(
+            Some(answer.status),
+            expected,
+            "case {label:?}: expected HTTP {expected:?}, got {answer:?}"
+        );
     }
 }
 

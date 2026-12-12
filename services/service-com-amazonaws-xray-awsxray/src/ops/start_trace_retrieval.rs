@@ -5,7 +5,9 @@
 //! Starts a retrieval of the named traces over a `[StartTime, EndTime]` window
 //! and answers with the `RetrievalToken` it MINTED and STORED for it, so a
 //! later reader has a retrieval to resume from and a token this service never
-//! issued resolves to nothing.
+//! issued resolves to nothing. A call naming more than
+//! [`crate::state::MAX_TRACE_IDS_PER_RETRIEVAL`] trace ids is refused with
+//! `InvalidRequestException` and starts nothing.
 //!
 //! The retrieval the token names is not readable at once: it is stored with the
 //! instants the clock owes its status transitions at, so it reports `SCHEDULED`,
@@ -188,7 +190,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `TraceIds` (@length 0..100) and both timestamps are modelled, so the
         // boundary has already refused a missing or over-long list; what the
-        // model cannot express is whether the window names an interval at all.
+        // model cannot express is the tighter ceiling on how many traces ONE
+        // retrieval may be started for, and whether the window names an
+        // interval at all. The list is judged before the window, and before a
+        // token is minted, so a request asking for more traces than a retrieval
+        // covers starts nothing.
+        if input.trace_ids.len() > crate::state::MAX_TRACE_IDS_PER_RETRIEVAL {
+            return Err(StartTraceRetrievalErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::exceeding_maximum_retrieval_limit_message()),
+                },
+            )
+            .into());
+        }
+
         // This operation states a refused request parameter under its own
         // preamble, ahead of the sentence naming what was wrong with it.
         let start = crate::state::epoch_seconds(&input.start_time);

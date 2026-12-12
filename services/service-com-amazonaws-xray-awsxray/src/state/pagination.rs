@@ -32,3 +32,15 @@ pub fn invalid_next_token_message(token: &str) -> String {
 /// tells it to stop paginating the call. It is FIXED text: the submitted token
 /// is not echoed, because the value is not what is wrong with the request.
 pub const PAGINATION_UNSUPPORTED_MESSAGE: &str = "NextToken is currently not supported";
+
+/// The refusal message `GetGroups` answers ANY `NextToken` with.
+///
+/// The same rule as [`PAGINATION_UNSUPPORTED_MESSAGE`] — a read that hands out
+/// no cursor can resume from none, so the token is refused for being a token at
+/// all and the sentence states that the paging is unavailable rather than that
+/// this token was not recognised — and it is FIXED text for the same reason. The
+/// WORDING is the group listing's own: X-Ray states this refusal per operation,
+/// and the group listing's recorded sentence is not the one the trace reads
+/// state, so the two are written down separately rather than one being made to
+/// stand for both.
+pub const GROUP_LISTING_PAGINATION_UNSUPPORTED_MESSAGE: &str = "Next Token not supported";

@@ -256,17 +256,16 @@ pub const RETRIEVAL_TOKEN_HEX_DIGITS: usize = 32;
 /// ([`malformed_retrieval_token_message`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetrievalTokenDefect {
-    /// The value is not of the form a `RetrievalToken` has at all: a width other
-    /// than [`RETRIEVAL_TOKEN_HEX_DIGITS`], or a digit outside the hexadecimal
-    /// alphabet. The decoder was handed something that is not an execution id,
-    /// so it can say only that the execution id was invalid.
+    /// The value carries a character outside the alphabet a `RetrievalToken` is
+    /// written in, or carries nothing at all, so it is not an encoded execution
+    /// id: the decoder's own entry check refuses it, and can say only that the
+    /// execution id was invalid, naming no value.
     NotTokenForm,
-    /// The value has the minted width and the minted alphabet, but its check
-    /// half does not derive from its identifying half
-    /// ([`retrieval_token_check`]) — a token damaged after it was issued, by one
-    /// character or by many, the case of a digit included. The decoder read an
-    /// execution id of the right shape and could not decode it, so it names the
-    /// value it could not decode.
+    /// Every character is of the token alphabet, so the value WAS read as an
+    /// encoded execution id — and then rejected, for a width other than
+    /// [`RETRIEVAL_TOKEN_HEX_DIGITS`] or a check half that does not derive from
+    /// its identifying half ([`retrieval_token_check`]), the case of a digit
+    /// included. The decoder names the value it could not decode.
     UndecodableExecutionId,
 }
 
@@ -274,6 +273,13 @@ pub enum RetrievalTokenDefect {
 /// when it is one this service could have ISSUED: the right number of
 /// hexadecimal digits, and a check half that matches its identifying half
 /// ([`retrieval_token_check`]).
+///
+/// WHICH defect a value carries is decided by its ALPHABET and not by its
+/// width: a value written entirely in the alphabet a token is encoded in is one
+/// the execution-id decoder reads and then rejects, however long it is, while a
+/// value carrying any other character never reaches the decode at all. That is
+/// the distinction the two refusal sentences state
+/// ([`malformed_retrieval_token_message`]).
 ///
 /// The only retrieval tokens that exist are the ones `StartTraceRetrieval`
 /// minted, and every one of them carries that check, so a value whose check does
@@ -295,10 +301,13 @@ pub enum RetrievalTokenDefect {
 /// by the exact string the mint emitted, so the caller would be told its
 /// retrieval is gone when what is wrong is the value it submitted.
 pub fn retrieval_token_defect(token: &str) -> Option<RetrievalTokenDefect> {
-    if token.len() != RETRIEVAL_TOKEN_HEX_DIGITS
-        || !token.chars().all(|digit| digit.is_ascii_hexdigit())
-    {
+    // An empty value carries no encoded id to decode at all, exactly as one
+    // carrying a character outside the alphabet does.
+    if token.is_empty() || !token.chars().all(|digit| digit.is_ascii_hexdigit()) {
         return Some(RetrievalTokenDefect::NotTokenForm);
+    }
+    if token.len() != RETRIEVAL_TOKEN_HEX_DIGITS {
+        return Some(RetrievalTokenDefect::UndecodableExecutionId);
     }
     let (identity, check) = token.split_at(RETRIEVAL_TOKEN_HEX_DIGITS / 2);
     if retrieval_token_check(identity) == check {
@@ -318,11 +327,11 @@ pub fn retrieval_token_defect(token: &str) -> Option<RetrievalTokenDefect> {
 /// request's value is the sentence's ONLY variable; how often it appears is what
 /// the decoder's clause decides:
 ///
-/// * a value that is not of the token form at all got no further than the
-///   decoder's own entry check, which states that the execution id was invalid
-///   and names nothing ([`MALFORMED_RETRIEVAL_TOKEN_CAUSE`]) — so the value
-///   appears once, in the outer clause; and
-/// * a value of the token form whose check does not verify was DECODED and
+/// * a value carrying a character outside the token alphabet got no further
+///   than the decoder's own entry check, which states that the execution id was
+///   invalid and names nothing ([`MALFORMED_RETRIEVAL_TOKEN_CAUSE`]) — so the
+///   value appears once, in the outer clause; and
+/// * a value written in that alphabet was DECODED and
 ///   rejected, and the decoder names the value it could not decode
 ///   ([`UNDECODABLE_EXECUTION_ID_CAUSE`]) — so the value appears twice, once per
 ///   clause.

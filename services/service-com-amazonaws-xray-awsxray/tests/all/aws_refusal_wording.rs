@@ -157,6 +157,16 @@ async fn a_collection_over_its_length_maximum_is_refused_quoting_the_collection(
         .iter()
         .map(|key| json!({"Key": key, "Value": "v"}))
         .collect();
+    // Each element as the clause renders a structure: the shape's name over the
+    // members the request set, in the model's member order.
+    let rendered_structures = format!(
+        "[{}]",
+        tag_keys(201)
+            .iter()
+            .map(|key| format!("Tag(key={key}, value=v)"))
+            .collect::<Vec<String>>()
+            .join(", ")
+    );
 
     // Rows differ along what the rule generalises over: which operation and
     // member carries the collection, the TYPE of its elements (enum, string,
@@ -213,16 +223,15 @@ async fn a_collection_over_its_length_maximum_is_refused_quoting_the_collection(
             too_long_clause(Some(&rendered_keys), "tagKeys", 200),
         ),
         (
-            // The fail-safe direction: a list of STRUCTURES has no rendering as
-            // a value, so the clause states none rather than one missing a part
-            // of itself.
+            // A list of STRUCTURES is rendered too: the clause quotes each
+            // element as the structure it is, in the order they were sent.
             "one tag past the maximum, as structures",
             "/TagResource",
             json!({
                 "ResourceARN": "arn:aws:xray:us-east-1:000000000000:group/absent/000000000000",
                 "Tags": structures,
             }),
-            too_long_clause(None, "tags", 200),
+            too_long_clause(Some(&rendered_structures), "tags", 200),
         ),
     ];
 
@@ -359,6 +368,9 @@ async fn an_unresolvable_tag_target_is_reported_with_the_not_found_template() {
     // Rows differ along the FORM of the unresolvable ARN: a deleted group's, a
     // group name never created, another X-Ray resource type, another vendor's
     // ARN, and the shortest value `AmazonResourceName` @length admits (min 1).
+    // Every ARN-shaped row names THIS region, because an ARN of another region
+    // is a different class and is refused on the ARN itself
+    // (`client_error_surface.rs`).
     let arns: Vec<(&str, String)> = vec![
         ("the ARN of a deleted group", deleted),
         (
@@ -369,7 +381,7 @@ async fn an_unresolvable_tag_target_is_reported_with_the_not_found_template() {
             "a sampling-rule ARN",
             "arn:aws:xray:us-east-1:000000000000:sampling-rule/absent".to_string(),
         ),
-        ("another vendor's ARN", "arn:aws:s3:::some-bucket".to_string()),
+        ("another vendor's ARN", "arn:aws:s3:us-east-1::some-bucket".to_string()),
         ("the shortest ARN the model allows", "x".to_string()),
     ];
 

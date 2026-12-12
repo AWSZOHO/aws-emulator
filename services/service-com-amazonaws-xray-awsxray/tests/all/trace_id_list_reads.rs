@@ -22,7 +22,9 @@
 //!    of X-Ray's form, and naming one id twice — are found by ONE reading of the
 //!    list, shared by both reads that take one; WHICH of them a read refuses,
 //!    and in what words, is the read's own, because X-Ray's two queries over the
-//!    same ids answer differently. Each refusal is the operation's modelled
+//!    same ids answer differently — and the GRAPH read serves exactly one id, so
+//!    its own arity rule (`client_error_surface.rs`) answers a list of several
+//!    before any of these. Each refusal is the operation's modelled
 //!    client-input error (`InvalidRequestException`, 400) beside the
 //!    `x-amzn-errortype` header, and every sentence but one is FIXED text that
 //!    quotes nothing of the request. Rows cover both reads, each way a list can
@@ -313,7 +315,7 @@ async fn a_list_naming_no_id_is_answered_by_the_batch_read_and_refused_by_the_gr
 }
 
 #[tokio::test]
-async fn a_list_naming_one_id_twice_is_refused_by_every_read_that_takes_one() {
+async fn a_list_naming_one_id_twice_is_refused_by_the_read_that_takes_several() {
     let stored = trace_id(1);
     let other = trace_id(2);
     let absent = trace_id(99);
@@ -341,23 +343,29 @@ async fn a_list_naming_one_id_twice_is_refused_by_every_read_that_takes_one() {
         ),
     ];
 
-    for (operation, path) in READS {
-        let xray = seeded().await;
-        for (label, ids) in &rows {
-            let case = format!("{operation} with {label}");
-            let refused = xray.call(path, &json!({"TraceIds": ids})).await;
-            assert_refused(&case, "Containing duplicate trace ids", &refused);
-        }
+    let xray = seeded().await;
+    for (label, ids) in &rows {
+        let case = format!("BatchGetTraces with {label}");
+        let refused = xray.call("/Traces", &json!({"TraceIds": ids})).await;
+        assert_refused(&case, "Containing duplicate trace ids", &refused);
 
-        // The boundary: the same ids, each named once, are served.
-        let served = xray
-            .call(path, &json!({"TraceIds": [&stored, &other]}))
-            .await;
-        assert_eq!(
-            served.status, 200,
-            "{operation}: distinct ids are served, got {served:?}"
-        );
+        // The GRAPH read never reaches this reading of the list: it serves ONE
+        // id, so the arity of a list carrying a repeat is what refuses it (that
+        // rule is `client_error_surface.rs`'s).
+        let case = format!("GetTraceGraph with {label}");
+        let refused = xray.call("/TraceGraph", &json!({"TraceIds": ids})).await;
+        assert_refused(&case, "Currently only one trace Id is supported", &refused);
     }
+
+    // The boundary: the same ids, each named once, are served by the read that
+    // takes several.
+    let served = xray
+        .call("/Traces", &json!({"TraceIds": [&stored, &other]}))
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "BatchGetTraces: distinct ids are served, got {served:?}"
+    );
 }
 
 #[tokio::test]
@@ -385,6 +393,11 @@ async fn a_malformed_or_oversized_list_is_refused_with_the_rules_own_sentence() 
 
     for (operation, path) in READS {
         for (label, ids) in &malformed {
+            // A list carrying TWO ids never reaches the graph read's reading of
+            // the ids: it serves one id, and its arity refusal answers first.
+            if operation == "GetTraceGraph" && ids.len() > 1 {
+                continue;
+            }
             let case = format!("{operation} with {label}");
             let refused = xray.call(path, &json!({"TraceIds": ids})).await;
             // The one fault the two reads WORD differently: the batch read's
@@ -400,24 +413,27 @@ async fn a_malformed_or_oversized_list_is_refused_with_the_rules_own_sentence() 
             };
             assert_refused(&case, &expected, &refused);
         }
-
-        let case = format!("{operation} with one id more than a call retrieves");
-        let refused = xray.call(path, &json!({"TraceIds": too_many})).await;
-        assert_refused(
-            &case,
-            &format!("Exceeding maximum query size: {MAX_IDS}"),
-            &refused,
-        );
-
-        // The boundary: exactly as many ids as a call retrieves is served.
-        let served = xray
-            .call(path, &json!({"TraceIds": too_many[..MAX_IDS]}))
-            .await;
-        assert_eq!(
-            served.status, 200,
-            "{operation}: a list at the limit is served, got {served:?}"
-        );
     }
+
+    // The list-length ceiling belongs to the read that takes SEVERAL ids: the
+    // graph read's own arity rule refuses any list past one (see
+    // `client_error_surface.rs`).
+    let case = "BatchGetTraces with one id more than a call retrieves";
+    let refused = xray.call("/Traces", &json!({"TraceIds": too_many})).await;
+    assert_refused(
+        case,
+        &format!("Exceeding maximum query size: {MAX_IDS}"),
+        &refused,
+    );
+
+    // The boundary: exactly as many ids as a call retrieves is served.
+    let served = xray
+        .call("/Traces", &json!({"TraceIds": too_many[..MAX_IDS]}))
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "BatchGetTraces: a list at the limit is served, got {served:?}"
+    );
 }
 
 // =============================================================================

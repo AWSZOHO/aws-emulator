@@ -322,10 +322,10 @@ fn token_reader_body(path: &str, token: &str) -> Value {
 
 /// The sentence a value the service could not have ISSUED is refused with: an outer clause
 /// naming the member and the submitted value, then the clause of the decoder the value was
-/// handed to — which names the value a second time only when the value was of the token
-/// form and so reached the decoder proper.
-fn malformed_token_message(member: &str, token: &str, of_the_token_form: bool) -> String {
-    if of_the_token_form {
+/// handed to — which names the value a second time only when the value was written in the
+/// token alphabet and so was read as an encoded execution id.
+fn malformed_token_message(member: &str, token: &str, read_as_an_execution_id: bool) -> String {
+    if read_as_an_execution_id {
         format!("Invalid {member} {token} passed: Invalid execution id provided: {token}")
     } else {
         format!("Invalid {member} {token} passed: Invalid Execution Id")
@@ -593,7 +593,8 @@ fn every_refusal_keeps_its_own_code_status_and_sentence_in_the_assembled_router(
                 digits[last] = if digits[last] == '0' { '1' } else { '0' };
                 digits.into_iter().collect::<String>()
             };
-            // (case, token, whether it is of the issued token form)
+            // (case, token, whether the decoder READ it as an encoded execution id — which
+            // it does for a value written in the token alphabet, whatever its width)
             let malformed_tokens: Vec<(&str, String, bool)> = vec![
                 (
                     "a value that is not of the token form at all",
@@ -616,12 +617,12 @@ fn every_refusal_keeps_its_own_code_status_and_sentence_in_the_assembled_router(
                 (
                     "a hexadecimal value one digit short of the form",
                     intact[..intact.len() - 1].to_string(),
-                    false,
+                    true,
                 ),
                 ("an issued token damaged in transit", damaged, true),
             ];
             for (path, member) in TOKEN_READERS {
-                for (token_case, token, of_the_token_form) in &malformed_tokens {
+                for (token_case, token, read_as_an_execution_id) in &malformed_tokens {
                     let case = format!("xray {path} given {token_case}");
                     let answer = emulator.rest_json(
                         "xray",
@@ -634,7 +635,7 @@ fn every_refusal_keeps_its_own_code_status_and_sentence_in_the_assembled_router(
                         &answer,
                         400,
                         "InvalidRequestException",
-                        &malformed_token_message(member, token, *of_the_token_form),
+                        &malformed_token_message(member, token, *read_as_an_execution_id),
                     );
                 }
                 // The intact token verifies, so it reaches the lookup — and the lookup is

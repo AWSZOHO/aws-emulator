@@ -42,10 +42,11 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_xray_awsxray::ops::list_retrieved_traces::RETRIEVED_TRACES_PAGE_SIZE;
 use service_com_amazonaws_xray_awsxray::state::{
-    retrieval_token_check, ComAmazonawsXrayAwsxrayState, RETRIEVAL_STATUS_CANCELLED,
-    RETRIEVAL_STATUS_COMPLETE, RETRIEVAL_STATUS_RUNNING, RETRIEVAL_STATUS_SCHEDULED,
-    TRACE_FORMAT_OTEL, TRACE_FORMAT_XRAY, TRACE_RETRIEVAL_RUNNING_SPAN_SECONDS,
-    TRACE_RETRIEVAL_SCHEDULED_SPAN_SECONDS, TRACE_RETRIEVAL_TIMEOUT_SECONDS,
+    retrieval_token_check, ComAmazonawsXrayAwsxrayState, MAX_TRACE_IDS_PER_RETRIEVAL,
+    RETRIEVAL_STATUS_CANCELLED, RETRIEVAL_STATUS_COMPLETE, RETRIEVAL_STATUS_RUNNING,
+    RETRIEVAL_STATUS_SCHEDULED, TRACE_FORMAT_OTEL, TRACE_FORMAT_XRAY,
+    TRACE_RETRIEVAL_RUNNING_SPAN_SECONDS, TRACE_RETRIEVAL_SCHEDULED_SPAN_SECONDS,
+    TRACE_RETRIEVAL_TIMEOUT_SECONDS,
 };
 
 use crate::trace_ingest_and_groups::{
@@ -568,7 +569,10 @@ async fn a_retrieval_answers_the_requested_ids_whose_segments_fall_in_its_window
         },
     ];
 
-    let mut requested: Vec<String> = Vec::new();
+    // One retrieval per BATCH of rows: a retrieval is started for at most
+    // `MAX_TRACE_IDS_PER_RETRIEVAL` ids, and every copy of one row's id stays
+    // inside one batch, so "once each" is still what the rows below assert.
+    let mut batches: Vec<Vec<String>> = vec![Vec::new()];
     let mut expected: Vec<String> = Vec::new();
     for (at, row) in rows.iter().enumerate() {
         let trace = trace_id(420 + u32::try_from(at).unwrap_or(0));
@@ -588,24 +592,30 @@ async fn a_retrieval_answers_the_requested_ids_whose_segments_fall_in_its_window
                 row.case
             );
         }
-        for _ in 0..row.requested {
-            requested.push(trace.clone());
+        let copies = vec![trace.clone(); row.requested];
+        let batch = batches.last_mut().expect("a batch is open");
+        if batch.len() + copies.len() > MAX_TRACE_IDS_PER_RETRIEVAL {
+            batches.push(copies);
+        } else {
+            batch.extend(copies);
         }
         if row.answered {
             expected.push(trace.clone());
         }
     }
 
-    let token = start_retrieval(&xray, &requested, base, base + window).await;
-    tokio::time::sleep(completion_wait()).await;
-    let listed = list_retrieved(&xray, &token, None, None).await;
-    assert_eq!(
-        (listed.status, status_of(&listed).as_str()),
-        (200, RETRIEVAL_STATUS_COMPLETE),
-        "the retrieval must have completed, got {listed:?}"
-    );
+    let mut answered: Vec<String> = Vec::new();
+    for (batch_at, batch) in batches.iter().enumerate() {
+        let token = start_retrieval(&xray, batch, base, base + window).await;
+        let listed = listed_once_complete(&xray, &token).await;
+        assert_eq!(
+            (listed.status, status_of(&listed).as_str()),
+            (200, RETRIEVAL_STATUS_COMPLETE),
+            "batch {batch_at}: the retrieval must have completed, got {listed:?}"
+        );
+        answered.extend(listed_ids(&listed));
+    }
 
-    let answered = listed_ids(&listed);
     assert_eq!(
         answered, expected,
         "the retrieval must answer exactly the stored ids inside its window, once each, in the order asked for; cases: {:?}",
@@ -614,16 +624,23 @@ async fn a_retrieval_answers_the_requested_ids_whose_segments_fall_in_its_window
 }
 
 // =============================================================================
-// 4. Pagination, at the modelled bound
+// 4. One page, at the modelled bound
 // =============================================================================
 
 #[tokio::test]
-async fn a_retrieval_of_more_traces_than_a_page_is_paginated() {
+async fn a_retrieval_at_the_trace_limit_is_answered_in_one_page() {
     let xray = Xray::new();
     let base = base_window_start();
-    // Two full pages and a partial one, so a token is emitted, resumed and
-    // finally withheld.
-    let count = RETRIEVED_TRACES_PAGE_SIZE * 2 + 2;
+    // As many traces as one retrieval may be started for
+    // (`crate::state::MAX_TRACE_IDS_PER_RETRIEVAL`), which is the number one
+    // page of this listing carries ([`RETRIEVED_TRACES_PAGE_SIZE`], the modelled
+    // maximum of `ListRetrievedTracesResult$Traces`) — so the fullest retrieval
+    // a caller can start still fits in one answer and no cursor is due.
+    let count = MAX_TRACE_IDS_PER_RETRIEVAL;
+    assert_eq!(
+        count, RETRIEVED_TRACES_PAGE_SIZE,
+        "the retrieval ceiling and the page the listing serves must be the same number"
+    );
     let mut ids = Vec::new();
     for at in 0..count {
         let trace = trace_id(450 + u32::try_from(at).unwrap_or(0));
@@ -643,41 +660,21 @@ async fn a_retrieval_of_more_traces_than_a_page_is_paginated() {
     }
 
     let token = start_retrieval(&xray, &ids, base, base + 300.0).await;
-    tokio::time::sleep(completion_wait()).await;
-
-    let mut seen: Vec<String> = Vec::new();
-    let mut next: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        let page = list_retrieved(&xray, &token, next.as_deref(), None).await;
-        assert_eq!(
-            page.status, 200,
-            "page {pages}: walking a retrieval must succeed, got {page:?}"
-        );
-        let on_page = listed_ids(&page);
-        assert!(
-            on_page.len() <= RETRIEVED_TRACES_PAGE_SIZE,
-            "page {pages}: a page carries at most {RETRIEVED_TRACES_PAGE_SIZE} traces, got {}",
-            on_page.len()
-        );
-        seen.extend(on_page);
-        pages += 1;
-        next = page
-            .get("NextToken")
-            .as_str()
-            .map(str::to_string);
-        if next.is_none() {
-            break;
-        }
-        assert!(
-            pages <= count,
-            "the walk must terminate; it is on page {pages} of {count} traces"
-        );
-    }
-
+    let page = listed_once_complete(&xray, &token).await;
     assert_eq!(
-        seen, ids,
-        "the walk must yield every retrieved trace exactly once, in {pages} page(s)"
+        page.status, 200,
+        "reading the retrieval must succeed, got {page:?}"
+    );
+    assert_eq!(
+        listed_ids(&page),
+        ids,
+        "one answer must carry every retrieved trace exactly once, in the order asked for, got \
+         {page:?}"
+    );
+    assert!(
+        page.get("NextToken").is_null(),
+        "a retrieval that fits in one page is answered without a cursor, got {:?}",
+        page.get("NextToken")
     );
 
     // A page token this operation never issued is refused rather than answered.

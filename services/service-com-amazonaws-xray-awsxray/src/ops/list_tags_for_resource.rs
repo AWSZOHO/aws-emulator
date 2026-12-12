@@ -7,7 +7,10 @@
 //! Honours the `@paginated` contract: tags are listed in key order, a
 //! `NextToken` is emitted only when the listing was truncated at
 //! [`TAGS_PAGE_SIZE`], and resuming from that token returns the remainder
-//! exactly once. An ARN that names no stored resource is refused with
+//! exactly once. An ARN naming another region than the request was signed for
+//! is refused with `InvalidRequestException` before any lookup
+//! ([`crate::state::CROSS_REGION_ARN_MESSAGE`]); an ARN of this region that
+//! names no stored resource is refused with
 //! `ResourceNotFoundException`, and a token this service did not issue with
 //! `InvalidRequestException`.
 //!
@@ -148,7 +151,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListTagsForResourceErrorModeled::ThrottledException(
@@ -160,6 +163,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The ARN is PARSED before it is resolved, exactly as on the other
+        // tagging operations: a value naming another region addresses a resource
+        // no call to this endpoint can reach.
+        let region = crate::state::request_region(ctx.parts());
+        if crate::state::is_cross_region_arn(&input.resource_arn, &region) {
+            return Err(ListTagsForResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::CROSS_REGION_ARN_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         let store = state.lock();
         let resource_arn = &input.resource_arn;
@@ -227,7 +243,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// How many `Tag` values one page carries.
 ///
 /// The model declares `ListTagsForResource` `@paginated` but no page size, so
-/// this is the emulator's, as [`crate::ops::get_groups::GROUPS_PAGE_SIZE`] is
-/// for `GetGroups`: a `NextToken` is emitted only when the listing exceeded it,
-/// and resuming from that token returns the remainder.
+/// this is the emulator's: a `NextToken` is emitted only when the listing
+/// exceeded it, and resuming from that token returns the remainder.
 pub const TAGS_PAGE_SIZE: usize = 25;

@@ -262,11 +262,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
             return Err(CreateGroupErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(format!(
-                        "{} tags were supplied, past the maximum of {} per resource",
-                        tags.len(),
-                        crate::state::MAX_TAGS_PER_RESOURCE
-                    )),
+                    // The one sentence every operation that applies tags states
+                    // for this class, with nothing of the request in it.
+                    message: Some(crate::state::too_many_user_tags_message()),
                 },
             )
             .into());
