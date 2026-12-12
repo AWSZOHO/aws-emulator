@@ -468,12 +468,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchUpdateCase<E
         // Every case this request changed is announced in its own right,
         // recorded here off the STORED case and published by the handler once
         // the lock is released. A domain whose configuration does not enable the
-        // stream records nothing.
+        // stream records nothing. One request writes the same field ids to every
+        // case it changes, so each announcement states the same change.
+        let changed_field_ids: Vec<String> = written
+            .iter()
+            .map(|(field_id, _)| field_id.clone())
+            .collect();
         for case_id in &changed {
             store.record_case_event(
                 &input.domain_id,
                 case_id,
                 crate::state::CASE_UPDATED_EVENT_TYPE,
+                &changed_field_ids,
                 now,
             );
         }

@@ -563,11 +563,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
         // The case now exists, so the domain's case event stream announces it:
         // recorded here, under the lock, off the STORED case, and published by
         // the handler once the lock is released. A domain whose configuration
-        // does not enable the stream records nothing.
+        // does not enable the stream records nothing. A create writes the whole
+        // case rather than changing fields of one that already existed, so it
+        // announces no changed field ids.
         store.record_case_event(
             &domain_id,
             &case_id,
             crate::state::CASE_CREATED_EVENT_TYPE,
+            &[],
             now,
         );
 

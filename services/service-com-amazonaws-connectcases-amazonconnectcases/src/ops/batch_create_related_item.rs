@@ -151,6 +151,12 @@ impl From<BatchCreateRelatedItemErrorModeled> for BatchCreateRelatedItemError {
     }
 }
 
+/// The operation name this request's remembered client tokens are keyed under,
+/// which is also the `NAME` the generated `impl Operation` below states: a
+/// replayed token belongs to the operation it was used against, so the key names
+/// it once, here, where the critical section can reach it without the trait.
+const OPERATION_NAME: &str = "BatchCreateRelatedItem";
+
 /// The `BatchCreateRelatedItem` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -177,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Output = BatchCreateRelatedItemOutput;
     type Error = BatchCreateRelatedItemError;
 
-    const NAME: &'static str = "BatchCreateRelatedItem";
+    const NAME: &'static str = OPERATION_NAME;
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::BATCH_CREATE_RELATED_ITEM_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::BATCH_CREATE_RELATED_ITEM_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
@@ -187,6 +193,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store's own work holds this service's lock and contains no await,
+        // so the guard cannot outlive it: a lock over state shared between
+        // requests must not be held across the announcement below.
+        let output = self.batch_create_related_item(input, ctx)?;
+        // Every related-item change the associations recorded, when the domain's
+        // configuration enables the stream: announced on the account's default
+        // event bus.
+        crate::state::publish_case_events(ctx, &*self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchCreateRelatedItem<Eng> {
+    /// Associate the one item this request carries with each case it addresses,
+    /// and RECORD the case event each association announces — the whole of this
+    /// operation's work on the store.
+    ///
+    /// Separate from the handler, and not `async`, because the announcement the
+    /// handler makes is an await: this is the critical section, and its end is
+    /// where the store's guard is released.
+    fn batch_create_related_item(
+        &self,
+        input: BatchCreateRelatedItemInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<BatchCreateRelatedItemOutput, BatchCreateRelatedItemError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(BatchCreateRelatedItemErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -247,10 +278,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds at this instant.
         store.settle_due_merges(now);
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(replay) = store.batch_replay(Self::NAME, &input.domain_id, token) {
+            if let Some(replay) = store.batch_replay(OPERATION_NAME, &input.domain_id, token) {
                 if replay.request_digest != digest {
                     return Err(BatchCreateRelatedItemErrorModeled::ConflictException(
-                        crate::state::client_token_reused(Self::NAME),
+                        crate::state::client_token_reused(OPERATION_NAME),
                     )
                     .into());
                 }
@@ -279,6 +310,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // remaining cases still receive the related item."
         let mut outcomes: Vec<crate::state::BatchEntryOutcome> =
             Vec::with_capacity(addressed.len());
+        // The item this request associated with each case it changed, which are
+        // the changes the domain's case event stream announces. Collected while
+        // each item is written and recorded below, once the borrow of the domain
+        // is over.
+        let mut associated: Vec<(String, String)> = Vec::new();
         for entry in addressed {
             let Some(case_id) = entry.case_id.clone() else {
                 outcomes.push(crate::state::BatchEntryOutcome::failed(
@@ -359,18 +395,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &related_item_id,
                 &related_item_arn,
             ));
+            associated.push((case_id.clone(), related_item_id));
         }
 
         let output = answer(&outcomes);
         if let Some(token) = input.client_token.as_deref() {
             store.remember_batch_replay(
-                Self::NAME,
+                OPERATION_NAME,
                 &input.domain_id,
                 token,
                 crate::state::BatchReplay {
                     request_digest: digest,
                     entries: outcomes,
                 },
+            );
+        }
+        // Every association this request made is announced in its own right,
+        // recorded here off the STORED item and published by the handler once
+        // the lock is released. A domain whose configuration does not enable the
+        // stream records nothing.
+        for (case_id, related_item_id) in &associated {
+            store.record_related_item_event(
+                &input.domain_id,
+                case_id,
+                related_item_id,
+                crate::state::RELATED_ITEM_CREATED_EVENT_TYPE,
+                now,
             );
         }
         Ok(output)

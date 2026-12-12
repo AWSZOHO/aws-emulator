@@ -45,6 +45,11 @@ const DETAIL_TYPE: &str = "Amazon Connect Cases Change";
 const CASE_CREATED: &str = "CASE.CREATED";
 const CASE_UPDATED: &str = "CASE.UPDATED";
 
+/// The two `eventType`s a change of one of a case's RELATED ITEMS is announced
+/// under, spelled out here rather than imported for the same reason.
+const RELATED_ITEM_CREATED: &str = "RELATED_ITEM.CREATED";
+const RELATED_ITEM_DELETED: &str = "RELATED_ITEM.DELETED";
+
 /// The bus an AWS service's own events go to: the account's default event bus.
 const DEFAULT_BUS: &str = "default";
 
@@ -143,6 +148,23 @@ async fn cases(
     path: &str,
     body: Value,
 ) -> Value {
+    let (status, parsed) = cases_answering(router, method, path, body).await;
+    assert!(
+        (200..300).contains(&status),
+        "case {case:?}: expected a success from Cases {method} {path}, got {status} with {parsed}"
+    );
+    parsed
+}
+
+/// One Cases call (`restJson1`) as it was ANSWERED: the status and the parsed
+/// body, whichever they are — what a row that drives a refusal reads, and what
+/// [`cases`] requires a success of.
+async fn cases_answering(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method(method)
         .uri(format!("https://cases.{REGION}.amazonaws.com{path}"))
@@ -159,11 +181,7 @@ async fn cases(
     } else {
         serde_json::from_slice(&raw).unwrap_or(Value::Null)
     };
-    assert!(
-        (200..300).contains(&status),
-        "case {case:?}: expected a success from Cases {method} {path}, got {status} with {parsed}"
-    );
-    parsed
+    (status, parsed)
 }
 
 /// A string member of a response, or a panic naming the case and what came back.
@@ -213,7 +231,19 @@ async fn queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, 
 /// `queue_arn` as its one target — the rule a client writing case automation
 /// creates.
 async fn rule(router: &MultiServiceRouter, case: &str, name: &str, queue_arn: &str) {
-    let pattern = json!({ "source": [SOURCE] });
+    rule_matching(router, case, name, queue_arn, json!({ "source": [SOURCE] })).await;
+}
+
+/// An ENABLED rule on the default bus whose `EventPattern` is `pattern`, with
+/// `queue_arn` as its one target: what a client that scopes its automation to
+/// one domain's stream, or to one kind of change on it, writes.
+async fn rule_matching(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    queue_arn: &str,
+    pattern: Value,
+) {
     events(
         router,
         case,
@@ -672,6 +702,410 @@ async fn a_domain_whose_stream_is_not_enabled_announces_nothing() {
              {quiet_case} may not, got {arrived:?}"
         );
     }
+}
+
+/// The ARN of the Cases domain `domain_id`: what the envelope names in
+/// `resources` and what a rule scoped to one domain's stream filters on.
+fn domain_arn_of(domain_id: &str) -> String {
+    format!(
+        "arn:aws:cases:{REGION}:{}:domain/{domain_id}",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// `CreateRelatedItem` on a case, as `(relatedItemId, relatedItemArn)`.
+async fn create_related_item(
+    router: &MultiServiceRouter,
+    case: &str,
+    domain_id: &str,
+    case_id: &str,
+    item_type: &str,
+    content: Value,
+) -> (String, String) {
+    let created = cases(
+        router,
+        case,
+        "POST",
+        &format!("/domains/{domain_id}/cases/{case_id}/related-items/"),
+        json!({ "type": item_type, "content": content }),
+    )
+    .await;
+    (
+        member(case, &created, "/relatedItemId"),
+        member(case, &created, "/relatedItemArn"),
+    )
+}
+
+/// The configuration enabling the stream, naming `include_content` as its
+/// `includedData.relatedItemData.includeContent`, or naming no related item data
+/// at all when it is `None`.
+fn enabled_for_related_items(include_content: Option<bool>) -> Value {
+    let mut included = json!({});
+    if let Some(include_content) = include_content {
+        included["relatedItemData"] = json!({ "includeContent": include_content });
+    }
+    json!({ "enabled": true, "includedData": included })
+}
+
+/// What one row of [`a_related_item_is_announced_on_the_case_event_stream`]
+/// expects of the content: the pointer under `detail.relatedItem` it travels at
+/// and the value it carries, or `None` for a configuration that includes no
+/// content.
+type ExpectedContent = Option<(&'static str, Value)>;
+
+/// RULE: a related item associated with a case is announced on the domain's case
+/// event stream as one more change of the same channel — `eventType`
+/// `RELATED_ITEM.CREATED`, `resources` naming the DOMAIN and the ITEM, and a
+/// `detail.relatedItem` naming the item, its case and its type (the member its
+/// content travels in) — while the item's own content travels only where
+/// `includedData.relatedItemData.includeContent` asks for it.
+///
+/// The rows differ along what the rule generalises over: WHICH type of item was
+/// associated, whether the configuration includes the content, and how big that
+/// content is — including a comment body at `CommentContent$body`'s published
+/// maximum (`smithy_query(query="shape",shape="CommentContent")`, `@length` 1 to
+/// 15000).
+#[tokio::test]
+async fn a_related_item_is_announced_on_the_case_event_stream() {
+    let at_the_body_bound = "b".repeat(15_000);
+    let rows: [(&str, Option<bool>, &str, Value, ExpectedContent); 6] = [
+        (
+            "a comment with its content included",
+            Some(true),
+            "Comment",
+            json!({ "comment": { "body": "an agent note", "contentType": "Text/Plain" } }),
+            Some(("comment/body", json!("an agent note"))),
+        ),
+        (
+            "a comment at the body length bound",
+            Some(true),
+            "Comment",
+            json!({
+                "comment": { "body": &at_the_body_bound, "contentType": "Text/Plain" }
+            }),
+            Some(("comment/body", json!(&at_the_body_bound))),
+        ),
+        (
+            "a comment whose content is withheld",
+            Some(false),
+            "Comment",
+            json!({ "comment": { "body": "an agent note", "contentType": "Text/Plain" } }),
+            None,
+        ),
+        (
+            "a comment under a configuration naming no related item data",
+            None,
+            "Comment",
+            json!({ "comment": { "body": "an agent note", "contentType": "Text/Plain" } }),
+            None,
+        ),
+        (
+            "a file with its content included",
+            Some(true),
+            "File",
+            json!({
+                "file": { "fileArn": "arn:aws:connect:us-west-2:111111111111:instance/i/file/f" }
+            }),
+            Some((
+                "file/fileArn",
+                json!("arn:aws:connect:us-west-2:111111111111:instance/i/file/f"),
+            )),
+        ),
+        (
+            "a contact whose content is withheld",
+            Some(false),
+            "Contact",
+            json!({
+                "contact": {
+                    "contactArn": "arn:aws:connect:us-west-2:111111111111:instance/i/contact/c"
+                }
+            }),
+            None,
+        ),
+    ];
+    for (case, include_content, item_type, content, expected_content) in rows {
+        let router = emulator();
+        let (url, arn) = queue(&router, case, "case-events").await;
+        let (domain_id, template_id) = domain(
+            &router,
+            case,
+            "announcing",
+            Some(enabled_for_related_items(include_content)),
+        )
+        .await;
+        let domain_arn = domain_arn_of(&domain_id);
+        // The rule a client that reacts to a domain's related items writes: the
+        // channel the stream is, scoped to the domain and to this change.
+        rule_matching(
+            &router,
+            case,
+            "related-item-rule",
+            &arn,
+            json!({
+                "source": [SOURCE],
+                "detail-type": [DETAIL_TYPE],
+                "resources": [&domain_arn],
+                "detail": { "eventType": [RELATED_ITEM_CREATED] },
+            }),
+        )
+        .await;
+        let (case_id, _) = create_case(&router, case, &domain_id, &template_id).await;
+        let (related_item_id, related_item_arn) =
+            create_related_item(&router, case, &domain_id, &case_id, item_type, content).await;
+
+        let event = one_event(&router, case, &url).await;
+        let item_type_member = item_type[..1].to_lowercase() + &item_type[1..];
+        for (pointer, expected) in [
+            ("/source", json!(SOURCE)),
+            ("/detail-type", json!(DETAIL_TYPE)),
+            ("/resources", json!([&domain_arn, &related_item_arn])),
+            ("/detail/eventType", json!(RELATED_ITEM_CREATED)),
+            ("/detail/domainId", json!(&domain_id)),
+            ("/detail/relatedItem/relatedItemId", json!(&related_item_id)),
+            (
+                "/detail/relatedItem/relatedItemArn",
+                json!(&related_item_arn),
+            ),
+            ("/detail/relatedItem/caseId", json!(&case_id)),
+            (
+                "/detail/relatedItem/relatedItemType",
+                json!(&item_type_member),
+            ),
+        ] {
+            let actual = event.pointer(pointer).cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {pointer} to be {expected}, got {actual} in {event}"
+            );
+        }
+        // The content travels only where the configuration includes it, and
+        // nothing of it does where it does not.
+        let carried = event
+            .pointer(&format!("/detail/relatedItem/{item_type_member}"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        match expected_content {
+            Some((pointer, expected)) => {
+                let actual = event
+                    .pointer(&format!("/detail/relatedItem/{pointer}"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected the content at {pointer} to be announced, got \
+                     {actual} in {carried}"
+                );
+            }
+            None => assert_eq!(
+                carried,
+                Value::Null,
+                "case {case:?}: a configuration that does not include the content must carry \
+                 none, got {carried} in {event}"
+            ),
+        }
+    }
+}
+
+/// RULE: a related item's whole lifecycle travels the one channel — its removal
+/// is announced in its own right, under the `eventType`
+/// `RELATED_ITEM.DELETED`, naming the item that was removed.
+#[tokio::test]
+async fn a_removed_related_item_is_announced_as_its_own_change() {
+    let router = emulator();
+    let case = "a comment associated and then removed";
+    let (url, arn) = queue(&router, case, "case-events").await;
+    rule(&router, case, "case-rule", &arn).await;
+    let (domain_id, template_id) = domain(
+        &router,
+        case,
+        "related-items",
+        Some(enabled_for_related_items(Some(true))),
+    )
+    .await;
+    let (case_id, _) = create_case(&router, case, &domain_id, &template_id).await;
+    let (related_item_id, related_item_arn) = create_related_item(
+        &router,
+        case,
+        &domain_id,
+        &case_id,
+        "Comment",
+        json!({ "comment": { "body": "an agent note", "contentType": "Text/Plain" } }),
+    )
+    .await;
+    cases(
+        &router,
+        case,
+        "DELETE",
+        &format!("/domains/{domain_id}/cases/{case_id}/related-items/{related_item_id}"),
+        json!({}),
+    )
+    .await;
+
+    // One event per change, in the order the changes were made: the case, the
+    // association, and the removal.
+    let arrived = collect(&router, case, &url, 3).await;
+    let announced: Vec<String> = arrived
+        .iter()
+        .filter_map(|event| event["detail"]["eventType"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        announced,
+        vec![
+            CASE_CREATED.to_string(),
+            RELATED_ITEM_CREATED.to_string(),
+            RELATED_ITEM_DELETED.to_string(),
+        ],
+        "case {case:?}: expected one event per change, got {arrived:?}"
+    );
+    let removal = arrived.last().cloned().unwrap_or(Value::Null);
+    for (pointer, expected) in [
+        ("/resources", json!([domain_arn_of(&domain_id), &related_item_arn])),
+        ("/detail/relatedItem/relatedItemId", json!(&related_item_id)),
+        ("/detail/relatedItem/relatedItemType", json!("comment")),
+    ] {
+        let actual = removal.pointer(pointer).cloned().unwrap_or(Value::Null);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {pointer} to be {expected}, got {actual} in {removal}"
+        );
+    }
+}
+
+/// One row of [`an_edit_announces_the_field_ids_it_wrote`]: the field values the call
+/// writes, as `(fieldId, value)` pairs in the order the request names them, and the
+/// `changedFieldIds` the event must then announce.
+type EditRow = (&'static str, Vec<(String, Value)>, Value);
+
+/// RULE: an accepted edit of a case announces, beside the values the case now
+/// holds, the field ids the call WROTE and nothing else; a refused edit changes
+/// nothing and announces nothing.
+///
+/// The rows differ along how many of the case's fields the call wrote, and
+/// whether the ids it wrote are ones the configuration includes: what is
+/// announced as changed is what the call wrote, not what the event carries
+/// values for.
+#[tokio::test]
+async fn an_edit_announces_the_field_ids_it_wrote() {
+    let router = emulator();
+    let case = "a case edited through a rule pinned to its updates";
+    let (url, arn) = queue(&router, case, "case-events").await;
+    let (domain_id, template_id) =
+        domain(&router, case, "edited", Some(enabled(&["title"], None))).await;
+    let domain_arn = domain_arn_of(&domain_id);
+    // The rule a client that reacts only to case EDITS writes.
+    rule_matching(
+        &router,
+        case,
+        "case-updated-rule",
+        &arn,
+        json!({
+            "source": [SOURCE],
+            "detail-type": [DETAIL_TYPE],
+            "resources": [&domain_arn],
+            "detail": { "eventType": [CASE_UPDATED] },
+        }),
+    )
+    .await;
+    let (case_id, case_arn) = create_case(&router, case, &domain_id, &template_id).await;
+    let note = field_id(&router, case, &domain_id, "note").await;
+
+    let rows: [EditRow; 3] = [
+        (
+            "one included field written",
+            vec![("title".to_string(), json!({ "stringValue": "after one edit" }))],
+            json!(["title"]),
+        ),
+        (
+            "one field the configuration does not include",
+            vec![(note.clone(), json!({ "stringValue": "a later note" }))],
+            json!([&note]),
+        ),
+        (
+            "two fields written, in the order the request named them",
+            vec![
+                (note.clone(), json!({ "stringValue": "a last note" })),
+                ("title".to_string(), json!({ "stringValue": "after three edits" })),
+            ],
+            json!([&note, "title"]),
+        ),
+    ];
+    for (row, written, expected_changed) in rows {
+        let fields: Vec<Value> = written
+            .iter()
+            .map(|(id, value)| json!({ "id": id, "value": value }))
+            .collect();
+        cases(
+            &router,
+            row,
+            "PUT",
+            &format!("/domains/{domain_id}/cases/{case_id}"),
+            json!({ "fields": fields }),
+        )
+        .await;
+        let event = one_event(&router, row, &url).await;
+        for (pointer, expected) in [
+            ("/resources", json!([&domain_arn, &case_arn])),
+            ("/detail/eventType", json!(CASE_UPDATED)),
+            ("/detail/case/caseId", json!(&case_id)),
+            ("/detail/changedFieldIds", expected_changed),
+        ] {
+            let actual = event.pointer(pointer).cloned().unwrap_or(Value::Null);
+            assert_eq!(
+                actual, expected,
+                "case {row:?}: expected {pointer} to be {expected}, got {actual} in {event}"
+            );
+        }
+        // The values the event carries are the ones the case holds AFTER the
+        // edit, for the fields the configuration includes.
+        if let Some(title) = written
+            .iter()
+            .find(|(id, _)| id == "title")
+            .map(|(_, value)| value.clone())
+        {
+            let announced = event
+                .pointer("/detail/case/fields/title/value")
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                announced, title,
+                "case {row:?}: expected the post-change title {title}, got {announced} in {event}"
+            );
+        }
+    }
+
+    // The NEGATIVE half: an edit the service refuses writes nothing and
+    // announces nothing, while the control edit after it — made over the same
+    // path — is announced, so an announcement for the refused one would have
+    // arrived too.
+    let (refused_status, refused_body) = cases_answering(
+        &router,
+        "PUT",
+        &format!("/domains/{domain_id}/cases/{case_id}"),
+        json!({ "fields": [{ "id": "title", "value": { "booleanValue": true } }] }),
+    )
+    .await;
+    assert_eq!(
+        refused_status, 400,
+        "case {case:?}: a value whose type is not the field's must be refused, got \
+         {refused_status} with {refused_body}"
+    );
+    cases(
+        &router,
+        case,
+        "PUT",
+        &format!("/domains/{domain_id}/cases/{case_id}"),
+        json!({ "fields": [{ "id": "title", "value": { "stringValue": "the control edit" } }] }),
+    )
+    .await;
+    let control = one_event(&router, case, &url).await;
+    assert_eq!(
+        control
+            .pointer("/detail/case/fields/title/value")
+            .cloned()
+            .unwrap_or(Value::Null),
+        json!({ "stringValue": "the control edit" }),
+        "case {case:?}: only the accepted edit may be announced, got {control}"
+    );
 }
 
 /// RULE: every change of a case is announced in its own right — a create under

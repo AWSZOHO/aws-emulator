@@ -32,7 +32,20 @@
 //! field the case holds no value for contributes nothing, and a configuration
 //! that names no case data at all publishes the event with no field values at
 //! all: the event announces the change either way, the configuration only
-//! decides what case DATA travels with it.
+//! decides what case DATA travels with it. An edit of a case announces the field
+//! ids it WROTE beside them, so a client can tell which of the values it carries
+//! this change is about.
+//!
+//! A case's RELATED ITEMS are part of the case, so a change of one travels the
+//! same channel: the same `source` and `detail-type`, with the `eventType`
+//! naming the change ([`RELATED_ITEM_CREATED_EVENT_TYPE`],
+//! [`RELATED_ITEM_DELETED_EVENT_TYPE`]), `resources` naming the domain and the
+//! ITEM, and a `detail.relatedItem` naming the item — its identifiers, the case
+//! it is associated with and its type. Whether the item's own CONTENT travels
+//! with it is the configuration's second switch,
+//! `includedData.relatedItemData.includeContent`
+//! (`smithy_query(query="shape",shape="RelatedItemEventIncludedData")`): with it
+//! off the change is still announced, carrying no content.
 //!
 //! Every member of an event is read off the STORED case and the stored
 //! configuration, so the values an event announces are the values a read of the
@@ -61,7 +74,10 @@ use ::std::time::SystemTime;
 
 use super::*;
 
-use crate::ops::types::{EventBridgeConfiguration, FieldValueUnion, UserUnion};
+use crate::ops::types::{
+    EventBridgeConfiguration, FieldValueUnion, RelatedItemContent, RelatedItemInputContent,
+    UserUnion,
+};
 
 /// The `source` every Connect Cases case event carries.
 pub const CASE_EVENT_SOURCE: &str = "aws.cases";
@@ -79,6 +95,17 @@ pub const CASE_CREATED_EVENT_TYPE: &str = "CASE.CREATED";
 
 /// The `eventType` of the event a change to an existing case announces.
 pub const CASE_UPDATED_EVENT_TYPE: &str = "CASE.UPDATED";
+
+/// The `eventType` of the event a related item newly associated with a case
+/// announces. A case's related items change the case, so their changes travel
+/// the SAME channel the case's own do, told apart by this `eventType`.
+pub const RELATED_ITEM_CREATED_EVENT_TYPE: &str = "RELATED_ITEM.CREATED";
+
+/// The `eventType` of the event the removal of a case's related item announces,
+/// the companion of [`RELATED_ITEM_CREATED_EVENT_TYPE`]: a related item's
+/// lifecycle is announced on the one channel, so the end of it is announced as
+/// well as its start.
+pub const RELATED_ITEM_DELETED_EVENT_TYPE: &str = "RELATED_ITEM.DELETED";
 
 /// The bus an AWS service's own events go to: the account's default event bus.
 pub const DEFAULT_EVENT_BUS: &str = "default";
@@ -120,9 +147,10 @@ pub const MAX_PENDING_CASE_EVENTS: usize = 10_000;
 
 /// One change of a case, as the case event stream announces it.
 ///
-/// Built from the stored records by [`CaseEvent::of`], which answers `None` for
-/// a domain whose configuration does not enable the stream — so a disabled
-/// domain records nothing to publish.
+/// Built from the stored records by [`CaseEvent::of`] and
+/// [`CaseEvent::of_related_item`], which answer `None` for a domain whose
+/// configuration does not enable the stream — so a disabled domain records
+/// nothing to publish.
 #[derive(Debug, Clone)]
 pub struct CaseEvent {
     /// The Region the case's own ARN names, which is the Region the event is
@@ -146,14 +174,117 @@ pub struct CaseEvent {
     /// The entity the case records as having performed the change, when it
     /// records one.
     performed_by: Option<UserUnion>,
+    /// The field ids the change WROTE, in the order the request named them: what
+    /// an edit of a case changed, as against the values the event carries, which
+    /// are the ones the configuration includes. Empty on a change that wrote no
+    /// field value of the case itself.
+    changed_field_ids: Vec<String>,
+    /// The related item the change is about, on a change of one of the case's
+    /// related items; `None` on a change of the case itself.
+    related_item: Option<RelatedItemEvent>,
     /// WHEN the case changed, which is the instant the event is stamped with.
     at: SystemTime,
+}
+
+/// One related item of a case, as an event of the `RELATED_ITEM.*` types names
+/// it.
+#[derive(Debug, Clone)]
+pub struct RelatedItemEvent {
+    related_item_id: String,
+    related_item_arn: String,
+    /// The item's type as the event states it: the member of
+    /// `RelatedItemContent` the item's content travels in
+    /// (`smithy_query(query="shape",shape="RelatedItemContent")` =
+    /// `contact | comment | file | sla | connectCase | custom`), which is the
+    /// `RelatedItemType` the write named with its first letter in lower case.
+    related_item_type: String,
+    /// The item's CONTENT, as the one-member object the type names it under
+    /// (`{"comment": {...}}`), when the domain's configuration asks for it —
+    /// `RelatedItemEventIncludedData$includeContent`
+    /// (`smithy_query(query="shape",shape="RelatedItemEventIncludedData")`).
+    /// `None` is a configuration that does not include it: the event is still
+    /// published, and carries no content.
+    content: Option<Value>,
+}
+
+impl RelatedItemEvent {
+    /// The item as the event's `detail.relatedItem` names it: its own
+    /// identifiers, the case it is associated with, its type, and — where the
+    /// configuration includes it — its content, under the member its type names.
+    fn detail(&self, case_id: &str) -> Value {
+        let mut named = json!({
+            "relatedItemId": self.related_item_id,
+            "relatedItemArn": self.related_item_arn,
+            "caseId": case_id,
+            "relatedItemType": self.related_item_type,
+        });
+        if let (Some(content), Some(members)) = (self.content.as_ref(), named.as_object_mut()) {
+            for (member, value) in content.as_object().into_iter().flatten() {
+                members.insert(member.clone(), value.clone());
+            }
+        }
+        named
+    }
 }
 
 impl CaseEvent {
     /// The event the change `event_type` of `case` announces, or `None` when
     /// `domain`'s case event configuration does not enable the stream.
-    pub fn of(domain: &Domain, case: &Case, event_type: &str, at: SystemTime) -> Option<Self> {
+    ///
+    /// `changed_field_ids` are the field ids the change wrote, which an edit of
+    /// a case announces beside the values it now holds.
+    pub fn of(
+        domain: &Domain,
+        case: &Case,
+        event_type: &str,
+        changed_field_ids: &[String],
+        at: SystemTime,
+    ) -> Option<Self> {
+        let mut event = Self::envelope(domain, case, event_type, at)?;
+        event.changed_field_ids = changed_field_ids.to_vec();
+        Some(event)
+    }
+
+    /// The event the change `event_type` of `item`, a related item of `case`,
+    /// announces, or `None` when `domain`'s case event configuration does not
+    /// enable the stream.
+    ///
+    /// The item's CONTENT travels with the event only where the configuration
+    /// asks for it ([`include_related_item_content`]): the switch is the
+    /// configuration's, so the event itself is published either way.
+    pub fn of_related_item(
+        domain: &Domain,
+        case: &Case,
+        item: &RelatedItem,
+        event_type: &str,
+        at: SystemTime,
+    ) -> Option<Self> {
+        let mut event = Self::envelope(domain, case, event_type, at)?;
+        let configuration = domain.event_bridge.as_ref()?;
+        event.related_item = Some(RelatedItemEvent {
+            related_item_id: item.related_item_id.clone(),
+            related_item_arn: item.related_item_arn.clone(),
+            related_item_type: event_related_item_type(&item.content),
+            content: include_related_item_content(configuration).then(|| {
+                related_item_content_json(&case.related_item_content(item, at))
+            }),
+        });
+        // The item is what changed, so the entity that performed the change is
+        // the one the ITEM records, not the one the case last recorded.
+        event.performed_by = item.performed_by.clone();
+        Some(event)
+    }
+
+    /// The envelope every event of this stream carries: the domain whose stream
+    /// it is, the case the change is about, and the field values the
+    /// configuration includes. `None` for a domain whose configuration does not
+    /// enable the stream.
+    fn envelope(
+        domain: &Domain,
+        case: &Case,
+        event_type: &str,
+        at: SystemTime,
+    ) -> Option<Self> {
         let configuration = domain.event_bridge.as_ref()?;
         if !configuration.enabled {
             return None;
@@ -178,13 +309,26 @@ impl CaseEvent {
             last_modified_time: case.last_modified_time,
             fields,
             performed_by: case.performed_by.clone(),
+            changed_field_ids: Vec::new(),
+            related_item: None,
             at,
         })
     }
 
+    /// The resource the change is ABOUT, beside the domain whose stream it is:
+    /// the related ITEM on a change of one, and the case itself on a change of
+    /// the case.
+    fn subject_arn(&self) -> &str {
+        match self.related_item.as_ref() {
+            Some(item) => &item.related_item_arn,
+            None => &self.case_arn,
+        }
+    }
+
     /// The event's `detail`: WHICH change this is, the domain whose stream it is
-    /// and the CASE that changed — its identifiers, the template it was created
-    /// from and the field values the configuration includes.
+    /// and the resource that changed — the CASE (its identifiers, the template
+    /// it was created from, the field values the configuration includes and the
+    /// field ids the change wrote), or the RELATED ITEM on a change of one.
     ///
     /// `eventType` is what tells the changes of a case apart, since every case
     /// event carries the one [`CASE_EVENT_DETAIL_TYPE`]. The case's field values
@@ -193,30 +337,130 @@ impl CaseEvent {
     /// value per field, so the field id is the member name rather than a member
     /// of a list element.
     pub fn detail(&self) -> Value {
-        let mut fields = ::serde_json::Map::new();
-        for (field_id, value) in &self.fields {
-            fields.insert(
-                field_id.clone(),
-                json!({ "value": field_value_json(value) }),
-            );
-        }
         let mut detail = json!({
             "eventType": self.event_type,
             "domainId": self.domain_id,
             "domainArn": self.domain_arn,
-            "case": {
+        });
+        if let Some(item) = self.related_item.as_ref() {
+            detail["relatedItem"] = item.detail(&self.case_id);
+        } else {
+            let mut fields = ::serde_json::Map::new();
+            for (field_id, value) in &self.fields {
+                fields.insert(
+                    field_id.clone(),
+                    json!({ "value": field_value_json(value) }),
+                );
+            }
+            detail["case"] = json!({
                 "caseId": self.case_id,
                 "caseArn": self.case_arn,
                 "templateId": self.template_id,
                 "createdDateTime": instant(self.created_time),
                 "lastModifiedDateTime": instant(self.last_modified_time),
                 "fields": Value::Object(fields),
-            },
-        });
+            });
+            // The fields the change WROTE, and nothing else: a change that wrote
+            // none of the case's own field values (a create, which writes the
+            // whole case) states none.
+            if !self.changed_field_ids.is_empty() {
+                detail["changedFieldIds"] = json!(self.changed_field_ids);
+            }
+        }
         if let Some(performed_by) = self.performed_by.as_ref() {
             detail["performedBy"] = user_json(performed_by);
         }
         detail
+    }
+}
+
+/// Whether `configuration` asks the stream to carry a related item's content:
+/// `includedData.relatedItemData.includeContent`
+/// (`smithy_query(query="shape",shape="RelatedItemEventIncludedData")`, a
+/// `@required` Boolean). A configuration naming no related item data at all
+/// carries no content, which is the same reading as naming it with the switch
+/// off.
+fn include_related_item_content(configuration: &EventBridgeConfiguration) -> bool {
+    configuration
+        .included_data
+        .as_ref()
+        .and_then(|included| included.related_item_data.as_ref())
+        .is_some_and(|related_item_data| related_item_data.include_content)
+}
+
+/// The `relatedItemType` an event states for an item carrying `content`: the
+/// member of `RelatedItemContent` that content travels in
+/// (`smithy_query(query="shape",shape="RelatedItemContent,RelatedItemType")`),
+/// which is the `RelatedItemType` the write named with its first letter in lower
+/// case.
+///
+/// DERIVED from the one table over that union ([`related_item_content_type`])
+/// rather than enumerated a second time, so a seventh member of the model's
+/// union cannot be spelled here and nowhere else.
+pub fn event_related_item_type(content: &RelatedItemInputContent) -> String {
+    let named = related_item_content_type(content);
+    let mut spelled = String::with_capacity(named.len());
+    let mut characters = named.chars();
+    if let Some(first) = characters.next() {
+        spelled.extend(first.to_lowercase());
+    }
+    spelled.push_str(characters.as_str());
+    spelled
+}
+
+/// One related item's content as the event carries it: the ONE member of
+/// `RelatedItemContent` the item's type names, carrying what a read of the same
+/// item reports — the projection every related-item reader reports
+/// ([`Case::related_item_content`]), so the content an event announces is the
+/// content a read hands back.
+fn related_item_content_json(content: &RelatedItemContent) -> Value {
+    match content {
+        RelatedItemContent::Comment(comment) => json!({
+            "comment": { "body": comment.body, "contentType": comment.content_type },
+        }),
+        RelatedItemContent::Contact(contact) => json!({
+            "contact": {
+                "contactArn": contact.contact_arn,
+                "channel": contact.channel,
+                "connectedToSystemTime": date_time(&contact.connected_to_system_time),
+            },
+        }),
+        RelatedItemContent::File(file) => json!({ "file": { "fileArn": file.file_arn } }),
+        RelatedItemContent::connectCase(link) => {
+            json!({ "connectCase": { "caseId": link.case_id } })
+        }
+        RelatedItemContent::Custom(custom) => json!({
+            "custom": {
+                "fields": custom
+                    .fields
+                    .iter()
+                    .map(|field| json!({
+                        "id": field.id,
+                        "value": field_value_json(&field.value),
+                    }))
+                    .collect::<Vec<Value>>(),
+            },
+        }),
+        RelatedItemContent::Sla(sla) => {
+            let configuration = &sla.sla_configuration;
+            let mut stated = json!({
+                "name": configuration.name,
+                "type": configuration.r#type,
+                "status": configuration.status,
+                "targetTime": date_time(&configuration.target_time),
+            });
+            if let Some(field_id) = configuration.field_id.as_deref() {
+                stated["fieldId"] = json!(field_id);
+            }
+            if let Some(values) = configuration.target_field_values.as_deref() {
+                stated["targetFieldValues"] =
+                    json!(values.iter().map(field_value_json).collect::<Vec<Value>>());
+            }
+            if let Some(completed) = configuration.completion_time.as_ref() {
+                stated["completionTime"] = date_time(completed);
+            }
+            json!({ "sla": { "slaConfiguration": stated } })
+        }
     }
 }
 
@@ -284,6 +528,14 @@ fn instant(at: SystemTime) -> Value {
         .unwrap_or_default())
 }
 
+/// One instant a reader already projected as the event states it, in the same
+/// RFC 3339 form [`instant`] states a stored one in.
+fn date_time(at: &::aws_smithy_types::DateTime) -> Value {
+    json!(at
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default())
+}
+
 /// One stored `UserUnion` as the event states it, in the variant it is held in.
 fn user_json(user: &UserUnion) -> Value {
     match user {
@@ -311,7 +563,9 @@ impl ComAmazonawsConnectcasesAmazonconnectcasesState {
     ///
     /// Called with the store's lock held, by the operation that made the change,
     /// once the change is stored: the event is built from the stored case, so it
-    /// announces what a read of that case reports. A domain whose configuration
+    /// announces what a read of that case reports. `changed_field_ids` are the
+    /// field ids the change wrote, which the event announces beside the values
+    /// the case now holds. A domain whose configuration
     /// does not enable the stream records nothing, and so does a change to a
     /// case this store no longer holds.
     pub fn record_case_event(
@@ -319,6 +573,7 @@ impl ComAmazonawsConnectcasesAmazonconnectcasesState {
         domain_id: &str,
         case_id: &str,
         event_type: &str,
+        changed_field_ids: &[String],
         at: SystemTime,
     ) {
         let Some(domain) = self.domains.get(domain_id) else {
@@ -327,9 +582,78 @@ impl ComAmazonawsConnectcasesAmazonconnectcasesState {
         let Some(case) = domain.cases.get(case_id) else {
             return;
         };
-        let Some(event) = CaseEvent::of(domain, case, event_type, at) else {
+        let Some(event) = CaseEvent::of(domain, case, event_type, changed_field_ids, at) else {
             return;
         };
+        self.enqueue_case_event(event);
+    }
+
+    /// Record the event the change `event_type` of the related item
+    /// `related_item_id` of the case `case_id` announces, for the next drain to
+    /// publish.
+    ///
+    /// The companion of [`Self::record_case_event`] for a change of one of a
+    /// case's RELATED ITEMS, and called the same way: with the store's lock
+    /// held, by the operation that made the change, off the STORED item — so a
+    /// removal records its event while the item it is about is still held.
+    /// Nothing is recorded for a domain whose configuration does not enable the
+    /// stream, nor for a case or an item this store no longer holds.
+    pub fn record_related_item_event(
+        &mut self,
+        domain_id: &str,
+        case_id: &str,
+        related_item_id: &str,
+        event_type: &str,
+        at: SystemTime,
+    ) {
+        let recorded = {
+            let Some(domain) = self.domains.get(domain_id) else {
+                return;
+            };
+            let Some(case) = domain.cases.get(case_id) else {
+                return;
+            };
+            let Some(item) = case.related_items.get(related_item_id) else {
+                return;
+            };
+            CaseEvent::of_related_item(domain, case, item, event_type, at)
+        };
+        if let Some(event) = recorded {
+            self.enqueue_case_event(event);
+        }
+    }
+
+    /// Record the event the change `event_type` of `item`, a related item of the
+    /// case `case_id`, announces.
+    ///
+    /// The companion of [`Self::record_related_item_event`] for a change that
+    /// takes the item out of the case it is held in: the event is built from the
+    /// record that was removed, which is the item the change is about.
+    pub fn record_related_item_change(
+        &mut self,
+        domain_id: &str,
+        case_id: &str,
+        item: &RelatedItem,
+        event_type: &str,
+        at: SystemTime,
+    ) {
+        let recorded = {
+            let Some(domain) = self.domains.get(domain_id) else {
+                return;
+            };
+            let Some(case) = domain.cases.get(case_id) else {
+                return;
+            };
+            CaseEvent::of_related_item(domain, case, item, event_type, at)
+        };
+        if let Some(event) = recorded {
+            self.enqueue_case_event(event);
+        }
+    }
+
+    /// Hold `event` for the next drain, dropping the oldest recorded change once
+    /// the queue is full ([`MAX_PENDING_CASE_EVENTS`]).
+    fn enqueue_case_event(&mut self, event: CaseEvent) {
         if self.pending_case_events.len() >= MAX_PENDING_CASE_EVENTS {
             self.pending_case_events.pop_front();
         }
@@ -402,13 +726,14 @@ pub async fn publish_case_events_through<Eng: Send + Sync + 'static>(
                     // provided, the time stamp of the PutEvents call is used."
                     .time(::aws_sdk_eventbridge::primitives::DateTime::from(event.at))
                     // The resources the event is ABOUT as a rule names them: the
-                    // DOMAIN whose stream this is and the CASE that changed. A
+                    // DOMAIN whose stream this is and the resource that changed
+                    // — the CASE, or the RELATED ITEM on a change of one. A
                     // client subscribes to a domain's case events before any of
                     // its cases exists, so the domain is what such a rule can be
-                    // written against, while the case is what one rule per case
-                    // matches on.
+                    // written against, while the resource that changed is what
+                    // one rule per resource matches on.
                     .resources(&event.domain_arn)
-                    .resources(&event.case_arn)
+                    .resources(event.subject_arn())
                     .detail(event.detail().to_string())
                     .build();
                 request = request.entries(entry);
@@ -432,7 +757,11 @@ pub async fn publish_case_events_through<Eng: Send + Sync + 'static>(
 mod tests {
     use super::*;
 
-    use crate::ops::types::{CaseEventIncludedData, EventIncludedData, FieldIdentifier};
+    use crate::ops::types::{
+        CaseEventIncludedData, CommentContent, Contact, ConnectCaseInputContent, CustomInputContent,
+        EventIncludedData, FieldIdentifier, FieldValue, FileContent, RelatedItemEventIncludedData,
+        SlaInputConfiguration, SlaInputContent,
+    };
 
     /// A domain holding one custom field, with `configuration` as its case event
     /// configuration.
@@ -546,6 +875,7 @@ mod tests {
                 &domain(configuration),
                 &case(),
                 CASE_CREATED_EVENT_TYPE,
+                &[],
                 SystemTime::UNIX_EPOCH,
             );
             assert_eq!(
@@ -574,6 +904,7 @@ mod tests {
                 &domain(Some(configuration)),
                 &case(),
                 CASE_CREATED_EVENT_TYPE,
+                &[],
                 SystemTime::UNIX_EPOCH,
             )
             .unwrap_or_else(|| panic!("case {case_name:?}: an enabled domain records an event"));
@@ -600,6 +931,7 @@ mod tests {
                 &domain(Some(enabled(&["title"], None))),
                 &case(),
                 event_type,
+                &[],
                 SystemTime::UNIX_EPOCH,
             )
             .unwrap_or_else(|| panic!("case {event_type:?}: an enabled domain records an event"))
@@ -623,6 +955,263 @@ mod tests {
                      {detail}"
                 );
             }
+        }
+    }
+
+    /// A stored related item of [`case`] carrying `content`.
+    fn related_item(content: RelatedItemInputContent) -> RelatedItem {
+        RelatedItem {
+            related_item_id: "r-1".to_string(),
+            related_item_arn: related_item_arn("us-west-2", "d-1", "c-1", "r-1"),
+            case_id: "c-1".to_string(),
+            item_type: related_item_content_type(&content).to_string(),
+            content,
+            association_time: SystemTime::UNIX_EPOCH,
+            performed_by: None,
+            tags: HashMap::new(),
+        }
+    }
+
+    /// The configuration enabling the stream with `include_content` as its
+    /// `includedData.relatedItemData.includeContent`, or with no related item
+    /// data at all when it is `None`.
+    fn enabled_for_related_items(include_content: Option<bool>) -> EventBridgeConfiguration {
+        EventBridgeConfiguration {
+            enabled: true,
+            included_data: Some(EventIncludedData {
+                case_data: None,
+                related_item_data: include_content.map(|include_content| {
+                    RelatedItemEventIncludedData { include_content }
+                }),
+            }),
+        }
+    }
+
+    /// RULE: an edit of a case announces the field ids it WROTE and nothing
+    /// else, and a change that wrote none of the case's own field values states
+    /// none.
+    #[test]
+    fn the_detail_states_the_field_ids_the_change_wrote() {
+        let rows: [(&str, &str, Vec<String>, Value); 4] = [
+            (
+                "a create writes the whole case",
+                CASE_CREATED_EVENT_TYPE,
+                vec![],
+                Value::Null,
+            ),
+            (
+                "one field written",
+                CASE_UPDATED_EVENT_TYPE,
+                vec!["title".to_string()],
+                json!(["title"]),
+            ),
+            (
+                "two fields written, in the order the request named them",
+                CASE_UPDATED_EVENT_TYPE,
+                vec!["note".to_string(), "title".to_string()],
+                json!(["note", "title"]),
+            ),
+            (
+                // A field the configuration does NOT include is still a field
+                // the change wrote, so it is still announced as changed.
+                "a written field the configuration does not include",
+                CASE_UPDATED_EVENT_TYPE,
+                vec!["note".to_string()],
+                json!(["note"]),
+            ),
+        ];
+        for (case_name, event_type, written, expected) in rows {
+            let detail = CaseEvent::of(
+                &domain(Some(enabled(&["title"], None))),
+                &case(),
+                event_type,
+                &written,
+                SystemTime::UNIX_EPOCH,
+            )
+            .unwrap_or_else(|| panic!("case {case_name:?}: an enabled domain records an event"))
+            .detail();
+            let actual = detail
+                .pointer("/changedFieldIds")
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                actual, expected,
+                "case {case_name:?}: expected changedFieldIds to be {expected}, got {actual} in \
+                 {detail}"
+            );
+        }
+    }
+
+    /// RULE: a change of a case's related item is announced on the same channel,
+    /// naming the ITEM's ARN beside the domain's and carrying a
+    /// `detail.relatedItem` whose `relatedItemType` is the member its content
+    /// travels in — for every one of the six types an item can be.
+    #[test]
+    fn a_related_item_change_names_the_item_and_its_type() {
+        let rows: [(&str, RelatedItemInputContent, &str); 6] = [
+            (
+                "a comment",
+                RelatedItemInputContent::Comment(CommentContent {
+                    body: "an agent note".to_string(),
+                    content_type: "Text/Plain".to_string(),
+                }),
+                "comment",
+            ),
+            (
+                "a contact",
+                RelatedItemInputContent::Contact(Contact {
+                    contact_arn: "arn:aws:connect:us-west-2:111111111111:instance/i/contact/c"
+                        .to_string(),
+                }),
+                "contact",
+            ),
+            (
+                "a file",
+                RelatedItemInputContent::File(FileContent {
+                    file_arn: "arn:aws:connect:us-west-2:111111111111:instance/i/file/f"
+                        .to_string(),
+                }),
+                "file",
+            ),
+            (
+                "a linked case",
+                RelatedItemInputContent::connectCase(ConnectCaseInputContent {
+                    case_id: "c-2".to_string(),
+                }),
+                "connectCase",
+            ),
+            (
+                "a custom item",
+                RelatedItemInputContent::Custom(CustomInputContent {
+                    fields: vec![FieldValue {
+                        id: "note".to_string(),
+                        value: FieldValueUnion::stringValue("a custom value".to_string()),
+                    }],
+                }),
+                "custom",
+            ),
+            (
+                "an SLA",
+                RelatedItemInputContent::Sla(SlaInputContent::slaInputConfiguration(
+                    SlaInputConfiguration {
+                        name: "first response".to_string(),
+                        r#type: "CaseField".to_string(),
+                        field_id: Some("title".to_string()),
+                        target_field_values: Some(vec![FieldValueUnion::stringValue(
+                            "done".to_string(),
+                        )]),
+                        target_sla_minutes: 30,
+                    },
+                )),
+                "sla",
+            ),
+        ];
+        for (case_name, content, expected_type) in rows {
+            let item = related_item(content);
+            let event = CaseEvent::of_related_item(
+                &domain(Some(enabled_for_related_items(Some(true)))),
+                &case(),
+                &item,
+                RELATED_ITEM_CREATED_EVENT_TYPE,
+                SystemTime::UNIX_EPOCH,
+            )
+            .unwrap_or_else(|| panic!("case {case_name:?}: an enabled domain records an event"));
+            assert_eq!(
+                event.subject_arn(),
+                item.related_item_arn,
+                "case {case_name:?}: the event is about the item, so it names the item's ARN, got \
+                 {}",
+                event.subject_arn()
+            );
+            let detail = event.detail();
+            for (pointer, expected) in [
+                ("/eventType", json!(RELATED_ITEM_CREATED_EVENT_TYPE)),
+                ("/relatedItem/relatedItemId", json!("r-1")),
+                ("/relatedItem/relatedItemArn", json!(item.related_item_arn)),
+                ("/relatedItem/caseId", json!("c-1")),
+                ("/relatedItem/relatedItemType", json!(expected_type)),
+            ] {
+                let actual = detail.pointer(pointer).cloned().unwrap_or(Value::Null);
+                assert_eq!(
+                    actual, expected,
+                    "case {case_name:?}: expected {pointer} to be {expected}, got {actual} in \
+                     {detail}"
+                );
+            }
+            // The content travels under the member the type names, and nothing
+            // of the case's own field values does: the event is about the item.
+            let carried = detail
+                .pointer(&format!("/relatedItem/{expected_type}"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert!(
+                carried.is_object(),
+                "case {case_name:?}: expected the content under relatedItem.{expected_type}, got \
+                 {carried} in {detail}"
+            );
+        }
+    }
+
+    /// RULE: whether a related item's CONTENT travels is the configuration's
+    /// `includedData.relatedItemData.includeContent` — the change is announced
+    /// either way.
+    #[test]
+    fn the_included_data_decides_whether_the_item_s_content_travels() {
+        let rows: [(&str, EventBridgeConfiguration, bool); 4] = [
+            (
+                "includeContent true",
+                enabled_for_related_items(Some(true)),
+                true,
+            ),
+            (
+                "includeContent false",
+                enabled_for_related_items(Some(false)),
+                false,
+            ),
+            ("no related item data", enabled_for_related_items(None), false),
+            ("no included data at all", {
+                EventBridgeConfiguration {
+                    enabled: true,
+                    included_data: None,
+                }
+            }, false),
+        ];
+        for (case_name, configuration, expected) in rows {
+            let item = related_item(RelatedItemInputContent::Comment(CommentContent {
+                body: "an agent note".to_string(),
+                content_type: "Text/Plain".to_string(),
+            }));
+            let detail = CaseEvent::of_related_item(
+                &domain(Some(configuration)),
+                &case(),
+                &item,
+                RELATED_ITEM_CREATED_EVENT_TYPE,
+                SystemTime::UNIX_EPOCH,
+            )
+            .unwrap_or_else(|| panic!("case {case_name:?}: an enabled domain records an event"))
+            .detail();
+            // The announcement itself is made in every row: only the content
+            // depends on the configuration.
+            assert_eq!(
+                detail.pointer("/relatedItem/relatedItemId").cloned(),
+                Some(json!("r-1")),
+                "case {case_name:?}: the change is announced whatever the configuration includes, \
+                 got {detail}"
+            );
+            let body = detail
+                .pointer("/relatedItem/comment/body")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let expected_body = if expected {
+                json!("an agent note")
+            } else {
+                Value::Null
+            };
+            assert_eq!(
+                body, expected_body,
+                "case {case_name:?}: expected the comment body to be {expected_body}, got {body} \
+                 in {detail}"
+            );
         }
     }
 }

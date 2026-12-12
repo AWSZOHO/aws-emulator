@@ -144,6 +144,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store's own work holds this service's lock and contains no await,
+        // so the guard cannot outlive it: a lock over state shared between
+        // requests must not be held across the announcement below.
+        let output = self.delete_related_item(input, ctx)?;
+        // The related-item change the removal recorded, when the domain's
+        // configuration enables the stream: announced on the account's default
+        // event bus.
+        crate::state::publish_case_events(ctx, &*self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteRelatedItem<Eng> {
+    /// Remove the item this request addresses from its case, and RECORD the case
+    /// event it announces — the whole of this operation's work on the store.
+    ///
+    /// Separate from the handler, and not `async`, because the announcement the
+    /// handler makes is an await: this is the critical section, and its end is
+    /// where the store's guard is released.
+    fn delete_related_item(
+        &self,
+        input: DeleteRelatedItemInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<DeleteRelatedItemOutput, DeleteRelatedItemError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteRelatedItemErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -202,6 +226,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             principal,
             removed.performed_by.clone(),
             ::std::vec::Vec::new(),
+        );
+        // A case's related items are part of the case, so removing one is
+        // announced on the domain's case event stream as well, off the record
+        // that was removed — which is the item the change is about — and
+        // published by the handler once the lock is released.
+        store.record_related_item_change(
+            &input.domain_id,
+            &input.case_id,
+            &removed,
+            crate::state::RELATED_ITEM_DELETED_EVENT_TYPE,
+            now,
         );
 
         Ok(DeleteRelatedItemOutput {})

@@ -275,6 +275,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
             Some(&case.field_values),
             input.fields.iter().map(|field| (field.id.as_str(), &field.value)),
         );
+        // The field ids this call WROTE, in the order the request named them:
+        // what the case event announces as the change it is about, as against
+        // the field values it carries, which are the ones the domain's
+        // configuration includes.
+        let edited_field_ids: Vec<String> = edited_fields
+            .iter()
+            .map(|field| field.field_id.clone())
+            .collect();
 
         // A MERGE, not a replace: a supplied id overwrites the value stored for it
         // and every other stored value is left alone.
@@ -307,6 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
                 &input.domain_id,
                 &input.case_id,
                 crate::state::CASE_UPDATED_EVENT_TYPE,
+                &edited_field_ids,
                 now,
             );
         }

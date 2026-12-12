@@ -51,6 +51,11 @@ const SOURCE: &str = "aws.cases";
 const DETAIL_TYPE: &str = "Amazon Connect Cases Change";
 const CASE_CREATED: &str = "CASE.CREATED";
 
+/// The `eventType` of an EDIT of a case and of a related item newly associated with one:
+/// the same channel carries them, so a rule tells the changes apart by this member.
+const CASE_UPDATED: &str = "CASE.UPDATED";
+const RELATED_ITEM_CREATED: &str = "RELATED_ITEM.CREATED";
+
 /// The service principal EventBridge delivers to an SQS target as, which the queue's own
 /// policy has to allow the send for.
 const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
@@ -631,4 +636,208 @@ async fn drive() {
         "case {case:?}: the disabled domain's case {quiet_case} must appear in no \
          announcement, got {envelope}"
     );
+}
+
+/// RULE: on the same authenticating router, a change of one of a case's RELATED ITEMS and
+/// an EDIT of the case are announced on the same channel as its create — each as one more
+/// event of `aws.cases` / `Amazon Connect Cases Change`, told apart by its own
+/// `detail.eventType`, so a rule PINNED to one kind of change delivers that change and
+/// nothing else: the related-item event names the domain and the ITEM in `resources` and
+/// carries the item's content where the configuration includes it, and the edit's event
+/// names the field ids the call wrote.
+#[test]
+fn each_kind_of_case_change_reaches_the_rule_pinned_to_it() {
+    std::thread::Builder::new()
+        .name("connectcases-pinned-rules".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("build a current-thread runtime");
+            runtime.block_on(pinned_rules());
+        })
+        .expect("spawn the sized thread")
+        .join()
+        .expect("the suite thread runs to completion");
+}
+
+/// Both pinned rules, driven once: the comment's association and the case's edit.
+async fn pinned_rules() {
+    let case = "a related item and an edit on the assembled router";
+    let engine = aws_emulator_router::new_engine();
+    let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
+    router.set_request_authentication(true);
+    let published = ::emulator_server::SigV4Authenticator::minted_credentials()
+        .expect("turning authentication on publishes this process's keys");
+    let signer = Signer {
+        key_id: published.access_key_id.clone(),
+        secret: published.secret_access_key.clone(),
+    };
+
+    let (url, queue_arn) = given_target_queue(&router, &signer, case, "pinned-queue").await;
+    let created = cases(
+        &router,
+        &signer,
+        case,
+        "POST",
+        "/domains",
+        &json!({"name": "pinned"}),
+    )
+    .await;
+    let domain_id = member(case, &created, "/domainId");
+    let template = cases(
+        &router,
+        &signer,
+        case,
+        "POST",
+        &format!("/domains/{domain_id}/templates"),
+        &json!({"name": "pinned-template"}),
+    )
+    .await;
+    let template_id = member(case, &template, "/templateId");
+    cases(
+        &router,
+        &signer,
+        case,
+        "PUT",
+        &format!("/domains/{domain_id}/case-event-configuration"),
+        &json!({"eventBridge": {
+            "enabled": true,
+            "includedData": {
+                "caseData": {"fields": [{"id": "title"}]},
+                "relatedItemData": {"includeContent": true},
+            },
+        }}),
+    )
+    .await;
+    // One rule per kind of change, each pinned to its own `detail.eventType` and to the
+    // domain whose stream it is: what a client that reacts to one kind of change writes.
+    for (name, event_type) in [
+        ("pinned-item-rule", RELATED_ITEM_CREATED),
+        ("pinned-edit-rule", CASE_UPDATED),
+    ] {
+        events(
+            &router,
+            &signer,
+            case,
+            "PutRule",
+            &json!({
+                "Name": name,
+                "EventPattern": json!({
+                    "source": [SOURCE],
+                    "detail-type": [DETAIL_TYPE],
+                    "resources": [domain_arn(&domain_id)],
+                    "detail": {"eventType": [event_type]},
+                })
+                .to_string(),
+                "State": "ENABLED",
+            }),
+        )
+        .await;
+        let targeted = events(
+            &router,
+            &signer,
+            case,
+            "PutTargets",
+            &json!({"Rule": name, "Targets": [{"Id": "q", "Arn": &queue_arn}]}),
+        )
+        .await;
+        assert_eq!(
+            targeted["FailedEntryCount"],
+            json!(0),
+            "case {case:?}: the queue target must be accepted, got {targeted}"
+        );
+    }
+    let case_created = cases(
+        &router,
+        &signer,
+        case,
+        "POST",
+        &format!("/domains/{domain_id}/cases"),
+        &json!({
+            "templateId": template_id,
+            "fields": [{"id": "title", "value": {"stringValue": "a customer issue"}}],
+        }),
+    )
+    .await;
+    let case_id = member(case, &case_created, "/caseId");
+    let associated = cases(
+        &router,
+        &signer,
+        case,
+        "POST",
+        &format!("/domains/{domain_id}/cases/{case_id}/related-items/"),
+        &json!({
+            "type": "Comment",
+            "content": {"comment": {"body": "an agent note", "contentType": "Text/Plain"}},
+        }),
+    )
+    .await;
+    let related_item_id = member(case, &associated, "/relatedItemId");
+    let related_item_arn = member(case, &associated, "/relatedItemArn");
+    cases(
+        &router,
+        &signer,
+        case,
+        "PUT",
+        &format!("/domains/{domain_id}/cases/{case_id}"),
+        &json!({"fields": [{"id": "title", "value": {"stringValue": "an edited title"}}]}),
+    )
+    .await;
+
+    let started = Instant::now();
+    let mut held: Vec<Value> = Vec::new();
+    while started.elapsed() < DELIVERY_WAIT && held.len() < 2 {
+        held.extend(drain(&router, &signer, case, &url).await);
+        if held.len() < 2 {
+            tokio::time::sleep(LOOK_INTERVAL).await;
+        }
+    }
+    // One event per change, each through the rule pinned to it, and the case's own CREATE
+    // through neither: a pinned rule delivers the change it names and nothing else.
+    let announced: Vec<String> = held
+        .iter()
+        .filter_map(|event| event["detail"]["eventType"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        announced,
+        vec![RELATED_ITEM_CREATED.to_string(), CASE_UPDATED.to_string()],
+        "case {case:?}: expected one event per pinned rule, got {held:?}"
+    );
+    for (pointer, expected) in [
+        (
+            "/resources",
+            json!([domain_arn(&domain_id), &related_item_arn]),
+        ),
+        ("/detail/relatedItem/relatedItemId", json!(&related_item_id)),
+        ("/detail/relatedItem/caseId", json!(&case_id)),
+        ("/detail/relatedItem/relatedItemType", json!("comment")),
+        (
+            "/detail/relatedItem/comment/body",
+            json!("an agent note"),
+        ),
+    ] {
+        let actual = held[0].pointer(pointer).cloned().unwrap_or(Value::Null);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {pointer} to be {expected}, got {actual} in {}",
+            held[0]
+        );
+    }
+    for (pointer, expected) in [
+        ("/detail/case/caseId", json!(&case_id)),
+        ("/detail/changedFieldIds", json!(["title"])),
+        (
+            "/detail/case/fields/title/value",
+            json!({"stringValue": "an edited title"}),
+        ),
+    ] {
+        let actual = held[1].pointer(pointer).cloned().unwrap_or(Value::Null);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {pointer} to be {expected}, got {actual} in {}",
+            held[1]
+        );
+    }
 }

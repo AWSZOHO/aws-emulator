@@ -173,6 +173,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store's own work holds this service's lock and contains no await,
+        // so the guard cannot outlive it: a lock over state shared between
+        // requests must not be held across the announcement below.
+        let output = self.create_related_item(input, ctx)?;
+        // The related-item change the association recorded, when the domain's
+        // configuration enables the stream: announced on the account's default
+        // event bus.
+        crate::state::publish_case_events(ctx, &*self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem<Eng> {
+    /// Associate the item this request carries with the case, and RECORD the
+    /// case event it announces — the whole of this operation's work on the
+    /// store.
+    ///
+    /// Separate from the handler, and not `async`, because the announcement the
+    /// handler makes is an await: this is the critical section, and its end is
+    /// where the store's guard is released.
+    fn create_related_item(
+        &self,
+        input: CreateRelatedItemInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<CreateRelatedItemOutput, CreateRelatedItemError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateRelatedItemErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -302,7 +327,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::RelatedItem {
                 related_item_id: related_item_id.clone(),
                 related_item_arn: related_item_arn.clone(),
-                case_id: input.case_id,
+                case_id: input.case_id.clone(),
                 item_type: input.r#type,
                 content: input.content,
                 association_time: now,
@@ -319,6 +344,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             principal,
             performed_by,
             recorded_fields,
+        );
+        // A case's related items are part of the case, so associating one is
+        // announced on the domain's case event stream as well: recorded here,
+        // under the lock, off the STORED item, and published by the handler once
+        // the lock is released. A domain whose configuration does not enable the
+        // stream records nothing.
+        store.record_related_item_event(
+            &input.domain_id,
+            &input.case_id,
+            &related_item_id,
+            crate::state::RELATED_ITEM_CREATED_EVENT_TYPE,
+            now,
         );
 
         Ok(CreateRelatedItemOutput {
