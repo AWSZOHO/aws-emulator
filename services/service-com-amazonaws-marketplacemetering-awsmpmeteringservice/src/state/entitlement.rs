@@ -42,7 +42,7 @@ impl Product {
         }
         Some(CustomerNotEntitledException {
             message: Some(not_entitled_message(
-                customer.key_form().unwrap_or_default(),
+                customer.named_form().unwrap_or_default(),
                 product_code,
             )),
         })
@@ -346,10 +346,10 @@ mod tests {
             );
             if let Some(refusal) = refusal {
                 // The sentence names the buyer the call named and the product code it
-                // carried; the key form is the buyer as the ledger holds it.
+                // carried.
                 let expected = format!(
                     "Customer {} does not have a valid subscription for product {}",
-                    customer.key_form().unwrap_or_default(),
+                    customer.named_form().unwrap_or_default(),
                     "7xkh1qv0ab2cd3ef4gh5ij6kl"
                 );
                 assert_eq!(

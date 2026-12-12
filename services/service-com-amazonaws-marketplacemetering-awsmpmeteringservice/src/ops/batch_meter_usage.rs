@@ -16,6 +16,11 @@
 //! * `DuplicateRecord` — "A previously metered UsageRecord had the same customer,
 //!   dimension, and time, but a different quantity."
 //!
+//! Whose usage the ledger already holds is read off the WHOLE pair of members a record
+//! names its buyer by, exactly like the entitlement decision: a stored record is indexed
+//! under every form it carries, so the same buyer reported by its other form for the same
+//! product, dimension and hour is the previously metered record — not a second one.
+//!
 //! A record spells its quantity in `Quantity` or in `QuantityAsDecimal` — never both —
 //! and the ledger compares quantities by VALUE, so a retry that switches the spelling
 //! repeats the stored record rather than conflicting with it. A record's usage
@@ -453,10 +458,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut results = Vec::with_capacity(input.usage_records.len());
         for record in input.usage_records {
+            // The buyer this record meters for, as the PAIR of members that name it —
+            // already validated by the pass above, so a record naming nobody never reaches
+            // here. Both the entitlement decision and the ledger lookup below read the
+            // whole pair, so neither can answer "another buyer" for the buyer this record
+            // names by its other form.
             let identity = record_customer(&record);
-            // The form this record's ledger entries are keyed under. Already validated by
-            // the pass above, so a record naming nobody never reaches here.
-            let customer = identity.key_form().unwrap_or_default().to_string();
             let timestamp_secs = record.timestamp.secs();
             // Read by value, and already validated by the pass above, so a record whose
             // pair cannot be read never reaches here.
@@ -494,7 +501,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .dedup_entry(
                     &product_code,
                     license_arn.as_deref().unwrap_or_default(),
-                    &customer,
+                    identity,
                     &record.dimension,
                     timestamp_secs,
                 )
@@ -513,8 +520,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         metering_record_id: metering_record_id.clone(),
                         product_code: product_code.clone(),
                         license_arn,
-                        customer_identifier: customer,
-                        customer_aws_account_id: record.customer_aws_account_id.clone(),
+                        customer_identifier: identity.customer_identifier.to_string(),
+                        customer_aws_account_id: crate::state::stored_member(
+                            identity.customer_aws_account_id,
+                        ),
                         dimension: record.dimension.clone(),
                         quantity,
                         timestamp_secs,

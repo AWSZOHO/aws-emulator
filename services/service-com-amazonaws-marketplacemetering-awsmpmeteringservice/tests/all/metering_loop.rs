@@ -20,8 +20,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::ops::types::Metadata;
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state::{
-    ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState as MeteringState, IdempotencyEntry,
-    License, MeteringRecord, Product, PublicKeyEntry, Quantity, Registration, TokenEntry,
+    ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState as MeteringState, CustomerIdentity,
+    IdempotencyEntry, License, MeteringRecord, Product, PublicKeyEntry, Quantity, Registration,
+    TokenEntry,
     BATCH_METER_USAGE_BACKDATING_SECS, MAX_IDEMPOTENCY_TOKENS, MAX_METERING_RECORDS,
     MAX_REGISTRATIONS, METER_USAGE_BACKDATING_SECS,
 };
@@ -470,7 +471,13 @@ async fn caller_driven_stores_are_bounded() {
     );
     assert!(
         state
-            .dedup_entry(PRODUCT, "", &caller_account(), "Users", 0)
+            .dedup_entry(
+                PRODUCT,
+                "",
+                CustomerIdentity::new(Some(&caller_account()), None),
+                "Users",
+                0,
+            )
             .is_none(),
         "case evicted hour: the index entry of an evicted record is dropped with it"
     );
@@ -4605,4 +4612,333 @@ async fn register_usage_signature_segments_are_the_shared_jose_coding() {
         BTreeSet::from(['-', '_']),
         "the table must reach both characters base64url substitutes, got {substituted:?}"
     );
+}
+
+/// A SECOND buyer, named in both of its forms — entitled beside the first so a row can
+/// show the ledger telling two buyers apart instead of merging them.
+const SECOND_BUYER_BY_IDENTIFIER: &str = "Mz5qRtVb3xy";
+/// The account id form of that second buyer.
+const SECOND_BUYER_BY_ACCOUNT: &str = "772109843365";
+
+/// A published product entitling BOTH forms of both buyers, so no row of the table below
+/// is answered on entitlement rather than on the ledger.
+const PRODUCT_ENTITLING_BOTH_BUYERS: &str = "6f1g2h3i4j5k6l7m8n9o0p1q2";
+
+/// The dimension every row of the de-duplication table reports against.
+const DEDUP_DIMENSION: &str = "Users";
+
+/// The quantity the FIRST call of a row reports.
+const FIRST_QUANTITY: i32 = 5;
+/// A quantity that differs from [`FIRST_QUANTITY`], for a row whose second call repeats a
+/// metered hour with other usage.
+const OTHER_QUANTITY: i32 = 9;
+
+/// What the SECOND call of a de-duplication row must be answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecondCall {
+    /// `Success` carrying the id the first call stored: "Identical requests are
+    /// idempotent and can be retried with the same records or a subset of records".
+    ReplaysTheStoredRecord,
+    /// `DuplicateRecord`: "A previously metered UsageRecord had the same customer,
+    /// dimension, and time, but a different quantity."
+    IsADuplicateRecord,
+    /// `Success` carrying a fresh id: a key the ledger holds no usage for yet.
+    IsMeteredOnItsOwn,
+}
+
+/// One row of the de-duplication table: the forms each of two calls names its buyer by,
+/// the agreement each one meters under, the quantity the second reports, and what the
+/// second must be answered.
+struct DedupRow {
+    case: &'static str,
+    /// `(CustomerIdentifier, CustomerAWSAccountId)` of the first call's record.
+    first_customer: (Option<&'static str>, Option<&'static str>),
+    /// The same pair for the second call's record.
+    second_customer: (Option<&'static str>, Option<&'static str>),
+    /// The `LicenseArn` the first call's record names; `None` for the `ProductCode` style.
+    first_license: Option<&'static str>,
+    /// The `LicenseArn` the second call's record names.
+    second_license: Option<&'static str>,
+    second_quantity: i32,
+    expected: SecondCall,
+}
+
+/// One `BatchMeterUsage` request reporting one record for one hour.
+fn dedup_request(
+    customer: (Option<&str>, Option<&str>),
+    license_arn: Option<&str>,
+    timestamp: i64,
+    quantity: i32,
+) -> Value {
+    let mut record = record_naming(timestamp, customer.0, customer.1, DEDUP_DIMENSION);
+    record["Quantity"] = json!(quantity);
+    if let Some(license_arn) = license_arn {
+        record["LicenseArn"] = json!(license_arn);
+        // The license style names no request-level `ProductCode`: the ARN identifies the
+        // product and the agreement.
+        json!({"UsageRecords": [record]})
+    } else {
+        json!({"ProductCode": PRODUCT_ENTITLING_BOTH_BUYERS, "UsageRecords": [record]})
+    }
+}
+
+/// The rows differ along what the rule generalises over: which form each call names its
+/// buyer by (one form, the other, or both), which of the two calls carries the richer
+/// pair, whether the quantity repeats or differs, whether the two calls are the same buyer
+/// at all, and whether the usage is metered against a product code or under an agreement.
+fn dedup_rows() -> Vec<DedupRow> {
+    let both = (Some(CUSTOMER_BY_IDENTIFIER), Some(CUSTOMER_BY_ACCOUNT));
+    let account_alone = (None, Some(CUSTOMER_BY_ACCOUNT));
+    let identifier_alone = (Some(CUSTOMER_BY_IDENTIFIER), None);
+    vec![
+        DedupRow {
+            case: "both forms first, the account id alone second, a different quantity",
+            first_customer: both,
+            second_customer: account_alone,
+            first_license: None,
+            second_license: None,
+            second_quantity: OTHER_QUANTITY,
+            expected: SecondCall::IsADuplicateRecord,
+        },
+        DedupRow {
+            case: "both forms first, the account id alone second, the same quantity",
+            first_customer: both,
+            second_customer: account_alone,
+            first_license: None,
+            second_license: None,
+            second_quantity: FIRST_QUANTITY,
+            expected: SecondCall::ReplaysTheStoredRecord,
+        },
+        DedupRow {
+            case: "both forms first, the legacy identifier alone second, a different quantity",
+            first_customer: both,
+            second_customer: identifier_alone,
+            first_license: None,
+            second_license: None,
+            second_quantity: OTHER_QUANTITY,
+            expected: SecondCall::IsADuplicateRecord,
+        },
+        DedupRow {
+            case: "the account id alone first, both forms second, a different quantity",
+            first_customer: account_alone,
+            second_customer: both,
+            first_license: None,
+            second_license: None,
+            second_quantity: OTHER_QUANTITY,
+            expected: SecondCall::IsADuplicateRecord,
+        },
+        DedupRow {
+            case: "the legacy identifier alone first, both forms second, the same quantity",
+            first_customer: identifier_alone,
+            second_customer: both,
+            first_license: None,
+            second_license: None,
+            second_quantity: FIRST_QUANTITY,
+            expected: SecondCall::ReplaysTheStoredRecord,
+        },
+        DedupRow {
+            case: "both forms first, ANOTHER buyer's forms second: a different customer",
+            first_customer: both,
+            second_customer: (
+                Some(SECOND_BUYER_BY_IDENTIFIER),
+                Some(SECOND_BUYER_BY_ACCOUNT),
+            ),
+            first_license: None,
+            second_license: None,
+            second_quantity: FIRST_QUANTITY,
+            expected: SecondCall::IsMeteredOnItsOwn,
+        },
+        DedupRow {
+            case: "both forms first, one buyer's identifier beside the other's account second",
+            first_customer: both,
+            second_customer: (Some(CUSTOMER_BY_IDENTIFIER), Some(SECOND_BUYER_BY_ACCOUNT)),
+            first_license: None,
+            second_license: None,
+            second_quantity: OTHER_QUANTITY,
+            expected: SecondCall::IsADuplicateRecord,
+        },
+        DedupRow {
+            case: "the legacy identifier alone first, the other form alone second: no form in \
+                   common, so nothing names the two records one buyer",
+            first_customer: identifier_alone,
+            second_customer: account_alone,
+            first_license: None,
+            second_license: None,
+            second_quantity: OTHER_QUANTITY,
+            expected: SecondCall::IsMeteredOnItsOwn,
+        },
+        DedupRow {
+            case: "under one agreement: both forms first, the account id alone second, a \
+                   different quantity",
+            first_customer: both,
+            second_customer: account_alone,
+            first_license: Some(LICENSE_BY_IDENTIFIER),
+            second_license: Some(LICENSE_BY_IDENTIFIER),
+            second_quantity: OTHER_QUANTITY,
+            expected: SecondCall::IsADuplicateRecord,
+        },
+        DedupRow {
+            case: "under one agreement: the account id alone first, both forms second, the same \
+                   quantity",
+            first_customer: account_alone,
+            second_customer: both,
+            first_license: Some(LICENSE_BY_IDENTIFIER),
+            second_license: Some(LICENSE_BY_IDENTIFIER),
+            second_quantity: FIRST_QUANTITY,
+            expected: SecondCall::ReplaysTheStoredRecord,
+        },
+        DedupRow {
+            case: "the same buyer under a SECOND agreement for the same product",
+            first_customer: both,
+            second_customer: account_alone,
+            first_license: Some(LICENSE_BY_IDENTIFIER),
+            second_license: Some(SECOND_LICENSE_BY_ACCOUNT),
+            second_quantity: OTHER_QUANTITY,
+            expected: SecondCall::IsMeteredOnItsOwn,
+        },
+    ]
+}
+
+/// A record identifies ONE buyer with a PAIR of members, so the ledger's de-duplication —
+/// like every other decision about whose usage a record reports — reads the WHOLE pair:
+/// a previously metered record is this record's buyer when ANY form this record names its
+/// buyer by is a form that stored record was indexed under, whichever of the two forms
+/// either call happened to spell.
+///
+/// So the same buyer, product (or agreement), dimension and hour is ONE metered hour: a
+/// repeat reporting other usage is `DuplicateRecord`, and an identical repeat replays the
+/// stored `MeteringRecordId`. Two buyers that share no form stay two.
+#[tokio::test]
+async fn de_duplication_reads_both_customer_members_a_record_names() {
+    let now = now_secs();
+
+    for row in dedup_rows() {
+        let case = row.case;
+        // A store of its own per row, so each row's two calls are the only usage in the
+        // ledger and the hour they report is free when the row begins. The reported
+        // instant stays a minute old, which the backdating window admits whatever hour of
+        // whatever month the suite runs in.
+        let (router, engine) = seeded();
+        {
+            let state = engine.state::<MeteringState>();
+            let mut state = state.lock();
+            state.products.insert(
+                PRODUCT_ENTITLING_BOTH_BUYERS.to_string(),
+                Product {
+                    dimensions: DIMENSIONS.iter().map(|d| (*d).to_string()).collect(),
+                    entitled_customers: [
+                        CUSTOMER_BY_IDENTIFIER,
+                        CUSTOMER_BY_ACCOUNT,
+                        SECOND_BUYER_BY_IDENTIFIER,
+                        SECOND_BUYER_BY_ACCOUNT,
+                    ]
+                    .iter()
+                    .map(|customer| (*customer).to_string())
+                    .collect(),
+                    public_key_versions: BTreeMap::new(),
+                },
+            );
+        }
+
+        let first = ok_call(
+            &router,
+            "BatchMeterUsage",
+            &dedup_request(
+                row.first_customer,
+                row.first_license,
+                now - 60,
+                FIRST_QUANTITY,
+            ),
+        )
+        .await;
+        let first_result = &first["Results"][0];
+        assert_eq!(
+            first_result.get("Status").and_then(Value::as_str),
+            Some("Success"),
+            "case {case:?}: the first call must be honored, got {first}"
+        );
+        let first_id = metering_record_id_of(case, first_result);
+        assert_eq!(
+            ledger_len(&engine),
+            1,
+            "case {case:?}: the first call stores exactly one record, got {}",
+            ledger_len(&engine)
+        );
+
+        let second = ok_call(
+            &router,
+            "BatchMeterUsage",
+            &dedup_request(
+                row.second_customer,
+                row.second_license,
+                now - 60,
+                row.second_quantity,
+            ),
+        )
+        .await;
+        let second_result = &second["Results"][0];
+        let answered = second_result.get("Status").and_then(Value::as_str);
+
+        match row.expected {
+            SecondCall::ReplaysTheStoredRecord => {
+                assert_eq!(
+                    answered,
+                    Some("Success"),
+                    "case {case:?}: an identical repeat of a metered hour is honored, got {second}"
+                );
+                assert_eq!(
+                    metering_record_id_of(case, second_result),
+                    first_id,
+                    "case {case:?}: the repeat replays the stored MeteringRecordId {first_id}, got {second}"
+                );
+            }
+            SecondCall::IsADuplicateRecord => {
+                assert_eq!(
+                    answered,
+                    Some("DuplicateRecord"),
+                    "case {case:?}: the same customer, dimension and time with another quantity is DuplicateRecord, got {second}"
+                );
+                assert!(
+                    second_result.get("MeteringRecordId").is_none(),
+                    "case {case:?}: an unhonored record reports no MeteringRecordId, got {second_result}"
+                );
+            }
+            SecondCall::IsMeteredOnItsOwn => {
+                assert_eq!(
+                    answered,
+                    Some("Success"),
+                    "case {case:?}: usage the ledger holds no record for is honored, got {second}"
+                );
+                assert_ne!(
+                    metering_record_id_of(case, second_result),
+                    first_id,
+                    "case {case:?}: a record of its own takes a fresh MeteringRecordId, got {second}"
+                );
+            }
+        }
+
+        let expected_records = if row.expected == SecondCall::IsMeteredOnItsOwn {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            ledger_len(&engine),
+            expected_records,
+            "case {case:?}: expected {expected_records} stored record(s), got {}",
+            ledger_len(&engine)
+        );
+        if row.expected != SecondCall::IsMeteredOnItsOwn {
+            // Nothing the second call carried was billed on top of the metered hour: the
+            // quantity the ledger holds for it is still the one it was metered with.
+            let state = engine.state::<MeteringState>();
+            let state = state.lock();
+            let stored = &state.metering_records[0];
+            assert_eq!(
+                stored.quantity,
+                Quantity::from_whole(FIRST_QUANTITY),
+                "case {case:?}: the metered hour keeps the quantity it was metered with, got {stored:?}"
+            );
+        }
+    }
 }

@@ -179,11 +179,15 @@ pub struct MeteringRecord {
     /// The `LicenseArn` the usage was metered under, `None` for a record that named
     /// its product rather than an agreement.
     pub license_arn: Option<String>,
-    /// The customer the usage is billed to, in the form its ledger entries are keyed
-    /// under: the record's `CustomerIdentifier` when it carried one, otherwise its
-    /// `CustomerAWSAccountId` (see [`CustomerIdentity::key_form`]). Which buyer a record
-    /// NAMES is read off both forms; this is the key the de-duplication index uses.
+    /// The legacy `CustomerIdentifier` form of the buyer the usage is billed to, as the
+    /// call named it — EMPTY for a call that named its buyer by account id alone.
     pub customer_identifier: String,
+    /// The `CustomerAWSAccountId` form of the same buyer, `None` for a call that named
+    /// its buyer by legacy identifier alone.
+    ///
+    /// The two members are one buyer in two forms ([`CustomerIdentity`]), so the record is
+    /// indexed for de-duplication under every form it carries (see [`Self::customer`] and
+    /// [`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::record_usage`]).
     pub customer_aws_account_id: Option<String>,
     pub dimension: String,
     /// The quantity metered, by value: a record reported in the whole-number member
@@ -196,9 +200,41 @@ pub struct MeteringRecord {
     pub created_at: SystemTime,
 }
 
+impl MeteringRecord {
+    /// The buyer this record meters for, as the PAIR of members that name it.
+    #[must_use]
+    pub fn customer(&self) -> CustomerIdentity<'_> {
+        CustomerIdentity::new(
+            Some(self.customer_identifier.as_str()),
+            self.customer_aws_account_id.as_deref(),
+        )
+    }
+
+    /// Every [`DedupKey`] this record occupies: one per form its buyer is named by, so the
+    /// hour it metered is taken whichever form a later call spells that buyer in.
+    ///
+    /// No `#[must_use]`: an `impl Iterator` return already carries one, and this crate's
+    /// clippy refuses the second (`clippy::double_must_use`).
+    pub fn dedup_keys(&self) -> impl Iterator<Item = DedupKey> + '_ {
+        self.customer().forms().map(move |form| {
+            dedup_key(
+                &self.product_code,
+                self.license_arn.as_deref().unwrap_or_default(),
+                form,
+                &self.dimension,
+                self.timestamp_secs,
+            )
+        })
+    }
+}
+
 /// The de-duplication key: product, the license the usage was metered under (empty for
-/// a record that named none), customer, dimension and the hour the reported timestamp
-/// falls in.
+/// a record that named none), ONE form the buyer is named by, dimension and the hour the
+/// reported timestamp falls in.
+///
+/// The customer component is a form, not a chosen preferred spelling: a record is indexed
+/// under every form its buyer is named by and a lookup is taken over the whole pair, so
+/// one buyer's hour is one key however the call spelled that buyer.
 ///
 /// The license is part of the key because Concurrent Agreements let one buyer hold
 /// several licenses for one product (`BatchMeterUsage` — "enabling buyers to make
@@ -318,9 +354,10 @@ pub type Registrations = BoundedMap<RegistrationKey, Registration, MAX_REGISTRAT
 /// Every store a caller can grow is bounded. The three published maps
 /// (`registration_tokens`, `products`, `licenses`) are written only by the publication
 /// seam, which no request reaches and which bounds them at [`MAX_PUBLISHED_GRANTS`]; the
-/// ledger is capped at [`MAX_METERING_RECORDS`] with its index held to exactly one entry
-/// per stored record; and the two caller-keyed stores are capped and evicted on their own
-/// terms (see [`IdempotencyLedger`] and [`Registrations`]).
+/// ledger is capped at [`MAX_METERING_RECORDS`] with its index held to one entry per form
+/// each stored record names its buyer by (at most two); and the two caller-keyed stores
+/// are capped and evicted on their own terms (see [`IdempotencyLedger`] and
+/// [`Registrations`]).
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// Registration tokens, keyed by the token itself. Published by the service that
@@ -337,9 +374,10 @@ pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// The metering ledger, oldest first. At most [`MAX_METERING_RECORDS`] entries:
     /// a `VecDeque` so the oldest record is dropped without moving the rest.
     pub metering_records: VecDeque<MeteringRecord>,
-    /// Index over [`Self::metering_records`] by [`DedupKey`] — exactly one entry per
-    /// stored record, written and evicted by [`Self::record_usage`], so it is bounded
-    /// by the ledger's own cap.
+    /// Index over [`Self::metering_records`] by [`DedupKey`] — one entry per form each
+    /// stored record names its buyer by ([`MeteringRecord::dedup_keys`]), written and
+    /// evicted by [`Self::record_usage`], so it is bounded by the ledger's own cap times
+    /// the two forms a record can carry.
     pub dedup_index: BTreeMap<DedupKey, DedupEntry>,
     /// Index over [`Self::metering_records`] by `ClientToken`. At most
     /// [`MAX_IDEMPOTENCY_TOKENS`] entries.
@@ -375,58 +413,56 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// dropped together with the de-duplication entry that names it, so the index
     /// never outlives the record it points at.
     pub fn record_usage(&mut self, record: MeteringRecord) {
-        self.dedup_index.insert(
-            dedup_key(
-                &record.product_code,
-                record.license_arn.as_deref().unwrap_or_default(),
-                &record.customer_identifier,
-                &record.dimension,
-                record.timestamp_secs,
-            ),
-            DedupEntry {
-                metering_record_id: record.metering_record_id.clone(),
-                quantity: record.quantity,
-            },
-        );
+        let entry = DedupEntry {
+            metering_record_id: record.metering_record_id.clone(),
+            quantity: record.quantity,
+        };
+        // Under EVERY form the record names its buyer by, so a later call naming the same
+        // buyer by its other form finds this hour already metered.
+        for key in record.dedup_keys() {
+            self.dedup_index.insert(key, entry.clone());
+        }
         self.metering_records.push_back(record);
         while self.metering_records.len() > MAX_METERING_RECORDS {
             let Some(evicted) = self.metering_records.pop_front() else {
                 break;
             };
-            let key = dedup_key(
-                &evicted.product_code,
-                evicted.license_arn.as_deref().unwrap_or_default(),
-                &evicted.customer_identifier,
-                &evicted.dimension,
-                evicted.timestamp_secs,
-            );
-            if self
-                .dedup_index
-                .get(&key)
-                .is_some_and(|entry| entry.metering_record_id == evicted.metering_record_id)
-            {
-                self.dedup_index.remove(&key);
+            for key in evicted.dedup_keys() {
+                if self
+                    .dedup_index
+                    .get(&key)
+                    .is_some_and(|entry| entry.metering_record_id == evicted.metering_record_id)
+                {
+                    self.dedup_index.remove(&key);
+                }
             }
         }
     }
 
     /// The record already stored for this product/license/customer/dimension/hour, if
     /// any. Pass an empty `license_arn` for usage that named no agreement.
+    ///
+    /// The buyer is passed as the whole pair of members the call named it by, never one
+    /// chosen form: the stored record belongs to that buyer when ANY form the call carries
+    /// is a form the record is indexed under, exactly as every other decision about whose
+    /// usage this is reads the pair (see [`CustomerIdentity`]).
     pub fn dedup_entry(
         &self,
         product_code: &str,
         license_arn: &str,
-        customer: &str,
+        customer: CustomerIdentity<'_>,
         dimension: &str,
         timestamp_secs: i64,
     ) -> Option<&DedupEntry> {
-        self.dedup_index.get(&dedup_key(
-            product_code,
-            license_arn,
-            customer,
-            dimension,
-            timestamp_secs,
-        ))
+        customer.forms().find_map(|form| {
+            self.dedup_index.get(&dedup_key(
+                product_code,
+                license_arn,
+                form,
+                dimension,
+                timestamp_secs,
+            ))
+        })
     }
 }
 

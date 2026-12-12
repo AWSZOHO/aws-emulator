@@ -312,8 +312,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
 
         // The buyer's credentials sign this call, so the usage is metered against the
-        // caller's own account: the one canonical account this emulator vends.
+        // caller's own account: the one canonical account this emulator vends. The buyer is
+        // therefore named by its account id alone, which is the pair every decision about
+        // whose usage this is — entitlement and the ledger alike — is taken over.
         let customer = ::engine::emulator_account_id().to_string();
+        let caller = crate::state::CustomerIdentity::new(None, Some(&customer));
         let quantity = reported.value;
         let timestamp_secs = input.timestamp.secs();
         let allocations = input.usage_allocations.clone().unwrap_or_default();
@@ -328,10 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether this product's seller entitled this caller, and the sentence it is refused
         // with, are the service's one decision ([`crate::state::Product::entitlement_refusal`]).
         // The buyer's own credentials sign this call, so the caller is named by its account id.
-        if let Some(refusal) = product.entitlement_refusal(
-            crate::state::CustomerIdentity::new(None, Some(&customer)),
-            &input.product_code,
-        ) {
+        if let Some(refusal) = product.entitlement_refusal(caller, &input.product_code) {
             return Err(MeterUsageErrorModeled::CustomerNotEntitledException(refusal).into());
         }
         if !product.dimensions.contains(&input.usage_dimension) {
@@ -423,7 +423,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // This operation's request names no agreement at all: it meters against
                 // the product code it carries.
                 "",
-                &customer,
+                caller,
                 &input.usage_dimension,
                 timestamp_secs,
             )
@@ -447,8 +447,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     metering_record_id: metering_record_id.clone(),
                     product_code: input.product_code.clone(),
                     license_arn: None,
-                    customer_identifier: customer,
-                    customer_aws_account_id: Some(::engine::emulator_account_id().to_string()),
+                    // The caller signs as the buyer, so the record names it by the only
+                    // form a signed call carries: its AWS account id.
+                    customer_identifier: String::new(),
+                    customer_aws_account_id: Some(customer.clone()),
                     dimension: input.usage_dimension.clone(),
                     quantity,
                     timestamp_secs,

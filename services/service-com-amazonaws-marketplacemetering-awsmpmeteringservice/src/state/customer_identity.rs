@@ -14,6 +14,10 @@
 //! the buyer is named when ANY form the record carries is a form the stored object holds.
 //! Choosing one preferred form first would answer "not this buyer" for an object stored
 //! under the other form, which the record names just as plainly.
+//!
+//! The ledger's de-duplication index is one of those stored objects: a metering record is
+//! indexed under EVERY form its buyer is named by, and a lookup is taken over the whole
+//! pair, so the same buyer reported once by each form is one hour's usage, not two.
 
 /// The pair of members one usage record identifies its buyer by, each borrowed from the
 /// record and EMPTY where the record carries no such form (`CustomerIdentifier` has a `""`
@@ -62,19 +66,25 @@ impl<'a> CustomerIdentity<'a> {
 
     /// Whether any form of this identity is in a set of buyers held in either form, such
     /// as a product's entitled customers.
+    ///
+    /// A set the caller holds, like the stored objects [`Self::names`] judges, is read
+    /// over the WHOLE pair: the buyer is named when ANY form the record carries is a form
+    /// the set holds.
     #[must_use]
     pub fn in_set(self, buyers: &::std::collections::BTreeSet<String>) -> bool {
         self.forms().any(|form| buyers.contains(form))
     }
 
-    /// The form this buyer's ledger entries are keyed under: the legacy identifier when
-    /// the record carried one, otherwise the account id. `None` for a record that named
-    /// nobody.
+    /// One form to NAME this buyer in a sentence addressed to the caller: the legacy
+    /// identifier when the record carried one, otherwise the account id. `None` for a
+    /// record that named nobody.
     ///
-    /// This is a KEY, not a decision about who the buyer is — those read the whole pair
-    /// through [`Self::names`] and [`Self::in_set`].
+    /// This is WORDING, not a decision about who the buyer is and not a key: decisions
+    /// read the whole pair through [`Self::names`] and [`Self::in_set`], and a stored
+    /// object is indexed under EVERY form its buyer is named by, so no lookup has to
+    /// guess which form to prefer.
     #[must_use]
-    pub fn key_form(self) -> Option<&'a str> {
+    pub fn named_form(self) -> Option<&'a str> {
         self.forms().next()
     }
 }
@@ -109,19 +119,19 @@ mod tests {
             "a record with no identifying member names nobody, got {neither:?}"
         );
         assert_eq!(
-            both.key_form(),
+            both.named_form(),
             Some("Lp8TgKBdc2w"),
-            "the identifier is the key form when the record carries one"
+            "the identifier words a sentence about a record that carries one"
         );
         assert_eq!(
-            CustomerIdentity::new(None, Some("315241236658")).key_form(),
+            CustomerIdentity::new(None, Some("315241236658")).named_form(),
             Some("315241236658"),
-            "the account id is the key form when the record carries no identifier"
+            "the account id words a sentence about a record that carries no identifier"
         );
         assert_eq!(
-            neither.key_form(),
+            neither.named_form(),
             None,
-            "a record naming nobody has no key form"
+            "a record naming nobody has no form to word a sentence with"
         );
     }
 }
