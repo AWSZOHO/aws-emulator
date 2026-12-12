@@ -337,7 +337,8 @@ async fn a_questions_published_description_and_documents_are_reported_by_every_p
         ("wellarchitected", "region-selection", None),
         ("wellarchitected", "performance-monitoring", None),
         // A lens whose question set this emulator authored: it publishes no question
-        // description and no document, so neither member is reported.
+        // description, so that member is not reported, and no document, so each document
+        // member is reported EMPTY.
         ("serverless", "serverless-ops-01", None),
     ];
 
@@ -377,13 +378,15 @@ async fn a_questions_published_description_and_documents_are_reported_by_every_p
             let improvement = text(&answer, "ImprovementPlanUrl");
             match question.description {
                 None => {
-                    // Content this emulator authored carries no published prose and no
-                    // document, and every one of those members is optional.
+                    // Content this emulator authored carries no published prose, and
+                    // `QuestionDescription` is optional; the two DOCUMENT members are
+                    // reported for every answer, carrying the empty string where the lens
+                    // serves no document.
                     assert_eq!(
                         (description.as_deref(), helpful.as_deref(), improvement.as_deref()),
-                        (None, None, None),
+                        (None, Some(""), Some("")),
                         "case {case:?}: a question whose content is not published reports no \
-                         description and no document, got {answer:?}"
+                         description and an empty document URL, got {answer:?}"
                     );
                 }
                 Some(published) => {
@@ -720,7 +723,10 @@ async fn a_custom_lenss_question_content_is_the_one_its_document_declares() {
         );
         assert_eq!(
             text(&answer, "HelpfulResourceUrl"),
-            expected_resource.map(|(_, url)| url.to_string()),
+            Some(
+                expected_resource
+                    .map_or(String::new(), |(_, url): (&str, &str)| url.to_string())
+            ),
             "case {case:?}: the helpful resource is the document's own, got {answer:?}"
         );
         assert_eq!(
@@ -729,10 +735,11 @@ async fn a_custom_lenss_question_content_is_the_one_its_document_declares() {
             "case {case:?}: the resource's display text is the document's own, got {answer:?}"
         );
         // The lens JSON format declares no question-level improvement plan: that content is
-        // per choice, so a custom lens's question reports no improvement-plan URL.
+        // per choice, so a custom lens's question serves no improvement-plan document and
+        // reports the member EMPTY.
         assert_eq!(
-            answer.get("ImprovementPlanUrl"),
-            None,
+            text(&answer, "ImprovementPlanUrl").as_deref(),
+            Some(""),
             "case {case:?}: a custom lens's question serves no improvement-plan document, \
              got {answer:?}"
         );
@@ -856,7 +863,8 @@ async fn a_choice_description_is_the_lenss_published_prose_on_every_path() {
             ],
         ),
         // A lens whose question set this emulator authored publishes no prose for a best
-        // practice, and the member is optional, so it is left off rather than filled in.
+        // practice, so the member is reported EMPTY — the lens declares nothing there —
+        // rather than filled in.
         (
             "serverless",
             "serverless-ops-01",
@@ -928,20 +936,23 @@ async fn a_choice_description_is_the_lenss_published_prose_on_every_path() {
                              {projected:?}"
                         )
                     });
+                // Every choice reports its `Description`: the lens's published prose, and
+                // the empty string for a lens that publishes none for the choice.
                 assert_eq!(
                     reported.as_deref(),
-                    *published,
+                    Some(published.unwrap_or_default()),
                     "case {case:?}: expected the lens's published prose {published:?}, got \
                      {reported:?}"
                 );
                 if let Some(prose) = reported {
-                    // A best practice's published prose sits inside the modelled bound;
-                    // the terminal choice is not a best practice and carries no prose.
-                    if choice_id.ends_with(state::NONE_OF_THESE_ID_SUFFIX) {
+                    // A best practice's published prose sits inside the modelled bound; the
+                    // terminal choice is not a best practice and carries no prose, and
+                    // neither does a choice of a lens that publishes none.
+                    if choice_id.ends_with(state::NONE_OF_THESE_ID_SUFFIX) || published.is_none() {
                         assert!(
                             prose.is_empty(),
-                            "case {case:?}: the terminal choice carries no published prose, \
-                             got {prose:?}"
+                            "case {case:?}: a choice the lens publishes no prose for carries \
+                             none, got {prose:?}"
                         );
                     } else {
                         assert!(
@@ -1016,7 +1027,8 @@ async fn a_questions_documents_are_served_under_the_lenss_content_release() {
         );
 
         // A question whose content this emulator authored publishes no document to point at,
-        // so both members are left off rather than pointed at a page the lens does not serve.
+        // so both members are reported EMPTY rather than pointed at a page the lens does not
+        // serve.
         let expected = lens.content_release.map(|release| {
             (
                 published_document(release, alias, question_id, "helpful-resources"),
@@ -1033,8 +1045,8 @@ async fn a_questions_documents_are_served_under_the_lenss_content_release() {
             assert_eq!(
                 (helpful.as_deref(), improvement.as_deref()),
                 (
-                    expected.as_ref().map(|(resources, _)| resources.as_str()),
-                    expected.as_ref().map(|(_, plan)| plan.as_str()),
+                    Some(expected.as_ref().map_or("", |(resources, _)| resources.as_str())),
+                    Some(expected.as_ref().map_or("", |(_, plan)| plan.as_str())),
                 ),
                 "case {case:?}: the answer must point at the two documents the lens serves \
                  for this question, got {answer:?}"
@@ -1043,7 +1055,7 @@ async fn a_questions_documents_are_served_under_the_lenss_content_release() {
                 ("HelpfulResourceUrl", &helpful),
                 ("ImprovementPlanUrl", &improvement),
             ] {
-                if let Some(url) = url {
+                if let Some(url) = url.as_deref().filter(|url| !url.is_empty()) {
                     assert!(
                         (URL_LENGTH.0..=URL_LENGTH.1).contains(&url.len()),
                         "case {case:?}: {member} is @length{URL_LENGTH:?}, got {} character(s)",

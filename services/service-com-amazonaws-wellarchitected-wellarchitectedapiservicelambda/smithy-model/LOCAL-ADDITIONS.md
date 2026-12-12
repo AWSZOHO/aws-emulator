@@ -7,10 +7,11 @@ update wrote it: it is a third-party artefact consumed at build time by
 the crate's source and lost on the next refresh.
 
 AWS answers the workload reads with one member that snapshot does not declare,
-and puts a profile at a version its `ProfileVersion` pattern cannot carry. Both
-are declared in this crate's own source instead, from the small overlay model
-`local-additions.json` beside the snapshot, so each declaration is generated the
-same way every modelled shape is — one member list, one set of constraint
+puts a profile at a version its `ProfileVersion` pattern cannot carry, and answers
+a review template's answer with one member the snapshot does not declare either.
+All three are declared in this crate's own source instead, from the small overlay
+model `local-additions.json` beside the snapshot, so each declaration is generated
+the same way every modelled shape is — one member list, one set of constraint
 traits, no hand-written schema or serializer. The same mechanism is used by
 `services/service-com-amazonaws-artifact-artifact`
 (`smithy-model/local-additions.json` + `src/ops/types/report_catalog_types.rs`).
@@ -71,3 +72,31 @@ answered resolves, and `tests/all/profile_revisions.rs` that a read at the
 version a revision moved the profile to does. If the snapshot is ever refreshed
 with a `ProfileVersion` the dotted form satisfies, the local declaration should
 give way to the modelled shape.
+
+## `ReviewTemplateAnswer$Status`
+
+- **What AWS does**: `GetReviewTemplateAnswer` and `UpdateReviewTemplateAnswer`
+  answer with a `Status` beside the modelled `AnswerStatus` once the template's
+  lens review has been moved to a later version of its lens — the
+  acknowledgement state of that upgrade, which the answers carried over from the
+  previous version are waiting on. An answer of a review nothing has upgraded
+  carries no such member.
+- **What the snapshot declares**:
+  `com.amazonaws.wellarchitected#ReviewTemplateAnswer` with fourteen members,
+  none of them `Status`, and no shape of that name; `AnswerStatus` is a different
+  member, publishing `ANSWERED` / `UNANSWERED`.
+- **Where it is declared**: `src/ops/types/review_template_answer_types.rs`,
+  whose `ReviewTemplateAnswer` is the single type every read and write of a
+  review template's answer projects the stored answer through. It is generated
+  from `local-additions.json`, which restates the modelled members — with their
+  own targets, so every length and enum constraint is captured exactly as the
+  snapshot spells it — and adds the one the snapshot lacks, targeting the
+  prelude's `string`.
+- **How it reaches callers**: `src/ops/types/mod.rs` re-exports this
+  `ReviewTemplateAnswer` explicitly, so it takes precedence over the glob that
+  also re-exports the snapshot's shape of the same name from `shared_types`.
+
+`tests/all/answer_lens_content_members.rs` pins the member on the wire: present
+for every answer of an upgraded lens review of a template, and absent while
+nothing has upgraded that review. If the snapshot is ever refreshed with the
+member, the local declaration should give way to the modelled shape.

@@ -362,13 +362,11 @@ fn improvement_summary(
         // publishes, which is what the question itself carries for a lens that publishes
         // its content (`crate::state::ReviewQuestion::improvement_plan_document`, the one
         // place that document is addressed) and nothing for lens content that publishes no
-        // such document — a custom lens declares its remediation per CHOICE — in which case
-        // the optional member is left off rather than filled with a URL that documents
-        // nothing.
-        improvement_plan_url: question
-            .improvement_plan_document
-            .as_ref()
-            .map(|document| document.address(endpoint_base)),
+        // such document — a custom lens declares its remediation per CHOICE. Reported
+        // either way, EMPTY where the lens serves no such document, through the one place
+        // this service reports the lens content of a question
+        // (`crate::state::ReviewQuestion::reported_improvement_plan_url`).
+        improvement_plan_url: question.reported_improvement_plan_url(endpoint_base),
         improvement_plans: improvement_plans(question, answer),
         // The integration state of this question's issue in the integrated service,
         // which exists once a sync has recorded one

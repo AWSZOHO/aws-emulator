@@ -138,6 +138,10 @@ pub mod workload_projection_types;
 // at is outside the snapshot's `ProfileVersion` pattern, so `GetProfileInput` is generated
 // from that same overlay model.
 pub mod profile_version_read_types;
+// Hand-authored, not rendered, for the same reason: a review template's answer carries one
+// member AWS answers and the upstream model does not declare, so `ReviewTemplateAnswer` is
+// generated from that same overlay model.
+pub mod review_template_answer_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_lenses_types::*;
@@ -376,4 +380,9 @@ pub use profile_version_read_types::*;
 // EXPLICIT, for the same reason: this `GetProfileInput` is the one whose `ProfileVersion`
 // can carry the version the service mints.
 pub use profile_version_read_types::GetProfileInput;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use review_template_answer_types::*;
+// EXPLICIT, for the same reason: this `ReviewTemplateAnswer` — the one with the member AWS
+// answers — is what every `use super::types::*` resolves.
+pub use review_template_answer_types::ReviewTemplateAnswer;
 

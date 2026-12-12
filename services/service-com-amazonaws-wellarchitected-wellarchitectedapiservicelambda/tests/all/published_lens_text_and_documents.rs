@@ -455,7 +455,8 @@ async fn a_questions_documents_are_served_under_the_lenss_content_release_on_eve
         ("operational-excellence", FRAMEWORK_LENS, "organization-priorities"),
         ("security", FRAMEWORK_LENS, "identities"),
         ("cost-optimization", FRAMEWORK_LENS, COST_QUESTION),
-        // A lens whose question content is this emulator's own: it publishes no document.
+        // A lens whose question content is this emulator's own: it publishes no document,
+        // so each document member is reported EMPTY.
         ("content-not-published", "serverless", "serverless-ops-01"),
     ];
 
@@ -519,8 +520,8 @@ async fn a_questions_documents_are_served_under_the_lenss_content_release_on_eve
             assert_eq!(
                 (helpful.as_deref(), improvement.as_deref()),
                 (
-                    expected.as_ref().map(|(resources, _)| resources.as_str()),
-                    expected.as_ref().map(|(_, plan)| plan.as_str()),
+                    Some(expected.as_ref().map_or("", |(resources, _)| resources.as_str())),
+                    Some(expected.as_ref().map_or("", |(_, plan)| plan.as_str())),
                 ),
                 "case {case:?}: expected the two documents the lens serves for the question, \
                  got {answer:?}"
@@ -529,7 +530,11 @@ async fn a_questions_documents_are_served_under_the_lenss_content_release_on_eve
                 ("HelpfulResourceUrl", helpful.clone()),
                 ("ImprovementPlanUrl", improvement.clone()),
             ] {
-                let Some(url) = url else { continue };
+                // A lens that serves no document for the question reports the member
+                // empty, which addresses nothing and so is held to neither rule below.
+                let Some(url) = url.filter(|url| !url.is_empty()) else {
+                    continue;
+                };
                 assert!(
                     (URL_LENGTH.0..=URL_LENGTH.1).contains(&url.len()),
                     "case {case:?}: {member} is @length{URL_LENGTH:?}, got {} character(s)",

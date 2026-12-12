@@ -1071,6 +1071,9 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
                         pillar_notes: BTreeMap::new(),
                         updated_at: now,
                         lens_version: self.applied_lens_version(lens),
+                        // Applying a lens is not upgrading a review of it: the review
+                        // starts at the version the apply pinned.
+                        upgraded_from_lens_version: None,
                     },
                 )
             })
@@ -1617,11 +1620,27 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// handed out, starting at 1. Can exceed [`MAX_MILESTONES_PER_WORKLOAD`], which is
     /// how a caller meets the quota.
     pub fn next_milestone_number(&self, workload_id: &str) -> i32 {
-        self.milestones
-            .get(workload_id)
-            .and_then(|recorded| recorded.keys().next_back().copied())
+        self.latest_milestone_number(workload_id)
             .unwrap_or(0)
             .saturating_add(1)
+    }
+
+    /// The `MilestoneNumber` of the milestone `workload_id` recorded LAST, and `None` for
+    /// a workload that has recorded none.
+    ///
+    /// A milestone keeps its number for life and the numbers are handed out in order, so the
+    /// highest number recorded is the latest state of the workload any milestone holds, and
+    /// one past it is the number the next milestone will take
+    /// ([`Self::next_milestone_number`], which answers it from here). A workload that has
+    /// recorded a milestone is at the one AFTER the last of them, which is what a read of the
+    /// live review of such a workload reports itself at ([`crate::ops::get_lens_review`]); a
+    /// workload that has recorded none is at no milestone and answers `None` here.
+    pub fn latest_milestone_number(&self, workload_id: &str) -> Option<i32> {
+        self.milestones
+            .get(workload_id)?
+            .keys()
+            .next_back()
+            .copied()
     }
 
     /// Record a milestone of the workload `workload_id` as it stands at `now`, under

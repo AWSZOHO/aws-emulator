@@ -294,6 +294,171 @@
     "com.amazonaws.wellarchitected#StatusMessage": {
       "type": "string",
       "traits": { "smithy.api#length": { "min": 1, "max": 512 } }
+    },
+    "com.amazonaws.wellarchitected#ReviewTemplateAnswer": {
+      "type": "structure",
+      "members": {
+        "Status": { "target": "smithy.api#String" },
+        "QuestionId": { "target": "com.amazonaws.wellarchitected#QuestionId" },
+        "PillarId": { "target": "com.amazonaws.wellarchitected#PillarId" },
+        "QuestionTitle": { "target": "com.amazonaws.wellarchitected#QuestionTitle" },
+        "QuestionDescription": { "target": "com.amazonaws.wellarchitected#QuestionDescription" },
+        "ImprovementPlanUrl": { "target": "com.amazonaws.wellarchitected#ImprovementPlanUrl" },
+        "HelpfulResourceUrl": { "target": "com.amazonaws.wellarchitected#HelpfulResourceUrl" },
+        "HelpfulResourceDisplayText": { "target": "com.amazonaws.wellarchitected#DisplayText" },
+        "Choices": { "target": "com.amazonaws.wellarchitected#Choices" },
+        "SelectedChoices": { "target": "com.amazonaws.wellarchitected#SelectedChoices" },
+        "ChoiceAnswers": { "target": "com.amazonaws.wellarchitected#ChoiceAnswers" },
+        "IsApplicable": { "target": "com.amazonaws.wellarchitected#IsApplicable" },
+        "AnswerStatus": { "target": "com.amazonaws.wellarchitected#ReviewTemplateAnswerStatus" },
+        "Notes": { "target": "com.amazonaws.wellarchitected#Notes" },
+        "Reason": { "target": "com.amazonaws.wellarchitected#AnswerReason" }
+      }
+    },
+    "com.amazonaws.wellarchitected#QuestionId": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 128 } }
+    },
+    "com.amazonaws.wellarchitected#QuestionTitle": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 512 } }
+    },
+    "com.amazonaws.wellarchitected#QuestionDescription": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1024 } }
+    },
+    "com.amazonaws.wellarchitected#ImprovementPlanUrl": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 2048 } }
+    },
+    "com.amazonaws.wellarchitected#HelpfulResourceUrl": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 2048 } }
+    },
+    "com.amazonaws.wellarchitected#DisplayText": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 64 } }
+    },
+    "com.amazonaws.wellarchitected#Choices": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.wellarchitected#Choice" }
+    },
+    "com.amazonaws.wellarchitected#Choice": {
+      "type": "structure",
+      "members": {
+        "ChoiceId": { "target": "com.amazonaws.wellarchitected#ChoiceId" },
+        "Title": { "target": "com.amazonaws.wellarchitected#ChoiceTitle" },
+        "Description": { "target": "com.amazonaws.wellarchitected#ChoiceDescription" },
+        "HelpfulResource": { "target": "com.amazonaws.wellarchitected#ChoiceContent" },
+        "ImprovementPlan": { "target": "com.amazonaws.wellarchitected#ChoiceContent" },
+        "AdditionalResources": { "target": "com.amazonaws.wellarchitected#AdditionalResourcesList" }
+      }
+    },
+    "com.amazonaws.wellarchitected#ChoiceId": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 64 } }
+    },
+    "com.amazonaws.wellarchitected#ChoiceTitle": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 512 } }
+    },
+    "com.amazonaws.wellarchitected#ChoiceDescription": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1024 } }
+    },
+    "com.amazonaws.wellarchitected#ChoiceContent": {
+      "type": "structure",
+      "members": {
+        "DisplayText": { "target": "com.amazonaws.wellarchitected#ChoiceContentDisplayText" },
+        "Url": { "target": "com.amazonaws.wellarchitected#ChoiceContentUrl" }
+      }
+    },
+    "com.amazonaws.wellarchitected#ChoiceContentDisplayText": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1024 } }
+    },
+    "com.amazonaws.wellarchitected#ChoiceContentUrl": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1024 } }
+    },
+    "com.amazonaws.wellarchitected#AdditionalResourcesList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.wellarchitected#AdditionalResources" }
+    },
+    "com.amazonaws.wellarchitected#AdditionalResources": {
+      "type": "structure",
+      "members": {
+        "Type": { "target": "com.amazonaws.wellarchitected#AdditionalResourceType" },
+        "Content": { "target": "com.amazonaws.wellarchitected#Urls" }
+      }
+    },
+    "com.amazonaws.wellarchitected#AdditionalResourceType": {
+      "type": "enum",
+      "members": {
+        "HELPFUL_RESOURCE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "HELPFUL_RESOURCE" } },
+        "IMPROVEMENT_PLAN": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "IMPROVEMENT_PLAN" } }
+      }
+    },
+    "com.amazonaws.wellarchitected#Urls": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.wellarchitected#ChoiceContent" }
+    },
+    "com.amazonaws.wellarchitected#SelectedChoices": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.wellarchitected#ChoiceId" }
+    },
+    "com.amazonaws.wellarchitected#ChoiceAnswers": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.wellarchitected#ChoiceAnswer" }
+    },
+    "com.amazonaws.wellarchitected#ChoiceAnswer": {
+      "type": "structure",
+      "members": {
+        "ChoiceId": { "target": "com.amazonaws.wellarchitected#ChoiceId" },
+        "Status": { "target": "com.amazonaws.wellarchitected#ChoiceStatus" },
+        "Reason": { "target": "com.amazonaws.wellarchitected#ChoiceReason" },
+        "Notes": { "target": "com.amazonaws.wellarchitected#ChoiceNotes" }
+      }
+    },
+    "com.amazonaws.wellarchitected#ChoiceStatus": {
+      "type": "enum",
+      "members": {
+        "SELECTED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SELECTED" } },
+        "NOT_APPLICABLE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "NOT_APPLICABLE" } },
+        "UNSELECTED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UNSELECTED" } }
+      }
+    },
+    "com.amazonaws.wellarchitected#ChoiceReason": {
+      "type": "enum",
+      "members": {
+        "OUT_OF_SCOPE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "OUT_OF_SCOPE" } },
+        "BUSINESS_PRIORITIES": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUSINESS_PRIORITIES" } },
+        "ARCHITECTURE_CONSTRAINTS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ARCHITECTURE_CONSTRAINTS" } },
+        "OTHER": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "OTHER" } },
+        "NONE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "NONE" } }
+      }
+    },
+    "com.amazonaws.wellarchitected#ChoiceNotes": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "max": 250 } }
+    },
+    "com.amazonaws.wellarchitected#IsApplicable": { "type": "boolean" },
+    "com.amazonaws.wellarchitected#ReviewTemplateAnswerStatus": {
+      "type": "enum",
+      "members": {
+        "UNANSWERED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UNANSWERED" } },
+        "ANSWERED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ANSWERED" } }
+      }
+    },
+    "com.amazonaws.wellarchitected#AnswerReason": {
+      "type": "enum",
+      "members": {
+        "OUT_OF_SCOPE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "OUT_OF_SCOPE" } },
+        "BUSINESS_PRIORITIES": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUSINESS_PRIORITIES" } },
+        "ARCHITECTURE_CONSTRAINTS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ARCHITECTURE_CONSTRAINTS" } },
+        "OTHER": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "OTHER" } },
+        "NONE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "NONE" } }
+      }
     }
   }
 }

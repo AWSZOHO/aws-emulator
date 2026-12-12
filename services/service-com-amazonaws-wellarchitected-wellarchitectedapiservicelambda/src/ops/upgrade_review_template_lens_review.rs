@@ -286,8 +286,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .lens_review_version(&input.lens_alias)
             .or(latest.as_deref());
         if latest.is_some() && reported != latest.as_deref() {
+            let moved_from = reported.map(str::to_string);
             let review = template.lens_review_record_mut(&input.lens_alias, now);
             review.lens_version = latest;
+            // The version the review was against until this call: the answers already
+            // recorded against it were given for that version, so the review carries the
+            // upgrade as one nothing has acknowledged
+            // (`crate::state::ReviewTemplateLensReviewRecord::upgraded_from_lens_version`),
+            // which every answer of the review reports.
+            review.upgraded_from_lens_version = moved_from;
             // The upgrade is a write to the lens review, and through its version to the
             // template's own update status, so both report this instant as the one they
             // were last updated at — exactly as recording an answer against the template

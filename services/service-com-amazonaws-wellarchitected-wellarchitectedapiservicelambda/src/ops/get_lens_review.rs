@@ -198,9 +198,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetLensReviewOutput {
             workload_id: Some(workload.workload_id.clone()),
-            // Echoed only when the request scoped the read to a milestone: a read of the
-            // live review is not a read of any milestone.
-            milestone_number: input.milestone_number,
+            // The milestone the review this read answers is at: the one the request named,
+            // or — for a read of the LIVE review of a workload that has recorded milestones
+            // (`crate::state::...::latest_milestone_number`) — one past the last of them,
+            // the number the milestone the live state is being built for will take. A
+            // workload that has recorded no milestone at all is at none of them, so the
+            // member is left off there.
+            milestone_number: input.milestone_number.or_else(|| {
+                store
+                    .latest_milestone_number(&input.workload_id)
+                    .map(|last| last.saturating_add(1))
+            }),
             // The lens as the request named it, beside what the catalog says about the
             // version this review is against. The review itself is projected from the
             // workload by the one place that builds this shape

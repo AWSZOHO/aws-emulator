@@ -786,10 +786,13 @@ impl ReviewQuestion {
     ///
     /// It is the only place a client can discover the `ChoiceId`s that
     /// `UpdateAnswer$SelectedChoices` and `ChoiceUpdates` name, so every projection of a
-    /// question reports it from here and they cannot disagree. `ImprovementPlan` is "the
-    /// improvement plan (both text and URL) for a particular choice" and `HelpfulResource`
-    /// "the helpful resource (both text and URL) for a particular choice", each "only
-    /// applies to custom lenses" (`smithy_query(query="shape", shape="Choice")`), so each is
+    /// question reports it from here and they cannot disagree. `Description` is "the
+    /// description of a choice" — the prose the lens publishes for this best practice,
+    /// reported EMPTY for a lens that publishes none ([`reported_lens_content`]) rather
+    /// than left off. `ImprovementPlan` is "the improvement plan (both text and URL) for a
+    /// particular choice" and `HelpfulResource` "the helpful resource (both text and URL)
+    /// for a particular choice", each "only applies to custom lenses"
+    /// (`smithy_query(query="shape", shape="Choice")`), so each is
     /// reported for a choice whose lens document declares it ([`parse_lens_json`]) and left
     /// off for a choice whose lens declares none. `AdditionalResources` is left off: it
     /// applies to custom lenses too and is not a property the lens JSON format
@@ -799,9 +802,7 @@ impl ReviewQuestion {
             .map(|best_practice| Choice {
                 choice_id: Some(best_practice.id.clone()),
                 title: Some(best_practice.title.clone()),
-                // "The description of a choice" — the prose the lens publishes for this
-                // best practice, and absent for a lens that publishes none.
-                description: best_practice.description.clone(),
+                description: reported_lens_content(best_practice.description.as_deref()),
                 helpful_resource: best_practice
                     .helpful_resource
                     .as_ref()
@@ -819,6 +820,32 @@ impl ReviewQuestion {
     /// question that offers it, so an answer can only speak about the choices named here.
     pub fn defines_choice(&self, choice_id: &str) -> bool {
         self.each_choice_id().any(|defined| defined == choice_id)
+    }
+
+    /// `Answer$ImprovementPlanUrl` / `ReviewTemplateAnswer$ImprovementPlanUrl` /
+    /// `ImprovementSummary$ImprovementPlanUrl` as an answer payload reports it: the address
+    /// of the improvement-plan document the lens serves for this question
+    /// ([`QuestionDocument::address`], `endpoint_base` being where a document this service
+    /// publishes is fetched), and the EMPTY value where the lens serves none
+    /// ([`reported_lens_content`]).
+    pub fn reported_improvement_plan_url(&self, endpoint_base: &str) -> Option<String> {
+        reported_lens_content(
+            self.improvement_plan_document
+                .as_ref()
+                .map(|document| document.address(endpoint_base))
+                .as_deref(),
+        )
+    }
+
+    /// `Answer$HelpfulResourceUrl` / `ReviewTemplateAnswer$HelpfulResourceUrl` as an answer
+    /// payload reports it, by the rule [`Self::reported_improvement_plan_url`] states.
+    pub fn reported_helpful_resource_url(&self, endpoint_base: &str) -> Option<String> {
+        reported_lens_content(
+            self.helpful_resource_document
+                .as_ref()
+                .map(|document| document.address(endpoint_base))
+                .as_deref(),
+        )
     }
 
     /// Every choice this question offers, in the lens's own order: the best practices it
@@ -1211,6 +1238,16 @@ pub const REVIEW_TEMPLATE_ANSWER_STATUS_ANSWERED: &str = "ANSWERED";
 /// `ReviewTemplateAnswerStatus$UNANSWERED`: a review-template question the template
 /// records no answer for. See [`REVIEW_TEMPLATE_ANSWER_STATUS_ANSWERED`].
 pub const REVIEW_TEMPLATE_ANSWER_STATUS_UNANSWERED: &str = "UNANSWERED";
+
+/// What a review-template answer reports for the upgrade of its lens review that nothing
+/// has acknowledged: the `Status` member AWS answers such an answer with, which the model
+/// snapshot declares no member for and this crate declares from the overlay model beside it
+/// (`smithy-model/LOCAL-ADDITIONS.md`).
+///
+/// It is reported exactly while the answer's lens review carries an upgrade
+/// ([`ReviewTemplateLensReviewRecord::upgraded_from_lens_version`]); a review nothing has
+/// upgraded reports no such state, so there is one value here and no counterpart.
+pub const ANSWER_UPGRADE_UNACKNOWLEDGED: &str = "Unacknowledged";
 
 /// The most milestones one workload holds: "A workload can have a maximum of 100
 /// milestones" (`MilestoneNumber` doc), which is also why `MilestoneNumber` is
@@ -1618,6 +1655,27 @@ pub fn identified_risk(
     matches!(risk, RISK_HIGH | RISK_MEDIUM).then_some(risk)
 }
 
+/// What an answer payload reports for a member that carries the lens's own content for a
+/// question or a choice: `declared` when the lens's content declares it, and the EMPTY
+/// value when it declares none — PRESENT either way.
+///
+/// The question-level documents of an answer (`Answer$ImprovementPlanUrl`,
+/// `$HelpfulResourceUrl`, the same two of `ReviewTemplateAnswer`, and
+/// `ImprovementSummary$ImprovementPlanUrl`) and the prose of a choice
+/// (`Choice$Description`) describe the QUESTION rather than the answer recorded against
+/// it, so every answer of every lens carries them: a lens whose content declares no
+/// document for a question, or no prose for a best practice, is reported as declaring
+/// NOTHING there rather than as saying nothing about the member at all. A client can then
+/// read the member and tell "this lens sets no document here" without having to tell a
+/// missing member from an empty one.
+///
+/// One place, because every projection of a question reports these members — the read of
+/// one answer, the write that records one, the answer list and the improvement plan — and
+/// they cannot disagree about what a lens that declares nothing reports.
+pub fn reported_lens_content(declared: Option<&str>) -> Option<String> {
+    Some(declared.unwrap_or_default().to_string())
+}
+
 /// The per-choice answers a read of an answer reports — `Answer$ChoiceAnswers` and
 /// `ReviewTemplateAnswer$ChoiceAnswers`, "a list of selected choices to a question in your
 /// workload".
@@ -1718,12 +1776,14 @@ pub fn unselected_best_practices<'question>(
 /// nothing selected and no choice answered — the same reading of an unanswered question
 /// the risk roll-up counts ([`WorkloadRecord::risk_counts`]).
 ///
-/// `QuestionDescription`, `ImprovementPlanUrl`, `HelpfulResourceUrl` and
-/// `HelpfulResourceDisplayText` are the question-level prose and documents the LENS's
-/// content carries for it ([`ReviewQuestion`]), so they are reported from there and are
-/// absent only for content that carries none. `endpoint_base` is the base URL this emulator
-/// announces itself at for the request being served, which is where a guidance document it
-/// publishes is fetched ([`QuestionDocument::address`]).
+/// `QuestionDescription` and `HelpfulResourceDisplayText` are the question-level prose the
+/// LENS's content carries for it ([`ReviewQuestion`]), so they are reported from there and
+/// are absent for content that carries none. `ImprovementPlanUrl` and `HelpfulResourceUrl`
+/// are that content's question-level DOCUMENTS, reported from there too and reported EMPTY
+/// for content that serves none ([`ReviewQuestion::reported_improvement_plan_url`]).
+/// `endpoint_base` is the base URL this emulator announces itself at for the request being
+/// served, which is where a guidance document it publishes is fetched
+/// ([`QuestionDocument::address`]).
 pub fn answer_projection(
     question: &ReviewQuestion,
     answer: Option<&AnswerRecord>,
@@ -1735,14 +1795,8 @@ pub fn answer_projection(
         pillar_id: Some(question.pillar_id.clone()),
         question_title: Some(question.title.clone()),
         question_description: question.description.clone(),
-        improvement_plan_url: question
-            .improvement_plan_document
-            .as_ref()
-            .map(|document| document.address(endpoint_base)),
-        helpful_resource_url: question
-            .helpful_resource_document
-            .as_ref()
-            .map(|document| document.address(endpoint_base)),
+        improvement_plan_url: question.reported_improvement_plan_url(endpoint_base),
+        helpful_resource_url: question.reported_helpful_resource_url(endpoint_base),
         helpful_resource_display_text: question.helpful_resource_display_text.clone(),
         // The question's CHOICE CATALOG: the best practices it asks about, reported
         // whether or not the question has been answered, because it describes the
@@ -2524,6 +2578,16 @@ pub struct ReviewTemplateLensReviewRecord {
     /// `None` for a lens this emulator holds no content for, which has no version to be
     /// at.
     pub lens_version: Option<String>,
+    /// The `LensVersion` this review was against BEFORE an upgrade moved it, and `None`
+    /// for a review no upgrade has moved.
+    ///
+    /// An upgrade re-bases the review on a later version of the lens, which the answers
+    /// already recorded against it were not given for; the answers of such a review report
+    /// that the upgrade has not been acknowledged ([`review_template_answer`]), so a client
+    /// driving an upgrade workflow can tell a re-based review from one nothing has moved.
+    /// Nothing clears it: this API models no call that acknowledges the upgrade of a review
+    /// template's lens review.
+    pub upgraded_from_lens_version: Option<String>,
 }
 
 /// What the lens catalog says about the lens ONE lens review is a review of, as that
@@ -2744,6 +2808,7 @@ impl ReviewTemplateRecord {
                 pillar_notes: BTreeMap::new(),
                 updated_at: now,
                 lens_version: None,
+                upgraded_from_lens_version: None,
             })
     }
 
@@ -3006,25 +3071,30 @@ pub fn apply_carried_review_content(
 /// `QuestionDescription`, `ImprovementPlanUrl`, `HelpfulResourceUrl` and
 /// `HelpfulResourceDisplayText` are the question-level prose and documents the LENS's
 /// content carries for it, reported from the question exactly as a workload's answer
-/// reports them ([`answer_projection`]), `endpoint_base` included.
+/// reports them ([`answer_projection`]), `endpoint_base` included — the two documents EMPTY
+/// for content that serves none ([`ReviewQuestion::reported_improvement_plan_url`]).
+///
+/// `review` is the lens review this answer belongs to, as the store holds it: a review an
+/// upgrade has moved to a later version of its lens
+/// ([`ReviewTemplateLensReviewRecord::upgraded_from_lens_version`]) reports that upgrade as
+/// not acknowledged ([`ANSWER_UPGRADE_UNACKNOWLEDGED`]), and an answer of a review nothing
+/// has moved reports no such state at all, there being no upgrade to acknowledge.
 pub fn review_template_answer(
     question: &ReviewQuestion,
     answer: Option<&AnswerRecord>,
+    review: Option<&ReviewTemplateLensReviewRecord>,
     endpoint_base: &str,
 ) -> ReviewTemplateAnswer {
     ReviewTemplateAnswer {
+        status: review
+            .and_then(|review| review.upgraded_from_lens_version.as_ref())
+            .map(|_| ANSWER_UPGRADE_UNACKNOWLEDGED.to_string()),
         question_id: Some(question.question_id.clone()),
         pillar_id: Some(question.pillar_id.clone()),
         question_title: Some(question.title.clone()),
         question_description: question.description.clone(),
-        improvement_plan_url: question
-            .improvement_plan_document
-            .as_ref()
-            .map(|document| document.address(endpoint_base)),
-        helpful_resource_url: question
-            .helpful_resource_document
-            .as_ref()
-            .map(|document| document.address(endpoint_base)),
+        improvement_plan_url: question.reported_improvement_plan_url(endpoint_base),
+        helpful_resource_url: question.reported_helpful_resource_url(endpoint_base),
         helpful_resource_display_text: question.helpful_resource_display_text.clone(),
         // The per-question CHOICE CATALOG the lens defines: the best practices the
         // question asks about, each with the `ChoiceId` a client passes back in
