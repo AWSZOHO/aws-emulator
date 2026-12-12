@@ -4,14 +4,15 @@
 //! reports: a SINGLE-ZONE projection reports the status of every feature that APPLIES to
 //! the zone, so a public zone always reports an accelerated-recovery status — the OFF one
 //! until an accepted update moves it — while a private zone, which the feature cannot be
-//! configured on, reports none and so carries no `Features` container at all.
+//! configured on, reports none of that feature beside the statuses every zone has.
 //!
 //! The status a reader reports is the state the zone's setting is IN: the moving status
 //! while an accepted update is still propagating, the settled one afterwards, and the OFF
 //! status for a zone nothing ever configured, which is what makes a disable against such a
 //! zone a refusal rather than a no-op. A ROW of the account-wide listing reports less: it
 //! carries the status of the SETTING a zone holds, so it reports one for a zone something
-//! configured the feature on and none for the rest.
+//! configured the feature on and none for the rest — which is where "never configured" and
+//! "explicitly off" are told apart.
 //!
 //! One zone read by one operation is ONE row of that class, so the tables below span it:
 //! the states a zone's accelerated-recovery setting can be in (none at all, both settings
@@ -181,9 +182,9 @@ fn reported_statuses(reply: &Reply) -> Vec<&str> {
 }
 
 /// Assert the ONE zone a reply projects reports `expected` for the feature, and that the
-/// `Features` container is there exactly where a feature of it applies to the zone: a zone
-/// that reports a status carries the container, and a zone no feature applies to carries
-/// none rather than an empty one.
+/// `Features` container is opened for it: every zone has the statuses every zone has — its
+/// fallback posture, the Change History status its tier decides and the guardrails that
+/// apply to it — so the container is never left out.
 fn assert_single_zone(case: &str, reader: &str, reply: &Reply, expected: Option<&str>) {
     let seen = reported_statuses(reply);
     let want: Vec<&str> = expected.into_iter().collect();
@@ -195,11 +196,10 @@ fn assert_single_zone(case: &str, reader: &str, reply: &Reply, expected: Option<
     );
     // Looked for in the RAW body, because an empty container carries no text to flatten,
     // and `<Features/>` is the same empty container as `<Features></Features>`.
-    assert_eq!(
+    assert!(
         reply.body.contains("<Features"),
-        expected.is_some(),
-        "case {case:?} read by {reader}: the Features container is reported exactly where the \
-         zone has a feature status ({expected:?}); body {}",
+        "case {case:?} read by {reader}: every projected zone carries its Features container; \
+         body {}",
         reply.body
     );
 }
@@ -263,9 +263,9 @@ async fn every_reader_reports_only_the_status_the_zone_holds() {
     // The rule: a single-zone projection reports the status of the feature that applies to
     // the zone — the setting an accepted update settled on, the OFF status while nothing
     // configured one, and nothing at all for a private zone — the same answer from every
-    // single-zone reader, because they all project the same zone, while a ROW of either
-    // listing reports the status of the SETTING the zone holds. The rows cross the states
-    // the setting can be settled in (none, on, off) with every zone of the table.
+    // single-zone reader, because they all project the same zone, while a ROW of the
+    // account-wide listing reports the status of the SETTING the zone holds. The rows cross
+    // the states the setting can be settled in (none, on, off) with every zone of the table.
     for state in settled_states() {
         for (index, row) in zone_rows().iter().enumerate() {
             // One zone per cell, in its own store, so no cell can read what another left.

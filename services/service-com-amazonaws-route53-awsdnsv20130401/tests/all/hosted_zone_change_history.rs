@@ -65,7 +65,16 @@ pub(crate) async fn update_tier(
 }
 
 /// Move a zone into a tier and assert the move was served.
-async fn update_tier_ok(router: &MultiServiceRouter, case: &str, zone_id: &str, tier: &str) {
+///
+/// `pub(crate)` so a sibling suite whose rule depends on the zone's TIER — which guardrails
+/// a request may name — moves the zone through the SAME request body rather than growing
+/// another copy of it.
+pub(crate) async fn update_tier_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    zone_id: &str,
+    tier: &str,
+) {
     let reply = update_tier(router, zone_id, tier, false).await;
     assert_eq!(
         reply.status, 200,
@@ -753,18 +762,20 @@ async fn the_record_set_changes_of_a_zone_are_reported_change_by_change() {
 }
 
 #[tokio::test]
-async fn a_zone_with_no_tier_is_not_moved_between_tiers() {
-    // A PRIVATE zone is "visible only in the VPCs that you specify", so it is in no tier at
-    // all — which is why a projection of one reports no `HostedZoneTier` — and there is no
-    // tier to move it between.
+async fn a_private_zone_is_not_moved_between_tiers() {
+    // A PRIVATE zone is "visible only in the VPCs that you specify", so it is not a zone
+    // whose tier a caller moves — while it IS in a tier, the one every zone is created in,
+    // which its projections report like any other zone's ("Route 53 always returns this
+    // value", `HostedZoneConfig$HostedZoneTier`). So its change history stays off: the
+    // feature belongs to the tier a move would have put it in.
     let vpc = "vpc-0a1b2c3d";
     let router = router_holding_vpcs(&[(vpc, HOME_REGION)]);
     let private = create_private_zone(&router, "private.example.com", "history-private", vpc).await;
     let read = get_zone(&router, &private).await;
     assert_eq!(
         read.first("Config/HostedZoneTier"),
-        None,
-        "a private zone reports no tier; body {}",
+        Some(HOSTED_ZONE_TIER_STANDARD),
+        "a private zone reports the tier it is in; body {}",
         read.body
     );
     let refused = update_tier(&router, &private, HOSTED_ZONE_TIER_ADVANCED, false).await;

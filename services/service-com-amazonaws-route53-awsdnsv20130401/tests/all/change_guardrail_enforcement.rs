@@ -3,7 +3,7 @@
 //! End-to-end coverage of ONE rule: a Change Guardrail a hosted zone has turned ON is
 //! EVALUATED — `ChangeResourceRecordSets` checks every change in the batch against it and
 //! refuses the whole batch when a check fails — and which guardrails a zone may turn on at
-//! all is decided by the zone's tier.
+//! all is decided by the zone's tier and by which of them Route 53 manages itself.
 //!
 //! `ChangeGuardrail`'s own documentation: "A Change Guardrail checks each change to the
 //! records in a hosted zone, and rejects the change if the check fails. … When you submit a
@@ -14,7 +14,7 @@
 //! same batch is refused on a zone that has armed the guardrail and applied on a zone that
 //! has not. `ChangeGuardrail$Name` closes with "The tier of the hosted zone determines which
 //! guardrails it includes and which ones you can turn on", which is the other half tested
-//! here.
+//! here — beside the guardrail the SERVICE manages, which no request may turn on or off.
 //!
 //! `NS_OCCLUSION_CHECK` — "this guardrail rejects a change that leaves records under a
 //! delegated subdomain, where resolvers never use them" — is the guardrail the batch tables
@@ -680,10 +680,24 @@ async fn a_zone_that_never_armed_the_guardrail_applies_the_same_batch() {
 }
 
 // ---------------------------------------------------------------------------
-// The tier decides which guardrails a zone may turn on
+// The tier, and the service's own management, decide what a request may ask for
 // ---------------------------------------------------------------------------
 
-/// One row of the tier table: a guardrail, and whether only the `ADVANCED` tier offers it.
+/// How a request naming one guardrail on a zone in the ENTRY tier is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// The tier offers it and it is the zone's to configure, so the request is served.
+    Configurable,
+    /// Only the richer tier offers it, so the request is refused while the zone is in the
+    /// entry tier.
+    AdvancedOnly,
+    /// Route 53 manages it itself, so no request may turn it on or off in any tier.
+    Managed,
+}
+
+/// One row of the tier table: a guardrail, how a request naming it is answered on a zone in
+/// the entry tier, and the status such a zone reports for it once those requests are
+/// answered.
 ///
 /// Written out here rather than taken from the service's own split
 /// (`…state::change_guardrails::ADVANCED_TIER_GUARDRAILS`), so this suite pins which
@@ -693,14 +707,23 @@ async fn a_zone_that_never_armed_the_guardrail_applies_the_same_batch() {
 /// judge the NS record a change carries, while the three that "reject deleting" a record
 /// something else still relies on need the per-zone usage knowledge the `ADVANCED` tier is
 /// the tier of ("a tier that includes Change History and offers more optional features",
-/// `HostedZoneTier`).
-const ADVANCED_ONLY: [(&str, bool); 6] = [
-    ("NS_OCCLUSION_CHECK", false),
-    ("NS_DELEGATION_AUTHORITY_CHECK", false),
-    ("NS_FORMAT_CHECK", false),
-    ("ALIAS_TARGET_CHECK", true),
-    ("ACTIVE_RECORD_CHECK", true),
-    ("ACTIVE_DELEGATION_CHECK", true),
+/// `HostedZoneTier`) — and the refusal Route 53 answers a request naming the format check
+/// with, which says that check "is managed by Route 53".
+const GUARDRAIL_GATES: [(&str, Gate, &str); 6] = [
+    ("NS_OCCLUSION_CHECK", Gate::Configurable, CHANGE_GUARDRAIL_DISABLED),
+    (
+        "NS_DELEGATION_AUTHORITY_CHECK",
+        Gate::Configurable,
+        CHANGE_GUARDRAIL_DISABLED,
+    ),
+    ("NS_FORMAT_CHECK", Gate::Managed, CHANGE_GUARDRAIL_ENABLED),
+    ("ALIAS_TARGET_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
+    ("ACTIVE_RECORD_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
+    (
+        "ACTIVE_DELEGATION_CHECK",
+        Gate::AdvancedOnly,
+        CHANGE_GUARDRAIL_DISABLED,
+    ),
 ];
 
 /// The status a hosted-zone read reports for one guardrail of one zone.
@@ -718,15 +741,53 @@ async fn reported_status(router: &MultiServiceRouter, zone_id: &str, guardrail: 
         })
 }
 
+/// The fixed tail of the refusal a request naming a guardrail Route 53 manages reads: the
+/// sentence names the guardrail and says the service holds it.
+fn managed_tail(guardrail: &str) -> String {
+    format!(
+        "{guardrail} is managed by Route 53 and cannot be enabled or disabled for a hosted zone"
+    )
+}
+
+/// Assert one refusal is the `InvalidInput` the service words for a guardrail that is not
+/// the zone's to configure.
+fn assert_refusal(case: &str, reply: &Reply, expected: &str, exact: bool) {
+    assert_eq!(
+        reply.status, 400,
+        "case {case:?}: expected 400, got {} with body {}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.error_code(),
+        "InvalidInput",
+        "case {case:?}: expected error code InvalidInput, got {:?} with body {}",
+        reply.error_code(),
+        reply.body
+    );
+    let message = reply.first("Error/Message").unwrap_or_default();
+    if exact {
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
+        );
+    } else {
+        assert!(
+            message.ends_with(expected),
+            "case {case:?}: expected a refusal ending {expected:?}, got {message:?}"
+        );
+    }
+}
+
 #[tokio::test]
-async fn a_guardrail_outside_the_zones_tier_is_refused_whichever_request_asks_for_it() {
+async fn a_guardrail_outside_the_zones_tier_or_managed_by_route53_is_refused_either_way() {
     // The rule: "the tier of the hosted zone determines which guardrails it includes and
     // which ones you can turn on", so a request naming a guardrail the zone's tier does not
-    // offer asks for a feature the zone cannot have — whichever status it asks for, and
-    // whether it is the create or the features update that names it. The rows span every
-    // published guardrail, so the ones each tier offers are pinned rather than sampled.
+    // offer asks for a feature the zone cannot have — and a guardrail the SERVICE manages is
+    // not the zone's to configure at all. Either is refused whichever status it asks for,
+    // and whether it is the create or the features update that names it. The rows span every
+    // published guardrail, so what each tier offers is pinned rather than sampled.
     let router = router();
-    for (index, (guardrail, advanced_only)) in ADVANCED_ONLY.into_iter().enumerate() {
+    for (index, (guardrail, gate, held_after)) in GUARDRAIL_GATES.into_iter().enumerate() {
         assert!(
             PUBLISHED_GUARDRAILS.contains(&guardrail),
             "case {guardrail:?}: the table names the published guardrails"
@@ -737,53 +798,37 @@ async fn a_guardrail_outside_the_zones_tier_is_refused_whichever_request_asks_fo
             &format!("tier-gate-{index}"),
         )
         .await;
-        let refusal = format!("Feature {guardrail} is not available for tier {HOSTED_ZONE_TIER_STANDARD}");
+        let tier_refusal =
+            format!("Feature {guardrail} is not available for tier {HOSTED_ZONE_TIER_STANDARD}");
+        let managed_refusal = managed_tail(guardrail);
 
         for status in [CHANGE_GUARDRAIL_ENABLED, CHANGE_GUARDRAIL_DISABLED] {
             let reply = update_guardrails(&router, &zone_id, &[(guardrail, status)]).await;
-            if advanced_only {
-                assert_eq!(
-                    reply.status, 400,
-                    "case {guardrail:?} asked for {status}: expected 400 on a \
-                     {HOSTED_ZONE_TIER_STANDARD} zone, got {} with body {}",
-                    reply.status, reply.body
-                );
-                assert_eq!(
-                    reply.error_code(),
-                    "InvalidInput",
-                    "case {guardrail:?} asked for {status}: expected error code InvalidInput, \
-                     got {:?} with body {}",
-                    reply.error_code(),
-                    reply.body
-                );
-                let message = reply.first("Error/Message").unwrap_or_default();
-                assert_eq!(
-                    message, refusal,
-                    "case {guardrail:?} asked for {status}: expected the refusal {refusal:?}, \
-                     got {message:?}"
-                );
-            } else {
-                assert_eq!(
+            let case = format!("{guardrail:?} asked for {status}");
+            match gate {
+                Gate::AdvancedOnly => assert_refusal(&case, &reply, &tier_refusal, true),
+                Gate::Managed => assert_refusal(&case, &reply, &managed_refusal, false),
+                Gate::Configurable => assert_eq!(
                     reply.status, 200,
-                    "case {guardrail:?} asked for {status}: the tier offers it, so expected \
+                    "case {case:?}: the tier offers it and the zone configures it, so expected \
                      200, got {} with body {}",
                     reply.status, reply.body
-                );
+                ),
             }
         }
 
-        // A guardrail outside the tier is reported OFF: the refusals above left the zone's
-        // set as it was. One the tier offers is off too, because the last request that named
-        // it asked for OFF.
+        // What the zone reports afterwards: a guardrail outside the tier, or one the service
+        // manages, was left exactly as it was by the refusals above, and a configurable one
+        // is off because the last request that named it asked for OFF.
         let held = reported_status(&router, &zone_id, guardrail).await;
         assert_eq!(
-            held, CHANGE_GUARDRAIL_DISABLED,
-            "case {guardrail:?}: expected the zone to report it {CHANGE_GUARDRAIL_DISABLED}, \
-             got {held:?}"
+            held, held_after,
+            "case {guardrail:?}: expected the zone to report it {held_after}, got {held:?}"
         );
 
-        // The create names the same list and is held to the same tier, because every new
-        // zone is created in the STANDARD tier.
+        // The create names the same list and is held to the same rules, because every new
+        // zone is created in the entry tier and the managed guardrail is the service's in
+        // every zone.
         let created = create_zone_with_guardrails(
             &router,
             "tier-gate-create.example.com",
@@ -791,30 +836,26 @@ async fn a_guardrail_outside_the_zones_tier_is_refused_whichever_request_asks_fo
             &[(guardrail, CHANGE_GUARDRAIL_ENABLED)],
         )
         .await;
-        if advanced_only {
-            assert_eq!(
-                created.status, 400,
-                "case {guardrail:?}: expected 400 from CreateHostedZone, got {} with body {}",
-                created.status, created.body
-            );
-            let message = created.first("Error/Message").unwrap_or_default();
-            assert_eq!(
-                message, refusal,
-                "case {guardrail:?}: expected the create to be refused with {refusal:?}, got \
-                 {message:?}"
-            );
-        } else {
-            assert_eq!(
-                created.status, 201,
-                "case {guardrail:?}: expected 201 from CreateHostedZone, got {} with body {}",
-                created.status, created.body
-            );
-            let held = reported_status(&router, &bare_zone_id(&created), guardrail).await;
-            assert_eq!(
-                held, CHANGE_GUARDRAIL_ENABLED,
-                "case {guardrail:?}: the create turned it on, so the zone must report it \
-                 {CHANGE_GUARDRAIL_ENABLED}, got {held:?}"
-            );
+        match gate {
+            Gate::AdvancedOnly => {
+                assert_refusal(guardrail, &created, &tier_refusal, true);
+            }
+            Gate::Managed => {
+                assert_refusal(guardrail, &created, &managed_refusal, false);
+            }
+            Gate::Configurable => {
+                assert_eq!(
+                    created.status, 201,
+                    "case {guardrail:?}: expected 201 from CreateHostedZone, got {} with body {}",
+                    created.status, created.body
+                );
+                let held = reported_status(&router, &bare_zone_id(&created), guardrail).await;
+                assert_eq!(
+                    held, CHANGE_GUARDRAIL_ENABLED,
+                    "case {guardrail:?}: the create turned it on, so the zone must report it \
+                     {CHANGE_GUARDRAIL_ENABLED}, got {held:?}"
+                );
+            }
         }
     }
 }
@@ -825,7 +866,8 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_loses
     // The same rule from the other side: the tier is what decides, so a zone that moves to
     // the tier offering a guardrail may turn it on — and "Route 53 also disables any enabled
     // features that the new tier doesn't include" (`UpdateHostedZoneTier`), so moving back
-    // leaves the guardrails that tier does not offer off.
+    // leaves the guardrails that tier does not offer off. The guardrail the SERVICE manages
+    // is outside the rule in either tier: no request turns it on or off.
     let router = router();
     let zone_id = create_zone_ok(&router, "tier-move.example.com", "tier-move").await;
     let moved = update_tier(&router, &zone_id, HOSTED_ZONE_TIER_ADVANCED, false).await;
@@ -835,13 +877,17 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_loses
         moved.status, moved.body
     );
 
-    for (guardrail, _) in ADVANCED_ONLY {
+    for (guardrail, gate, _) in GUARDRAIL_GATES {
         let reply = update_guardrails(&router, &zone_id, &[(guardrail, CHANGE_GUARDRAIL_ENABLED)])
             .await;
+        if gate == Gate::Managed {
+            assert_refusal(guardrail, &reply, &managed_tail(guardrail), false);
+            continue;
+        }
         assert_eq!(
             reply.status, 200,
-            "case {guardrail:?}: the {HOSTED_ZONE_TIER_ADVANCED} tier offers every guardrail, \
-             so expected 200, got {} with body {}",
+            "case {guardrail:?}: the {HOSTED_ZONE_TIER_ADVANCED} tier offers every guardrail a \
+             request may name, so expected 200, got {} with body {}",
             reply.status, reply.body
         );
         let held = reported_status(&router, &zone_id, guardrail).await;
@@ -858,9 +904,9 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_loses
         "expected 200 moving back to {HOSTED_ZONE_TIER_STANDARD}, got {} with body {}",
         back.status, back.body
     );
-    for (guardrail, advanced_only) in ADVANCED_ONLY {
+    for (guardrail, gate, _) in GUARDRAIL_GATES {
         let held = reported_status(&router, &zone_id, guardrail).await;
-        let expected = if advanced_only {
+        let expected = if gate == Gate::AdvancedOnly {
             CHANGE_GUARDRAIL_DISABLED
         } else {
             CHANGE_GUARDRAIL_ENABLED

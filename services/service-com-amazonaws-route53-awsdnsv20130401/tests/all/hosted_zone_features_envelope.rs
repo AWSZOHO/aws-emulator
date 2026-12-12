@@ -4,22 +4,21 @@
 //! `HostedZone` serialises for the optional `Features` member.
 //!
 //! The rule under test: `HostedZone$Features` carries the zone's features
-//! configuration, so every response that projects a zone fills the CONTAINER with the
-//! status of each feature of it that APPLIES to that zone — and serialises the container
-//! exactly where there is such a status, so a zone no feature of it applies to is
-//! projected without the container rather than with an empty one.
+//! configuration, so every response that projects a zone opens the CONTAINER and fills it
+//! with the status THAT ZONE is in for each feature of it that applies to the zone.
 //! Which statuses it carries is the zone's own state: the accelerated-recovery status of
 //! every PUBLIC zone, which an accepted `UpdateHostedZoneFeatures` (the one operation this
 //! API version configures a feature with) moves and which is OFF until one does, and the
-//! public-DNS fallback posture every zone is in, which the
-//! ACCOUNT-WIDE listing reports for every zone it projects while the single-zone
-//! projections report the fallback status only for a zone the feature was turned on for.
-//! A private hosted zone is answered only inside its VPCs, so neither recovery feature
-//! applies to it and its single-zone projections carry no container.
+//! public-DNS fallback posture every zone is in, which the ACCOUNT-WIDE listing reports for
+//! every zone it projects as the single-zone projections do. A private hosted zone is
+//! answered only inside its VPCs, so accelerated recovery cannot be configured on it and
+//! its projections report no status for that feature, while the statuses every zone has are
+//! reported for it too.
 //!
 //! The per-guardrail set the container carries beside those statuses is the
-//! guardrail tests' rule: the SERVICE's published guardrails, one entry per guardrail,
-//! each carrying that guardrail's status on the zone the container belongs to.
+//! guardrail tests' rule: the SERVICE's published guardrails, one entry per guardrail that
+//! applies to the zone the container belongs to, each carrying that guardrail's status on
+//! it.
 //!
 //! The LAST test is the projection's own invariant: the projection belongs to the SHAPE,
 //! so a reader reports the same members of a zone as the create it follows — the container
@@ -82,9 +81,8 @@ const SETTLE_POLL: Duration = Duration::from_millis(25);
 
 /// The members `HostedZoneFeatures` declares, from
 /// `smithy_query(query="shape", shape="com.amazonaws.route53#HostedZoneFeatures")`:
-/// the accelerated-recovery status and the failure reasons of a features
-/// change, neither of which a zone has a status for until a features update
-/// configures one, the public-DNS fallback status every zone has, and the
+/// the accelerated-recovery status a zone the feature applies to is in, the failure
+/// reasons of a features change, the public-DNS fallback status every zone has, and the
 /// Change History feature the zone's TIER decides.
 ///
 /// `pub(crate)` so a sibling suite holding a listed zone's container to the
@@ -194,19 +192,7 @@ fn features_of<'a>(case: &str, reply: &'a Reply, zones: usize) -> Vec<&'a str> {
 /// `AcceleratedRecoveryStatus`, `fallback` for the zone's public-DNS fallback
 /// status, and nothing for the members the zone's state does not fill.
 fn assert_features(case: &str, block: &str, status: Option<&str>, fallback: Option<&str>) {
-    // A zone none of the container's features applies to is projected with the container
-    // open and EMPTY: the member is a structure, so what is inside it is the zone's
-    // statuses and there are none to report.
-    if status.is_none() && fallback.is_none() {
-        assert!(
-            element_text(block, "AcceleratedRecoveryStatus").is_none()
-                && element_text(block, PUBLIC_DNS_FALLBACK_STATUS).is_none(),
-            "case {case:?}: a zone with no applicable feature reports no status in its \
-             Features container, got {block:?}"
-        );
-    }
-    // Reported exactly where the feature applies, with the off status — nothing
-    // this API version models turns it on.
+    // Reported exactly where the feature applies, with the posture the zone is in.
     let reported_fallback = element_text(block, PUBLIC_DNS_FALLBACK_STATUS);
     assert_eq!(
         reported_fallback.as_deref(),
@@ -454,10 +440,10 @@ struct ZoneRow {
 
 impl ZoneRow {
     /// The public-DNS fallback status a SINGLE-ZONE projection of this zone must
-    /// report: NONE, on a public zone as on a private one — those projections
-    /// report the fallback status of a zone the feature was turned ON for.
+    /// report: the POSTURE the zone is in, which every zone — public or private — has, and
+    /// which is off until something turns the feature on.
     fn expected_fallback(&self) -> Option<&'static str> {
-        None
+        Some(PUBLIC_DNS_FALLBACK_DISABLED)
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE projection of this zone must report
@@ -695,15 +681,21 @@ async fn the_features_container_reports_the_configured_feature_on_every_projecti
         // Straight after the call the zone is still moving to the setting.
         let read = get_zone(&router, zone_id).await;
         let blocks = features_of(case, &read, 1);
-        assert_features(case, blocks[0], Some(ACCELERATED_RECOVERY_ENABLING), None);
+        assert_features(
+            case,
+            blocks[0],
+            Some(ACCELERATED_RECOVERY_ENABLING),
+            Some(PUBLIC_DNS_FALLBACK_DISABLED),
+        );
     }
 
     // A zone nobody configured is projected with the container carrying the statuses that
-    // apply to it: the private rows here are the untouched ones, and neither recovery
-    // feature applies to a private zone, so they carry no container.
+    // apply to it: the private rows here are the untouched ones, and accelerated recovery
+    // cannot be configured on a private zone, so they report the fallback posture and no
+    // accelerated-recovery status.
     for (case, zone_id) in &untouched {
         let read = get_zone(&router, zone_id).await;
-        assert_one_zone_features(case, &read, None, None);
+        assert_one_zone_features(case, &read, None, Some(PUBLIC_DNS_FALLBACK_DISABLED));
     }
 
     // And the listing projects both kinds: every listed zone carries its own
@@ -803,8 +795,7 @@ struct FeatureState {
     /// the zone only reaches once the propagation span is up.
     settled: Option<&'static str>,
     /// The `AcceleratedRecoveryStatus` the `Features` container must report for a zone the
-    /// feature applies to, and `None` for a zone whose features nothing configured — whose
-    /// projection reports the OFF status the feature is in for it instead.
+    /// feature applies to, and `None` for a zone the feature cannot be configured on at all.
     expected: Option<&'static str>,
 }
 
@@ -816,7 +807,7 @@ fn feature_states() -> [FeatureState; 5] {
             case: "no features configuration at all",
             updates: &[],
             settled: None,
-            expected: None,
+            expected: Some(ACCELERATED_RECOVERY_DISABLED),
         },
         FeatureState {
             case: "an accepted enable, still moving",
@@ -927,12 +918,12 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
 }
 
 #[tokio::test]
-async fn no_single_zone_projection_reports_a_public_dns_fallback_status() {
-    // The other half of the rule: a single-zone projection reports the public-DNS fallback
-    // status only for a zone the feature was turned ON for, and no operation this API
-    // version models turns it on — so no single read of any zone, public or private,
-    // configured for the other feature or not, reports the member; what a configured zone
-    // does report is the feature it was configured for.
+async fn every_single_zone_projection_reports_the_zones_public_dns_fallback_posture() {
+    // The other half of the rule: every zone HAS public DNS fallback on or off, so a
+    // single-zone projection of any zone — public or private, configured for the other
+    // feature or not — reports the posture it is in, which is off until something turns the
+    // feature on; what a configured zone reports beside it is the feature it was configured
+    // for.
     // The account-wide listing, which reports every applicable zone's posture,
     // is asserted at the end.
     let router = router();
@@ -979,40 +970,33 @@ async fn no_single_zone_projection_reports_a_public_dns_fallback_status() {
             for block in features_blocks(&reply.body) {
                 let seen = fallback_status(block);
                 assert_eq!(
-                    seen, None,
-                    "case {case:?}: no container reports {PUBLIC_DNS_FALLBACK_STATUS}, got \
-                     {seen:?}; body {}",
+                    seen.as_deref(),
+                    Some(PUBLIC_DNS_FALLBACK_DISABLED),
+                    "case {case:?}: every container reports the zone's own \
+                     {PUBLIC_DNS_FALLBACK_STATUS}, got {seen:?}; body {}",
                     reply.body
                 );
             }
             // The public zone was configured for the other feature, so it reports that one;
-            // the private zone, which neither recovery feature applies to, carries no
-            // container at all.
-            let blocks = features_blocks(&reply.body);
+            // the private zone, which accelerated recovery cannot be configured on, reports
+            // none of that one — while the container itself is opened for either kind of zone.
+            let blocks = features_of(&case, &reply, 1);
             assert_eq!(
-                blocks.len(),
-                usize::from(!row.private),
-                "case {case:?}: the container is reported for a public zone and for no private \
-                 one, got {blocks:?}; body {}",
-                reply.body
+                element_text(blocks[0], "AcceleratedRecoveryStatus").is_some(),
+                !row.private,
+                "case {case:?}: the accelerated-recovery status is reported for a public zone \
+                 and for no private one; container {:?}",
+                blocks[0]
             );
-            if let Some(block) = blocks.first() {
-                assert!(
-                    element_text(block, "AcceleratedRecoveryStatus").is_some(),
-                    "case {case:?}: the accelerated-recovery status is reported for a public \
-                     zone; container {block:?}"
-                );
-            }
         }
 
         ids.push(zone_id);
     }
 
-    // The account-wide listing reports the posture of every zone it projects, so it opens
-    // one container per zone; the name-ordered listing projects each zone as the
-    // single-zone readers above do, so it reports the member for none and opens a
-    // container only for the zones a feature applies to.
-    let public_rows = rows.iter().filter(|row| !row.private).count();
+    // Both listings report the posture of every zone they project: the account-wide one
+    // from each zone's own state, the name-ordered one through the same single-zone
+    // projection the readers above answer with, and both project every zone of the account,
+    // so both open one container per zone.
     for (case, uri, containers, expected) in [
         (
             "ListHostedZones",
@@ -1023,8 +1007,8 @@ async fn no_single_zone_projection_reports_a_public_dns_fallback_status() {
         (
             "ListHostedZonesByName",
             "/2013-04-01/hostedzonesbyname",
-            public_rows,
-            None,
+            rows.len(),
+            Some(PUBLIC_DNS_FALLBACK_DISABLED),
         ),
     ] {
         let listed = call(&router, "GET", uri, "").await;
@@ -1045,8 +1029,8 @@ async fn no_single_zone_projection_reports_a_public_dns_fallback_status() {
         );
     }
 
-    // A zone whose OTHER feature was configured reports that feature's status and nothing
-    // beside it: reporting one feature never invents another.
+    // A zone whose OTHER feature was configured reports that feature's status beside the
+    // posture it is in: reporting one feature never invents another.
     let public = ids
         .first()
         .expect("the table creates at least one zone")
@@ -1063,8 +1047,9 @@ async fn no_single_zone_projection_reports_a_public_dns_fallback_status() {
         .to_string();
     let seen = fallback_status(&block);
     assert_eq!(
-        seen, None,
-        "a configured public zone reports no {PUBLIC_DNS_FALLBACK_STATUS}, got {seen:?}; \
+        seen.as_deref(),
+        Some(PUBLIC_DNS_FALLBACK_DISABLED),
+        "a configured public zone reports the fallback posture it is in, got {seen:?}; \
          body {body}"
     );
 }
@@ -1503,11 +1488,10 @@ impl PostureRow {
     }
 
     /// The public-DNS fallback status a SINGLE-ZONE read of this zone must
-    /// report: the status of a feature something turned ON for it, and nothing
-    /// otherwise — those projections report the fallback status of a zone the feature was
-    /// turned on for rather than the posture of every applicable feature.
+    /// report: the POSTURE the zone's own state holds, which every zone has — the same
+    /// posture the listing reports for it.
     fn read_fallback(&self) -> Option<&'static str> {
-        (!self.private && self.fallback_on).then_some(PUBLIC_DNS_FALLBACK_ENABLED)
+        self.listed_fallback()
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE read of this zone must report: the
@@ -1707,9 +1691,9 @@ async fn the_zone_listing_reports_each_zones_own_fallback_posture() {
         );
     }
 
-    // The off POSTURE is the listing's projection: the same zone read on its own
-    // reports the features something configured on it — the fallback status only
-    // where the feature was turned on for it, and none where nothing did.
+    // The listing's rows and the zone's OWN read are projections of the same zone: the
+    // read reports the posture the zone is in for the fallback feature, and the status of
+    // the recovery feature where the zone can have one.
     for ((case, zone_id), row) in ids.iter().zip(rows.iter()) {
         let read = get_zone(&router, zone_id).await;
         assert_eq!(
@@ -2193,6 +2177,26 @@ pub(crate) const PUBLISHED_GUARDRAILS: [&str; 6] = [
     "ACTIVE_DELEGATION_CHECK",
 ];
 
+/// The guardrails Route 53 has turned ON for a zone it has just created.
+///
+/// Pinned here rather than taken from the service's own set, for the same reason
+/// [`PUBLISHED_GUARDRAILS`] is. Source: the `ChangeGuardrails` container Route 53 answers
+/// a newly created zone's projection with, which reports these two on and the rest off.
+///
+/// `pub(crate)` so the sibling guardrail suite expects the same starting set.
+pub(crate) const GUARDRAILS_ON_A_NEW_ZONE: [&str; 2] =
+    ["NS_FORMAT_CHECK", "NS_DELEGATION_AUTHORITY_CHECK"];
+
+/// The guardrails that apply only to a PUBLIC hosted zone, which a projection of a private
+/// one therefore reports no entry for.
+///
+/// Source: `ChangeGuardrail$Name`'s own documentation of the delegation-authority check —
+/// "This guardrail applies only to public hosted zones"
+/// (`smithy_query(query="doc", shape="ChangeGuardrail", member="Name")`).
+///
+/// `pub(crate)` for the same reason [`GUARDRAILS_ON_A_NEW_ZONE`] is.
+pub(crate) const PUBLIC_ZONE_ONLY_GUARDRAILS: [&str; 1] = ["NS_DELEGATION_AUTHORITY_CHECK"];
+
 /// Turn one change guardrail ON for one zone of the store, as whatever enables a guardrail
 /// leaves it.
 ///
@@ -2243,12 +2247,15 @@ fn read_guardrail_set(block: &str) -> Option<Vec<(String, String)>> {
     Some(entries)
 }
 
-/// The set a projection of a zone must report, with `on` the guardrails turned on for that
-/// zone: one entry per published guardrail, in the published order, each carrying that
-/// guardrail's status on the zone.
-fn expected_guardrail_set(on: &[&str]) -> Vec<(String, String)> {
+/// The set a projection of a zone must report: one entry per published guardrail that
+/// APPLIES to the zone, in the published order, each carrying that guardrail's status on it
+/// — the guardrails `on` names reported on and the rest off.
+///
+/// `pub(crate)` so the sibling guardrail suite holds a projection to the same set.
+pub(crate) fn expected_guardrail_set(private: bool, on: &[&str]) -> Vec<(String, String)> {
     PUBLISHED_GUARDRAILS
         .iter()
+        .filter(|guardrail| !(private && PUBLIC_ZONE_ONLY_GUARDRAILS.contains(guardrail)))
         .map(|guardrail| {
             let status = if on.contains(guardrail) {
                 CHANGE_GUARDRAIL_ENABLED
@@ -2260,27 +2267,16 @@ fn expected_guardrail_set(on: &[&str]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Assert the one zone a reply projects reports exactly the set `on` leaves it in, or no
-/// container at all when no feature of it — the guardrails among them — applies to the
-/// zone.
-fn assert_guardrail_set(case: &str, reply: &Reply, on: Option<&[&str]>) {
-    let Some(on) = on else {
-        let blocks = features_blocks(&reply.body);
-        assert!(
-            blocks.is_empty(),
-            "case {case:?}: a zone the guardrails do not apply to, and that holds no other \
-             feature status either, carries no Features container, got {blocks:?}; body {}",
-            reply.body
-        );
-        return;
-    };
+/// Assert the one zone a reply projects reports exactly the set `on` leaves it in, over the
+/// guardrails that apply to a zone of its kind.
+fn assert_guardrail_set(case: &str, reply: &Reply, private: bool, on: &[&str]) {
     let blocks = features_of(case, reply, 1);
     let reported = read_guardrail_set(blocks[0]);
     assert_eq!(
         reported.as_deref(),
-        Some(expected_guardrail_set(on).as_slice()),
-        "case {case:?}: expected one entry per published guardrail, in order, got \
-         {reported:?}; container {:?}",
+        Some(expected_guardrail_set(private, on).as_slice()),
+        "case {case:?}: expected one entry per guardrail that applies to the zone, in order, \
+         got {reported:?}; container {:?}",
         blocks[0]
     );
 }
@@ -2288,10 +2284,11 @@ fn assert_guardrail_set(case: &str, reply: &Reply, on: Option<&[&str]>) {
 #[tokio::test]
 async fn every_single_zone_projection_reports_a_status_for_every_change_guardrail() {
     // The rule inside the container: the guardrails are the SERVICE's published set, so a
-    // projection of a zone they apply to reports one entry per guardrail, in the published
-    // order, each carrying that guardrail's status on THAT zone — the off status until
-    // something turns it on. A private zone is answered only inside its VPCs, so no
-    // guardrail applies to it and its projections carry no set. The rows span the zones
+    // projection of a zone reports one entry per guardrail that APPLIES to that zone, in
+    // the published order, each carrying that guardrail's status on it — the status a new
+    // zone starts the guardrail in until something changes it. A private zone is answered
+    // only inside its VPCs, so the guardrail documented as applying "only to public hosted
+    // zones" is not reported for it while the rest of the set is. The rows span the zones
     // (label count, public/private, commented or not) and every single-zone projection of
     // each; the account-wide listing's summary rows are asserted at the end.
     let router = router();
@@ -2316,9 +2313,8 @@ async fn every_single_zone_projection_reports_a_status_for_every_change_guardrai
             "case {:?}: expected 200 from UpdateHostedZoneComment, got {} with body {}",
             row.case, updated.status, updated.body
         );
-        // Nothing turned a guardrail on, so every entry reports the off status; a private
-        // zone reports no entry at all.
-        let expected: Option<&[&str]> = if row.private { None } else { Some(&[]) };
+        // Nothing changed a guardrail, so every entry reports the status a new zone starts
+        // it in; a private zone reports no entry for the public-only guardrail.
         for (reader, reply) in [
             ("CreateHostedZone", created),
             ("GetHostedZone", get_zone(&router, &zone_id).await),
@@ -2327,7 +2323,8 @@ async fn every_single_zone_projection_reports_a_status_for_every_change_guardrai
             assert_guardrail_set(
                 &format!("{} projected by {reader}", row.case),
                 &reply,
-                expected,
+                row.private,
+                &GUARDRAILS_ON_A_NEW_ZONE,
             );
         }
     }
@@ -2385,6 +2382,12 @@ async fn the_status_of_each_guardrail_is_read_off_the_zone_it_is_turned_on_for()
         );
         let untouched_id = bare_zone_id(&untouched);
         turn_guardrail_on(&engine, &configured_id, guardrail);
+        // The zone starts with the guardrails Route 53 creates one with, so the set it
+        // reports is those plus the one turned on here.
+        let mut on: Vec<&str> = GUARDRAILS_ON_A_NEW_ZONE.to_vec();
+        if !on.contains(guardrail) {
+            on.push(guardrail);
+        }
 
         for (reader, reply) in [
             ("GetHostedZone", get_zone(&router, &configured_id).await),
@@ -2396,13 +2399,15 @@ async fn the_status_of_each_guardrail_is_read_off_the_zone_it_is_turned_on_for()
             assert_guardrail_set(
                 &format!("{guardrail:?} turned on, projected by {reader}"),
                 &reply,
-                Some(&[guardrail]),
+                false,
+                &on,
             );
         }
         assert_guardrail_set(
             &format!("the zone beside the one {guardrail:?} is turned on for"),
             &get_zone(&router, &untouched_id).await,
-            Some(&[]),
+            false,
+            &GUARDRAILS_ON_A_NEW_ZONE,
         );
     }
 }
@@ -2526,14 +2531,14 @@ async fn no_reader_of_a_zone_reports_fewer_members_than_the_create_it_follows() 
 
         // The comparisons above hold the readers to the create; this names the member the
         // comparison is here for, so projections that all dropped it alike would still be
-        // caught. The container is reported exactly where the zone has a feature status.
-        assert_eq!(
+        // caught. Every zone has at least the statuses every zone has, so every projected
+        // zone opens the container.
+        assert!(
             created_members
                 .iter()
                 .any(|member| member.as_str() == "Features"),
-            row.expected_accelerated().is_some(),
-            "case {:?}: the Features container is opened exactly where the zone has a feature \
-             status to report, got the members {created_members:?}",
+            "case {:?}: every projected hosted zone opens its Features container, got the \
+             members {created_members:?}",
             row.case
         );
     }

@@ -14,10 +14,12 @@
 //!    `UpdateHostedZoneFeatures` is propagating and the settled one afterwards — so a
 //!    client can read the feature's state off any of the three readers instead of having
 //!    to tell "off" from "not reported".
-//! 2. The optional container is serialised exactly where there IS such a status: a private
-//!    hosted zone is "visible only in the VPCs that you specify", the feature cannot be
-//!    configured on one and no other feature of the container applies to it either, so its
-//!    projections carry no container at all rather than an empty one.
+//! 2. The optional container is serialised for EVERY zone, because every zone has feature
+//!    state of its own to report: the public-DNS fallback posture it is in, the Change
+//!    History status its tier decides and the guardrails that apply to it. A private hosted
+//!    zone is "visible only in the VPCs that you specify" and accelerated recovery cannot
+//!    be configured on one, so its container reports no status for that feature while
+//!    carrying the statuses every zone has.
 //!
 //! One zone read by one operation is ONE row of that class, so the tables below span it:
 //! zones differing in label count, in trailing dot, in whether they carry a comment, in
@@ -309,12 +311,14 @@ async fn every_single_zone_reader_reports_the_same_container_for_one_zone() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_container_is_serialised_exactly_where_the_zone_has_a_feature_status() {
+async fn the_container_is_serialised_for_every_projected_zone() {
     // The rule's other half: `HostedZone$Features` is OPTIONAL, and an optional member
-    // reports state that exists — so every projection of a zone a feature applies to
-    // carries the container, and a zone none applies to (a private hosted zone) carries no
-    // container at all rather than an empty one. The rows span the zones; the readers span
-    // every single-zone projection of a `HostedZone`.
+    // reports state that exists — and EVERY zone has feature state of its own to report:
+    // the public-DNS fallback posture it is in, the Change History status its tier decides
+    // and the guardrails that apply to it, beside the accelerated-recovery status a public
+    // zone has. So every projection of every zone carries the container, a private hosted
+    // zone included. The rows span the zones; the readers span every single-zone projection
+    // of a `HostedZone`.
     let router = router();
     for (index, row) in zone_rows().iter().enumerate() {
         let created = create_zone(
@@ -338,22 +342,31 @@ async fn the_container_is_serialised_exactly_where_the_zone_has_a_feature_status
             ("GetHostedZone", &read),
             ("UpdateHostedZoneComment", &updated),
         ] {
-            let carries = features_container(reply).is_some();
-            assert_eq!(
-                carries,
-                !row.private,
-                "case {:?} read by {reader}: the Features container is serialised exactly \
-                 where a feature of it applies to the zone, got carries={carries} with body {}",
-                row.case, reply.body
+            let container = features_container(reply);
+            assert!(
+                container.is_some(),
+                "case {:?} read by {reader}: every projected zone carries its Features \
+                 container, got body {}",
+                row.case,
+                reply.body
             );
             // Looked for in the RAW body too, because an empty container carries no text
             // and `<Features/>` is the same empty container as `<Features></Features>`.
-            assert_eq!(
+            assert!(
                 reply.body.contains("<Features"),
-                !row.private,
-                "case {:?} read by {reader}: a zone no feature of the container applies to \
-                 opens no container at all, got body {}",
-                row.case, reply.body
+                "case {:?} read by {reader}: every projected zone opens the container, got \
+                 body {}",
+                row.case,
+                reply.body
+            );
+            // And it is not that empty container: the statuses every zone has are inside
+            // it, the fallback posture among them.
+            let inside = container.unwrap_or_default();
+            assert!(
+                inside.contains("<PublicDNSFallbackStatus>"),
+                "case {:?} read by {reader}: the container carries the statuses the zone \
+                 has, got {inside:?}",
+                row.case
             );
         }
     }

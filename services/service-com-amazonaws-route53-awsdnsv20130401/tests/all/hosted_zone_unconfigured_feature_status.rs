@@ -4,8 +4,8 @@
 //! reports for a zone nothing has configured: a single-zone projection reports the status
 //! of every feature that APPLIES to the zone, and accelerated recovery applies to every
 //! public zone, so such a zone reports the OFF status for it rather than leaving the member
-//! out — while a private zone, which the feature cannot be configured on, reports none and
-//! carries no `Features` container at all.
+//! out — while a private zone, which the feature cannot be configured on, reports none of
+//! that feature beside the statuses every zone has.
 //!
 //! Reporting the OFF status is what the WRITE path reads as well: a disable asked for on a
 //! zone whose accelerated recovery is already off asks for no change and is refused as
@@ -73,10 +73,10 @@ impl ZoneRow {
         self.config.to_string()
     }
 
-    /// The `AcceleratedRecoveryStatus` any projection of this row's zone must report while
-    /// nothing has configured the feature on it: the OFF status on a public zone, which the
-    /// feature applies to and is off for until something turns it on, and NOTHING on a
-    /// private zone, which it cannot be configured on.
+    /// The `AcceleratedRecoveryStatus` any SINGLE-ZONE projection of this row's zone must
+    /// report while nothing has configured the feature on it: the OFF status on a public
+    /// zone, which the feature applies to and is off for until something turns it on, and
+    /// NOTHING on a private zone, which it cannot be configured on.
     ///
     /// Kept a row accessor so a table row names what a projection of THAT row must carry
     /// in one place.
@@ -159,17 +159,17 @@ fn assert_status(case: &str, reader: &str, reply: &Reply, expected: Option<&str>
     );
 }
 
-/// Assert the reply carries the `Features` container exactly where the zone it projects
-/// has a feature status to report: a zone no feature of the container applies to carries
-/// no container rather than an empty one.
-fn assert_container(case: &str, reader: &str, reply: &Reply, expected: Option<&str>) {
+/// Assert the reply carries the `Features` container for the zone it projects: every zone
+/// has at least the statuses every zone has — its public-DNS fallback posture, the Change
+/// History status its tier decides and the guardrails that apply to it — so the container
+/// is opened whether or not the accelerated-recovery status is one of its children.
+fn assert_container(case: &str, reader: &str, reply: &Reply) {
     // Looked for in the RAW body, because an empty container carries no text to flatten,
     // and `<Features/>` is the same empty container as `<Features></Features>`.
-    assert_eq!(
+    assert!(
         reply.body.contains("<Features"),
-        expected.is_some(),
-        "case {case:?} read by {reader}: the Features container is reported exactly where the \
-         zone has a feature status ({expected:?}), got body {}",
+        "case {case:?} read by {reader}: every projected zone carries its Features \
+         container, got body {}",
         reply.body
     );
 }
@@ -183,8 +183,8 @@ async fn every_projection_of_a_zone_nothing_configured_reports_the_off_status() 
     // The rule: a projection reports the status of every feature that APPLIES to the zone,
     // so while nothing has configured accelerated recovery, every single-zone projection of
     // a PUBLIC zone reports the OFF status for it, and a private zone — which the feature
-    // cannot be configured on — reports none and carries no container. The rows span the
-    // zone; the readers span every single-zone projection of a `HostedZone`.
+    // cannot be configured on — reports none of it. The rows span the zone; the readers
+    // span every single-zone projection of a `HostedZone`.
     let router = router();
     let rows = zone_rows();
     let mut ids = Vec::new();
@@ -192,12 +192,7 @@ async fn every_projection_of_a_zone_nothing_configured_reports_the_off_status() 
     for (index, row) in rows.iter().enumerate() {
         let (created, zone_id) = create_row(&router, row, &format!("unconfigured-{index}")).await;
         assert_status(row.case, "CreateHostedZone", &created, row.expected_status());
-        assert_container(
-            row.case,
-            "CreateHostedZone",
-            &created,
-            row.expected_status(),
-        );
+        assert_container(row.case, "CreateHostedZone", &created);
 
         let read = get_zone(&router, &zone_id).await;
         assert_eq!(
@@ -206,7 +201,7 @@ async fn every_projection_of_a_zone_nothing_configured_reports_the_off_status() 
             row.case, read.status, read.body
         );
         assert_status(row.case, "GetHostedZone", &read, row.expected_status());
-        assert_container(row.case, "GetHostedZone", &read, row.expected_status());
+        assert_container(row.case, "GetHostedZone", &read);
 
         let updated = update_comment(&router, &zone_id, "a later comment").await;
         assert_eq!(
@@ -220,12 +215,7 @@ async fn every_projection_of_a_zone_nothing_configured_reports_the_off_status() 
             &updated,
             row.expected_status(),
         );
-        assert_container(
-            row.case,
-            "UpdateHostedZoneComment",
-            &updated,
-            row.expected_status(),
-        );
+        assert_container(row.case, "UpdateHostedZoneComment", &updated);
 
         // A read is a report: reading the zone again reports the same thing, so no reader
         // above configured anything on the way past.
@@ -326,12 +316,7 @@ async fn a_disable_on_a_zone_nothing_configured_is_refused_and_changes_no_read()
             &read,
             row.expected_status(),
         );
-        assert_container(
-            row.case,
-            "GetHostedZone after the refusal",
-            &read,
-            row.expected_status(),
-        );
+        assert_container(row.case, "GetHostedZone after the refusal", &read);
     }
 }
 

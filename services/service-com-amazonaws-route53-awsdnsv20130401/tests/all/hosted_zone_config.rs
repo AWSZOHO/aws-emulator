@@ -19,12 +19,12 @@
 //! 3. `GetHostedZone` reports the zone's deletion protection alongside it, read
 //!    off the zone — `false` for every zone here, because this API version
 //!    carries no operation that turns it on.
-//! 4. The `Config` carries the TIER the zone is in beside those two, for a zone that is
-//!    in one: the state a projection reports is the state the zone holds, so a public
-//!    zone's config carries its tier on every projection of it and a private zone's
-//!    carries none. The tier table below spans the zones and asserts every row on all
-//!    three single-zone projections, and the account-wide listing's summary rows beside
-//!    them.
+//! 4. The `Config` carries the TIER the zone is in beside those two: every hosted zone is
+//!    in a tier and "Route 53 always returns this value"
+//!    (`HostedZoneConfig$HostedZoneTier`), so every single-zone projection of a zone —
+//!    private as well as public — carries it. The tier table below spans the zones and
+//!    asserts every row on all three single-zone projections, and the account-wide
+//!    listing's summary rows beside them.
 //!
 //! Every test drives the service through the real router, using the SAME
 //! harness `hosted_zone_records` uses, so what is asserted is the HTTP/restXml
@@ -506,8 +506,7 @@ fn config_tier(case: &str, reply: &Reply) -> Option<String> {
     element_text(block, "HostedZoneTier")
 }
 
-/// One row of the tier table: how the zone is created, and whether it is private — which
-/// is what decides whether it is in a tier at all.
+/// One row of the tier table: how the zone is created, and whether it is private.
 struct TierRow {
     case: &'static str,
     name: &'static str,
@@ -518,10 +517,11 @@ struct TierRow {
 
 impl TierRow {
     /// The `HostedZoneTier` a single-zone projection of this zone must report: the tier
-    /// every zone is created in, and nothing for a private zone, which is answered only
-    /// inside its VPCs and so is in no tier.
+    /// every zone is created in — "if you don't specify a tier when you create a hosted
+    /// zone, Route 53 uses `STANDARD`. Route 53 always returns this value"
+    /// (`HostedZoneConfig$HostedZoneTier`), for a private zone as for a public one.
     fn expected_tier(&self) -> Option<&'static str> {
-        (!self.private).then_some(HOSTED_ZONE_TIER_STANDARD)
+        Some(HOSTED_ZONE_TIER_STANDARD)
     }
 }
 
@@ -573,12 +573,13 @@ fn tier_rows() -> [TierRow; 6] {
 
 #[tokio::test]
 async fn every_single_zone_projection_reports_the_tier_the_zone_is_in() {
-    // The rule: a hosted-zone projection reports the state the zone HOLDS, so the `Config`
-    // of a zone that is in a tier carries that tier and the `Config` of a zone that is in
-    // none carries no tier element at all — and because the projection is the shape's, not
-    // one operation's, the create, the single read and the comment update all report it
-    // alike. A comment update writes only the comment, so the tier it answers with is the
-    // one the zone was created in.
+    // The rule: every hosted zone is in a tier and a single-zone projection reports it —
+    // "Route 53 always returns this value" (`HostedZoneConfig$HostedZoneTier`) — so the
+    // `Config` of a zone created without a tier carries the one Route 53 uses for it,
+    // whether the zone is answered on the public internet or only inside its VPCs. Because
+    // the projection is the shape's, not one operation's, the create, the single read and
+    // the comment update all report it alike. A comment update writes only the comment, so
+    // the tier it answers with is the one the zone was created in.
     let router = router();
     for (index, row) in tier_rows().iter().enumerate() {
         let created = create_zone(&router, row.name, &format!("tier-ref-{index}"), row.extra).await;
@@ -606,6 +607,15 @@ async fn every_single_zone_projection_reports_the_tier_the_zone_is_in() {
                 row.expected_tier(),
                 "case {case:?}: expected Config/HostedZoneTier {:?}, got {reported:?}; body {}",
                 row.expected_tier(),
+                reply.body
+            );
+            // The tier is reported BESIDE the private flag, so a row whose zone is
+            // answered only inside its VPCs is reported as private and in a tier.
+            assert_eq!(
+                reply.first("HostedZone/Config/PrivateZone"),
+                Some(if row.private { "true" } else { "false" }),
+                "case {case:?}: expected the private flag {}; body {}",
+                row.private,
                 reply.body
             );
         }

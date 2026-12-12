@@ -167,7 +167,7 @@ use crate::state::{
     HOSTED_ZONE_ALREADY_EXISTS_MESSAGE, HOSTED_ZONE_TIER_STANDARD, MAX_HOSTED_ZONES,
     MAX_HOSTED_ZONES_PER_DELEGATION_SET,
 };
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 /// The TTL, in seconds, of the NS record Route 53 creates at a new zone's apex.
 ///
@@ -469,26 +469,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             associated_vpc = Some((vpc_id.to_string(), vpc_region.to_string()));
         }
 
-        // The guardrail statuses the create asks for, applied to the set a new zone starts
-        // with: every guardrail off. Held against the tier the new zone is created in,
-        // because the tier decides which guardrails the zone may turn on. Decided from the
-        // request alone, so it is settled before the shared state lock is taken.
-        let mut enabled_change_guardrails = BTreeSet::new();
-        if let Some(requested) = input.change_guardrails.as_deref() {
-            change_guardrails::apply(
-                &mut enabled_change_guardrails,
-                requested,
-                // The tier a projection of the new zone will report: the one every zone is
-                // created in, and none at all for a private zone, which is in no tier.
-                (!private_zone).then_some(HOSTED_ZONE_TIER_STANDARD),
-            )
-            .map_err(|problem| {
-                CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
-                    message: Some(problem),
-                })
-            })?;
-        }
-
         // WHO submitted the change batch this create records in the zone's change history:
         // the principal the request speaks for, as the token service reports it. Resolved
         // BEFORE this service's store is locked, because no handler holds two services'
@@ -595,6 +575,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let id = store.mint_zone_id();
+        // The guardrail statuses the create asks for, applied to the set a new zone starts
+        // with: the guardrails Route 53 turns on for every hosted zone it creates
+        // (`change_guardrails::ENABLED_BY_DEFAULT`). Held against the tier every new zone
+        // is created in and named by the id the zone would carry, through the ONE helper
+        // the features update applies a list with — so what a create may ask for and what
+        // an update may ask for cannot drift apart.
+        let mut enabled_change_guardrails = change_guardrails::on_a_new_zone();
+        if let Some(requested) = input.change_guardrails.as_deref() {
+            change_guardrails::apply(
+                &mut enabled_change_guardrails,
+                requested,
+                HOSTED_ZONE_TIER_STANDARD,
+                &id,
+            )
+            .map_err(|problem| {
+                CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(problem),
+                })
+            })?;
+        }
         let mut records = BTreeMap::new();
         for record in default_apex_records(&name, &name_servers) {
             records.insert(RecordKey::of_record(&record), record);
@@ -648,7 +648,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tier: HOSTED_ZONE_TIER_STANDARD.to_string(),
             created_at_millis: now_millis(),
             // The guardrail statuses the create asks for, over the set a new zone starts
-            // with: every guardrail off.
+            // with: the guardrails Route 53 turns on for every hosted zone it creates.
             enabled_change_guardrails,
             // `CreateHostedZone` carries no protection input; a record set is protected
             // afterwards, through `CreateResourceRecordSetProtections`.

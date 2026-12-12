@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The CHANGE GUARDRAILS a hosted zone has turned on, which of them the zone's TIER offers,
-//! and how a change batch is held against the ones that are on.
+//! The CHANGE GUARDRAILS a hosted zone has turned on, which of them apply to a zone at all,
+//! which of them the zone's TIER offers, and how a change batch is held against the ones
+//! that are on.
 //!
 //! `ChangeGuardrail`'s own documentation: "A Change Guardrail and its status. A Change
 //! Guardrail checks each change to the records in a hosted zone, and rejects the change if
@@ -17,16 +18,35 @@
 //! `CreateHostedZone$ChangeGuardrails` and `UpdateHostedZoneFeatures$ChangeGuardrails` are
 //! the two requests that set it.
 //!
+//! Three properties of the catalog are the service's rather than the caller's, and every
+//! projection and every write reads them from here:
+//!
+//! * which guardrails a NEW zone has on ([`ENABLED_BY_DEFAULT`]) — a zone is created with
+//!   the checks Route 53 applies to every hosted zone already turned on, and the create's
+//!   own list is applied OVER that set;
+//! * which guardrails the SERVICE manages itself ([`MANAGED_BY_ROUTE53`]) — a check Route 53
+//!   applies for its own sake is not one a request can turn on or off for a zone;
+//! * which guardrails APPLY to a zone at all ([`applies_to_zone`]) — a guardrail whose
+//!   documented scope is the public namespace is not a check a private hosted zone can be
+//!   held to, so no projection of such a zone reports it;
+//! * which guardrails the zone's TIER lets a request turn on or off ([`available_in_tier`]) —
+//!   "The tier of the hosted zone determines which guardrails it includes and which ones you
+//!   can turn on" (`ChangeGuardrail$Name`).
+//!
 //! A request names SOME guardrails and a status for each, so it is applied to the set the
 //! zone holds rather than replacing it: a guardrail the request does not name keeps the
 //! status it had. The whole request is validated before anything is committed, so a request
 //! naming one unusable entry leaves the zone exactly as it was.
 //!
 //! Of the guardrails a zone can turn on, [`change_problems`] evaluates `NS_OCCLUSION_CHECK`:
-//! it is the one whose refusal this emulator has observed Route 53 word, and each of the
-//! other five waits on the same evidence for its own — so a zone that has turned one of those
-//! on still sees its changes applied. Every guardrail this module DOES evaluate is evaluated
-//! for every zone that has turned it on.
+//! it is the one whose refusal this emulator has observed Route 53 word, and the one whose
+//! subject — where a record set STANDS in the zone's own name tree — is state this store
+//! holds. Each of the other five waits on the same evidence, and on state the emulator does
+//! not hold: whether an NS value really names a Route 53 name server and whether the
+//! delegation target hosts the subdomain are facts about ANOTHER zone's name servers, and
+//! whether a record still answers queries is a fact about live traffic — so a zone that has
+//! turned one of those on reports it on and still sees its changes applied. Every guardrail
+//! this module DOES evaluate is evaluated for every zone that has turned it on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,6 +56,77 @@ use crate::state::{
     dns_sort_key, DnsNameKey, RecordKey, StoredZone, CHANGE_GUARDRAILS,
     CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED, HOSTED_ZONE_TIER_ADVANCED,
 };
+
+/// The guardrail that "rejects an NS record whose value looks like a Route 53 name server
+/// but isn't one" (`ChangeGuardrail$Name`).
+pub const NS_FORMAT_CHECK: &str = "NS_FORMAT_CHECK";
+
+/// The guardrail that "rejects an NS record that delegates a subdomain to Route 53 name
+/// servers that don't host it" and that, by the same documentation, "applies only to public
+/// hosted zones".
+pub const NS_DELEGATION_AUTHORITY_CHECK: &str = "NS_DELEGATION_AUTHORITY_CHECK";
+
+/// The guardrails ROUTE 53 manages itself, which no request can turn on or off for a hosted
+/// zone.
+///
+/// The format check "rejects an NS record whose value looks like a Route 53 name server but
+/// isn't one" (`ChangeGuardrail$Name`): what it guards is Route 53's OWN name-server
+/// namespace rather than anything about the zone, so the service applies it to every hosted
+/// zone and keeps it — a request naming it asks to configure a check that is not the zone's
+/// to configure, and is refused ([`managed_guardrail_message`]).
+pub const MANAGED_BY_ROUTE53: &[&str] = &[NS_FORMAT_CHECK];
+
+/// The guardrails a hosted zone is CREATED with turned on.
+///
+/// The two checks on the NS records a zone publishes — that an NS value naming a Route 53
+/// name server really is one, and that a delegation hands a subdomain to name servers that
+/// host it — are the checks Route 53 applies to a hosted zone it has just created: a new
+/// zone's projections report them on, so they are the status a zone HOLDS before any
+/// request configures a guardrail, and `CreateHostedZone$ChangeGuardrails` ("the optional
+/// Change Guardrails to turn on for the hosted zone") is applied over them. The remaining
+/// guardrails are optional checks a request turns on.
+pub const ENABLED_BY_DEFAULT: &[&str] = &[NS_FORMAT_CHECK, NS_DELEGATION_AUTHORITY_CHECK];
+
+/// The guardrails whose documented scope is the PUBLIC namespace, which a private hosted
+/// zone is outside of.
+///
+/// `ChangeGuardrail$Name` on the delegation-authority check: "This guardrail applies only to
+/// public hosted zones." A private hosted zone is "visible only in the VPCs that you
+/// specify" (`HostedZoneConfig$PrivateZone`) and delegates nothing from the public
+/// namespace, so the check is not one its changes can be held to.
+pub const PUBLIC_ZONE_ONLY: &[&str] = &[NS_DELEGATION_AUTHORITY_CHECK];
+
+/// The set of guardrails a NEW hosted zone has turned on ([`ENABLED_BY_DEFAULT`]).
+pub fn on_a_new_zone() -> BTreeSet<String> {
+    ENABLED_BY_DEFAULT
+        .iter()
+        .map(|guardrail| (*guardrail).to_string())
+        .collect()
+}
+
+/// Whether `guardrail` applies to a zone at all: every guardrail of the catalog applies to a
+/// public hosted zone, and a guardrail of [`PUBLIC_ZONE_ONLY`] applies to no private one.
+pub fn applies_to_zone(guardrail: &str, private_zone: bool) -> bool {
+    !(private_zone && PUBLIC_ZONE_ONLY.contains(&guardrail))
+}
+
+/// Whether `guardrail` is one Route 53 manages itself ([`MANAGED_BY_ROUTE53`]).
+pub fn is_managed(guardrail: &str) -> bool {
+    MANAGED_BY_ROUTE53.contains(&guardrail)
+}
+
+/// How the service words the refusal of a request naming a guardrail Route 53 manages
+/// itself: the zone the request asked about, and the guardrail it named.
+///
+/// The ONE place that refusal is worded, so the create and the features update state it
+/// identically. Both variable parts are read from the request: the hosted zone it addressed
+/// and the guardrail it named.
+pub fn managed_guardrail_message(zone_id: &str, guardrail: &str) -> String {
+    format!(
+        "Invalid features for hosted zone {zone_id}: {guardrail} is managed by Route 53 and \
+         cannot be enabled or disabled for a hosted zone"
+    )
+}
 
 /// The Change Guardrails only the `ADVANCED` tier offers.
 ///
@@ -83,24 +174,24 @@ pub fn retain_available_in_tier(enabled: &mut BTreeSet<String>, tier: &str) {
     enabled.retain(|name| available_in_tier(name, tier));
 }
 
-/// Apply the guardrail statuses `requested` asks for to the set of guardrails a zone has
-/// turned on, or report why the request cannot be applied.
+/// Apply the guardrail statuses `requested` asks for to the set of guardrails the zone
+/// `zone_id` has turned on, or report why the request cannot be applied.
 ///
-/// `tier` is the tier the zone is in ([`StoredZone::hosted_zone_tier`]) — `None` for a zone
-/// that is in no tier at all, which has no tier to hold a request against: a private hosted
-/// zone is "visible only in the VPCs that you specify" (`HostedZoneConfig$PrivateZone`), so it
-/// is in no tier, reports neither a `HostedZoneTier` nor a guardrail set, and
-/// `UpdateHostedZoneTier` refuses to move it between tiers — there is no tier of such a zone
-/// for this gate to hold a request against or to name in its refusal.
+/// `tier` is the tier the zone is in ([`StoredZone::hosted_zone_tier`]), which every hosted
+/// zone has — "Route 53 always returns this value" (`HostedZoneConfig$HostedZoneTier`) — and
+/// which decides the guardrails a request may name at all.
 ///
 /// `Err` carries the refusal text for the caller's `InvalidInput`: a name outside the
 /// service's catalog names no guardrail, a guardrail outside the zone's tier is no feature
-/// of that zone, a status outside the modelled pair is no status for one, and naming the
-/// same guardrail twice asks for two statuses at once.
+/// of that zone ([`feature_not_available_message`]), a guardrail Route 53 manages itself is
+/// not the zone's to configure ([`managed_guardrail_message`]), a status outside the
+/// modelled pair is no status for one, and naming the same guardrail twice asks for two
+/// statuses at once.
 pub fn apply(
     enabled: &mut BTreeSet<String>,
     requested: &[ChangeGuardrail],
-    tier: Option<&str>,
+    tier: &str,
+    zone_id: &str,
 ) -> Result<(), String> {
     let mut updated = enabled.clone();
     let mut named: Vec<&str> = Vec::with_capacity(requested.len());
@@ -114,7 +205,7 @@ pub fn apply(
         // A guardrail the zone's tier does not offer is not a feature of that zone, so a
         // request naming it asks for something the zone cannot have — whichever status it
         // asks for.
-        if let Some(tier) = tier.filter(|tier| !available_in_tier(&guardrail.name, tier)) {
+        if !available_in_tier(&guardrail.name, tier) {
             return Err(feature_not_available_message(&guardrail.name, tier));
         }
         if named.contains(&guardrail.name.as_str()) {
@@ -124,6 +215,11 @@ pub fn apply(
             ));
         }
         named.push(guardrail.name.as_str());
+        // A guardrail the SERVICE manages is on for every zone and stays on, so neither
+        // status can be asked for it.
+        if is_managed(&guardrail.name) {
+            return Err(managed_guardrail_message(zone_id, &guardrail.name));
+        }
         match guardrail.status.as_str() {
             CHANGE_GUARDRAIL_ENABLED => {
                 updated.insert(guardrail.name.clone());

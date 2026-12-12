@@ -1,23 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of ONE rule: which CHANGE GUARDRAILS a hosted zone has turned on is
-//! per-zone state, written by the two requests that carry a `ChangeGuardrails` list and
-//! read back by every single-zone projection of that zone.
+//! per-zone state — the set Route 53 turns on for a new zone, changed by the two requests
+//! that carry a `ChangeGuardrails` list — and it is read back by every single-zone
+//! projection of that zone.
 //!
 //! `CreateHostedZone$ChangeGuardrails` ("Specify the optional Change Guardrails to turn on
 //! for the hosted zone. Each entry specifies the name and status of a guardrail") and
 //! `UpdateHostedZoneFeatures$ChangeGuardrails` ("Specify the Change Guardrails to turn on
 //! or off for the hosted zone … Guardrails that aren't in the request keep their current
-//! status") are the two requests that set it, so the status a read reports for a guardrail
-//! is the one the last accepted request left — and a guardrail no accepted request named
-//! keeps the status it had.
+//! status") are the two requests that change it, so the status a read reports for a
+//! guardrail is the one the last accepted request left — and a guardrail no accepted
+//! request named keeps the status it had, which for a new zone is the one Route 53 created
+//! it with.
+//!
+//! Where the rule STOPS is the catalog's own: a guardrail Route 53 manages itself is not
+//! one a request can turn on or off, a guardrail the zone's TIER does not carry cannot be
+//! asked for either ("the tier of the hosted zone determines which guardrails it includes
+//! and which ones you can turn on", `ChangeGuardrail$Name`), and a guardrail documented as
+//! applying only to public hosted zones is reported for no private one.
 //!
 //! One guardrail named by one request is ONE row of that class, so the tables below span
-//! it: the subsets a request can name (one entry, several, every guardrail at once, in the
-//! published order and against it), both statuses an entry can ask for, and the two
-//! requests that carry the list, each read back through the create's own answer, the single
-//! read and the comment update, because the rule is about the zone's state rather than
-//! about one operation.
+//! it: the subsets a request can name (one entry, several, every guardrail the zone's tier
+//! carries, in the published order and against it), both statuses an entry can ask for, and
+//! the two requests that carry the list, each read back through the create's own answer,
+//! the single read and the comment update, because the rule is about the zone's state
+//! rather than about one operation.
 //!
 //! Every test drives the service through the real router, using the SAME harness the
 //! sibling hosted-zone suites use, so what is asserted is the HTTP/restXml behaviour a
@@ -26,27 +34,51 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
+    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED, HOSTED_ZONE_TIER_ADVANCED,
+    HOSTED_ZONE_TIER_STANDARD,
 };
 
-use crate::hosted_zone_features_envelope::{update_comment, PUBLISHED_GUARDRAILS};
+use crate::hosted_zone_change_history::update_tier_ok;
+use crate::hosted_zone_features_envelope::{
+    expected_guardrail_set, update_comment, GUARDRAILS_ON_A_NEW_ZONE, PUBLIC_ZONE_ONLY_GUARDRAILS,
+};
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
-
-/// The guardrails the tier EVERY zone is created in offers, which are the ones a request
-/// against a new zone can ask for: the published set
-/// ([`PUBLISHED_GUARDRAILS`]) less the ones only the `ADVANCED` tier offers
-/// (`change_guardrails::ADVANCED_TIER_GUARDRAILS`), whose own gate the sibling
-/// `change_guardrail_enforcement` suite covers.
-const STANDARD_TIER_GUARDRAILS: [&str; 3] = [
-    "NS_OCCLUSION_CHECK",
-    "NS_DELEGATION_AUTHORITY_CHECK",
-    "NS_FORMAT_CHECK",
-];
 
 /// The VPC the private row's zone is visible in — one the account HOLDS, because Route 53
 /// resolves the VPC a private-zone create names against the account's own inventory.
 const PRIVATE_ZONE_VPC: &str = "vpc-1a2b3c4d";
+
+/// A guardrail the SERVICE manages, which no request may turn on or off.
+///
+/// Source: the refusal Route 53 answers a request naming it with, quoted in
+/// [`managed_refusal`] below.
+const MANAGED_GUARDRAIL: &str = "NS_FORMAT_CHECK";
+
+/// A guardrail only the richer tier carries, which a request against a zone in the entry
+/// tier may not name.
+const ADVANCED_TIER_GUARDRAIL: &str = "ALIAS_TARGET_CHECK";
+
+/// A guardrail the entry tier carries, so a zone created in it may turn it on.
+const ENTRY_TIER_GUARDRAIL: &str = "NS_OCCLUSION_CHECK";
+
+/// A guardrail a new zone is created with ON, so a request may turn it OFF.
+const GUARDRAIL_ON_A_NEW_ZONE: &str = "NS_DELEGATION_AUTHORITY_CHECK";
+
+/// How the service words the refusal of a request naming a guardrail it manages itself:
+/// fixed text with the hosted zone the request addressed and the guardrail it named.
+fn managed_refusal(zone_id: &str, guardrail: &str) -> String {
+    format!(
+        "Invalid features for hosted zone {zone_id}: {guardrail} is managed by Route 53 and \
+         cannot be enabled or disabled for a hosted zone"
+    )
+}
+
+/// How the service words the refusal of a request naming a feature the zone's tier does not
+/// carry: fixed text with the feature named and the tier the zone is in.
+fn unavailable_refusal(guardrail: &str, tier: &str) -> String {
+    format!("Feature {guardrail} is not available for tier {tier}")
+}
 
 /// The `ChangeGuardrails` list element a request carries for `entries`.
 ///
@@ -77,6 +109,22 @@ pub(crate) async fn create_zone_with_guardrails(
         "POST",
         "/2013-04-01/hostedzone",
         &create_zone_body(name, caller_reference, &guardrails_block(entries)),
+    )
+    .await
+}
+
+/// `CreateHostedZone` with no guardrail list at all, which is the zone Route 53 creates
+/// with its own set turned on.
+async fn create_plain_zone(
+    router: &MultiServiceRouter,
+    name: &str,
+    caller_reference: &str,
+) -> Reply {
+    call(
+        router,
+        "POST",
+        "/2013-04-01/hostedzone",
+        &create_zone_body(name, caller_reference, ""),
     )
     .await
 }
@@ -121,115 +169,190 @@ pub(crate) fn reported_set(reply: &Reply) -> Vec<(&str, &str)> {
     names.into_iter().zip(statuses).collect()
 }
 
-/// The set a projection must report with `on` the guardrails turned on for the zone: one
-/// entry per published guardrail, in the published order, each carrying its status.
-fn expected_set(on: &[&str]) -> Vec<(String, String)> {
-    PUBLISHED_GUARDRAILS
-        .iter()
-        .map(|guardrail| {
-            let status = if on.contains(guardrail) {
-                CHANGE_GUARDRAIL_ENABLED
-            } else {
-                CHANGE_GUARDRAIL_DISABLED
-            };
-            ((*guardrail).to_string(), status.to_string())
-        })
-        .collect()
-}
-
-/// Assert one reply reports exactly the set `on` leaves the zone in.
-fn assert_set(case: &str, reader: &str, reply: &Reply, on: &[&str]) {
+/// Assert one reply reports exactly the set `on` leaves the zone in, over the guardrails
+/// that apply to a zone of its kind — the SAME expectation the sibling envelope suite holds
+/// a container to.
+fn assert_set(case: &str, reader: &str, reply: &Reply, private: bool, on: &[&str]) {
     let reported: Vec<(String, String)> = reported_set(reply)
         .into_iter()
         .map(|(name, status)| (name.to_string(), status.to_string()))
         .collect();
     assert_eq!(
         reported,
-        expected_set(on),
+        expected_guardrail_set(private, on),
         "case {case:?} read by {reader}: expected the guardrails {on:?} reported on, got \
          {reported:?} with body {}",
         reply.body
     );
 }
 
-/// One row of the table: the guardrail statuses a request names, and which guardrails are
-/// then on for the zone.
+/// One row of the table: the guardrail statuses a request names, the tier the zone has to
+/// be in to name them, and which guardrails are then on for the zone.
 struct SetRow {
     case: &'static str,
     name: &'static str,
+    /// Whether the zone is moved to the richer tier before the list is applied, which is
+    /// what lets a row name a guardrail the entry tier does not carry.
+    advanced: bool,
     /// The entries the request carries, in the order it carries them.
     requested: &'static [(&'static str, &'static str)],
-    /// The guardrails that must then be reported ON.
+    /// The guardrails that must then be reported ON — the whole set, the ones a new zone
+    /// starts with included.
     on: &'static [&'static str],
 }
 
-/// The requests the tables span: one entry, two, every guardrail at once, entries in the
-/// published order and against it, and entries asking for the OFF status.
-fn set_rows() -> [SetRow; 6] {
+/// The requests a zone in the ENTRY tier can carry: one entry, two, a guardrail turned off,
+/// and entries in the published order and against it.
+fn entry_tier_rows() -> [SetRow; 4] {
     [
         SetRow {
             case: "one guardrail turned on",
             name: "guardrail-one.example.com",
-            requested: &[("NS_FORMAT_CHECK", CHANGE_GUARDRAIL_ENABLED)],
+            advanced: false,
+            requested: &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
+            on: &[
+                "NS_FORMAT_CHECK",
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_OCCLUSION_CHECK",
+            ],
+        },
+        SetRow {
+            case: "a guardrail a new zone starts with turned off",
+            name: "guardrail-off.example.net",
+            advanced: false,
+            requested: &[(GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED)],
             on: &["NS_FORMAT_CHECK"],
         },
         SetRow {
-            case: "two guardrails turned on, in the published order",
-            name: "guardrail-two.example.net",
+            case: "one guardrail on and another off in the same request",
+            name: "guardrail-mixed.example.org",
+            advanced: false,
             requested: &[
-                ("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("NS_FORMAT_CHECK", CHANGE_GUARDRAIL_ENABLED),
-            ],
-            on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_FORMAT_CHECK"],
-        },
-        SetRow {
-            case: "two guardrails turned on, against the published order",
-            name: "guardrail-reversed.example.org",
-            requested: &[
-                ("NS_FORMAT_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
+                (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED),
             ],
             on: &["NS_FORMAT_CHECK", "NS_OCCLUSION_CHECK"],
         },
         SetRow {
-            case: "every guardrail the zone's tier offers turned on at once",
-            name: "guardrail-all.example.com",
+            case: "two guardrails turned on, against the published order",
+            name: "guardrail-reversed.example.com",
+            advanced: false,
+            requested: &[
+                (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_ENABLED),
+                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
+            ],
+            on: &[
+                "NS_FORMAT_CHECK",
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_OCCLUSION_CHECK",
+            ],
+        },
+    ]
+}
+
+/// The requests a zone in the RICHER tier can carry, which the entry tier cannot: the
+/// guardrails only that tier carries, one at a time and all of them at once.
+fn advanced_tier_rows() -> [SetRow; 3] {
+    [
+        SetRow {
+            case: "a guardrail only the richer tier carries, turned on",
+            name: "guardrail-advanced-one.example.com",
+            advanced: true,
+            requested: &[(ADVANCED_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
+            on: &[
+                "NS_FORMAT_CHECK",
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "ALIAS_TARGET_CHECK",
+            ],
+        },
+        SetRow {
+            case: "every guardrail a request may name, turned on at once",
+            name: "guardrail-advanced-all.example.net",
+            advanced: true,
             requested: &[
                 ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("NS_FORMAT_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                ("ALIAS_TARGET_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                ("ACTIVE_DELEGATION_CHECK", CHANGE_GUARDRAIL_ENABLED),
             ],
-            on: &STANDARD_TIER_GUARDRAILS,
+            on: &[
+                "NS_OCCLUSION_CHECK",
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_FORMAT_CHECK",
+                "ALIAS_TARGET_CHECK",
+                "ACTIVE_RECORD_CHECK",
+                "ACTIVE_DELEGATION_CHECK",
+            ],
         },
         SetRow {
-            case: "one guardrail asked for OFF, which is the status a zone starts in",
-            name: "guardrail-off.example.com",
-            requested: &[("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_DISABLED)],
-            on: &[],
-        },
-        SetRow {
-            case: "one guardrail on and another off in the same request",
-            name: "guardrail-mixed.example.com",
+            case: "a richer-tier guardrail on and a starting one off",
+            name: "guardrail-advanced-mixed.example.org",
+            advanced: true,
             requested: &[
-                ("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_DISABLED),
+                ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &["NS_DELEGATION_AUTHORITY_CHECK"],
+            on: &["NS_FORMAT_CHECK", "ACTIVE_RECORD_CHECK"],
         },
     ]
 }
 
 // ---------------------------------------------------------------------------
-// The create's list is state: every projection of the zone reports it back
+// A new zone starts with the guardrails Route 53 turns on for it
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_new_zone_reports_the_guardrails_route53_creates_one_with() {
+    // The rule's starting point: a create that names no guardrail at all answers with the
+    // set Route 53 turns on for a hosted zone it creates, and every later projection of the
+    // zone reports the same set — so a client reads the posture it was created with rather
+    // than having to configure one first.
+    let router = router();
+    let created = create_plain_zone(&router, "guardrail-new.example.com", "guardrail-new").await;
+    assert_eq!(
+        created.status, 201,
+        "expected 201 from CreateHostedZone, got {} with body {}",
+        created.status, created.body
+    );
+    let zone_id = bare_zone_id(&created);
+    assert_set(
+        "a zone created with no guardrail list",
+        "CreateHostedZone",
+        &created,
+        false,
+        &GUARDRAILS_ON_A_NEW_ZONE,
+    );
+    for (reader, reply) in [
+        ("GetHostedZone", get_zone(&router, &zone_id).await),
+        (
+            "UpdateHostedZoneComment",
+            update_comment(&router, &zone_id, "a later comment").await,
+        ),
+        ("GetHostedZone, read again", get_zone(&router, &zone_id).await),
+    ] {
+        assert_set(
+            "a zone created with no guardrail list",
+            reader,
+            &reply,
+            false,
+            &GUARDRAILS_ON_A_NEW_ZONE,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The create's list is state: every projection of the zone reports it
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_the_zone() {
     // The rule: the statuses an accepted request leaves are the zone's own state, so the
     // create's own answer and every later single-zone projection of that zone report them.
-    // The rows span the subsets a request can name and both statuses an entry can ask for.
+    // The rows span the subsets a request can name and both statuses an entry can ask for,
+    // over the guardrails a zone created in the entry tier may name.
     let router = router();
-    for (index, row) in set_rows().iter().enumerate() {
+    for (index, row) in entry_tier_rows().iter().enumerate() {
         let created = create_zone_with_guardrails(
             &router,
             row.name,
@@ -242,7 +365,7 @@ async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_th
             "case {:?}: expected 201 from CreateHostedZone, got {} with body {}",
             row.case, created.status, created.body
         );
-        assert_set(row.case, "CreateHostedZone", &created, row.on);
+        assert_set(row.case, "CreateHostedZone", &created, false, row.on);
 
         let zone_id = bare_zone_id(&created);
         let read = get_zone(&router, &zone_id).await;
@@ -251,7 +374,7 @@ async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_th
             "case {:?}: expected 200 from GetHostedZone, got {} with body {}",
             row.case, read.status, read.body
         );
-        assert_set(row.case, "GetHostedZone", &read, row.on);
+        assert_set(row.case, "GetHostedZone", &read, false, row.on);
 
         let updated = update_comment(&router, &zone_id, "a later comment").await;
         assert_eq!(
@@ -259,12 +382,12 @@ async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_th
             "case {:?}: expected 200 from UpdateHostedZoneComment, got {} with body {}",
             row.case, updated.status, updated.body
         );
-        assert_set(row.case, "UpdateHostedZoneComment", &updated, row.on);
+        assert_set(row.case, "UpdateHostedZoneComment", &updated, false, row.on);
 
         // A read is a report: reading the zone again reports the same posture, so no
         // reader above changed it on the way past.
         let again = get_zone(&router, &zone_id).await;
-        assert_set(row.case, "GetHostedZone, read again", &again, row.on);
+        assert_set(row.case, "GetHostedZone, read again", &again, false, row.on);
     }
 }
 
@@ -276,31 +399,33 @@ async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_th
 async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_not_name() {
     // The rule's other half: an update asks for the statuses of SOME guardrails, so it is
     // applied to the set the zone holds — "Guardrails that aren't in the request keep their
-    // current status" — rather than replacing it. The rows span the subsets, applied over a
-    // zone created with one guardrail already on.
+    // current status" — rather than replacing it. The rows span the subsets a request can
+    // name in each tier, over a zone created with the set Route 53 gives it.
     let router = router();
-    for (index, row) in set_rows().iter().enumerate() {
-        // The zone starts with one guardrail on, which the rows below either name — in
-        // which case the row is skipped — or leave alone: it is then the guardrail that
-        // must still be on afterwards.
-        let kept = "NS_DELEGATION_AUTHORITY_CHECK";
-        if row.requested.iter().any(|(name, _)| *name == kept) {
-            continue;
-        }
-        let created = create_zone_with_guardrails(
-            &router,
-            row.name,
-            &format!("guardrail-update-{index}"),
-            &[(kept, CHANGE_GUARDRAIL_ENABLED)],
-        )
-        .await;
+    for (index, row) in entry_tier_rows()
+        .iter()
+        .chain(advanced_tier_rows().iter())
+        .enumerate()
+    {
+        let created = create_plain_zone(&router, row.name, &format!("guardrail-update-{index}")).await;
         assert_eq!(
             created.status, 201,
             "case {:?}: expected 201 from CreateHostedZone, got {} with body {}",
             row.case, created.status, created.body
         );
         let zone_id = bare_zone_id(&created);
-        assert_set(row.case, "CreateHostedZone", &created, &[kept]);
+        assert_set(
+            row.case,
+            "CreateHostedZone",
+            &created,
+            false,
+            &GUARDRAILS_ON_A_NEW_ZONE,
+        );
+        if row.advanced {
+            // The guardrails a request may name are the ones the zone's tier carries, so a
+            // row naming one of the richer tier's moves the zone there first.
+            update_tier_ok(&router, row.case, &zone_id, HOSTED_ZONE_TIER_ADVANCED).await;
+        }
 
         let updated = update_guardrails(&router, &zone_id, row.requested).await;
         assert_eq!(
@@ -308,26 +433,33 @@ async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_no
             "case {:?}: expected 200 from UpdateHostedZoneFeatures, got {} with body {}",
             row.case, updated.status, updated.body
         );
-
-        let mut on: Vec<&str> = row.on.to_vec();
-        on.push(kept);
         let read = get_zone(&router, &zone_id).await;
-        assert_set(row.case, "GetHostedZone", &read, &on);
+        assert_set(row.case, "GetHostedZone", &read, false, row.on);
 
-        // And turning the kept one off through the same request shape leaves exactly the
-        // guardrails the update asked for.
-        let off = update_guardrails(&router, &zone_id, &[(kept, CHANGE_GUARDRAIL_DISABLED)]).await;
+        // A second update names ONE guardrail, so the statuses the row left for every other
+        // guardrail are the ones that stay.
+        let kept = update_guardrails(
+            &router,
+            &zone_id,
+            &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
+        )
+        .await;
         assert_eq!(
-            off.status, 200,
+            kept.status, 200,
             "case {:?}: expected 200 from UpdateHostedZoneFeatures, got {} with body {}",
-            row.case, off.status, off.body
+            row.case, kept.status, kept.body
         );
+        let mut on: Vec<&str> = row.on.to_vec();
+        if !on.contains(&ENTRY_TIER_GUARDRAIL) {
+            on.push(ENTRY_TIER_GUARDRAIL);
+        }
         let read = get_zone(&router, &zone_id).await;
         assert_set(
             row.case,
-            "GetHostedZone after the guardrail was turned off",
+            "GetHostedZone after the second update",
             &read,
-            row.on,
+            false,
+            &on,
         );
     }
 }
@@ -339,11 +471,11 @@ async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_no
 #[tokio::test]
 async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was() {
     // The rule's boundary: the names are the SERVICE's published set and the statuses are
-    // the modelled pair, so an entry outside either names no guardrail status and the whole
-    // request is refused as invalid input — leaving the posture the zone already held. The
-    // rows span the ways an entry can be unusable.
+    // the modelled pair, so an entry outside either names no guardrail status; a guardrail
+    // Route 53 manages is not one a request may name at all; and a guardrail outside the
+    // zone's tier is not a feature of that zone. Each is refused as invalid input, leaving
+    // the posture the zone already held. The rows span the ways an entry can be unusable.
     let router = router();
-    let on = "NS_FORMAT_CHECK";
     for (index, (case, entries)) in [
         (
             "a name outside the published set",
@@ -351,21 +483,37 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
         ),
         (
             "a status outside the modelled pair",
-            &[("NS_FORMAT_CHECK", "ENABLING")][..],
+            &[(ENTRY_TIER_GUARDRAIL, "ENABLING")][..],
         ),
         (
             "the same guardrail named twice",
             &[
-                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_DISABLED),
+                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
+                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
             ][..],
         ),
         (
             "a usable entry beside an unusable one",
             &[
-                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
                 ("NO_SUCH_CHECK", CHANGE_GUARDRAIL_ENABLED),
             ][..],
+        ),
+        (
+            "a guardrail Route 53 manages, asked ON",
+            &[(MANAGED_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)][..],
+        ),
+        (
+            "a guardrail Route 53 manages, asked OFF",
+            &[(MANAGED_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)][..],
+        ),
+        (
+            "a guardrail the zone's tier does not carry, asked ON",
+            &[(ADVANCED_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)][..],
+        ),
+        (
+            "a guardrail the zone's tier does not carry, asked OFF",
+            &[(ADVANCED_TIER_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)][..],
         ),
     ]
     .into_iter()
@@ -375,7 +523,7 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
             &router,
             "guardrail-refusal.example.com",
             &format!("guardrail-refusal-{index}"),
-            &[(on, CHANGE_GUARDRAIL_ENABLED)],
+            &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
         )
         .await;
         assert_eq!(
@@ -384,6 +532,8 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
             created.status, created.body
         );
         let zone_id = bare_zone_id(&created);
+        let mut held: Vec<&str> = GUARDRAILS_ON_A_NEW_ZONE.to_vec();
+        held.push(ENTRY_TIER_GUARDRAIL);
 
         let refusal = update_guardrails(&router, &zone_id, entries).await;
         assert_eq!(
@@ -398,9 +548,28 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
             refusal.error_code(),
             refusal.body
         );
+        // The two refusals the service words for a guardrail that is not the zone's to
+        // configure name the guardrail — and, for the managed one, the zone addressed.
+        let expected_message = match entries[0].0 {
+            MANAGED_GUARDRAIL => Some(managed_refusal(&zone_id, MANAGED_GUARDRAIL)),
+            ADVANCED_TIER_GUARDRAIL => Some(unavailable_refusal(
+                ADVANCED_TIER_GUARDRAIL,
+                HOSTED_ZONE_TIER_STANDARD,
+            )),
+            _ => None,
+        };
+        if let Some(expected) = expected_message {
+            assert_eq!(
+                refusal.first("Error/Message"),
+                Some(expected.as_str()),
+                "case {case:?}: expected the message {expected:?}, got {:?} with body {}",
+                refusal.first("Error/Message"),
+                refusal.body
+            );
+        }
 
         let read = get_zone(&router, &zone_id).await;
-        assert_set(case, "GetHostedZone after the refusal", &read, &[on]);
+        assert_set(case, "GetHostedZone after the refusal", &read, false, &held);
 
         // The create refuses the same list for the same reason, and creates no zone.
         let refused_create = create_zone_with_guardrails(
@@ -419,14 +588,16 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
 }
 
 // ---------------------------------------------------------------------------
-// The guardrails do not apply to a zone answered only inside its VPCs
+// The guardrail that applies only to a zone answered on the public internet
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_private_zone_reports_no_guardrail_set() {
-    // The same rule where it stops: a private hosted zone is "visible only in the VPCs that
-    // you specify", so the guardrails that check a change against the public delegation do
-    // not apply to it and its projections carry no set at all.
+async fn a_private_zone_reports_every_guardrail_that_applies_to_it() {
+    // The same rule where the catalog stops: a private hosted zone is "visible only in the
+    // VPCs that you specify" and delegates nothing from the public namespace, so the
+    // guardrail whose documentation says it "applies only to public hosted zones" is
+    // reported for no projection of one — while every other guardrail of the catalog is,
+    // each with the status the zone holds it in.
     let router = router();
     let created = call(
         &router,
@@ -453,11 +624,20 @@ async fn a_private_zone_reports_no_guardrail_set() {
         ("CreateHostedZone", created),
         ("GetHostedZone", get_zone(&router, &zone_id).await),
     ] {
+        assert_set(
+            "a private zone",
+            reader,
+            &reply,
+            true,
+            &GUARDRAILS_ON_A_NEW_ZONE,
+        );
         let reported = reported_set(&reply);
         assert!(
-            reported.is_empty(),
-            "read by {reader}: a private zone reports no change-guardrail set, got \
-             {reported:?} with body {}",
+            !reported
+                .iter()
+                .any(|(name, _)| PUBLIC_ZONE_ONLY_GUARDRAILS.contains(name)),
+            "read by {reader}: a private zone reports no entry for the guardrail that \
+             applies only to public hosted zones, got {reported:?} with body {}",
             reply.body
         );
     }

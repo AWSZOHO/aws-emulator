@@ -151,10 +151,9 @@ pub use super::change_ledger::readable;
 /// Whether a zone's change history can be read: the zone is in a tier that includes it.
 ///
 /// Read off the tier the zone HOLDS ([`StoredZone::hosted_zone_tier`]), so whatever moves
-/// the zone between tiers moves what the history reads report by itself — and a zone that is
-/// in no tier at all has no tier that includes the feature.
+/// the zone between tiers moves what the history reads report by itself.
 pub fn is_enabled(zone: &StoredZone) -> bool {
-    zone.hosted_zone_tier() == Some(HOSTED_ZONE_TIER_ADVANCED)
+    zone.hosted_zone_tier() == HOSTED_ZONE_TIER_ADVANCED
 }
 
 /// The `ChangeHistoryFeature` a hosted-zone projection reports for this zone: whether the
