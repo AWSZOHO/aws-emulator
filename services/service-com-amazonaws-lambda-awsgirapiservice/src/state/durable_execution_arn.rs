@@ -11,10 +11,10 @@
 //! first and as a resource second, and the three things that can be wrong with it are three
 //! different answers:
 //!
-//! * the value is not that form, or the function ARN inside it names a Region this endpoint
-//!   does not serve, so no execution of this endpoint is addressed at all: a parameter
-//!   violation ([`invalid_durable_execution_arn_message`]), stated before anything is looked
-//!   up;
+//! * the value is not that form, or a PART of it is outside the value this endpoint could have
+//!   for that part, or the function ARN inside it names a Region this endpoint does not serve,
+//!   so no execution of this endpoint is addressed at all: a parameter violation
+//!   ([`invalid_durable_execution_arn_message`]), stated before anything is looked up;
 //! * the FUNCTION the identifier names is not one this account holds at the version it names:
 //!   the missing resource is the function, named with the whole sentence this API date gives
 //!   it ([`DURABLE_FUNCTION_NOT_FOUND_MESSAGE`], the same one
@@ -26,6 +26,19 @@
 //! and the lifecycle moves carry `ResourceNotFoundException` for the two absent resources,
 //! while `CheckpointDurableExecution` and `GetDurableExecutionState` model no 404 at all and
 //! refuse every one of the three as the parameter value it is.
+//!
+//! ## Which PARTS are read, and against what
+//!
+//! A value past the maximum the WHOLE member declares (`@length(min: 1, max: 1024)`,
+//! `smithy_query(query="shape",shape="DurableExecutionArn")`) never reaches this module: the
+//! framework's own boundary walk refuses it ahead of every handler. What is read here is
+//! therefore what each part of a value INSIDE that bound has to be — the parts the member's
+//! `@pattern` composes it from, each against the value this endpoint could have for it: the
+//! execution's name ([`MAX_DURABLE_EXECUTION_NAME_CHARS`]), the function's name
+//! ([`MAX_FUNCTION_NAME_CHARS`]), the version the execution runs under ([`is_minted_version`])
+//! and the execution's own id ([`is_minted_form`]). A value whose part is outside that
+//! addresses no execution of this endpoint however well formed the rest of it is, which is why
+//! it is the first of the three answers above and not a resource that could not be found.
 //!
 //! Nothing here can panic: the value a caller sends is UNTRUSTED text, and it is only ever
 //! split on `/` and `:` and compared — the ARN form goes through the crate's one shared
@@ -57,6 +70,49 @@ impl DurableExecutionFailure {
             | Self::ExecutionAbsent(message) => message,
         }
     }
+}
+
+/// The longest execution name the identifier may carry, from the shape the name is
+/// (`DurableExecutionName`, `@length(min: 1, max: 64)`). See the module header for why the
+/// parts are read at all.
+const MAX_DURABLE_EXECUTION_NAME_CHARS: usize = 64;
+
+/// The longest FUNCTION name the identifier may carry: the ARN carries the function as a bare
+/// name, and "if you specify only the function name, it is limited to 64 characters in length"
+/// (`FunctionName`), so a longer one names no function this account could hold.
+const MAX_FUNCTION_NAME_CHARS: usize = 64;
+
+/// Whether `version` is a version label an execution of this endpoint could run under.
+///
+/// The member's `@pattern` admits the unpublished version, that version's published pointer and
+/// a run of digits — but a published version is NUMBERED, by the counter this service mints
+/// versions from ([`FunctionRecord::latest_version`], a `u64`), so a run of digits that is no
+/// such number names a version no function could ever have had.
+fn is_minted_version(version: &str) -> bool {
+    version == VERSION_LATEST
+        || version == VERSION_LATEST_PUBLISHED
+        || version.parse::<u64>().is_ok()
+}
+
+/// How many characters the execution ID this service mints is
+/// ([`super::mint_durable_execution_id`]: the lower-case hexadecimal of one UUID).
+const MINTED_EXECUTION_ID_CHARS: usize = 32;
+
+/// Whether `execution_id` is the form this service MINTS an execution's id in — the one form
+/// an id of this endpoint can be.
+///
+/// The id is minted as the lower-case hexadecimal of a fresh UUID
+/// ([`super::mint_durable_execution_id`]), so a value of any other width, or carrying anything
+/// but those characters, identifies no execution this emulator ever started: it is read as the
+/// id it fails to be, before anything is looked up — the same reading a `CheckpointToken`
+/// outside the form this service mints gets. An id OF that form that no execution holds is a
+/// different answer: the execution is the missing resource
+/// ([`durable_execution_not_found_message`]).
+fn is_minted_form(execution_id: &str) -> bool {
+    execution_id.len() == MINTED_EXECUTION_ID_CHARS
+        && execution_id
+            .chars()
+            .all(|glyph| glyph.is_ascii_digit() || matches!(glyph, 'a'..='f'))
 }
 
 /// The refusal a value that is no durable-execution ARN of this endpoint gets: the fixed
@@ -122,15 +178,25 @@ pub fn resolve_durable_execution<'a>(
     if name.is_empty() || execution_id.is_empty() || execution_id.contains('/') {
         return Err(invalid());
     }
+    // Each part of the composite identifier is read against the SHAPE it is: a name past the
+    // maximum its own member declares, a function name past the limit the documented bare form
+    // carries, and an id outside the form this service mints name no execution this emulator
+    // could hold under them.
+    if name.chars().count() > MAX_DURABLE_EXECUTION_NAME_CHARS || !is_minted_form(execution_id) {
+        return Err(invalid());
+    }
     // The function part of the identifier is a FULL function ARN qualified by the version the
     // execution runs under, and a durable execution is a resource of the Region that ARN
     // names: an ARN of any other Region addresses no execution this endpoint could resolve,
-    // so it is read as the identifier it fails to be rather than looked up.
+    // so it is read as the identifier it fails to be rather than looked up. Each part of that
+    // ARN is read against the value this endpoint could have for it, for the reason the bound
+    // constants above state.
     let addresses_this_endpoint =
         parse_function_reference(function_reference).is_some_and(|reference| {
             reference.was_arn
-                && reference.qualifier.is_some()
                 && reference.region.as_deref() == Some(region)
+                && reference.name.chars().count() <= MAX_FUNCTION_NAME_CHARS
+                && reference.qualifier.as_deref().is_some_and(is_minted_version)
         });
     if !addresses_this_endpoint {
         return Err(invalid());

@@ -154,9 +154,14 @@ fn text_member(document: &Value, member: &str) -> Option<String> {
 /// * `FunctionName` — the FUNCTION, in any of the documented reference forms, AT the qualifier
 ///   the request names: the `Name` of an alias operation, which this model binds as the alias
 ///   alone (`resourceIdentifier: "Alias"`, `smithy_query(query="operation", operation="GetAlias")`),
-///   else the `Qualifier` member. Spelled by the one reading of that pair this crate has
-///   ([`crate::state::invoke_authorization::addressed_resource`]), so a grant naming a
-///   function, a version or an alias is matched the way the ARN of that qualifier is spelled;
+///   else the `Qualifier` member. Spelled AS THE REQUEST NAMED IT
+///   ([`crate::state::invoke_authorization::named_resource`]): the function ARN carrying that
+///   qualifier — the unpublished version's own label included — and the unqualified ARN only
+///   where the request named no qualifier at all. Such a request addresses the configuration,
+///   version or alias the qualifier names, so a grant written at one qualifier covers no
+///   request for another, and a grant at the function itself covers no request that named a
+///   qualifier; an INVOCATION is decided on the other spelling, for the reason stated beside
+///   it;
 /// * `Resource`, `ResourceArn`, `CodeSigningConfigArn`, `Arn`, `DurableExecutionArn` — the ARN
 ///   the request carries as the resource it is about: the `TaggableResource` of the tagging
 ///   trio, the `PolicyResourceArn` of the resource-policy trio, a code-signing configuration, a
@@ -175,11 +180,7 @@ fn addressed_in(document: &Value, region: &str) -> String {
     }
     if let Some(function) = text("FunctionName") {
         let at = text("Name").or_else(|| text("Qualifier"));
-        return crate::state::invoke_authorization::addressed_resource(
-            region,
-            &function,
-            at.as_deref(),
-        );
+        return crate::state::invoke_authorization::named_resource(region, &function, at.as_deref());
     }
     if let Some(arn) = text("Resource")
         .or_else(|| text("ResourceArn"))
@@ -385,12 +386,13 @@ mod tests {
     }
 
     /// RULE: the resource a call is judged against is the ARN its OWN input addresses, spelled
-    /// as the ARN of that resource is spelled — and the any-resource wildcard for a request
-    /// that addresses none.
+    /// as the REQUEST named it — the qualifier it carried kept, the unqualified ARN where it
+    /// named none — and the any-resource wildcard for a request that addresses none.
     ///
     /// The rows differ along what the rule generalises over: which kind of resource the request
-    /// names, which member names it, whether it names a qualifier, and whether it names one at
-    /// all.
+    /// names, which member names it, which qualifier it names (a published version, an alias,
+    /// the unpublished version), whether the qualifier travels in the name or in its own
+    /// member, and whether it names one at all.
     #[test]
     fn a_request_is_judged_against_the_arn_its_own_input_addresses() {
         let account = account();
@@ -406,12 +408,25 @@ mod tests {
                 resource: format!("arn:aws:lambda:{REGION}:{account}:function:ledger:3"),
             },
             Row {
-                case: "a function at the unpublished version, which carries no qualifier",
+                case: "a function at the unpublished version, which the request named",
                 document: ::serde_json::json!({
                     "functionName": "ledger",
                     "qualifier": crate::state::VERSION_LATEST,
                 }),
-                resource: format!("arn:aws:lambda:{REGION}:{account}:function:ledger"),
+                resource: format!(
+                    "arn:aws:lambda:{REGION}:{account}:function:ledger:{}",
+                    crate::state::VERSION_LATEST
+                ),
+            },
+            Row {
+                case: "a function naming the unpublished version in the name itself",
+                document: ::serde_json::json!({
+                    "functionName": format!("ledger:{}", crate::state::VERSION_LATEST),
+                }),
+                resource: format!(
+                    "arn:aws:lambda:{REGION}:{account}:function:ledger:{}",
+                    crate::state::VERSION_LATEST
+                ),
             },
             Row {
                 case: "an alias of a function, whose name is the alias alone",

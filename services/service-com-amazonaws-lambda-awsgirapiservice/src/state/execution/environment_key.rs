@@ -378,11 +378,9 @@ const ENCRYPT_NOT_FOUND_MESSAGE: &str = "Lambda was unable to encrypt your envir
 /// encryption it could not perform, in the form every control-plane statement of this failure
 /// takes ([`report_message`]).
 ///
-/// The key's STATE is deliberately not a configure-time refusal: a function whose key is
-/// disabled stays configurable and has its INVOCATIONS refused instead
-/// ([`environment_key_fault`]), which is what makes re-enabling the key restore it. Neither
-/// is an answer that establishes nothing about whether the key is there — a denial of this
-/// call, or no answer at all.
+/// The key's STATE is deliberately not part of this refusal: it is the different question
+/// [`unusable_environment_key_refusal`] answers. Neither is an answer that establishes nothing
+/// about whether the key is there — a denial of this call, or no answer at all.
 pub async fn absent_environment_key_refusal(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -400,40 +398,54 @@ pub async fn absent_environment_key_refusal(
 }
 
 /// The sentence a request that CONFIGURES a function's environment key is refused with when
-/// the key's own key state admits nothing Lambda has to do to the key to configure it.
+/// the key's own key state admits none of the work Lambda does under that key, worded for the
+/// state the key service reported it in.
 ///
-/// Configuring the key makes Lambda take a GRANT on it — the permission it later decrypts the
-/// variables with — and the operation Lambda could not perform is what AWS names in this
-/// refusal, before relaying the key service's own answer.
-/// The sentence a request that CONFIGURES a function's environment key is refused with when
-/// the key's own key state admits nothing Lambda has to do to the key to configure it.
+/// Configuring the key stores the function's environment ENCRYPTED under it, so the ENCRYPT is
+/// the operation AWS names in this refusal — the counterpart of the decrypt sentences above,
+/// and worded per class exactly as those are: a DISABLED key is named as disabled, and a key in
+/// one of the states a key passes THROUGH or ends in as a state the encryption cannot be
+/// performed from. The key service's own answer is relayed after it in the form every
+/// control-plane statement of that answer takes ([`report_message`]): the exception class that
+/// service stated the refusal under and the sentence it stated about the key.
 ///
-/// Configuring the key makes Lambda take a GRANT on it — the permission it later decrypts the
-/// variables with — and the operation Lambda could not perform is what AWS names in this
-/// refusal, before relaying the key service's own answer.
-const CONFIGURE_GRANT_MESSAGE: &str = "Lambda was unable to configure your environment \
-                                       variables because the KMS key is invalid for \
-                                       CreateGrant. Please check your KMS key settings.";
+/// Recorded behaviour: the refusal of an `UpdateFunctionConfiguration` naming a key the key
+/// service reports as disabled carries exactly this sentence and that clause, with the key's own
+/// ARN as its only variable part (corpus `simparity-behavioral-aws-v1`, check
+/// `lambda.update-function-configuration-naming-a-disabled-kms-key-rejected`).
+const CONFIGURE_DISABLED_MESSAGE: &str = "Lambda was unable to encrypt your environment \
+                                          variables because the KMS key used is disabled. \
+                                          Please check your KMS key settings.";
+
+/// See [`CONFIGURE_DISABLED_MESSAGE`]; the state the key is in admits no encryption.
+const CONFIGURE_INVALID_STATE_MESSAGE: &str = "Lambda was unable to encrypt your environment \
+                                               variables because the KMS key used is an \
+                                               invalid state for Encrypt. Please check your \
+                                               KMS key settings.";
 
 /// Why a request that configures `kms_key_arn` as a function's environment key cannot be
 /// applied because of the STATE that key is in, or `None` when its state says nothing against
 /// it.
 ///
-/// Configuring the key is itself work on the key: Lambda takes a grant on it, which is a KEY
-/// MANAGEMENT operation rather than a cryptographic one. Which operations a key admits is
-/// decided by its key state, and the two divide:
+/// Configuring the key is itself work on the key: Lambda takes a grant on it and encrypts the
+/// function's environment under it there and then. Which operations a key admits is decided by
+/// its key state, and a key that is DISABLED, or in one of the states a key passes THROUGH or
+/// ends in (being created, awaiting imported key material, awaiting deletion, unavailable),
+/// admits none of that work: the request is refused before anything is written, with the
+/// function left exactly as it was — holding the key it already had, or no key where it had
+/// none. Re-enabling the key is what makes the identical write serve.
 ///
-/// * a DISABLED key still admits the management of the key — so configuring it is served, and
-///   it is the cryptographic use of it that is refused, at the invocation
-///   ([`environment_key_fault`]) and at the read of the variables
-///   ([`report_environment_key_fault`]). That is what makes enabling the key restore the
-///   function with nothing else to do.
-/// * a key whose state is one of those a key passes THROUGH, or ends in — being created,
-///   awaiting imported key material, awaiting deletion, unavailable — admits neither, so the
-///   grant Lambda needs could not be taken and the request is refused before anything is
-///   written, with the function left exactly as it was. This is the class the key service
-///   states as [`KMS_INVALID_STATE_CODE`], the one reading of its answer every key member of
-///   this service shares ([`relayed_key_answer`]).
+/// The refusal states Lambda's own sentence for the encryption it could not perform under a key
+/// in that state ([`CONFIGURE_DISABLED_MESSAGE`], [`CONFIGURE_INVALID_STATE_MESSAGE`]) and then
+/// RELAYS the key service's answer: the exception class that service stated the refusal under —
+/// [`KMS_DISABLED_CODE`] for a disabled key, [`KMS_INVALID_STATE_CODE`] for every other state —
+/// and the sentence it stated about the key, through the one reading of that answer every key
+/// member of this service shares ([`relayed_key_answer`]).
+///
+/// The key's cryptographic use is asked about again where it is made: an invocation of such a
+/// function is refused ([`environment_key_fault`]) and a read of its variables reports the
+/// failure ([`report_environment_key_fault`]), which is what a function whose key was disabled
+/// AFTER it was configured answers.
 ///
 /// An answer that establishes nothing about the key — the key service is not mounted beside
 /// this one, it was not reached, it refused the question, or it holds no record of the key
@@ -448,17 +460,17 @@ pub async fn unusable_environment_key_refusal(
     let key_arn = named_key(kms_key_arn)?;
     // Boxed for the reason [`environment_key_fault`] states.
     let answer = Box::pin(relayed_key_answer(callback, region, key_arn)).await?;
-    if !matches!(answer.class, FaultClass::InvalidState) {
-        return None;
-    }
-    // Lambda states its own sentence for the key management it could not perform and then
-    // RELAYS the key service's answer, with the class and that service's sentence run
-    // together exactly as AWS words this refusal — and with no envelope of one call's own,
-    // because what is stated is the configuration this call could not apply.
-    Some(format!(
-        "{CONFIGURE_GRANT_MESSAGE}{clause}",
-        clause = relay_clause(&answer, "")
-    ))
+    let sentence = match answer.class {
+        FaultClass::Disabled => CONFIGURE_DISABLED_MESSAGE,
+        FaultClass::InvalidState => CONFIGURE_INVALID_STATE_MESSAGE,
+        // Every other answer about the key is a different refusal, or none at all.
+        FaultClass::NotFound | FaultClass::AccessDenied => return None,
+    };
+    // Lambda states its own sentence for the encryption it could not perform and then RELAYS
+    // the key service's answer, in the form every CONTROL-PLANE statement of that answer takes
+    // ([`report_message`]) — with no envelope of one call's own, because what is stated is the
+    // configuration this call could not apply rather than one call's own failure.
+    Some(report_message(sentence, &answer))
 }
 
 /// The encryption algorithm Lambda's own encryption of a function's environment variables

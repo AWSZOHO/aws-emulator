@@ -680,11 +680,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
-        // Configuring that key also makes Lambda take a GRANT on it, which a key whose own key
-        // state admits no operation on the key could not serve: such a request is refused here
-        // too, before anything is stored, and relays the key service's answer the same way (see
-        // [`crate::state::unusable_environment_key_refusal`], including why a DISABLED key is
-        // configurable and has its invocations refused instead).
+        // Configuring that key also makes Lambda take a GRANT on it and encrypt the function's
+        // environment under it, which a key whose own key state admits no work on the key could
+        // not serve: such a request is refused here too, before anything is stored, and relays
+        // the key service's answer the same way (see
+        // [`crate::state::unusable_environment_key_refusal`], including the states that refuse
+        // it and where the key's cryptographic use is asked about again).
         if let Some(message) = crate::state::unusable_environment_key_refusal(
             ctx.callback(),
             &region,
@@ -1055,7 +1056,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(|tracing| tracing.mode.clone())
                 .unwrap_or_else(|| crate::state::DEFAULT_TRACING_MODE.to_string()),
-            kms_key_arn: input.kms_key_arn.clone(),
+            // `KMSKeyArn`'s own pattern admits the empty string beside an ARN, and that value
+            // names no customer managed key: the function is created holding none, and a read
+            // of its configuration reports no such member at all — the same reading the
+            // durable configuration's own key member gets (`crate::state::named_key`).
+            kms_key_arn: crate::state::named_key(input.kms_key_arn.as_deref())
+                .map(str::to_string),
             code_size,
             code_sha256,
             last_modified: crate::state::iso8601(now),

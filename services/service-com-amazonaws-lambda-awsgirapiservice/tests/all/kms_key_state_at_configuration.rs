@@ -9,16 +9,18 @@
 //! under that key to apply the configuration. Which work that is differs per member, and the
 //! key states that admit it differ with it:
 //!
-//! * `KMSKeyArn` is the key a function's environment variables are encrypted with, and
-//!   configuring it makes Lambda take a GRANT on the key — a KEY MANAGEMENT operation, which a
-//!   DISABLED key still admits (only its cryptographic use is refused, which is why such a
-//!   function stays configurable and has its invocations refused instead,
-//!   `tests/all/environment_variable_key_state.rs`). A key awaiting deletion admits neither, so
-//!   the write is refused.
+//! * `KMSKeyArn` is the key a function's environment variables are encrypted with: configuring
+//!   it makes Lambda take a grant on the key and ENCRYPT the function's environment under it,
+//!   which no state but an enabled one admits — so a disabled key is refused there, and so is
+//!   a key awaiting deletion. The refusal relays the class the key service stated it under, so
+//!   the two states are told apart by it. (The key's cryptographic use is asked about again
+//!   where it is made: a function whose key is disabled AFTER it was configured keeps the key
+//!   and has its invocations refused instead,
+//!   `tests/all/environment_variable_key_state.rs`.)
 //! * `DurableConfig$KMSKeyArn` is the key a durable execution's payload data is encrypted
 //!   under, and stating that configuration WRAPS a data key with the key — a cryptographic
-//!   operation, which no state but an enabled one admits. So a disabled key is refused there,
-//!   and so is a key awaiting deletion.
+//!   operation, which no state but an enabled one admits. So a disabled key is refused there
+//!   too, and so is a key awaiting deletion.
 //!
 //! Both refusals reverse by themselves: the identical write is served once the key's owner puts
 //! the key back into a state that admits the work, and nothing of the refusal is kept.
@@ -62,6 +64,9 @@ struct State {
     moves: &'static [(&'static str, Option<i64>)],
     /// The `KeyState` the key service then reports the key in, which a refusal names.
     key_state: &'static str,
+    /// The exception class the key service states a refusal of a key in this state under,
+    /// which the environment-key refusal relays.
+    key_exception: &'static str,
     /// Whether a configuration naming the key as the function's ENVIRONMENT key is served.
     environment_served: bool,
     /// Whether a configuration naming it as the DURABLE key is served.
@@ -77,6 +82,7 @@ async fn a_configuration_follows_the_state_its_key_is_in() {
             case: "a key the key service reports as usable",
             moves: &[],
             key_state: "Enabled",
+            key_exception: "",
             environment_served: true,
             durable_served: true,
         },
@@ -84,31 +90,35 @@ async fn a_configuration_follows_the_state_its_key_is_in() {
             case: "a disabled key",
             moves: &[("DisableKey", None)],
             key_state: "Disabled",
-            // A grant is key management, which a disabled key still admits.
-            environment_served: true,
-            // Wrapping a data key is cryptographic, which it does not.
+            key_exception: "DisabledException",
+            // Encrypting the environment, and wrapping a data key, are both cryptographic
+            // uses of the key, and a disabled key admits neither.
+            environment_served: false,
             durable_served: false,
         },
         State {
             case: "a key scheduled for deletion",
             moves: &[("ScheduleKeyDeletion", Some(PENDING_WINDOW_DAYS))],
             key_state: "PendingDeletion",
+            key_exception: "KMSInvalidStateException",
             environment_served: false,
             durable_served: false,
         },
         State {
-            // Cancelling a scheduled deletion leaves the key DISABLED, so the environment key
-            // is configurable again while the durable key is still refused.
+            // Cancelling a scheduled deletion leaves the key DISABLED, so both members are
+            // still refused — with the class that state is refused under.
             case: "the scheduled deletion cancelled",
             moves: &[("CancelKeyDeletion", None)],
             key_state: "Disabled",
-            environment_served: true,
+            key_exception: "DisabledException",
+            environment_served: false,
             durable_served: false,
         },
         State {
             case: "the key enabled again",
             moves: &[("EnableKey", None)],
             key_state: "Enabled",
+            key_exception: "",
             environment_served: true,
             durable_served: true,
         },
@@ -140,7 +150,7 @@ async fn a_configuration_follows_the_state_its_key_is_in() {
         }
 
         // The ENVIRONMENT key, through both operations that accept it.
-        let environment_message = grant_refusal_message(&key_arn, row.key_state);
+        let environment_message = encrypt_refusal_message(&key_arn, row.key_state, row.key_exception);
         make_update_due(&engine);
         let put = json_call(
             &router,
@@ -376,24 +386,30 @@ async fn assert_stored(router: &MultiServiceRouter, case: &str, name: &str, crea
     );
 }
 
-/// Lambda's own sentence for the key management it could not perform on a function's
-/// ENVIRONMENT key, with the key service's answer relayed after it: the class that service
-/// states a key-state refusal under and the sentence it states about the key.
+/// Lambda's own sentence for the ENCRYPTION of a function's environment variables it could not
+/// perform under a key in this state, with the key service's answer relayed after it: the class
+/// that service states the refusal under and the sentence it states about the key. The two
+/// sentences run together with no separating space, and one space follows the class.
 ///
 /// Written out here rather than read from the implementation, so a wrong constant there cannot
 /// make this pass.
-fn grant_refusal_message(key_arn: &str, key_state: &str) -> String {
+fn encrypt_refusal_message(key_arn: &str, key_state: &str, key_exception: &str) -> String {
+    let because = if key_state == "Disabled" {
+        "is disabled"
+    } else {
+        "is an invalid state for Encrypt"
+    };
     format!(
-        "Lambda was unable to configure your environment variables because the KMS key is \
-         invalid for CreateGrant. Please check your KMS key settings. KMS Exception: \
-         KMSInvalidStateExceptionKMS Message: {key_arn} is {state}.",
+        "Lambda was unable to encrypt your environment variables because the KMS key used \
+         {because}. Please check your KMS key settings. KMS Exception: {key_exception} KMS \
+         Message: {key_arn} is {state}.",
         state = key_state_prose(key_state)
     )
 }
 
 /// How Lambda words the refusal of a DURABLE configuration naming a key in a state it cannot
 /// wrap a data key from: the member, the value the request carried and the key state the key
-/// service reports. Written out here for the same reason as [`grant_refusal_message`].
+/// service reports. Written out here for the same reason as [`encrypt_refusal_message`].
 fn durable_refusal_message(key_arn: &str, key_state: &str) -> String {
     format!(
         "The DurableConfig.KMSKeyArn value {key_arn} is not enabled (key state: {key_state}). \

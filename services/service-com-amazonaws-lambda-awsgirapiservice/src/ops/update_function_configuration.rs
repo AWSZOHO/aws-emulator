@@ -520,11 +520,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(invalid_parameter(message));
             }
-            // Putting that key on the function also makes Lambda take a GRANT on it, which a
-            // key whose own key state admits no operation on the key could not serve: such an
-            // update is refused with the function left exactly as it was (see
-            // [`crate::state::unusable_environment_key_refusal`], including why a DISABLED key
-            // is configurable and has its invocations refused instead).
+            // Putting that key on the function also makes Lambda take a GRANT on it and
+            // encrypt the function's environment under it, which a key whose own key state
+            // admits no work on the key could not serve: such an update is refused with the
+            // function left exactly as it was (see
+            // [`crate::state::unusable_environment_key_refusal`], including the states that
+            // refuse it and where the key's cryptographic use is asked about again).
             if let Some(message) = crate::state::unusable_environment_key_refusal(
                 ctx.callback(),
                 &region,
@@ -1015,8 +1016,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(mode) = input.tracing_config.and_then(|tracing| tracing.mode) {
             config.tracing_mode = mode;
         }
+        // `KMSKeyArn`'s own pattern admits the empty string beside an ARN, and that value
+        // names no customer managed key: it CLEARS the one the function held, which is the
+        // same reading the durable configuration's own key member gets
+        // (`crate::state::named_key`, `crate::state::effective_durable_key`). Storing the
+        // empty string instead would leave the configuration reporting a key whose ARN is
+        // empty, which a client cannot tell from a function on a customer managed key.
         if let Some(kms_key_arn) = input.kms_key_arn {
-            config.kms_key_arn = Some(kms_key_arn);
+            config.kms_key_arn = crate::state::named_key(Some(&kms_key_arn)).map(str::to_string);
         }
         if let Some(vpc_config) = input.vpc_config {
             config.vpc_config = Some(vpc_config);

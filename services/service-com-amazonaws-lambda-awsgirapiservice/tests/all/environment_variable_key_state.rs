@@ -638,23 +638,14 @@ async fn only_a_key_that_covers_variables_decides_what_is_reported() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_with_kms(&engine);
     let held = created_key(&router).await;
-    // Every row's key is DISABLED where it exists, so a row that reports nothing reports it
-    // because the key covers nothing to decrypt rather than because the key is usable.
-    let disabled = kms_call(&router, "DisableKey", &json!({ "KeyId": held })).await;
-    assert_eq!(
-        disabled.status,
-        200,
-        "case \"DisableKey\": expected 200, got {} {}",
-        disabled.status,
-        String::from_utf8_lossy(&disabled.body)
-    );
 
+    // Every row that names a key is CREATED under the key the key service holds, while that key
+    // is still usable: a configuration naming a key it holds no record of, or one in a state
+    // that admits no encryption, is refused outright (see [`point_at_key`] and
+    // `tests/all/kms_key_state_at_configuration.rs`), so the reference each row is about is put
+    // on the function after it is stored.
     for (index, row) in rows.iter().enumerate() {
         let name = format!("env-key-reference-{index}");
-        // Every row that names a key is CREATED under the key the key service holds: a
-        // configuration naming a key it holds no record of is refused outright (see
-        // [`point_at_key`]), so the row that needs that reference is pointed at it after the
-        // function is stored.
         let key = row.key.map(|_| held.clone());
         created_function(
             &engine,
@@ -667,6 +658,21 @@ async fn only_a_key_that_covers_variables_decides_what_is_reported() {
         if let Some(absent) = row.key.filter(|named| *named != "held") {
             point_at_key(&engine, &name, absent);
         }
+    }
+
+    // Only now is the key DISABLED, so a row that reports nothing reports it because the key
+    // covers nothing to decrypt rather than because the key is usable.
+    let disabled = kms_call(&router, "DisableKey", &json!({ "KeyId": held })).await;
+    assert_eq!(
+        disabled.status,
+        200,
+        "case \"DisableKey\": expected 200, got {} {}",
+        disabled.status,
+        String::from_utf8_lossy(&disabled.body)
+    );
+
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("env-key-reference-{index}");
 
         for (read, configuration) in projections(&router, &name).await {
             let case = format!("{} read by {read}", row.case);

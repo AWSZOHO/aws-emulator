@@ -145,6 +145,14 @@ impl PackageCall {
     }
 }
 
+/// The refusal a request that names NO deployment package at all gets: AWS's fixed sentence
+/// for a .zip function whose write states neither the inline bytes nor an Amazon S3 location.
+///
+/// Wholly fixed text with no variable part — it names neither the member, nor the package type,
+/// nor the call — because what the caller has to do about it is the same either way: name a
+/// source for the code.
+pub const NO_CODE_SOURCE_MESSAGE: &str = "Please provide a source for function code.";
+
 /// The refusal a request that names the inline bytes AND another package member gets.
 ///
 /// "You can specify either an Amazon S3 location, or upload a layer archive directly"
@@ -293,11 +301,8 @@ pub fn resolve_package_code(
         // carrying members of both names no single one
         // ([`ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE`]).
         (Some(_), _, _) => Err(ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE.to_string()),
-        // Neither form was named at all, so the request names no package.
-        _ => Err(
-            "The code must name either ZipFile or both S3Bucket and S3Key for a function \
-             whose PackageType is Zip"
-                .to_string(),
-        ),
+        // Neither form was named at all, so the request names no package
+        // ([`NO_CODE_SOURCE_MESSAGE`]).
+        _ => Err(NO_CODE_SOURCE_MESSAGE.to_string()),
     }
 }

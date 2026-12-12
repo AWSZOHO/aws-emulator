@@ -12,8 +12,10 @@
 //! over:
 //!
 //! * a `DurableExecutionArn` is ONE composite identifier of this endpoint, so an ARN naming a
-//!   Region this endpoint does not serve is refused `400 InvalidParameterValueException` /
-//!   `Invalid durable execution arn: '<value>'` before any lookup; a well-formed one whose
+//!   Region this endpoint does not serve, or one whose execution name, function name, version
+//!   or execution id is outside the value this endpoint could have for that part, is refused
+//!   `400 InvalidParameterValueException` / `Invalid durable execution arn: '<value>'` before
+//!   any lookup; a well-formed one whose
 //!   FUNCTION this account does not hold at the version it names reports the missing function
 //!   with the whole sentence this API date gives it ([`FUNCTION_NOT_FOUND`]); and only a
 //!   handle whose function resolves reports the missing EXECUTION;
@@ -32,7 +34,8 @@
 //!   request sent, while the kinds AWS answers with its canonical sentence keep it.
 //!
 //! The rows differ along what each rule generalises over: which part of the composite
-//! identifier names nothing, the Region token an ARN carries, the operation driven (every one
+//! identifier names nothing, the Region token an ARN carries, the value a part is at or past
+//! for that part, the operation driven (every one
 //! addressed by a `DurableExecutionArn`, all three tag operations, both alias writes), the
 //! width of the token sent, the kind of qualifier (an alias name, a published version, the
 //! unpublished version), the documented `FunctionName` form it is carried in, whether the
@@ -279,6 +282,11 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         let prefix = handle.rsplit_once('/').map_or("", |(head, _)| head);
         format!("{prefix}/0123456789abcdef0123456789abcdef")
     };
+    // The id the ARN ends in, replaced by `id`: the last segment of the identifier.
+    let under_id = |id: &str| {
+        let prefix = handle.rsplit_once('/').map_or("", |(head, _)| head);
+        format!("{prefix}/{id}")
+    };
     let rows = vec![
         // The Region field: a durable execution is a resource of the Region its ARN names,
         // so every spelling other than the one this endpoint serves addresses nothing here —
@@ -318,6 +326,62 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             case: "the right execution under an id this emulator never minted",
             arn: other_id,
             unresolvable: Unresolvable::Execution,
+        },
+        // The BOUNDS each part of the composite identifier is read against: the maximum the
+        // execution's own name member declares, the documented limit on a bare function name,
+        // the version numbers this service counts versions in, and the form an execution id is
+        // minted in. Each is paired with a value INSIDE the bound, which is looked up and
+        // reports the resource that is really missing. (A value past the maximum the WHOLE
+        // member declares is refused by the boundary walk ahead of every one of these.)
+        IdentifierRow {
+            case: "an execution name at the maximum its own member declares",
+            arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(64))),
+            unresolvable: Unresolvable::Execution,
+        },
+        IdentifierRow {
+            case: "an execution name one character past that maximum",
+            arn: handle.replace("/live-execution/", &format!("/{}/", "e".repeat(65))),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "a function name at the documented limit on a bare name",
+            arn: handle.replace(function, &"f".repeat(64)),
+            unresolvable: Unresolvable::Function,
+        },
+        IdentifierRow {
+            case: "a function name one character past that limit",
+            arn: handle.replace(function, &"f".repeat(65)),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "the highest version number this service counts versions in",
+            arn: handle.replace(":$LATEST/", &format!(":{}/", u64::MAX)),
+            unresolvable: Unresolvable::Function,
+        },
+        IdentifierRow {
+            case: "a version number one past that highest one",
+            arn: handle.replace(":$LATEST/", ":18446744073709551616/"),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "a run of digits far past any version number",
+            arn: handle.replace(":$LATEST/", &format!(":{}/", "9".repeat(100))),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "an execution id one character short of the minted form",
+            arn: under_id(&"a".repeat(31)),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "an execution id one character longer than the minted form",
+            arn: under_id(&"a".repeat(33)),
+            unresolvable: Unresolvable::Identifier,
+        },
+        IdentifierRow {
+            case: "an execution id carrying a glyph the minted form never does",
+            arn: under_id("0123456789ABCDEF0123456789abcdef"),
+            unresolvable: Unresolvable::Identifier,
         },
     ];
 

@@ -202,6 +202,79 @@ pub const ANY_RESOURCE: &str = "*";
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
 const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 
+/// Whether the reading of a function resource SPELLS the unpublished version, which is the one
+/// thing the two readings below differ in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnpublishedVersion {
+    /// Keep the label the request named, so the unpublished version is its own resource:
+    /// [`named_resource`].
+    Named,
+    /// Spell it as the unqualified function ARN, the way the ARN of that qualifier is spelled:
+    /// [`addressed_resource`].
+    AsTheFunction,
+}
+
+/// The function ARN `function_name` at `qualifier` addresses, with the unpublished version
+/// spelled as `unpublished` says.
+///
+/// The ONE reading both resources below are built by: the reference is parsed through the
+/// crate's shared reading of a `FunctionName`, a reference naming another Region addresses no
+/// function of this endpoint, and the qualifier may come from either half of the pair.
+/// [`ANY_RESOURCE`] for a value that addresses no function of this endpoint.
+fn function_resource(
+    region: &str,
+    function_name: &str,
+    qualifier: Option<&str>,
+    unpublished: UnpublishedVersion,
+) -> String {
+    let Some(reference) = crate::state::parse_function_reference(function_name) else {
+        return ANY_RESOURCE.to_string();
+    };
+    if reference
+        .region
+        .as_deref()
+        .is_some_and(|named| named != region)
+    {
+        return ANY_RESOURCE.to_string();
+    }
+    let arn = crate::state::function_arn(region, &reference.name);
+    match reference.qualifier.as_deref().or(qualifier) {
+        None => arn,
+        Some(crate::state::VERSION_LATEST)
+            if unpublished == UnpublishedVersion::AsTheFunction =>
+        {
+            arn
+        }
+        Some(named) => format!("{arn}:{named}"),
+    }
+}
+
+/// The ARN a request NAMING `function_name` at `qualifier` addresses, kept as the request
+/// spelled it: the `:<qualifier>`-suffixed ARN whenever the request named a qualifier — the
+/// unpublished version's own label included — and the unqualified function ARN only for a
+/// request that named none.
+///
+/// This is the resource a CONTROL-PLANE request is decided against
+/// ([`crate::service::control_plane_authorization`]): such a request addresses the
+/// configuration, version or alias the qualifier names, so a grant written at one qualifier
+/// does not cover a request for another, and a grant at the unqualified function ARN does not
+/// cover a request that named a qualifier at all. An INVOCATION is decided against
+/// [`addressed_resource`] instead, where naming the unpublished version is the same as naming
+/// no qualifier, because that is the version an invocation naming none runs.
+///
+/// Built from the request alone — no store is read — so it answers the same ARN whether or not
+/// the resource exists. [`ANY_RESOURCE`] for a value that addresses no function of this
+/// endpoint.
+#[must_use]
+pub fn named_resource(region: &str, function_name: &str, qualifier: Option<&str>) -> String {
+    function_resource(
+        region,
+        function_name,
+        qualifier,
+        UnpublishedVersion::Named,
+    )
+}
+
 /// The ARN an invocation of `function_name` at `qualifier` addresses, which is the resource
 /// the decision is made about.
 ///
@@ -215,21 +288,12 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// [`ANY_RESOURCE`] for a value that addresses no function of this endpoint.
 #[must_use]
 pub fn addressed_resource(region: &str, function_name: &str, qualifier: Option<&str>) -> String {
-    let Some(reference) = crate::state::parse_function_reference(function_name) else {
-        return ANY_RESOURCE.to_string();
-    };
-    if reference
-        .region
-        .as_deref()
-        .is_some_and(|named| named != region)
-    {
-        return ANY_RESOURCE.to_string();
-    }
-    let arn = crate::state::function_arn(region, &reference.name);
-    match reference.qualifier.as_deref().or(qualifier) {
-        None | Some(crate::state::VERSION_LATEST) => arn,
-        Some(named) => format!("{arn}:{named}"),
-    }
+    function_resource(
+        region,
+        function_name,
+        qualifier,
+        UnpublishedVersion::AsTheFunction,
+    )
 }
 
 /// The resource-based policy document the addressed qualifier of `function_name` holds, or

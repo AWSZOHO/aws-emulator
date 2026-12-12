@@ -9,18 +9,18 @@
 //! and refuses the write with `InvalidParameterValueException` (HTTP 400) when KMS holds no
 //! record of the key, leaving the function's state exactly as it was. The refusal states the
 //! encryption Lambda could not perform and relays KMS's own answer: the exception class it
-//! stated and the sentence it stated about the key. The key's STATE is not a configure-time
-//! refusal — which is why a disabled key leaves the function configurable and refuses its
-//! INVOCATIONS instead, and re-enabling the key restores them.
+//! stated and the sentence it stated about the key. A key KMS HOLDS in a state that admits
+//! none of that work is refused the same way, over its own table of states in the owning
+//! crate's `tests/all/kms_key_state_at_configuration.rs`.
 //!
 //! Two services have to agree for this to hold — Lambda asks and KMS answers — so this is the
 //! suite that can pin it: the Lambda crate's own tests see no KMS at all, and an emulator
 //! assembled without one accepts the reference as given.
 //!
 //! The rows span what the rule generalises over: which key the reference names (keys KMS
-//! really holds, one of them disabled, and references it holds nothing under, differing in
-//! the key id, in its form and in the Region the ARN names), whether the request carries
-//! environment variables at all, and which of the two operations configures the key.
+//! really holds, and references it holds nothing under, differing in the key id, in its form
+//! and in the Region the ARN names), whether the request carries environment variables at all,
+//! and which of the two operations configures the key.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -289,14 +289,14 @@ async fn create_function_accepts_an_environment_key_kms_holds() {
 
     let first = create_key(&router, "the first environment key").await;
     let second = create_key(&router, "the second environment key").await;
-    let disabled = create_key(&router, "an environment key turned off").await;
-    disable_key(&router, &disabled).await;
 
     // Rows: two keys KMS really holds (so the acceptance is about the key resolving and not
-    // about the first create being special), one of them carrying variables to encrypt; a key
-    // KMS holds that is DISABLED, whose state is settled at invoke time rather than here, so
-    // the configuration stands; and the references that name no key at all — absent, and the
-    // empty string the member's own pattern admits — which have nothing to resolve.
+    // about the first create being special), one of them carrying variables to encrypt; and the
+    // references that name no key at all — absent, and the empty string the member's own
+    // pattern admits — which have nothing to resolve. A key KMS holds in a state that admits
+    // none of the work Lambda does under it (disabled, or awaiting deletion) is refused
+    // instead, which the owning crate's `tests/all/kms_key_state_at_configuration.rs` pins
+    // over every state against this same mounted KMS.
     let cases: &[(&str, Option<&str>, Option<Value>)] = &[
         (
             "a key KMS holds, with variables to encrypt",
@@ -304,11 +304,6 @@ async fn create_function_accepts_an_environment_key_kms_holds() {
             Some(json!({ "SECRET": "s3cret", "REGION_NAME": REGION })),
         ),
         ("a second key KMS holds", Some(second.as_str()), None),
-        (
-            "a key KMS holds that is disabled",
-            Some(disabled.as_str()),
-            Some(json!({ "SECRET": "s3cret" })),
-        ),
         (
             "no key named, with variables",
             None,
@@ -324,6 +319,10 @@ async fn create_function_accepts_an_environment_key_kms_holds() {
 
     for (index, (case, key_arn, variables)) in cases.iter().enumerate() {
         let name = format!("env-key-served-{index}");
+        // The key the function HOLDS, which is what a read reports: the empty value the
+        // member's pattern admits names no key, so a function created with it holds none and
+        // reports no `KMSKeyArn` member at all.
+        let held = key_arn.filter(|named| !named.is_empty());
         let (status, code, created) = lambda(
             &router,
             "POST",
@@ -339,7 +338,7 @@ async fn create_function_accepts_an_environment_key_kms_holds() {
         );
         assert_eq!(
             created["KMSKeyArn"].as_str(),
-            *key_arn,
+            held,
             "case {case:?}: the configured key must be reported back, got {created}"
         );
 
@@ -360,10 +359,104 @@ async fn create_function_accepts_an_environment_key_kms_holds() {
         );
         assert_eq!(
             fetched["KMSKeyArn"].as_str(),
-            *key_arn,
+            held,
             "case {case:?}: the stored key must be the one configured, got {fetched}"
         );
     }
+}
+
+/// RULE: configuring a function's environment key ENCRYPTS that environment under the key, so
+/// a key KMS holds in a state that admits no such work is refused at configuration time — with
+/// Lambda's own sentence for the encryption it could not perform and KMS's own answer relayed
+/// after it — and nothing is stored. The identical write is served once the key's owner puts it
+/// back into a state that admits the work.
+///
+/// The rows differ along the two things the rule turns on: the state KMS reports the key in,
+/// and whether the request carries variables to encrypt at all.
+#[tokio::test]
+async fn create_function_refuses_an_environment_key_in_a_state_kms_cannot_serve() {
+    let (router, _engine) = emulator();
+
+    let key_arn = create_key(&router, "an environment key turned off").await;
+    disable_key(&router, &key_arn).await;
+    let refusal = format!(
+        "Lambda was unable to encrypt your environment variables because the KMS key used is \
+         disabled. Please check your KMS key settings. KMS Exception: DisabledException KMS \
+         Message: {key_arn} is disabled."
+    );
+
+    // (case, the variables the create carries)
+    let rows: &[(&str, Option<Value>)] = &[
+        (
+            "a disabled key with variables to encrypt",
+            Some(json!({ "SECRET": "s3cret" })),
+        ),
+        ("a disabled key and no variables at all", None),
+    ];
+    for (index, (case, variables)) in rows.iter().enumerate() {
+        let name = format!("env-key-disabled-{index}");
+        let (status, code, answered) = lambda(
+            &router,
+            "POST",
+            "/2015-03-31/functions",
+            Some(create_body(&name, Some(key_arn.as_str()), variables.clone())),
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidParameterValueException"),
+            "case {case:?}: a key KMS reports as disabled must be refused, got {status} \
+             {code:?}: {answered}"
+        );
+        assert_eq!(
+            answered["message"].as_str(),
+            Some(refusal.as_str()),
+            "case {case:?}: expected Lambda's sentence and KMS's relayed answer, got {answered}"
+        );
+        let (status, code, fetched) = lambda(
+            &router,
+            "GET",
+            &format!("/2015-03-31/functions/{name}/configuration"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: a refused create must store no function, got {status} {code:?}: \
+             {fetched}"
+        );
+    }
+
+    // The key's owner turns it back on, and the identical create is served.
+    let (status, enabled) = kms(&router, "EnableKey", &json!({ "KeyId": key_arn })).await;
+    assert_eq!(
+        status, 200,
+        "case \"EnableKey\": the key must be enabled again, got {status} {enabled}"
+    );
+    let (status, code, created) = lambda(
+        &router,
+        "POST",
+        "/2015-03-31/functions",
+        Some(create_body(
+            "env-key-enabled-again",
+            Some(key_arn.as_str()),
+            Some(json!({ "SECRET": "s3cret" })),
+        )),
+    )
+    .await;
+    assert_eq!(
+        (status, code.as_str()),
+        (201, ""),
+        "case \"the identical create once the key is enabled\": expected the create to be \
+         served, got {status} {code:?}: {created}"
+    );
+    assert_eq!(
+        created["KMSKeyArn"].as_str(),
+        Some(key_arn.as_str()),
+        "case \"the identical create once the key is enabled\": the function must hold the key \
+         the request named, got {created}"
+    );
 }
 
 #[tokio::test]
