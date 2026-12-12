@@ -490,6 +490,16 @@ async fn a_second_create_of_one_name_is_refused_and_overwrites_nothing() {
         };
         let answer = create_subscription(&emulator, &second).await;
         assert_refused(case, &answer, 400, "SubscriptionAlreadyExist");
+        // Amazon Redshift's own wording for the refusal: the fixed text
+        // "Subscription " ... " already exists for topic", with the name the
+        // request named as its one variable part.
+        let expected = format!("Subscription {name} already exists for topic");
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case}: expected the message {expected:?}, got {:?}",
+            answer.text("Message")
+        );
 
         let read = describe_one(&emulator, name).await;
         assert_describes(case, "the read after the refusal", &read.body, &first);
@@ -743,10 +753,9 @@ async fn a_topic_amazon_sns_does_not_hold_is_refused() {
     );
 }
 
-/// A source type, event category or severity outside the published catalogs, a
-/// source id named without a type to read it against, and a source id naming
-/// nothing the account holds are each refused with the fault of their own class
-/// and nothing stored.
+/// A source type, event category or severity outside the published catalogs and
+/// a source id named without a type to read it against are each refused with the
+/// fault of their own class and nothing stored.
 #[tokio::test]
 async fn a_configuration_outside_the_published_catalogs_is_refused() {
     let emulator = Emulator::new();
@@ -763,7 +772,7 @@ async fn a_configuration_outside_the_published_catalogs_is_refused() {
         code: &'static str,
     }
 
-    let rows = vec![
+    let rows = [
         RefusalCase {
             case: "a source type this service does not publish",
             source_type: Some("db-instance"),
@@ -781,42 +790,6 @@ async fn a_configuration_outside_the_published_catalogs_is_refused() {
             severity: None,
             status: 400,
             code: "InvalidParameterValue",
-        },
-        RefusalCase {
-            case: "a cluster id naming no cluster of this account",
-            source_type: Some("cluster"),
-            source_ids: vec!["no-such-cluster"],
-            categories: Vec::new(),
-            severity: None,
-            status: 404,
-            code: "SourceNotFound",
-        },
-        RefusalCase {
-            case: "a source id of the wrong type for the type named",
-            source_type: Some("cluster"),
-            source_ids: vec![SOURCE_PARAMETER_GROUP],
-            categories: Vec::new(),
-            severity: None,
-            status: 404,
-            code: "SourceNotFound",
-        },
-        RefusalCase {
-            case: "a snapshot id naming no snapshot of this account",
-            source_type: Some("cluster-snapshot"),
-            source_ids: vec!["no-such-snapshot"],
-            categories: Vec::new(),
-            severity: None,
-            status: 404,
-            code: "SourceNotFound",
-        },
-        RefusalCase {
-            case: "one good source id beside one that names nothing",
-            source_type: Some("cluster"),
-            source_ids: vec![SOURCE_CLUSTER, "no-such-cluster"],
-            categories: Vec::new(),
-            severity: None,
-            status: 404,
-            code: "SourceNotFound",
         },
         RefusalCase {
             case: "an event category this service does not publish",
@@ -1287,12 +1260,6 @@ async fn a_modify_outside_the_published_catalogs_is_refused() {
             "InvalidParameterValue",
         ),
         (
-            "a source id naming no cluster of this account",
-            vec![("SourceIds.SourceId.1", "no-such-cluster")],
-            404,
-            "SourceNotFound",
-        ),
-        (
             "an event category this service does not publish",
             vec![("EventCategories.EventCategory.1", "backup")],
             404,
@@ -1309,15 +1276,6 @@ async fn a_modify_outside_the_published_catalogs_is_refused() {
             vec![("SnsTopicArn", "redshift-events")],
             400,
             "InvalidParameterValue",
-        ),
-        (
-            // The ids the subscription carries are read against the type the
-            // request names, so a type that admits none of them is refused and
-            // the pair is left as it was.
-            "a new source type the ids it carries are not of",
-            vec![("SourceType", "cluster-parameter-group")],
-            404,
-            "SourceNotFound",
         ),
     ] {
         let mut owned: Vec<(String, String)> =
@@ -1715,4 +1673,205 @@ async fn a_create_refused_on_its_topic_states_the_write_that_failed() {
         "case \"a modify onto an unresolvable topic\": expected the topic unchanged, got {:?}",
         described.text("SnsTopicArn")
     );
+}
+
+/// Whether a body carries an element named `name` at all, empty (`<X/>`) or
+/// carrying entries (`<X>…</X>`).
+///
+/// A list member the subscription has no entries for is a DIFFERENT document
+/// from one that is absent, so the element's presence is what this suite reads
+/// — `all_text` can only see an element that has text.
+fn carries_element(body: &str, name: &str) -> bool {
+    body.contains(&format!("<{name}>")) || body.contains(&format!("<{name}/>"))
+}
+
+/// Assert that one body reports the `EventSubscription`'s list members as lists:
+/// the element is always there, empty when the subscription is scoped to
+/// nothing, carrying exactly the entries it is scoped to otherwise.
+fn assert_carries_the_lists(case: &str, label: &str, body: &str, row: &CreateCase) {
+    for member in ["SourceIdsList", "EventCategoriesList", "Tags"] {
+        assert!(
+            carries_element(body, member),
+            "case {case}: {label} dropped the {member} element: {body}"
+        );
+    }
+    assert_eq!(
+        all_text(body, "SourceId"),
+        row.expected_source_ids(),
+        "case {case}: {label} reported source ids {:?}, not {:?}",
+        all_text(body, "SourceId"),
+        row.expected_source_ids()
+    );
+    assert_eq!(
+        all_text(body, "EventCategory"),
+        row.expected_categories(),
+        "case {case}: {label} reported categories {:?}, not {:?}",
+        all_text(body, "EventCategory"),
+        row.expected_categories()
+    );
+}
+
+/// An `EventSubscription`'s list members are LISTS whatever the subscription is
+/// scoped to: the element is reported empty when the subscription names no
+/// source id, no event category and no tag, rather than being left out, so a
+/// client walking it reads "no sources" instead of "unknown".
+///
+/// The rows differ along what the rule generalises over: which of the list
+/// members are empty (all of them, each one on its own, none of them) and how
+/// many entries the non-empty ones carry. Every operation that reports the
+/// shared record is checked — the create, the read and the modify.
+#[tokio::test]
+async fn the_subscription_record_reports_its_list_members_as_lists() {
+    let emulator = Emulator::new();
+    seed_sources(&emulator).await;
+
+    let rows = vec![
+        CreateCase::new("every list empty", "sub-lists-empty"),
+        CreateCase {
+            source_type: Some("cluster"),
+            source_ids: vec![SOURCE_CLUSTER],
+            ..CreateCase::new("only the source ids", "sub-lists-ids")
+        },
+        CreateCase {
+            categories: vec!["configuration"],
+            ..CreateCase::new("only one category", "sub-lists-category")
+        },
+        CreateCase {
+            tags: vec![("owner", "admin")],
+            ..CreateCase::new("only one tag", "sub-lists-tag")
+        },
+        CreateCase {
+            source_type: Some("cluster"),
+            source_ids: vec![SOURCE_CLUSTER, "events-cluster-two"],
+            categories: vec!["management", "monitoring"],
+            severity: Some("INFO"),
+            tags: vec![("owner", "admin"), ("environment", "test")],
+            ..CreateCase::new("every list carrying entries", "sub-lists-full")
+        },
+    ];
+
+    for row in &rows {
+        let created = create_subscription(&emulator, row).await;
+        assert_eq!(
+            created.status, 200,
+            "case {}: expected 200, got {} with body {}",
+            row.case, created.status, created.body
+        );
+        assert_carries_the_lists(row.case, "the create", &created.body, row);
+
+        let read = describe_one(&emulator, &row.name).await;
+        assert_carries_the_lists(row.case, "the read", &read.body, row);
+
+        // The modify reports the same shared record, so it carries the same
+        // members: this one names only the activation, which touches no list.
+        let modified = call_with(
+            &emulator,
+            "ModifyEventSubscription",
+            &[
+                ("SubscriptionName".to_string(), row.name.clone()),
+                ("Enabled".to_string(), "false".to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            modified.status, 200,
+            "case {}: expected the modify to be served, got {} with body {}",
+            row.case, modified.status, modified.body
+        );
+        assert_carries_the_lists(row.case, "the modify", &modified.body, row);
+    }
+
+    // A modify that names only the activation leaves every list element where
+    // it was, so the record's shape does not depend on which operation last
+    // wrote it.
+}
+
+/// A subscription's source ids are the FILTER it publishes by — "The event
+/// subscription will return only events generated by the specified objects" —
+/// so they are stored as the request spelled them and the account need not hold
+/// a source each one names: the create is served, the read reports the ids back,
+/// and a later modify may name ids of its own the same way.
+///
+/// The rows differ along what the rule generalises over: the published source
+/// type the ids are read against (every one of them, including the two whose
+/// objects this account can hold none of), how many ids are named, and whether
+/// the account holds a source of that name (none of them, one of them, a mix).
+/// The catalogue of types is `state::EVENT_SOURCE_TYPES`
+/// (`smithy_query(query="doc", shape="CreateEventSubscriptionMessage",
+/// member="SourceType")` — "Valid values: cluster, cluster-parameter-group,
+/// cluster-security-group, cluster-snapshot, and scheduled-action").
+#[tokio::test]
+async fn source_ids_are_stored_as_the_filter_the_request_spelled() {
+    let emulator = Emulator::new();
+    seed_sources(&emulator).await;
+
+    // One row per published source type, each naming identifiers this account
+    // holds no source of, plus the mixed rows below.
+    let mut rows: Vec<CreateCase> = state::EVENT_SOURCE_TYPES
+        .into_iter()
+        .enumerate()
+        .map(|(position, source_type)| CreateCase {
+            source_type: Some(source_type),
+            source_ids: vec!["absent-source-one", "absent-source-two"],
+            categories: vec!["configuration"],
+            severity: Some("ERROR"),
+            ..CreateCase::new(source_type, &format!("sub-filter-{position}"))
+        })
+        .collect();
+    rows.push(CreateCase {
+        source_type: Some("cluster"),
+        // One identifier the account DOES hold beside one it does not: the
+        // create is served either way, so the row cannot be an artefact of
+        // every id being unheld.
+        source_ids: vec![SOURCE_CLUSTER, "absent-cluster"],
+        ..CreateCase::new("one held id beside one that is not", "sub-filter-mixed")
+    });
+    rows.push(CreateCase {
+        source_type: Some("cluster-parameter-group"),
+        source_ids: vec![SOURCE_PARAMETER_GROUP],
+        ..CreateCase::new("an id the account holds", "sub-filter-held")
+    });
+
+    for row in &rows {
+        let created = create_subscription(&emulator, row).await;
+        assert_eq!(
+            created.status, 200,
+            "case {}: expected 200, got {} with body {}",
+            row.case, created.status, created.body
+        );
+        assert_describes(row.case, "the create", &created.body, row);
+
+        let read = describe_one(&emulator, &row.name).await;
+        assert_describes(row.case, "the read", &read.body, row);
+    }
+
+    // The modify path reads a source id by the same rule, so it may move a
+    // subscription onto a type and ids the account holds nothing of.
+    let moved = call_with(
+        &emulator,
+        "ModifyEventSubscription",
+        &[
+            ("SubscriptionName".to_string(), "sub-filter-held".to_string()),
+            ("SourceType".to_string(), "cluster-snapshot".to_string()),
+            (
+                "SourceIds.SourceId.1".to_string(),
+                "absent-snapshot".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        moved.status, 200,
+        "case \"a modify onto ids the account holds nothing of\": expected 200, got {} with \
+         body {}",
+        moved.status, moved.body
+    );
+    let expected = CreateCase {
+        source_type: Some("cluster-snapshot"),
+        source_ids: vec!["absent-snapshot"],
+        ..CreateCase::new("a modify onto ids the account holds nothing of", "sub-filter-held")
+    };
+    assert_describes(expected.case, "the modify", &moved.body, &expected);
+    let read = describe_one(&emulator, "sub-filter-held").await;
+    assert_describes(expected.case, "the read after the modify", &read.body, &expected);
 }

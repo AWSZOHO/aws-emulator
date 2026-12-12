@@ -689,18 +689,23 @@ pub fn unrecognized_catalog_value_message(noun: &str, value: &str) -> String {
 /// or modify request: the sources it is scoped to, the event categories and the
 /// severity.
 ///
-/// Each member is `None` when the request names none, which is what an
+/// A scalar member is `None` when the request names none, which is what an
 /// unscoped subscription has: "If you do not specify either the SourceType nor
 /// the SourceIdentifier, you will be notified of events generated from all
-/// Amazon Redshift sources belonging to your Amazon Web Services account."
+/// Amazon Redshift sources belonging to your Amazon Web Services account." A
+/// LIST member is a list either way — EMPTY when the request names none, which
+/// is how a subscription scoped to every object of its type carries it, and how
+/// the `EventSubscription` record reports it.
 #[derive(Debug, Default)]
 pub struct SubscriptionScope {
     /// The published source type the subscription is scoped to.
     pub source_type: Option<String>,
-    /// The identifiers of that type the subscription is scoped to.
-    pub source_ids: Option<Vec<String>>,
-    /// The published event categories the subscription publishes.
-    pub event_categories: Option<Vec<String>>,
+    /// The identifiers of that type the subscription is scoped to, empty when
+    /// it is scoped to every object of the type.
+    pub source_ids: Vec<String>,
+    /// The published event categories the subscription publishes, empty when it
+    /// publishes every category.
+    pub event_categories: Vec<String>,
     /// The published severity the subscription publishes.
     pub severity: Option<String>,
 }
@@ -713,6 +718,16 @@ pub struct SubscriptionScope {
 /// condition.
 pub fn subscription_not_found_message(subscription_name: &str) -> String {
     format!("Event Subscription {subscription_name} not found")
+}
+
+/// Why a second create under a name an event notification subscription already
+/// has is refused, naming the subscription the account already holds.
+///
+/// Amazon Redshift's own wording for `SubscriptionAlreadyExistFault`: the fixed
+/// text "Subscription " ... " already exists for topic", with the subscription
+/// name the request named as its one variable part.
+pub fn subscription_already_exists_message(subscription_name: &str) -> String {
+    format!("Subscription {subscription_name} already exists for topic")
 }
 
 /// Why a subscription configuration cannot be served, classified so each
@@ -728,9 +743,6 @@ pub enum SubscriptionRefusal {
     /// answered with the `InvalidParameterValue` code Amazon Redshift itself
     /// uses.
     InvalidParameterValue(String),
-    /// A source identifier naming no event source this account holds —
-    /// `SourceNotFoundFault`.
-    SourceNotFound(String),
     /// An event category this service does not publish —
     /// `SubscriptionCategoryNotFoundFault`.
     CategoryNotFound(String),

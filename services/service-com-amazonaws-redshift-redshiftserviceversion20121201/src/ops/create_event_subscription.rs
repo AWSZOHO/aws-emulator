@@ -5,8 +5,9 @@
 //! Registers an event notification subscription in this service's store and
 //! reports it back: the name it is identified by, the Amazon SNS topic it
 //! publishes to, the sources, event categories and severity it is scoped to —
-//! each resolved against the catalogs this service publishes and the sources
-//! this account holds — and the tags the request carried. A second create under
+//! the type, categories and severity resolved against the catalogs this service
+//! publishes, the source ids stored as the filter the request spelled — and the
+//! tags the request carried. A second create under
 //! the same name is refused with `SubscriptionAlreadyExistFault` and overwrites
 //! nothing.
 //!
@@ -328,9 +329,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateEventSubscriptionErrorModeled::SubscriptionAlreadyExistFault(
                     SubscriptionAlreadyExistFault {
-                        message: Some(format!(
-                            "Cannot create the event subscription because a subscription with the name {} already exists.",
-                            input.subscription_name
+                        message: Some(st::subscription_already_exists_message(
+                            &input.subscription_name,
                         )),
                     },
                 )
@@ -375,8 +375,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: Some(st::SUBSCRIPTION_STATUS_ACTIVE.to_string()),
             subscription_creation_time: Some(created_at),
             source_type: scope.source_type,
-            source_ids_list: scope.source_ids,
-            event_categories_list: scope.event_categories,
+            // The record's list members are lists either way: a subscription
+            // scoped to every object of its type carries an EMPTY list, which
+            // is what the response reports, rather than no member at all.
+            source_ids_list: Some(scope.source_ids),
+            event_categories_list: Some(scope.event_categories),
             severity: scope.severity,
             enabled: Some(
                 input
@@ -401,12 +404,6 @@ fn refuse(refusal: crate::state::SubscriptionRefusal) -> CreateEventSubscription
         R::InvalidParameterValue(message) => {
             crate::scaffolded::Scaffolded::invalid_parameter_value(message)
         }
-        R::SourceNotFound(message) => CreateEventSubscriptionErrorModeled::SourceNotFoundFault(
-            SourceNotFoundFault {
-                message: Some(message),
-            },
-        )
-        .into(),
         R::CategoryNotFound(message) => {
             CreateEventSubscriptionErrorModeled::SubscriptionCategoryNotFoundFault(
                 SubscriptionCategoryNotFoundFault {

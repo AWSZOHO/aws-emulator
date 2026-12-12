@@ -298,10 +298,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // type the request named, so assigning it leaves an untouched list
         // exactly as it was.
         if input.source_type.is_some() || input.source_ids.is_some() {
-            subscription.source_ids_list = scope.source_ids;
+            subscription.source_ids_list = Some(scope.source_ids);
         }
         if input.event_categories.is_some() {
-            subscription.event_categories_list = scope.event_categories;
+            subscription.event_categories_list = Some(scope.event_categories);
         }
         if input.severity.is_some() {
             subscription.severity = scope.severity;
@@ -325,12 +325,6 @@ fn refuse(refusal: crate::state::SubscriptionRefusal) -> ModifyEventSubscription
         R::InvalidParameterValue(message) => {
             crate::scaffolded::Scaffolded::invalid_parameter_value(message)
         }
-        R::SourceNotFound(message) => ModifyEventSubscriptionErrorModeled::SourceNotFoundFault(
-            SourceNotFoundFault {
-                message: Some(message),
-            },
-        )
-        .into(),
         R::CategoryNotFound(message) => {
             ModifyEventSubscriptionErrorModeled::SubscriptionCategoryNotFoundFault(
                 SubscriptionCategoryNotFoundFault {
