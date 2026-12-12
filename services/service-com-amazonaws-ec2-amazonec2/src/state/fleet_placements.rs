@@ -636,6 +636,9 @@ impl ComAmazonawsEc2Amazonec2State {
             // Instance Connect's own push, which nothing of a launch performs.
             managed_ssh_keys: Vec::new(),
             boot_due: Some(at + TRANSITION_DELAY),
+            // And nothing of that boot has been waited for yet (see
+            // [`super::MAX_GUEST_PROGRAM_WAIT`]).
+            guest_program_waits: 0,
             // The instance was launched when the placement fell due, not when somebody next
             // asked about it.
             launch_time: at,

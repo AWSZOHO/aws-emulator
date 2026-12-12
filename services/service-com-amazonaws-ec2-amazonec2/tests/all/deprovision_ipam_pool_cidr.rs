@@ -6,9 +6,11 @@
 //!
 //! One rule: a deprovision acts on the CIDRs the pool ACTUALLY holds. A range the pool holds a
 //! provisioned CIDR for is taken back and left in the transient state of the
-//! `IpamPoolCidrState` catalog, with the clock owing its removal; a range the pool holds no
-//! provisioned CIDR for is nothing this call can act on, so it is refused for the STATE of the
-//! resource the request names — HTTP 400 `IncorrectState` — and NOTHING is written.
+//! `IpamPoolCidrState` catalog, with the clock owing it that catalog's terminal `deprovisioned`
+//! — which the record keeps REPORTING, so a caller polling the range sees the work settle; a
+//! range the pool holds no provisioned CIDR for is nothing this call can act on, so it is
+//! refused for the STATE of the resource the request names — HTTP 400 `IncorrectState` — and
+//! NOTHING is written.
 //!
 //! The rows of each table differ along what that rule generalises over: the address family,
 //! the size of the range, whether the range was never provisioned, lies inside or around one
@@ -22,7 +24,7 @@
 use std::time::Duration;
 
 use ec2::state::{
-    ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, INCORRECT_STATE,
+    ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, INCORRECT_STATE, IPAM_POOL_CIDR_STATE_DEPROVISIONED,
     IPAM_POOL_CIDR_STATE_PENDING_DEPROVISION, IPAM_POOL_CIDR_STATE_PENDING_PROVISION,
     TRANSITION_DELAY,
 };
@@ -151,6 +153,26 @@ async fn held_ranges(case: &str, router: &MultiServiceRouter, pool_id: &str) -> 
     reported
 }
 
+/// The `(cidr, state)` pairs `GetIpamPoolCidrs` reports for the pool, in the order it reports
+/// them — what a caller polling a range reads to find out what became of it.
+async fn held_states(
+    case: &str,
+    router: &MultiServiceRouter,
+    pool_id: &str,
+) -> Vec<(String, String)> {
+    let body = ok(
+        case,
+        router,
+        "GetIpamPoolCidrs",
+        &[param("IpamPoolId", pool_id)],
+    )
+    .await;
+    elements(&body, "cidr")
+        .into_iter()
+        .zip(elements(&body, "state"))
+        .collect()
+}
+
 /// A deprovision of a range the pool holds no provisioned CIDR for is refused HTTP 400
 /// `IncorrectState`, naming the range the request asked about, and writes nothing.
 ///
@@ -248,14 +270,15 @@ async fn a_deprovision_of_a_range_the_pool_does_not_hold_is_refused_for_the_stat
 }
 
 /// A range the pool DOES hold is taken back: the call answers it in the transient
-/// `pending-deprovision` state, a read reports it there, the clock removes it one span later,
-/// and a second deprovision of the same range is refused as a range the pool does not hold.
+/// `pending-deprovision` state, a read reports it there, the clock takes it to the terminal
+/// `deprovisioned` one span later — where the record keeps reporting it — and a second
+/// deprovision of the same range is refused as a range the pool does not hold.
 ///
 /// The rows differ along the family, the size of the range and how the request SPELLS the range
 /// it names — a range is the addresses it covers, so a spelling with host bits set names the
 /// range it lies in.
 #[tokio::test]
-async fn a_held_range_is_taken_back_and_then_no_longer_exists() {
+async fn a_held_range_is_taken_back_and_then_reports_the_settled_deprovision() {
     // (case, the pool's family, the range provisioned, the spelling the request names it by)
     let rows: [(&str, &str, &str, &str); 4] = [
         (
@@ -342,12 +365,19 @@ async fn a_held_range_is_taken_back_and_then_no_longer_exists() {
         )
         .await;
 
-        // The clock owes the removal, which it performs whether or not anybody called.
+        // The clock owes the terminal state, which it reaches whether or not anybody called —
+        // and the record STAYS readable in it: a terminal state nothing can read is one nothing
+        // can wait for, which is how a caller finds out that a deprovision has finished. The
+        // pool stopped HOLDING the range at the call above, so asking again is still refused.
         past_the_transition().await;
-        let settled = held_ranges(case, &router, &pool_id).await;
-        assert!(
-            settled.is_empty(),
-            "case {case:?}: expected the range to have left the pool, got {settled:?}"
+        let settled = held_states(case, &router, &pool_id).await;
+        assert_eq!(
+            settled,
+            vec![(
+                provisioned.to_string(),
+                IPAM_POOL_CIDR_STATE_DEPROVISIONED.to_string()
+            )],
+            "case {case:?}: expected the range to report the settled deprovision, got {settled:?}"
         );
         refused(
             case,

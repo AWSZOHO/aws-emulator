@@ -87,10 +87,15 @@ pub const IPAM_POOL_CIDR_FAILURE_MESSAGE_NOT_AVAILABLE: &str =
 pub const IPAM_POOL_CIDR_STATE_PENDING_DEPROVISION: &str = "pending-deprovision";
 
 /// A CIDR whose deprovisioning has settled: the `IpamPoolCidrState` enum's `deprovisioned`
-/// member. The record is REMOVED at that same instant
-/// ([`ComAmazonawsEc2Amazonec2State::materialize_due_ipam_pool_cidr_moves`]) — the range is
-/// no longer provisioned to the pool, so the pool reports it no more — which is why this
-/// state is never one a reader sees stored.
+/// member, the TERMINAL state of that work.
+///
+/// The record KEEPS being reported under the `IpamPoolCidrId` the deprovision answered with
+/// ([`ComAmazonawsEc2Amazonec2State::materialize_due_ipam_pool_cidr_moves`] writes the state
+/// onto it): a terminal state nothing can read is a terminal state nothing can WAIT for, and
+/// polling the range's record until its state is no longer a `pending-` one is how a caller
+/// finds out that a deprovision has finished. The pool no longer HOLDS the range from the
+/// instant the deprovision was asked for ([`ipam_pool_cidr_holds_space`]), so what the record
+/// reports from then on is what became of a range the pool has already given back.
 pub const IPAM_POOL_CIDR_STATE_DEPROVISIONED: &str = "deprovisioned";
 
 /// One CIDR provisioned to one IPAM pool: the modelled [`IpamPoolCidr`] every operation that
@@ -150,6 +155,19 @@ pub fn netmask_length_without_amazon_space<E>(pool_id: &str) -> crate::scaffolde
          PublicIpSource must use an explicit CIDR.",
         echoed_resource_id(pool_id)
     ))
+}
+
+/// Whether the range of a CIDR record in `state` has LEFT its pool for good: its deprovision
+/// has settled, so the record is a tombstone reporting what became of a range the pool no
+/// longer holds.
+///
+/// Such a record is still reported by every reader of a pool's CIDRs — that is what makes the
+/// terminal state observable — but it is not the pool's record of a range any more, so the
+/// range can be provisioned to the pool again and a second deprovision of it names nothing:
+/// both of those resolve the pool's ranges through
+/// [`ComAmazonawsEc2Amazonec2State::ipam_pool_cidr`], which passes a tombstone by.
+pub fn ipam_pool_cidr_has_left_pool(state: Option<&str>) -> bool {
+    state == Some(IPAM_POOL_CIDR_STATE_DEPROVISIONED)
 }
 
 /// Whether a CIDR in `state` still holds space in its pool — whether it is one of the
@@ -232,7 +250,13 @@ impl ComAmazonawsEc2Amazonec2State {
     /// `DeprovisionIpamPoolCidr` resolves its `Cidr` through.
     pub fn ipam_pool_cidr(&self, pool_id: &str, cidr: &str) -> Option<&IpamPoolCidrRecord> {
         self.ipam_pool_cidrs.values().find(|record| {
-            record.ipam_pool_id == pool_id && record.view.cidr.as_deref() == Some(cidr)
+            record.ipam_pool_id == pool_id
+                && record.view.cidr.as_deref() == Some(cidr)
+                // A record whose deprovision has SETTLED is not the pool's record of that
+                // range any more ([`ipam_pool_cidr_has_left_pool`]): it only reports what
+                // became of a range the pool gave back, so the range is free to be
+                // provisioned again and there is nothing left for a deprovision to take.
+                && !ipam_pool_cidr_has_left_pool(record.view.state.as_deref())
         })
     }
 
@@ -409,9 +433,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// the `IpamPoolCidrState` catalog carries both `pending-deprovision` and
     /// `deprovisioned`, so the record is left in the TRANSIENT state with the clock owing it
     /// the terminal one — the same arrangement, on the same clock, as the provision above.
-    /// Reaching the terminal state REMOVES the record
-    /// ([`Self::materialize_due_ipam_pool_cidr_moves`]), which is what gives the bytes it
-    /// held back to the store's budget.
+    /// Reaching the terminal state leaves the record READABLE in it
+    /// ([`Self::materialize_due_ipam_pool_cidr_moves`]), so a caller polling the range's own
+    /// record sees the deprovision settle rather than an id that stops existing.
     ///
     /// A BYOIP address range IPAM manages is provisioned to the pool too
     /// (`ByoipCidr$IpamPoolId`), and it is the pool's record of that range: it stops being
@@ -492,13 +516,13 @@ impl ComAmazonawsEc2Amazonec2State {
     /// A `pending-provision` range is `provisioned` once its own instant has passed — or
     /// `failed-provision`, carrying the reason recorded for it, when the work it asked for
     /// could not be carried out ([`Self::provision_failing_ipam_pool_cidr`]) — and a
-    /// `pending-deprovision` one has left the pool at its instant. All of them are owed whether
-    /// or not anybody called, which is why they are applied from
+    /// `pending-deprovision` one is `deprovisioned` at its instant, which is the terminal state
+    /// a caller polling that record waits for ([`IPAM_POOL_CIDR_STATE_DEPROVISIONED`]). All of
+    /// them are owed whether or not anybody called, which is why they are applied from
     /// [`Self::materialize_due_transitions`], its one caller, before anything reads the
     /// store.
     pub(super) fn materialize_due_ipam_pool_cidr_moves(&mut self, now: Instant) {
-        let mut deprovisioned: Vec<String> = Vec::new();
-        for (cidr_id, record) in &mut self.ipam_pool_cidrs {
+        for record in self.ipam_pool_cidrs.values_mut() {
             let Some(due) = record
                 .pending
                 .as_ref()
@@ -506,21 +530,12 @@ impl ComAmazonawsEc2Amazonec2State {
             else {
                 continue;
             };
-            if due == IPAM_POOL_CIDR_STATE_DEPROVISIONED {
-                deprovisioned.push(cidr_id.clone());
-                continue;
-            }
             record.view.state = Some(due.to_string());
             // "Details related to why an IPAM pool CIDR failed to be provisioned"
             // (`IpamPoolCidr$FailureReason`): the reason is part of the SETTLED failure, so it
             // starts being reported at the instant the failed state does.
             record.view.failure_reason = record.failure_reason_when_due.take();
             record.pending = None;
-        }
-        for cidr_id in deprovisioned {
-            if let Some(record) = self.ipam_pool_cidrs.remove(&cidr_id) {
-                self.release_stored_bytes(ipam_pool_cidr_payload_bytes(&record.view));
-            }
         }
     }
 }

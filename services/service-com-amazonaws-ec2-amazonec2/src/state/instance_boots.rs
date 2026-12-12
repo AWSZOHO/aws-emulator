@@ -72,6 +72,19 @@ pub struct InstanceBoot {
 /// history can hold in this process.
 pub const MAX_RETAINED_BOOTS: usize = 8;
 
+/// How long one machine's own program is waited for, at the most: the ceiling on the time a
+/// boot whose program is still waiting for something the machine does not have yet is deferred
+/// over ([`super::guest_console::GuestBoot::waiting`]).
+///
+/// A guest runs for as long as its machine does, so what says how long it waits is the program
+/// ITSELF — a script polling for a device states the wait in its own loop — and this is the
+/// EMULATOR's bound on honouring that: five of the spans this crate owes a clock-driven move
+/// ([`super::TRANSITION_DELAY`]), which covers a dependency of this store that is several of
+/// those moves away (a volume reaching `available`, then an attachment reaching `attached`),
+/// and bounded because the program is caller-supplied text, so a program waiting for something
+/// that never arrives is performed over this span and then reported exactly as it ran.
+pub const MAX_GUEST_PROGRAM_WAIT: ::std::time::Duration = ::std::time::Duration::from_secs(15);
+
 impl ComAmazonawsEc2Amazonec2State {
     /// Record one boot of the guest of the instance `instance_id` names, as of `at`.
     ///
@@ -84,6 +97,14 @@ impl ComAmazonawsEc2Amazonec2State {
     /// An id this store holds no instance for records nothing, and nothing else about the
     /// instance moves — a boot restarts the operating system, so the instance keeps its id,
     /// its launch time and the state it was in.
+    ///
+    /// A boot whose own program was still WAITING for something the machine did not have
+    /// ([`super::guest_console::GuestBoot::waiting`]) records NOTHING and leaves the boot owed
+    /// one [`crate::state::TRANSITION_DELAY`] on: the guest runs for as long as its machine
+    /// does, so a program polling for a device the control plane is still attaching looks again
+    /// once that work has landed, and nothing of the performance that was never going to have
+    /// it is kept. The wait the program itself stated says how long that goes on for, capped by
+    /// [`MAX_GUEST_PROGRAM_WAIT`].
     pub fn record_instance_boot(&mut self, instance_id: &str, at: SystemTime) {
         let Some(instance) = self.instances.get(instance_id) else {
             return;
@@ -148,6 +169,24 @@ impl ComAmazonawsEc2Amazonec2State {
                 holds_credential,
             },
         );
+        // The machine's own program was still WAITING for something the machine did not have
+        // when it ran — a device the control plane is still attaching, a file another program
+        // has not written yet — and a guest runs for as long as its machine does, so it gets to
+        // look again: nothing of this performance is kept and the boot is owed once more, one
+        // [`crate::state::TRANSITION_DELAY`] on, which is the span this crate owes every move
+        // the clock makes. How long that goes on for is the wait the PROGRAM ITSELF stated,
+        // capped by [`MAX_GUEST_PROGRAM_WAIT`]; past it the program is recorded exactly as it
+        // ran, because a program waiting for something that never arrives still reports what it
+        // did.
+        let stated = written.waiting.min(MAX_GUEST_PROGRAM_WAIT);
+        let waited = crate::state::TRANSITION_DELAY
+            .saturating_mul(instance.guest_program_waits.saturating_add(1));
+        if !stated.is_zero() && waited <= stated {
+            instance.guest_program_waits = instance.guest_program_waits.saturating_add(1);
+            instance.boot_due = Some(at + crate::state::TRANSITION_DELAY);
+            return;
+        }
+        instance.guest_program_waits = 0;
         instance.guest_files = written.files;
         // What the machine is running once the boot is over: the units it had enabled, which
         // the init system started again, and whatever this boot's own program started

@@ -436,6 +436,9 @@ pub fn launch<Eng: Send + Sync + 'static>(
             // system on it, which is work the next reader — the container agent's own
             // registration among them — would have to wait out for nothing.
             boot_due: Some(launch_time + crate::state::LAUNCH_TRANSITION),
+            // And nothing of that boot has been waited for yet: the count is EC2's own, spent
+            // by a boot whose own program is still waiting for a device of the machine.
+            guest_program_waits: 0,
             launch_time,
             // One instance per reservation, so it is that reservation's first.
             ami_launch_index: 0,

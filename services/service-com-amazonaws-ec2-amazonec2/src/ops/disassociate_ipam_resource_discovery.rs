@@ -205,14 +205,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`Ipam$DefaultResourceDiscoveryAssociationId`): it is part of the IPAM rather than a
         // link a caller made, so a request naming it is refused with the code EC2 answers when
         // the resource a request names is not one this action can be taken on — the same
-        // refusal `DeleteIpamScope` answers for a default scope — and the sentence states that
-        // rule for the association the REQUEST named. Such an association goes away with the
-        // IPAM it came up with, through `DeleteIpam`.
+        // refusal, in the same wording, that `DeleteIpamScope` and `DeleteIpamResourceDiscovery`
+        // answer for a default resource of theirs ([`state::ipam_default_resource`]), naming the
+        // association the REQUEST named. Such an association goes away with the IPAM it came up
+        // with, through `DeleteIpam`.
         if association.is_default == Some(true) {
-            return Err(state::incorrect_state(format!(
-                "The IPAM resource discovery association ({association_id}) is a default \
-                 association and cannot be disassociated."
-            )));
+            return Err(state::ipam_default_resource(
+                "resource discovery association",
+                association_id,
+            ));
         }
 
         // "A resource discovery association"

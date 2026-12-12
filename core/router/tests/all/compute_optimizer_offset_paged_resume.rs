@@ -421,6 +421,8 @@ fn register_licensed_instances(engine: &Arc<engine::InMemoryEngine>) {
                     guest_runtime: ec2::state::GuestRuntime::default(),
                     managed_ssh_keys: Vec::new(),
                     boot_due: None,
+                    // ... so no boot of it has been waited for either.
+                    guest_program_waits: 0,
                     diagnostic_interrupts: 0,
                     last_diagnostic_interrupt_at: None,
                     launch_time: std::time::SystemTime::now(),

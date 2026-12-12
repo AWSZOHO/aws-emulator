@@ -537,6 +537,19 @@ pub struct GuestBoot {
     /// system brought up because they are enabled, and whatever the boot's own program
     /// installed and started ([`super::guest_services`]).
     pub runtime: super::guest_services::GuestRuntime,
+    /// How long the machine's own program STATED it waited for something the machine did not
+    /// have when it was performed: it asked to wait
+    /// ([`::service_common::posix_shell_session::ShellSession::slept`]) and then ended on a
+    /// failure, which is what a script that polls for a condition — a device the control plane
+    /// is still attaching, a file another program has not written yet — does when that
+    /// condition never arrives. Zero for a program that was not waiting.
+    ///
+    /// No thread waited for it, so that time has NOT passed in this store yet: the caller that
+    /// materialises boots is what honours it
+    /// ([`ComAmazonawsEc2Amazonec2State::record_instance_boot`]), by keeping nothing of this
+    /// performance and owing the machine its program again, within the wait the program itself
+    /// stated, once the clock has moved.
+    pub waiting: ::std::time::Duration,
 }
 
 /// What a boot of one machine STARTS FROM: the storage its earlier boots left behind, how many
@@ -601,7 +614,7 @@ pub fn boot_console(
     // own program, which is what makes a server a previous boot enabled serve again
     // ([`super::guest_services`]).
     let services = super::guest_services::GuestServices::starting_from(&start.runtime.restarted());
-    let (performed, files) = run_guest_program(
+    let (performed, files, waiting) = run_guest_program(
         machine,
         boot_id,
         booted_at,
@@ -640,6 +653,7 @@ pub fn boot_console(
     }
     GuestBoot {
         lines,
+        waiting,
         runtime: {
             let mut runtime = services.taken();
             // The space a file held on the filesystem is the filesystem's again once the file
@@ -974,7 +988,8 @@ struct Performing<'a> {
 }
 
 /// Perform the guest's own program for boot number `number`, answering what it wrote, the
-/// files it left on the machine's storage and what it left RUNNING on the machine.
+/// files it left on the machine's storage, what it left RUNNING on the machine and whether it
+/// was still WAITING for something the machine did not have ([`GuestBoot::waiting`]).
 ///
 /// The program runs in the shared bounded shell session, in a tree holding exactly this
 /// machine's storage, the values the kernel publishes to its guest and its two devices —
@@ -988,7 +1003,11 @@ fn run_guest_program(
     number: u32,
     program: &GuestProgram,
     against: Performing<'_>,
-) -> (Vec<GuestOutput>, BTreeMap<String, String>) {
+) -> (
+    Vec<GuestOutput>,
+    BTreeMap<String, String>,
+    ::std::time::Duration,
+) {
     let Performing {
         files,
         storage_bytes,
@@ -1104,12 +1123,25 @@ fn run_guest_program(
     ));
     // The instant the boot happened is the console's, and it is also what the kernel counts
     // this boot's uptime from ([`GUEST_UPTIME_PATH`]), which the tree above publishes.
+    let mut status = 0;
     for command in program.commands_for_boot(number) {
-        session.run(command);
-        if session.exit_status().is_some() {
+        status = session.run(command);
+        if let Some(exit) = session.exit_status() {
+            status = exit;
             break;
         }
     }
+    // A program that asked to WAIT and then ended on a failure is one that was still waiting
+    // for something this machine did not have: a script polling for a device the control plane
+    // is still attaching reaches the end of its loop and gives up. The time it asked to wait is
+    // time no thread spent here ([`::service_common::posix_shell_session::ShellSession::slept`]
+    // states it rather than sleeping it), so it has not passed in this store yet — which is
+    // what the caller honours rather than reporting a program that ran and did nothing.
+    let waiting = if status == 0 {
+        ::std::time::Duration::ZERO
+    } else {
+        session.slept()
+    };
     // What this program ASKED FOR that this emulator has no program of: such a command did not
     // run, so whatever it was there to do — including starting a server of its own — is held
     // nowhere, and what this guest is listening on is therefore not the whole of what it runs
@@ -1138,7 +1170,7 @@ fn run_guest_program(
         .stored_files()
         .map(|(path, contents)| (path.to_string(), contents.to_string()))
         .collect();
-    (written, files)
+    (written, files, waiting)
 }
 
 /// The TREE a program of this machine's guest runs in: exactly this machine's storage, the

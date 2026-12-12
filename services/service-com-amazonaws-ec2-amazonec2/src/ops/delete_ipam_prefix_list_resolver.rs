@@ -10,6 +10,12 @@
 //! ([`crate::state::ComAmazonawsEc2Amazonec2State::begin_ipam_prefix_list_resolver_deletion`]),
 //! so `DescribeIpamPrefixListResolvers` reports the deletion a caller asked for.
 //!
+//! Once that deletion has SETTLED the record left behind only reports what became of the
+//! resolver, so a second delete naming it answers this resource's own `.NotFound`
+//! ([`crate::state::ipam_prefix_list_resolver_is_deleted`]) — which is what an idempotent
+//! teardown reads as "already deleted" — while a delete that arrives before the clock has
+//! finished the first one is refused for the state the resolver is in.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -164,15 +170,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the IPAM prefix list resolver to delete"
         // (`DeleteIpamPrefixListResolverRequest$IpamPrefixListResolverId`): an id this account
-        // holds no resolver for is `.NotFound`, in this resource family's own wording.
+        // holds no resolver for is `.NotFound`, in the wording the MUTATIONS of this resource
+        // answer that code with ([`state::ipam_prefix_list_resolver_id_not_found`], the quoted
+        // sentence naming the id the request sent) — and a resolver whose deletion has SETTLED
+        // is one of those, because the record left in `delete-complete` only reports what became
+        // of it ([`state::ipam_prefix_list_resolver_is_deleted`]). So a re-delete of a resolver
+        // that is already gone answers the same `.NotFound` a never existing id does, which is
+        // what an idempotent teardown reads as "already deleted".
         let resolver = store
             .ipam_prefix_list_resolvers
             .get(resolver_id)
+            .filter(|resolver| !state::ipam_prefix_list_resolver_is_deleted(resolver))
             .cloned()
-            .ok_or_else(state::invalid_ipam_prefix_list_resolver_id_not_found)?;
-        // A resolver a delete has already been asked for has nothing left to delete, so a second
-        // delete is refused rather than restarting the clock on it — in EC2's own wording for a
-        // resource refused SOLELY for the state it is in.
+            .ok_or_else(|| state::ipam_prefix_list_resolver_id_not_found(resolver_id))?;
+        // A resolver a delete has already been asked for, and whose deletion has not settled yet,
+        // IS still there and has nothing left to delete, so a second delete is refused rather
+        // than restarting the clock on it — in EC2's own wording for a resource refused SOLELY
+        // for the state it is in.
         if state::ipam_prefix_list_resolver_is_deleting(&resolver) {
             return Err(state::incorrect_state_of(
                 state::IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME,

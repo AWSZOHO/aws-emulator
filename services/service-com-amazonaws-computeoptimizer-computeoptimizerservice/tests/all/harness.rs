@@ -2398,6 +2398,8 @@ fn stored_instance_record(
         guest_runtime,
         managed_ssh_keys: Vec::new(),
         boot_due: None,
+        // ... so no boot of it has been waited for either.
+        guest_program_waits: 0,
         diagnostic_interrupts: 0,
         last_diagnostic_interrupt_at: None,
         launch_time,

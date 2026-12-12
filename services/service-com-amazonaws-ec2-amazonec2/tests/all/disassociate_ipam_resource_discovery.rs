@@ -660,8 +660,8 @@ async fn disassociate_ipam_resource_discovery_refuses_what_the_contract_does_not
         REFUSAL_STATUS,
         INCORRECT_STATE,
         format!(
-            "The IPAM resource discovery association ({}) is a default association and cannot \
-             be disassociated.",
+            "The specified action is not valid. The resource discovery association {} is a \
+             default resource discovery association.",
             target.default_association
         ),
     ));

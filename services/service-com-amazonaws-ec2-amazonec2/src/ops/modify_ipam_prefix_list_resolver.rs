@@ -184,18 +184,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the IPAM prefix list resolver to modify"
         // (`ModifyIpamPrefixListResolverRequest$IpamPrefixListResolverId`): an id this account
-        // holds no resolver for is `.NotFound`, in the wording this operation answers that code
-        // with ([`resolver_id_not_found`]). There is no form of the id to check before it: the
-        // model publishes no pattern for `IpamPrefixListResolverId`.
+        // holds no resolver for is `.NotFound`, in the wording the MUTATIONS of this resource
+        // answer that code with ([`crate::state::ipam_prefix_list_resolver_id_not_found`]) — and a
+        // resolver whose deletion has SETTLED is one of
+        // those, because the record left in `delete-complete` only reports what became of it
+        // ([`crate::state::ipam_prefix_list_resolver_is_deleted`]), the same reading the delete of
+        // this resource makes of a resolver that is already gone. There is no form of the id to
+        // check before it: the model publishes no pattern for `IpamPrefixListResolverId`.
         let current = store
             .ipam_prefix_list_resolvers
             .get(resolver_id)
+            .filter(|resolver| !state::ipam_prefix_list_resolver_is_deleted(resolver))
             .cloned()
-            .ok_or_else(|| resolver_id_not_found(resolver_id))?;
-        // A resolver a delete has already been asked for has nothing left to modify, so the
-        // modification is refused rather than written over a resource on its way out — in EC2's
-        // own wording for a resource refused SOLELY for the state it is in, exactly as the delete
-        // of this resource refuses a second one.
+            .ok_or_else(|| state::ipam_prefix_list_resolver_id_not_found(resolver_id))?;
+        // A resolver a delete has already been asked for, and whose deletion has not settled yet,
+        // has nothing left to modify, so the modification is refused rather than written over a
+        // resource on its way out — in EC2's own wording for a resource refused SOLELY for the
+        // state it is in, exactly as the delete of this resource refuses a second one.
         if state::ipam_prefix_list_resolver_is_deleting(&current) {
             return Err(state::incorrect_state_of(
                 state::IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME,
@@ -252,26 +257,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse an `IpamPrefixListResolverId` this account holds no resolver for, as THIS operation
-/// words that refusal: HTTP 400 [`crate::state::INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND`]
-/// — the resource's own code — carrying the quoted, id-interpolated sentence the rest of EC2
-/// answers an unresolvable id with ([`crate::state::id_not_found`]): `The <resource type> ID
-/// '<id>' does not exist`, over this resource's modelled type
-/// ([`crate::state::RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER`]) and the id the REQUEST named,
-/// never a stored one.
-///
-/// Worded here rather than through this family's shared refusal
-/// ([`crate::state::invalid_ipam_prefix_list_resolver_id_not_found`]): the DESCRIBES of this
-/// resource answer the same code with a sentence that interpolates NOTHING, and the sentence
-/// above is the one this operation is recorded answering, so neither can be reworded into the
-/// other.
-fn resolver_id_not_found(resolver_id: &str) -> ModifyIpamPrefixListResolverError {
-    crate::state::id_not_found(
-        crate::state::INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND,
-        &format!(
-            "{resource} ID",
-            resource = crate::state::RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER
-        ),
-        resolver_id,
-    )
-}

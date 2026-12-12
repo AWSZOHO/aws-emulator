@@ -251,22 +251,30 @@ async fn deprovision(case: &str, router: &MultiServiceRouter, pool_id: &str, cid
     .await;
 }
 
-/// Look at the pool's CIDRs AGAIN until it reports none at all — the removal the clock owes a
-/// deprovision — or a deadline far past the service's own transition span passes.
+/// Look at the pool's CIDRs AGAIN until every one of them reports a state that is no longer a
+/// `pending-` one — the move the clock owes a deprovision — or a deadline far past the
+/// service's own transition span passes.
 ///
-/// The CONDITION is what is waited for, never a span of wall clock: the removal is one the clock
+/// The record of a deprovisioned range STAYS, reporting the terminal state the work settled in,
+/// which is what a caller tearing a pool down waits for; what the pool no longer HOLDS is the
+/// range's space, from the deprovision itself.
+///
+/// The CONDITION is what is waited for, never a span of wall clock: the move is one the clock
 /// owes, so a loaded host costs more looks rather than a different answer.
-async fn poll_until_empty(case: &str, router: &MultiServiceRouter, pool_id: &str) {
+async fn poll_until_settled(case: &str, router: &MultiServiceRouter, pool_id: &str) {
     let deadline = Instant::now() + settle_deadline();
     loop {
         let reported = held(case, router, pool_id).await;
-        if reported.is_empty() {
+        if reported
+            .iter()
+            .all(|(_, _, state)| !state.starts_with("pending-"))
+        {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected the pool {pool_id} to report no CIDR once the \
-             deprovisions had settled, got {reported:?}"
+            "case {case:?}: expected every CIDR of the pool {pool_id} to report a settled state \
+             once the deprovisions had settled, got {reported:?}"
         );
         tokio::time::sleep(poll_interval()).await;
     }
@@ -748,7 +756,7 @@ async fn a_teardown_in_dependency_order_deletes_every_ipam_resource() {
         "case {case:?}: expected the deleted VPC's allocation to be released, got {released:?}"
     );
     deprovision(case, &router, &child_pool, "10.0.1.0/24").await;
-    poll_until_empty(case, &router, &child_pool).await;
+    poll_until_settled(case, &router, &child_pool).await;
     ok(
         case,
         &router,
@@ -757,7 +765,7 @@ async fn a_teardown_in_dependency_order_deletes_every_ipam_resource() {
     )
     .await;
     deprovision(case, &router, &top_pool, "10.0.0.0/16").await;
-    poll_until_empty(case, &router, &top_pool).await;
+    poll_until_settled(case, &router, &top_pool).await;
     ok(
         case,
         &router,

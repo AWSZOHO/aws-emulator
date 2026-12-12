@@ -420,7 +420,7 @@ async fn the_default_scopes_of_an_ipam_cannot_be_deleted() {
         );
         assert_eq!(
             error_message(&body),
-            format!("The IPAM scope ({scope_id}) is a default scope and cannot be deleted."),
+            format!("The specified action is not valid. The scope {scope_id} is a default scope."),
             "case {case:?}: the refusal names the scope the request asked about, got {body}"
         );
         // Nothing was written: the scope is still there and is not on its way out. Its state

@@ -58,6 +58,28 @@ pub fn ipam_prefix_list_resolver_is_deleting(resolver: &IpamPrefixListResolver) 
     is_a_delete_state(resolver.state.as_deref())
 }
 
+/// Whether the deletion of `resolver` has SETTLED: its state is the terminal
+/// [`IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE`].
+///
+/// A record in that state is a TOMBSTONE — the account no longer HOLDS the resolver, the record
+/// only reports what became of it — so an id naming one resolves to nothing for a caller that
+/// wants to act on it: every mutation of this resource family answers its own `.NotFound` for
+/// such an id, exactly as for an id that never named a resolver, rather than a refusal about the
+/// state of something that is gone. While the deletion is still under way the resolver IS still
+/// there, which is what [`ipam_prefix_list_resolver_is_deleting`] keeps separate.
+pub fn ipam_prefix_list_resolver_is_deleted(resolver: &IpamPrefixListResolver) -> bool {
+    resolver.state.as_deref() == Some(IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE)
+}
+
+/// Whether the deletion of `target` has settled, by the same reading and for the same reason as
+/// [`ipam_prefix_list_resolver_is_deleted`]: the `IpamPrefixListResolverTargetState` catalog
+/// spells its terminal delete member exactly as the resolver's own does.
+pub fn ipam_prefix_list_resolver_target_is_deleted(
+    target: &IpamPrefixListResolverTarget,
+) -> bool {
+    target.state.as_deref() == Some(IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE)
+}
+
 /// Whether `target` has had its deletion asked for already, by the same reading: the
 /// `IpamPrefixListResolverTargetState` catalog
 /// (`smithy_query(query="shape",shape="IpamPrefixListResolverTargetState")`) carries the same

@@ -2189,6 +2189,38 @@ pub fn invalid_ipam_prefix_list_resolver_target_id_not_found<E>() -> Scaffolded<
     )
 }
 
+/// Refuse a prefix list resolver id a MUTATION of this family named and the account holds no
+/// resolver for: HTTP 400 [`INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND`] carrying the
+/// quoted, id-interpolated sentence the rest of EC2 answers an unresolvable id with
+/// ([`id_not_found`]) — `The <resource type> ID '<id>' does not exist`, over this resource's
+/// modelled type ([`RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER`]) and the id the REQUEST named,
+/// never a stored one.
+///
+/// The MUTATIONS of this resource — its delete and its modify — are recorded answering that
+/// sentence, while its DESCRIBES answer the same code with the fixed sentence above
+/// ([`invalid_ipam_prefix_list_resolver_id_not_found`]) that interpolates nothing, so neither
+/// can be reworded into the other. One template per side, here, so no two handlers of the same
+/// side can word it differently.
+pub fn ipam_prefix_list_resolver_id_not_found<E>(resolver_id: &str) -> Scaffolded<E> {
+    id_not_found(
+        INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND,
+        &format!("{RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER} ID"),
+        resolver_id,
+    )
+}
+
+/// The same for the resolver TARGET, by the same reading and for the same reason: the
+/// mutations of a target answer the quoted, id-interpolated sentence over this resource's
+/// modelled type ([`RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER_TARGET`]) and the id the request
+/// named.
+pub fn ipam_prefix_list_resolver_target_id_not_found<E>(target_id: &str) -> Scaffolded<E> {
+    id_not_found(
+        INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
+        &format!("{RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER_TARGET} ID"),
+        target_id,
+    )
+}
+
 /// The caller-chosen bytes one resolver's CIDR selection rules hold for the process's
 /// lifetime: every string a rule and its conditions carry. The rule and condition types
 /// themselves are fixed-size enums the model publishes, so only the text counts.

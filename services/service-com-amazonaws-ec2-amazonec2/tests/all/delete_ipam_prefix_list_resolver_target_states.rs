@@ -9,8 +9,9 @@
 //! whatever NON-delete state the target stands in, answering and storing the stored record in
 //! the transient `delete-in-progress` state, superseding whatever move the clock still owed that
 //! target, freeing the prefix list the target was the association of, and touching no other
-//! target; once a delete has been asked for, a second one is refused `IncorrectState` naming the
-//! delete state the target is in — in both of them.
+//! target; once a delete has been asked for, a second one is refused — `IncorrectState` naming
+//! the delete state while the deletion is under way, and this resource's own `NotFound` once it
+//! has settled and the record left behind only reports what became of the target.
 //!
 //! Each table row is a distinct input along what that rule generalises over: the state the
 //! target stands in when the delete arrives — the two states a creation passes through
@@ -26,7 +27,8 @@
 use std::time::Duration;
 
 use ec2::state::{
-    ADDRESS_FAMILY_IPV4, INCORRECT_STATE, IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_CREATE_COMPLETE,
+    ADDRESS_FAMILY_IPV4, INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
+    IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_CREATE_COMPLETE,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_CREATE_IN_PROGRESS,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_IN_PROGRESS,
@@ -37,7 +39,7 @@ use ec2::state::{
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, error_code, error_message, indexed};
+use super::ec2_query::{call, element, error_code, indexed};
 use super::wire::{Param, param};
 
 /// The Region every call here is signed for, which is therefore each IPAM's home Region.
@@ -356,8 +358,9 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
         )
         .await;
 
-        // And a delete of a target that is already GONE is refused for the state it is in, the
-        // same way one of a target still on its way out is.
+        // And a delete of a target that is already GONE answers this resource's own `NotFound`:
+        // the record left behind only reports what became of a target the account no longer
+        // holds, so its id resolves to nothing for a caller that wants to act on it.
         let (status, refused) = invoke(
             &router,
             DELETE_TARGET,
@@ -371,14 +374,9 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
         );
         assert_eq!(
             error_code(&refused),
-            INCORRECT_STATE,
-            "case {case:?}: expected {INCORRECT_STATE}, got {refused}"
-        );
-        assert!(
-            error_message(&refused)
-                .contains(IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE),
-            "case {case:?}: the refusal must name the state the target is in, got {:?}",
-            error_message(&refused)
+            INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
+            "case {case:?}: expected {INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND}, \
+             got {refused}"
         );
     }
 }

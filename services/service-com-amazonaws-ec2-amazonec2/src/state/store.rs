@@ -652,6 +652,16 @@ pub struct InstanceRecord {
     /// [`ComAmazonawsEc2Amazonec2State::boot_due_instance_guests`], exactly as
     /// [`InstanceRecord::pending_transition`] is spent by the move it owes.
     pub boot_due: Option<SystemTime>,
+    /// How many times the boot owed above has already been performed and DISCARDED because the
+    /// machine's own program was still waiting for something the machine did not have
+    /// ([`crate::state::guest_console::GuestBoot::waiting`]).
+    ///
+    /// A guest runs for as long as its machine does, so a program that polls for a device the
+    /// control plane is still attaching gets to look again — this is what counts how many times
+    /// it already has, which the wait that program stated bounds
+    /// ([`crate::state::MAX_GUEST_PROGRAM_WAIT`]), and it is back to none as soon as a boot is
+    /// recorded.
+    pub guest_program_waits: u32,
     /// How many diagnostic interrupts have been sent to this instance: the interrupt
     /// crashes and reboots the instance's operating system and moves the instance itself
     /// nowhere, so — like [`InstanceRecord::queued_reboots`] — this count is the whole of

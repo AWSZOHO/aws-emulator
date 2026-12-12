@@ -189,15 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // you create an IPAM" (`IpamResourceDiscovery$IsDefault`): it exists for as long as that
         // IPAM does and goes with it, so a request naming one is refused with the code EC2
         // answers when the resource a request names is not one this action can be taken on —
-        // `IncorrectState` — in the sentence the recorded refusal of this call carries: the
-        // action, then which resource of the request is a default one, with the id taken from
-        // the request. `crate::ops::delete_ipam_scope` still words its own default-resource
-        // refusal differently; bringing that one to this form is its own issue's work.
+        // `IncorrectState` — in the one wording the IPAM family states that rule in
+        // ([`state::ipam_default_resource`]): the action, then which resource of the request is
+        // a default one, with the id taken from the request.
         if state::ipam_resource_discovery_is_default(&discovery) {
-            return Err(state::incorrect_state(format!(
-                "The specified action is not valid. The resource discovery {discovery_id} is a \
-                 default resource discovery."
-            )));
+            return Err(state::ipam_default_resource(
+                "resource discovery",
+                discovery_id,
+            ));
         }
 
         // "The IPAM resource discovery"

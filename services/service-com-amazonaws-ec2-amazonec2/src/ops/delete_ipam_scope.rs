@@ -200,12 +200,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scopes an IPAM comes up with exist for as long as the IPAM does, so a request naming
         // one is refused with the code EC2 answers when the resource a request names is not one
         // this action can be taken on — `IncorrectState`, as the recorded refusal of a default
-        // scope's deletion shows — and the sentence states that rule for the scope the REQUEST
-        // named.
+        // scope's deletion shows — in the one wording the IPAM family states that rule in
+        // ([`state::ipam_default_resource`]): the action, then which resource of the request is
+        // a default one, with the id taken from the REQUEST.
         if state::ipam_scope_is_default(&scope) {
-            return Err(state::incorrect_state(format!(
-                "The IPAM scope ({scope_id}) is a default scope and cannot be deleted."
-            )));
+            return Err(state::ipam_default_resource("scope", scope_id));
         }
 
         // A pool is a resource created WITHIN the scope ("a scope is the highest-level

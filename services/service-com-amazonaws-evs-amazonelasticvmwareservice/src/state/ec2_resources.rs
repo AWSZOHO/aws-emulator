@@ -923,6 +923,9 @@ pub fn launch_host_instance<Eng: Send + Sync + 'static>(
         // Instance Connect's own push, which nothing of a launch performs.
         managed_ssh_keys: Vec::new(),
         boot_due: Some(::std::time::SystemTime::now() + ec2::TRANSITION_DELAY),
+        // And nothing of that boot has been waited for yet: the count is EC2's own, spent by a
+        // boot whose program is still waiting for a device of the machine.
+        guest_program_waits: 0,
         launch_time: ::std::time::SystemTime::now(),
         ami_launch_index: 0,
         // "EC2 instances created through Amazon EVS do not support associating an IAM

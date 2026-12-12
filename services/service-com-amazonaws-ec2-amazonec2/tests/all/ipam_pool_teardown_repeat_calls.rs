@@ -30,9 +30,9 @@ use std::time::Duration;
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, DEPENDENCY_VIOLATION, DRY_RUN_OPERATION,
     DRY_RUN_OPERATION_MESSAGE, DRY_RUN_OPERATION_STATUS, INVALID_IPAM_POOL_ID_NOT_FOUND,
-    INVALID_PARAMETER_COMBINATION, IPAM_POOL_CIDR_STATE_PROVISIONED,
-    IPAM_POOL_STATE_CREATE_COMPLETE, IPAM_POOL_STATE_DELETE_COMPLETE,
-    IPAM_POOL_STATE_DELETE_IN_PROGRESS,
+    INVALID_PARAMETER_COMBINATION, IPAM_POOL_CIDR_STATE_DEPROVISIONED,
+    IPAM_POOL_CIDR_STATE_PROVISIONED, IPAM_POOL_STATE_CREATE_COMPLETE,
+    IPAM_POOL_STATE_DELETE_COMPLETE, IPAM_POOL_STATE_DELETE_IN_PROGRESS,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -433,7 +433,9 @@ async fn drive_teardown(row: &Teardown) {
         "case {case:?}: expected {expected:?} from the second release, got {answered:?}"
     );
 
-    // The space goes back to the account, which is the last thing inside the pool.
+    // The space goes back to the account, which is the last thing inside the pool: the range's
+    // own record settles in the terminal state of its catalog and keeps reporting it, so what
+    // the pool no longer HOLDS is the space rather than the record of what became of it.
     ok(
         case,
         &router,
@@ -441,7 +443,14 @@ async fn drive_teardown(row: &Teardown) {
         &[param("IpamPoolId", &pool_id), param("Cidr", row.space)],
     )
     .await;
-    poll_until_cidr_state(case, &router, &pool_id, row.space, None).await;
+    poll_until_cidr_state(
+        case,
+        &router,
+        &pool_id,
+        row.space,
+        Some(IPAM_POOL_CIDR_STATE_DEPROVISIONED),
+    )
+    .await;
     poll_until_pool_state(case, &router, &pool_id, IPAM_POOL_STATE_CREATE_COMPLETE).await;
 
     // An empty pool IS deletable, and the delete reports the transient state the clock owes the

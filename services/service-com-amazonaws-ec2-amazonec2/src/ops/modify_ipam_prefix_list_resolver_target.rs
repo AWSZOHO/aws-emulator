@@ -194,14 +194,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the IPAM prefix list resolver target to modify"
         // (`$IpamPrefixListResolverTargetId`): an id this account holds no target for is
-        // `.NotFound`, in the wording this operation answers that code with
-        // ([`target_id_not_found`]). There is no form of the id to check before it: the model
-        // publishes no pattern for `IpamPrefixListResolverTargetId`.
+        // `.NotFound`, in the wording the MUTATIONS of this resource answer that code with
+        // ([`crate::state::ipam_prefix_list_resolver_target_id_not_found`]) — and a target whose
+        // deletion has SETTLED is one of those, because the record left in `delete-complete`
+        // only reports what became of it
+        // ([`crate::state::ipam_prefix_list_resolver_target_is_deleted`]), the same reading the
+        // delete of this resource makes of a target that is already gone. There is no form of the
+        // id to check before it: the model publishes no pattern for
+        // `IpamPrefixListResolverTargetId`.
         let current = store
             .ipam_prefix_list_resolver_targets
             .get(target_id)
+            .filter(|target| !state::ipam_prefix_list_resolver_target_is_deleted(target))
             .cloned()
-            .ok_or_else(|| target_id_not_found(target_id))?;
+            .ok_or_else(|| state::ipam_prefix_list_resolver_target_id_not_found(target_id))?;
 
         // "The desired version of the prefix list to target. This allows you to pin the target
         // to a specific version" (`$DesiredVersion`): the versions a prefix list HAS are the
@@ -243,27 +249,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse an `IpamPrefixListResolverTargetId` this account holds no target for, as THIS
-/// operation words that refusal: HTTP 400
-/// [`crate::state::INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND`] — the resource's own
-/// code — carrying the quoted, id-interpolated sentence the rest of EC2 answers an unresolvable
-/// id with ([`crate::state::id_not_found`]): `The <resource type> ID '<id>' does not exist`, over
-/// this resource's modelled type
-/// ([`crate::state::RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER_TARGET`]) and the id the REQUEST
-/// named, never a stored one.
-///
-/// Worded here rather than through this family's shared refusal
-/// ([`crate::state::invalid_ipam_prefix_list_resolver_target_id_not_found`]) for the reason the
-/// resolver's own modify words its refusal in its handler: the DESCRIBES of this resource answer
-/// the same code with a sentence that interpolates NOTHING, and the sentence above is the one
-/// this operation is recorded answering, so neither can be reworded into the other.
-fn target_id_not_found(target_id: &str) -> ModifyIpamPrefixListResolverTargetError {
-    crate::state::id_not_found(
-        crate::state::INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
-        &format!(
-            "{resource} ID",
-            resource = crate::state::RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER_TARGET
-        ),
-        target_id,
-    )
-}

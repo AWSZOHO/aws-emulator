@@ -54,6 +54,21 @@ pub fn ipam_scope_is_default(scope: &IpamScope) -> bool {
     scope.is_default.unwrap_or(false)
 }
 
+/// Refuse a delete of a resource that is a DEFAULT instance of its kind — one the IPAM came up
+/// with and that exists for as long as the IPAM does — in the wording EC2 answers for it: the
+/// action, then which resource of the request is a default one, with the id taken from the
+/// request (`The specified action is not valid. The <kind> <id> is a default <kind>.`).
+///
+/// `kind` is the resource named as the API names it in prose (`scope`, `resource discovery`).
+/// The code is `IncorrectState`, which is what EC2 answers when the resource a request names is
+/// not one the action can be taken on. One template rather than one sentence per handler, so
+/// every default-resource refusal of the IPAM family reads the same.
+pub fn ipam_default_resource<E>(kind: &str, resource_id: &str) -> Scaffolded<E> {
+    incorrect_state(format!(
+        "The specified action is not valid. The {kind} {resource_id} is a default {kind}."
+    ))
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// The `IpamScopeId`s of the scopes of the IPAM `ipam_id` names.
     ///

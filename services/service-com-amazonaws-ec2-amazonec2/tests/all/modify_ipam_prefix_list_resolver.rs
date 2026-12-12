@@ -943,8 +943,10 @@ async fn an_unresolvable_id_is_refused_with_the_requested_id_in_the_sentence() {
 }
 
 /// The rule: a resolver whose deletion has already been asked for has nothing left to modify, so
-/// the modification is refused with `IncorrectState` naming the state the resolver is actually in
-/// — while the deletion is under way and once the clock has finished it — and nothing is written.
+/// the modification is refused and nothing is written — with `IncorrectState` naming the state
+/// the resolver is actually in while the deletion is still under way, and with this resource's
+/// own `NotFound` code once the clock has finished it, the record left behind being only a
+/// tombstone reporting what became of a resolver the account no longer holds.
 #[tokio::test]
 async fn a_resolver_on_its_way_out_is_refused_as_an_incorrect_state() {
     for (case, wait) in [
@@ -971,34 +973,42 @@ async fn a_resolver_on_its_way_out_is_refused_as_an_incorrect_state() {
         )
         .await;
 
-        // Once the clock has finished the deletion the state is terminal, so the sentence is
-        // exact; while it is still under way the clock may finish it between the call and this
-        // assertion, so either delete state's sentence is accepted.
-        let expected_states: Vec<String> = if wait {
-            vec![
-                described_state_once(
-                    case,
-                    &router,
-                    &resolver_id,
-                    IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE,
-                )
-                .await,
-            ]
+        // Once the clock has finished the deletion the resolver is GONE, so the refusal is this
+        // resource's own `NotFound` over the id the request named; while the deletion is still
+        // under way the clock may finish it between the call and this assertion, so either that
+        // refusal or the state one is accepted.
+        let settled = if wait {
+            described_state_once(
+                case,
+                &router,
+                &resolver_id,
+                IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE,
+            )
+            .await
+                == IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE
+        } else {
+            false
+        };
+        let not_found = (
+            INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND.to_string(),
+            format!(
+                "The {RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER} ID '{resolver_id}' does not exist"
+            ),
+        );
+        let wanted: Vec<(String, String)> = if settled {
+            vec![not_found]
         } else {
             vec![
-                IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_IN_PROGRESS.to_string(),
-                IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE.to_string(),
+                (
+                    INCORRECT_STATE.to_string(),
+                    format!(
+                        "{IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME} '{resolver_id}' is in the \
+                         '{IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_IN_PROGRESS}' state."
+                    ),
+                ),
+                not_found,
             ]
         };
-        let wanted: Vec<String> = expected_states
-            .iter()
-            .map(|state| {
-                format!(
-                    "{IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME} '{resolver_id}' is in the \
-                     '{state}' state."
-                )
-            })
-            .collect();
 
         let (status, body) = invoke(
             &router,
@@ -1013,15 +1023,10 @@ async fn a_resolver_on_its_way_out_is_refused_as_an_incorrect_state() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with body {body}"
         );
-        assert_eq!(
-            error_code(&body),
-            INCORRECT_STATE,
-            "case {case:?}: expected {INCORRECT_STATE}, got body {body}"
-        );
-        let message = error_message(&body);
+        let answered = (error_code(&body), error_message(&body));
         assert!(
-            wanted.contains(&message),
-            "case {case:?}: expected one of {wanted:?}, got {message:?}"
+            wanted.contains(&answered),
+            "case {case:?}: expected one of {wanted:?}, got {answered:?}"
         );
         assert!(
             !is_being_modified(&engine, &resolver_id),

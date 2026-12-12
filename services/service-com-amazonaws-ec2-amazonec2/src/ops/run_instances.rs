@@ -2123,6 +2123,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // EC2 Instance Connect's own push, which nothing of a launch performs.
                 managed_ssh_keys: Vec::new(),
                 boot_due: Some(launch_time + TRANSITION_DELAY),
+                // And nothing of that boot has been waited for yet: the count is what a boot
+                // whose own program is still waiting for a device of this machine spends
+                // (`crate::state::MAX_GUEST_PROGRAM_WAIT`).
+                guest_program_waits: 0,
                 launch_time,
                 ami_launch_index: i32::try_from(launch_index).unwrap_or(i32::MAX),
                 user_data: input.user_data.clone(),

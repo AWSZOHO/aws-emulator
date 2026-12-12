@@ -15,9 +15,10 @@
 //!   it" (`DeleteIpamPrefixListResolver`): a resolver that still holds a target is refused with
 //!   EC2's code for a delete the resource's dependencies forbid, and nothing is written;
 //! * an id the account holds no resolver for is refused with this resource's own `NotFound`
-//!   code and the one fixed sentence this family words that refusal with, and a resolver whose
-//!   deletion has already been asked for with `IncorrectState` naming the state it is in —
-//!   neither writes anything;
+//!   code and the quoted, id-interpolated sentence the MUTATIONS of this resource word that
+//!   refusal with — a resolver whose deletion has SETTLED is one of those, its record being
+//!   only a tombstone reporting what became of it — and a resolver whose deletion is still
+//!   under way with `IncorrectState` naming the state it is in; neither writes anything;
 //! * `DryRun` answers the permission question with `DryRunOperation` and writes nothing,
 //!   whether or not the resolver it names exists.
 //!
@@ -627,8 +628,9 @@ async fn a_resolver_that_still_has_a_target_is_refused() {
 // ---------------------------------------------------------------------------
 
 /// The rule: an id the account holds no resolver of this kind for is refused with this
-/// resource's own `NotFound` code and the one fixed sentence this family words that refusal
-/// with — whatever shape the id has — and nothing is written.
+/// resource's own `NotFound` code and the sentence the MUTATIONS of this resource word that
+/// refusal with — the quoted, id-interpolated one over this resource's modelled type — whatever
+/// shape the id has, and nothing is written.
 #[tokio::test]
 async fn an_unresolvable_id_is_refused_with_this_resources_own_code() {
     for (case, requested) in [
@@ -663,11 +665,14 @@ async fn an_unresolvable_id_is_refused_with_this_resources_own_code() {
             "case {case:?}: expected {INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND}, got body \
              {body}"
         );
-        // The sentence is FIXED for this family: it names the resource and no id.
+        // The sentence names the id the REQUEST sent, over this resource's modelled type: what
+        // varies between these rows is the id, and nothing else of it.
         assert_eq!(
             error_message(&body),
-            format!("The specified {IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME} does not exist."),
-            "case {case:?}: expected this family's one refusal sentence, got body {body}"
+            format!(
+                "The {RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER} ID '{requested}' does not exist"
+            ),
+            "case {case:?}: expected the id the request named in the sentence, got body {body}"
         );
         assert!(
             !is_being_deleted(&engine, &kept),
@@ -684,8 +689,10 @@ async fn an_unresolvable_id_is_refused_with_this_resources_own_code() {
 }
 
 /// The rule: a resolver whose deletion has already been asked for has nothing left to delete, so
-/// a second delete is refused with `IncorrectState` naming the state it is actually in — while
-/// the deletion is under way and once the clock has finished it.
+/// a second delete is refused — with `IncorrectState` naming the state it is actually in while
+/// the deletion is under way, and, once the clock has finished it and the record is only a
+/// tombstone reporting what became of the resolver, with this resource's own `NotFound` code,
+/// exactly as an id that never named a resolver is refused.
 #[tokio::test]
 async fn a_second_delete_is_refused_as_an_incorrect_state() {
     for (case, wait) in [
@@ -715,6 +722,28 @@ async fn a_second_delete_is_refused_as_an_incorrect_state() {
         } else {
             IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_IN_PROGRESS.to_string()
         };
+        // The id of a resolver whose deletion has SETTLED names no resolver the account holds
+        // any more, so the second delete answers that resource's own `NotFound` — and the one
+        // fixed sentence this family words it with, which interpolates nothing — rather than a
+        // refusal about the state of something that is gone.
+        let (expected_code, expected_message) =
+            if expected_state == IPAM_PREFIX_LIST_RESOLVER_STATE_DELETE_COMPLETE {
+                (
+                    INVALID_IPAM_PREFIX_LIST_RESOLVER_ID_NOT_FOUND,
+                    format!(
+                        "The {RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER} ID '{resolver_id}' does \
+                         not exist"
+                    ),
+                )
+            } else {
+                (
+                    INCORRECT_STATE,
+                    format!(
+                        "{IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME} '{resolver_id}' is in the \
+                         '{expected_state}' state."
+                    ),
+                )
+            };
 
         let (status, body) = invoke(
             &router,
@@ -728,16 +757,13 @@ async fn a_second_delete_is_refused_as_an_incorrect_state() {
         );
         assert_eq!(
             error_code(&body),
-            INCORRECT_STATE,
-            "case {case:?}: expected {INCORRECT_STATE}, got body {body}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got body {body}"
         );
         assert_eq!(
             error_message(&body),
-            format!(
-                "{IPAM_PREFIX_LIST_RESOLVER_REFUSAL_NAME} '{resolver_id}' is in the \
-                 '{expected_state}' state."
-            ),
-            "case {case:?}: expected the state the resolver is in to be named, got body {body}"
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got body {body}"
         );
         assert_eq!(
             stored_state(&engine, &resolver_id).as_deref(),

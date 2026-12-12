@@ -266,8 +266,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CIDRs to the target prefix list"
         // (`CreateIpamPrefixListResolverTargetRequest$IpamPrefixListResolverId`): a resolver
         // this account holds none of is refused with that resource's own `NotFound` code, so a
-        // target can never name a resolver the store does not hold.
-        if !store.ipam_prefix_list_resolvers.contains_key(resolver_id) {
+        // target can never name a resolver the store does not hold — and a resolver whose
+        // deletion has SETTLED is one the account no longer holds, because the record left in
+        // `delete-complete` only reports what became of it
+        // ([`state::ipam_prefix_list_resolver_is_deleted`]), the same reading every other
+        // mutation of this family makes of it.
+        if !store
+            .ipam_prefix_list_resolvers
+            .get(resolver_id)
+            .is_some_and(|resolver| !state::ipam_prefix_list_resolver_is_deleted(resolver))
+        {
             return Err(state::invalid_ipam_prefix_list_resolver_id_not_found());
         }
 

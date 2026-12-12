@@ -11,11 +11,13 @@
 //! range the request asked about — rather than answered as a deprovision that did nothing.
 //!
 //! The range is left in the transient `pending-deprovision` state the `IpamPoolCidrState`
-//! catalog carries and the clock owes it the removal one
+//! catalog carries and the clock owes it that catalog's terminal `deprovisioned` one
 //! [`crate::state::TRANSITION_DELAY`] later, through
 //! [`crate::state::ComAmazonawsEc2Amazonec2State::deprovision_ipam_pool_cidr`] — the one
 //! writer that takes a range back, so a cascade leaves one in exactly the state this call
-//! does.
+//! does. The record stays READABLE under the `IpamPoolCidrId` this call answers with, so a
+//! caller polling that id sees the work settle; the pool stops holding the range — and stops
+//! counting it against `DeleteIpamPool` — from this call rather than from that instant.
 //!
 //! ## Reaching this service's state
 //!

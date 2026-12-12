@@ -180,17 +180,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the IPAM prefix list resolver target to delete"
         // (`DeleteIpamPrefixListResolverTargetRequest$IpamPrefixListResolverTargetId`): an id
-        // this account holds no target for is `.NotFound`, in this resource family's own
-        // wording.
+        // this account holds no target for is `.NotFound`, in the wording the MUTATIONS of this
+        // resource answer that code with
+        // ([`state::ipam_prefix_list_resolver_target_id_not_found`]) — and a target whose
+        // deletion has SETTLED is one of those, because the record left in `delete-complete`
+        // only reports what became of it
+        // ([`state::ipam_prefix_list_resolver_target_is_deleted`]), the same reading the
+        // resolver's own delete makes of a resolver that is already gone.
         let target = store
             .ipam_prefix_list_resolver_targets
             .get(target_id)
+            .filter(|target| !state::ipam_prefix_list_resolver_target_is_deleted(target))
             .cloned()
-            .ok_or_else(state::invalid_ipam_prefix_list_resolver_target_id_not_found)?;
-        // A target a delete has already been asked for has nothing left to delete, so a second
-        // delete is refused rather than restarting the clock on it — in EC2's own wording for a
-        // resource refused SOLELY for the state it is in, the same refusal the resolver's own
-        // delete gives for the same reason.
+            .ok_or_else(|| state::ipam_prefix_list_resolver_target_id_not_found(target_id))?;
+        // A target a delete has already been asked for, and whose deletion has not settled yet,
+        // IS still there and has nothing left to delete, so a second delete is refused rather
+        // than restarting the clock on it — in EC2's own wording for a resource refused SOLELY
+        // for the state it is in, the same refusal the resolver's own delete gives for the same
+        // reason.
         if state::ipam_prefix_list_resolver_target_is_deleting(&target) {
             return Err(state::incorrect_state_of(
                 state::IPAM_PREFIX_LIST_RESOLVER_TARGET_REFUSAL_NAME,
