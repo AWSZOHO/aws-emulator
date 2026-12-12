@@ -150,6 +150,12 @@ pub use segment_definitions::{
     SEGMENT_TYPE_CLASSIC, SEGMENT_TYPE_ENHANCED,
 };
 
+/// Whether a profile is a member of a segment: the reading of the criteria a segment
+/// definition persisted, against the profile its domain holds.
+pub mod segment_membership;
+
+pub use segment_membership::{profile_membership, QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT};
+
 /// The domain layouts a domain holds: the layout each one persisted, the version its
 /// create minted, and the sentences the operations addressing one word their refusals
 /// with.
@@ -3149,6 +3155,19 @@ pub const UPLOAD_JOB_NOT_STOPPABLE: &str = "Job is not in progress and cannot be
 pub fn profile_not_found(profile_id: &str) -> String {
     format!("Profile with profileId {profile_id} is not found in the domain")
 }
+
+/// The PER-ITEM message an answer that reports one requested profile at a time words a
+/// requested id the domain holds no profile for with: ONE fixed sentence for the failure
+/// class, which interpolates nothing at all from the request — the entry's own `ProfileId`
+/// member is what carries WHICH id failed, so two callers comparing the reason of a
+/// not-found id read the same text whatever they asked for.
+///
+/// Distinct from [`profile_not_found`], the sentence an operation addressing ONE profile is
+/// REFUSED with: that one names the id it was addressed by, because the refusal carries no
+/// other member to name it in. Shared by every operation whose answer carries such entries
+/// (`BatchGetProfile`'s `Errors`, `GetSegmentMembership`'s `Failures`), so the same absent id
+/// reads the same whichever of them was called.
+pub const PROFILE_NOT_FOUND_IN_DOMAIN: &str = "Profile was not found in domain";
 
 /// The `ResourceNotFoundException` message for a profile object the domain holds no record
 /// of under the object type and profile the request named, as the service words that

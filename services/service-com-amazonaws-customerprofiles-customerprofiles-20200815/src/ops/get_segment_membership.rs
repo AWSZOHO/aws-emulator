@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSegmentMembership
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSegmentMembership`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Answers, for each profile the request names, whether the segment's criteria hold of the
+//! profile the domain stores: a segment is its CRITERIA, so membership is DERIVED on every
+//! read from the definition and the profiles the domain holds and nothing about it is
+//! persisted — this call writes nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSegmentMembership::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! One answer per DISTINCT requested id, in the order the request named them. A profile the
+//! criteria hold of is reported `PRESENT` and one they do not hold of is reported `ABSENT`,
+//! each with the profile the domain stores beside it — the answer is "a response per profile
+//! requested" — and an id the domain holds no profile for is a per-item entry in `Failures`
+//! carrying the status that lookup would be refused with on its own, which is what makes the
+//! query partial-success rather than all-or-nothing.
+//!
+//! The reading of the criteria themselves is stated once, in
+//! [`crate::state::segment_membership`], because every operation that answers from a
+//! segment's criteria has to perform it. Criteria that reading cannot evaluate from a stored
+//! profile — a definition built from a SQL query, or a dimension on a calculated attribute,
+//! whose values this service does not compute yet — leave the asked-for profile's membership
+//! unknown, and an unknown membership is reported as a per-item failure rather than as a
+//! guessed `PRESENT` or `ABSENT`.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +166,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSegmentMembership` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSegmentMembershipErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // A domain is a regional resource, so it — and the definition and profiles under it
+        // — are read only through the Region it was created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // A reporting operation: membership is derived from the stored definition and the
+        // stored profiles on every call, so nothing here writes to the store.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSegmentMembership"))
+        // What the answer is read from is taken under the store lock and the guard is
+        // released before any criteria are evaluated, so the service-wide lock is never held
+        // across the reading — the definitions a `SourceSegments` reference is resolved in,
+        // and one entry per DISTINCT requested id (the same id asked about twice is one
+        // membership) in the order the request named them, so a caller can line the answers
+        // up with its input.
+        let (definition, definitions, requested) = {
+            let store = state.lock();
+            let domain = store
+                .domain(&region, &input.domain_name)
+                .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            // "Needs to be a valid, and existing segment Id"
+            // (`GetSegmentMembershipRequest$SegmentDefinitionName`), so a definition the
+            // domain does not hold is the absent resource this request addressed.
+            let definition = domain
+                .segment_definitions
+                .get(&input.segment_definition_name)
+                .cloned()
+                .ok_or_else(|| {
+                    not_found(crate::state::segment_definition_not_found(
+                        &input.segment_definition_name,
+                    ))
+                })?;
+            let mut seen = ::std::collections::HashSet::with_capacity(input.profile_ids.len());
+            let mut requested = Vec::with_capacity(input.profile_ids.len());
+            for profile_id in &input.profile_ids {
+                if !seen.insert(profile_id.as_str()) {
+                    continue;
+                }
+                requested.push((
+                    profile_id.clone(),
+                    domain
+                        .profiles
+                        .get(profile_id)
+                        .map(|stored| stored.profile.clone()),
+                ));
+            }
+            (definition, domain.segment_definitions.clone(), requested)
+        };
+
+        let mut profiles = Vec::new();
+        let mut failures = Vec::new();
+        for (profile_id, profile) in requested {
+            // One profile's reading is bounded, and the next one starts at a point the
+            // runtime can cancel the request at or run another one from. No lock is held
+            // here.
+            ::tokio::task::yield_now().await;
+            let Some(profile) = profile else {
+                failures.push(ProfileQueryFailures {
+                    profile_id,
+                    message: crate::state::PROFILE_NOT_FOUND_IN_DOMAIN.to_string(),
+                    status: Some(PROFILE_NOT_FOUND_STATUS),
+                });
+                continue;
+            };
+            match crate::state::profile_membership(&definitions, &definition, &profile) {
+                // The profile is reported beside the result either way: the answer is "a
+                // response per profile requested", so a caller reads which profile each
+                // result is about off the same entry.
+                Some(held) => profiles.push(ProfileQueryResult {
+                    profile_id,
+                    query_result: if held {
+                        crate::state::QUERY_RESULT_PRESENT.to_string()
+                    } else {
+                        crate::state::QUERY_RESULT_ABSENT.to_string()
+                    },
+                    profile: Some(profile),
+                }),
+                // The criteria say something that cannot be read off the stored profile, so
+                // this profile's membership is unknown. Reporting it as a failure of THIS
+                // profile is what keeps the answer honest: neither result would be a result
+                // the criteria produced.
+                None => failures.push(ProfileQueryFailures {
+                    profile_id,
+                    message: membership_not_computed(&definition.name),
+                    status: Some(MEMBERSHIP_NOT_COMPUTED_STATUS),
+                }),
+            }
+        }
+
+        // Both lists are always reported, so a caller reads "every profile answered" and
+        // "no id failed" off an empty list rather than off an absent member.
+        Ok(GetSegmentMembershipOutput {
+            segment_definition_name: Some(definition.name.clone()),
+            profiles: Some(profiles),
+            failures: Some(failures),
+            // "The timestamp indicating when the segment membership was last computed or
+            // updated": this call is what computed it, from the state as it stands now.
+            last_computed_at: Some(crate::state::to_date_time(::std::time::SystemTime::now())),
+        })
     }
+}
+
+/// The per-item `Status` for a requested id the domain holds no profile for: "[t]he status
+/// describing the failure" is the HTTP STATUS the same lookup would be refused with on its
+/// own — 404, the status this operation's `ResourceNotFoundException` ("The requested
+/// resource does not exist, or access was denied") is bound to.
+///
+/// Its `Message` is the service's fixed sentence for that failure class
+/// ([`crate::state::PROFILE_NOT_FOUND_IN_DOMAIN`]), which interpolates nothing: the entry's
+/// own `ProfileId` is what names the id that failed.
+const PROFILE_NOT_FOUND_STATUS: i32 = 404;
+
+/// The per-item `Status` for a profile whose membership the stored criteria leave unknown:
+/// the status of this operation's `InternalServerException`, because nothing about the
+/// REQUEST is wrong — the service could not compute the answer.
+const MEMBERSHIP_NOT_COMPUTED_STATUS: i32 = 500;
+
+/// The per-item `Message` for a profile whose membership the stored criteria leave unknown,
+/// naming the definition whose criteria could not be evaluated — the one variable part a
+/// caller needs to tell which segment the entry is about.
+fn membership_not_computed(segment_definition_name: &str) -> String {
+    format!(
+        "Segment membership for segment definition {segment_definition_name} could not be \
+         computed"
+    )
+}
+
+/// A resource the request addressed — the domain, or the segment definition in it — is not
+/// stored.
+fn not_found(message: String) -> GetSegmentMembershipError {
+    GetSegmentMembershipErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> GetSegmentMembershipError {
+    GetSegmentMembershipErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

@@ -208,8 +208,9 @@ const PROFILE_NOT_FOUND_CODE: &str = "404";
 /// state-derived values of the entry; `$Message` only "describ[es] why a specific profile
 /// failed", and the service words each failure class with ONE fixed sentence — no
 /// requested id and no domain name are interpolated into it, so two callers comparing the
-/// reason of a not-found id read the same text whatever they asked for.
-const PROFILE_NOT_FOUND_MESSAGE: &str = "Profile was not found in domain";
+/// reason of a not-found id read the same text whatever they asked for. Stated once for
+/// every answer that carries such entries, in [`crate::state::PROFILE_NOT_FOUND_IN_DOMAIN`].
+const PROFILE_NOT_FOUND_MESSAGE: &str = crate::state::PROFILE_NOT_FOUND_IN_DOMAIN;
 
 /// The store is unreachable — a server fault, not a bad request.
 fn unavailable() -> BatchGetProfileError {

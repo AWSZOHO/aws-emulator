@@ -41,6 +41,11 @@ md-5 = "0.10"
 # `StartUploadJob` ingests the CSV file written to an upload job's target ("the mapping
 # between CSV Columns and Profile Object attributes"), which this reader decodes.
 csv = "1.4"
+# `state::segment_membership`: a segment dimension on a date member compares CALENDAR dates
+# (`DateDimensionType`: BEFORE | AFTER | BETWEEN | NOT_BETWEEN | ON), which are read and
+# ordered by the maintained calendar crate this workspace already uses rather than by
+# slicing the text here.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # The AWS SDK for Amazon SQS, driven over the in-process callback
 # (`OperationContext::callback`): a domain's `DeadLetterQueueUrl` is proved usable by
 # publishing to it when the domain is configured, and an object the ingest can tie to no
