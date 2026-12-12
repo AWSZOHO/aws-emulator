@@ -11,6 +11,9 @@
 //! Every request goes through the real `MultiServiceRouter` — routing, restJson1
 //! deserialization, modelled-constraint validation, the handler, and restJson1
 //! serialization — so what is asserted here is the wire behaviour a client sees.
+//!
+//! The SBOM EXPORT REPORTS are the last slice here: `CreateSbomExport` records one and
+//! `GetSbomExport` reports it back.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +22,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_inspector2_inspector2::state::{
     CONFIGURATION_PENDING, CONFIGURATION_SUCCESS, CONFIGURATION_TRANSITION,
     DEFAULT_AMI_SCAN_MODE, DEFAULT_EC2_SCAN_MODE, DEFAULT_ECR_RESCAN_DURATION,
-    INHERIT_FROM_ADMIN, ON_DEMAND_SCAN_DURATION, STATUS_DISABLED,
+    INHERIT_FROM_ADMIN, ON_DEMAND_SCAN_DURATION, SBOM_EXPORT_DURATION, SBOM_EXPORT_IN_PROGRESS,
+    SBOM_EXPORT_NOT_FOUND_MESSAGE, SBOM_EXPORT_SUCCEEDED, STATUS_DISABLED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -3175,4 +3179,335 @@ async fn the_on_demand_scan_list_pages_through_one_resources_scans() {
         body.get("nextToken").is_none(),
         "an unscanned resource: expected no page cursor, got {body}"
     );
+}
+
+// The SBOM EXPORT REPORTS: `CreateSbomExport` records one and `GetSbomExport` reports it.
+
+/// Where the two SBOM export operations are bound.
+/// Source: `smithy_query(query="operation", operation="CreateSbomExport,GetSbomExport")`.
+const SBOM_CREATE_URI: &str = "/sbomexport/create";
+const SBOM_GET_URI: &str = "/sbomexport/get";
+
+/// Whether `value` has the form every `ReportId` has: five lowercase-hex groups of
+/// 8-4-4-4-12 digits.
+/// Source: `smithy_query(query="shape", shape="ReportId")` — `@pattern`
+/// `\b[a-f0-9]{8}\b-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-\b[a-f0-9]{12}\b`.
+fn is_report_id(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 5
+        && groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
+        && groups.iter().all(|group| {
+            group
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
+/// One SBOM export to create: the format, the destination and the filter criteria it carries.
+///
+/// The rows differ along what a report is made of — the format token, which optional
+/// destination members the request sends, whether it filters at all, how many criteria
+/// members it filters on, how many values one member carries, and whether a criterion is a
+/// string filter or a map filter.
+struct SbomExportRow {
+    case: &'static str,
+    report_format: &'static str,
+    s3_destination: Value,
+    resource_filter_criteria: Option<Value>,
+}
+
+fn sbom_export_rows() -> Vec<SbomExportRow> {
+    vec![
+        SbomExportRow {
+            case: "cyclonedx, the destination's required members only, no filter",
+            report_format: "CYCLONEDX_1_4",
+            s3_destination: json!({
+                "bucketName": "inspector-sbom-reports",
+                "kmsKeyArn": "arn:aws:kms:us-east-1:111122223333:key/\
+                              1234abcd-12ab-34cd-56ef-1234567890ab",
+            }),
+            resource_filter_criteria: None,
+        },
+        SbomExportRow {
+            case: "spdx, every destination member, one account filter",
+            report_format: "SPDX_2_3",
+            s3_destination: json!({
+                "bucketName": "another-sbom-bucket",
+                "keyPrefix": "exports/nightly",
+                "kmsKeyArn": "arn:aws:kms:us-west-2:444455556666:key/\
+                              abcdef01-2345-6789-abcd-ef0123456789",
+                "expectedBucketOwner": "444455556666",
+            }),
+            resource_filter_criteria: Some(json!({
+                "accountId": [{ "comparison": "EQUALS", "value": "111122223333" }],
+            })),
+        },
+        SbomExportRow {
+            case: "two string-filter criteria, one of them carrying three values",
+            report_format: "CYCLONEDX_1_4",
+            s3_destination: json!({
+                "bucketName": "sbom-exports",
+                "keyPrefix": "p",
+                "kmsKeyArn": "arn:aws:kms:eu-west-1:777788889999:key/\
+                              00000000-0000-4000-8000-000000000001",
+            }),
+            resource_filter_criteria: Some(json!({
+                "resourceType": [
+                    { "comparison": "EQUALS", "value": "AWS_EC2_INSTANCE" },
+                    { "comparison": "EQUALS", "value": "AWS_ECR_CONTAINER_IMAGE" },
+                    { "comparison": "EQUALS", "value": "AWS_LAMBDA_FUNCTION" },
+                ],
+                // `ResourceStringComparison` admits EQUALS and NOT_EQUALS.
+                // Source: `smithy_query(query="closure", operation="CreateSbomExport")`.
+                "ecrRepositoryName": [{ "comparison": "NOT_EQUALS", "value": "team-" }],
+            })),
+        },
+        SbomExportRow {
+            case: "a map filter, with and without a value",
+            report_format: "SPDX_2_3",
+            s3_destination: json!({
+                "bucketName": "tag-filtered-sbom",
+                "kmsKeyArn": "arn:aws:kms:ap-south-1:222233334444:key/\
+                              99999999-8888-7777-6666-555544443333",
+            }),
+            resource_filter_criteria: Some(json!({
+                "ec2InstanceTags": [
+                    { "comparison": "EQUALS", "key": "stage", "value": "prod" },
+                    { "comparison": "EQUALS", "key": "owner" },
+                ],
+                "lambdaFunctionName": [{ "comparison": "EQUALS", "value": "checkout" }],
+            })),
+        },
+    ]
+}
+
+/// `CreateSbomExport` for one row, asserting it was recorded and answering its report id.
+async fn create_sbom_export(router: &MultiServiceRouter, row: &SbomExportRow) -> String {
+    let mut body = json!({
+        "reportFormat": row.report_format,
+        "s3Destination": row.s3_destination,
+    });
+    if let Some(criteria) = &row.resource_filter_criteria {
+        body["resourceFilterCriteria"] = criteria.clone();
+    }
+    let (status, error_type, response) = post_in(router, "us-east-1", SBOM_CREATE_URI, &body).await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: CreateSbomExport: expected 200, got {status} / {response} ({error_type:?})",
+        row.case
+    );
+    let report_id = response["reportId"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {:?}: CreateSbomExport answered no reportId: {response}",
+                row.case
+            )
+        })
+        .to_string();
+    assert!(
+        is_report_id(&report_id),
+        "case {:?}: expected a minted ReportId of 8-4-4-4-12 lowercase hex digits, got \
+         {report_id:?}",
+        row.case
+    );
+    report_id
+}
+
+/// `GetSbomExport` for one report id.
+async fn get_sbom_export(
+    router: &MultiServiceRouter,
+    report_id: &str,
+) -> (u16, Option<String>, Value) {
+    post_in(
+        router,
+        "us-east-1",
+        SBOM_GET_URI,
+        &json!({ "reportId": report_id }),
+    )
+    .await
+}
+
+/// The statuses a report created `elapsed` ago may report: the export runs over a span, so
+/// while that span is open it is still in progress, and only a test slow enough to have
+/// passed the due instant may see it already succeeded. Recomputed before each assertion, so
+/// a stall between two calls cannot make a test flaky.
+fn owed_sbom_export_statuses(elapsed: Duration) -> Vec<&'static str> {
+    if elapsed < SBOM_EXPORT_DURATION {
+        vec![SBOM_EXPORT_IN_PROGRESS]
+    } else {
+        vec![SBOM_EXPORT_IN_PROGRESS, SBOM_EXPORT_SUCCEEDED]
+    }
+}
+
+/// Every row's report is read back under the id its create minted, carrying the format, the
+/// destination and the filter criteria that create recorded — and no two reports are handed
+/// the same id.
+#[tokio::test]
+async fn a_created_sbom_export_is_read_back_as_it_was_created() {
+    let router = router();
+    let mut minted: Vec<String> = Vec::new();
+    for row in sbom_export_rows() {
+        let created_at = Instant::now();
+        let report_id = create_sbom_export(&router, &row).await;
+        assert!(
+            !minted.contains(&report_id),
+            "case {:?}: the report id {report_id:?} was already minted for another report",
+            row.case
+        );
+        minted.push(report_id.clone());
+
+        let (status, error_type, body) = get_sbom_export(&router, &report_id).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: GetSbomExport: expected 200, got {status} / {body} ({error_type:?})",
+            row.case
+        );
+        assert_eq!(
+            body["reportId"].as_str(),
+            Some(report_id.as_str()),
+            "case {:?}: the read must report the id it was asked about, got {body}",
+            row.case
+        );
+        assert_eq!(
+            body["format"].as_str(),
+            Some(row.report_format),
+            "case {:?}: expected the created format, got {body}",
+            row.case
+        );
+        assert_eq!(
+            body["s3Destination"], row.s3_destination,
+            "case {:?}: expected the created destination, got {body}",
+            row.case
+        );
+        assert_eq!(
+            body.get("filterCriteria").cloned(),
+            row.resource_filter_criteria.clone(),
+            "case {:?}: expected the created filter criteria, got {body}",
+            row.case
+        );
+        let owed = owed_sbom_export_statuses(created_at.elapsed());
+        let reported = body["status"].as_str().unwrap_or_default();
+        assert!(
+            owed.contains(&reported),
+            "case {:?}: expected one of {owed:?}, got {reported:?} / {body}",
+            row.case
+        );
+        // Nothing failed, so no `ReportingErrorCode` and no message are reported.
+        assert!(
+            body.get("errorCode").is_none() && body.get("errorMessage").is_none(),
+            "case {:?}: a report that did not fail carries no error, got {body}",
+            row.case
+        );
+    }
+}
+
+/// Reading a report does not change what a later caller sees: two reads of one report agree
+/// on everything but the status the clock owes, which only ever moves forward.
+#[tokio::test]
+async fn reading_an_sbom_export_changes_nothing_a_later_caller_sees() {
+    let router = router();
+    for row in sbom_export_rows() {
+        let report_id = create_sbom_export(&router, &row).await;
+        let (_, _, first) = get_sbom_export(&router, &report_id).await;
+        let (_, _, second) = get_sbom_export(&router, &report_id).await;
+        for member in ["reportId", "format", "s3Destination", "filterCriteria"] {
+            assert_eq!(
+                first.get(member).cloned(),
+                second.get(member).cloned(),
+                "case {:?}: {member} differed between two reads: {first} then {second}",
+                row.case
+            );
+        }
+        let (first_status, second_status) = (
+            first["status"].as_str().unwrap_or_default(),
+            second["status"].as_str().unwrap_or_default(),
+        );
+        assert!(
+            second_status == first_status
+                || (first_status == SBOM_EXPORT_IN_PROGRESS
+                    && second_status == SBOM_EXPORT_SUCCEEDED),
+            "case {:?}: the status may only move forward, got {first_status:?} then \
+             {second_status:?}",
+            row.case
+        );
+    }
+}
+
+/// The export the create started falls due on the clock: polling the report reports it
+/// succeeded, with everything else it was created with unchanged.
+#[tokio::test]
+async fn an_sbom_export_reaches_its_terminal_status_without_another_call() {
+    let router = router();
+    let rows = sbom_export_rows();
+    let row = &rows[0];
+    let report_id = create_sbom_export(&router, row).await;
+
+    // Wait for the CONDITION, not for a fixed time, under a deadline far longer than the
+    // span the export takes.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let body = loop {
+        let (status, error_type, body) = get_sbom_export(&router, &report_id).await;
+        assert_eq!(
+            status, 200,
+            "GetSbomExport while polling: expected 200, got {status} / {body} ({error_type:?})"
+        );
+        if body["status"] == json!(SBOM_EXPORT_SUCCEEDED) {
+            break body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the export never reported itself succeeded, last read {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(
+        body["format"].as_str(),
+        Some(row.report_format),
+        "a succeeded report keeps the format it was created with, got {body}"
+    );
+    assert_eq!(
+        body["s3Destination"], row.s3_destination,
+        "a succeeded report keeps the destination it was created with, got {body}"
+    );
+}
+
+/// A `reportId` of the right form that names no report of this account is refused 404
+/// `ResourceNotFoundException`, with the same sentence whatever the id was.
+#[tokio::test]
+async fn an_id_no_sbom_export_is_held_under_is_refused_as_not_found() {
+    let router = router();
+    let minted = create_sbom_export(&router, &sbom_export_rows()[0]).await;
+    // One character away from an id that IS held, so the refusal cannot be an artefact of
+    // the id's shape.
+    let neighbour = {
+        let mut id = minted.clone();
+        let last = id.pop().expect("a non-empty report id");
+        id.push(if last == 'f' { 'e' } else { 'f' });
+        id
+    };
+    let unknown = [
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "0123abcd-4567-89ef-0123-456789abcdef",
+        neighbour.as_str(),
+    ];
+
+    for report_id in unknown {
+        let (status, error_type, body) = get_sbom_export(&router, report_id).await;
+        assert_eq!(
+            status, 404,
+            "case {report_id:?}: expected 404, got {status} / {body}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {report_id:?}: expected ResourceNotFoundException, got {error_type:?} / {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(SBOM_EXPORT_NOT_FOUND_MESSAGE),
+            "case {report_id:?}: unexpected refusal wording, got {body}"
+        );
+    }
 }

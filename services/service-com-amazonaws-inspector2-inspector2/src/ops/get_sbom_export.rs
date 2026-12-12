@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSbomExport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSbomExport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSbomExport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one software bill of materials (SBOM) export report of the calling account: the
+//! format, Amazon S3 destination and resource filter criteria `CreateSbomExport` recorded,
+//! and the `ExternalReportStatus` the clock owes that record at this instant. A report id
+//! this account holds no record under is refused 404 `ResourceNotFoundException`.
+//!
+//! A pure read: the answer is derived from the stored record and the clock, so reporting it
+//! writes nothing and a later caller sees exactly what this one did.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +163,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSbomExport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSbomExportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSbomExport"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetSbomExportErrorModeled::InternalServerException(InternalServerException {
+                message: "Amazon Inspector SBOM export state is unavailable".to_string(),
+                retry_after_seconds: None,
+            })
+        })?;
+
+        // `reportId` is inside its modelled pattern here whatever the request carried: the
+        // boundary walk refused anything outside it before this handler ran, so the only
+        // decision left is whether this account holds a record under that id.
+        let caller = ::engine::emulator_account_id();
+        let guard = state.lock();
+        let stored = guard.sbom_export(&input.report_id, caller).ok_or_else(|| {
+            GetSbomExportErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::SBOM_EXPORT_NOT_FOUND_MESSAGE.to_string(),
+            })
+        })?;
+
+        let now = ::std::time::SystemTime::now();
+        Ok(GetSbomExportOutput {
+            report_id: Some(stored.report_id.clone()),
+            format: Some(stored.format.clone()),
+            status: Some(stored.status(now).to_string()),
+            // Every `ReportingErrorCode` token is a reason an export FAILED
+            // (`smithy_query(query="shape", shape="ReportingErrorCode")`), and an export
+            // this service recorded runs to completion, so there is no error to report —
+            // and no message to report one by.
+            error_code: None,
+            error_message: None,
+            s3_destination: Some(stored.s3_destination.clone()),
+            filter_criteria: stored.filter_criteria.clone(),
+        })
     }
 }

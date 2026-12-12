@@ -40,9 +40,10 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use smithy_server_runtime::{http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service};
 use std::sync::Arc;
 
+mod modelled_patterns;
 mod validation;
 
 /// The `com-amazonaws-inspector2-inspector2` emulated service: the generated [`ServiceDefinition`] plus
@@ -52,6 +53,10 @@ mod validation;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same operations the generated entry holds, each served behind the check that holds
+    /// a value to its member's modelled `@pattern` as the whole of that value
+    /// ([`modelled_patterns`]), and each built from the SAME shared engine.
+    applying_every_modelled_pattern: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -60,6 +65,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            applying_every_modelled_pattern:
+                modelled_patterns::applying_every_modelled_pattern(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -87,12 +94,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — wrapped so that a request whose
+        // value does not account for its member's modelled `@pattern` end to end is refused
+        // before the handler runs ([`modelled_patterns`]). A key the model does not name
+        // resolves to `None` here exactly as it does in the generated table, so the router's
+        // routing-error path is unchanged.
+        let key = self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok()?;
+        self.applying_every_modelled_pattern.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

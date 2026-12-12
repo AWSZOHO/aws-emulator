@@ -8,6 +8,10 @@
 //! states no value at all, so the refusal of a malformed value is the same sentence
 //! whatever the caller submitted.
 //!
+//! And WHICH values a `@pattern` admits: the expression has to account for the WHOLE value,
+//! so a value only a part of which matches one the model wrote without anchors is refused
+//! here too, for every member of every operation that declares one.
+//!
 //! Every request goes through the real `MultiServiceRouter` — routing, restJson1
 //! deserialization, modelled-constraint validation, the handler, and restJson1
 //! serialization — so what is asserted here is the wire behaviour a client sees.
@@ -293,5 +297,124 @@ async fn another_constraint_class_states_the_requirement_and_no_value() {
              must have length less than or equal to 128"
         ),
         "a filter ARN over its bound: unexpected refusal wording, got {body}"
+    );
+}
+
+/// The expression a `ReportId` refusal quotes: the `@pattern` every `reportId` member
+/// targets, which the model writes with no anchors at all.
+/// Source: `smithy_query(query="shape", shape="ReportId")`.
+const REPORT_ID: &str = r"\b[a-f0-9]{8}\b-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-\b[a-f0-9]{12}\b";
+
+/// A value `ReportId`'s expression accounts for end to end, so it is the one part of these
+/// rows that is NOT refused.
+const WHOLE_REPORT_ID: &str = "0123abcd-4567-89ef-0123-456789abcdef";
+
+/// Every operation that binds a `reportId`, with the URI it is bound at.
+/// Source: `smithy_query(query="operation", operation="GetSbomExport,CancelSbomExport,\
+/// GetFindingsReportStatus,CancelFindingsReport")`.
+const REPORT_ID_OPERATIONS: [(&str, &str); 4] = [
+    ("GetSbomExport", "/sbomexport/get"),
+    ("CancelSbomExport", "/sbomexport/cancel"),
+    ("GetFindingsReportStatus", "/reporting/status/get"),
+    ("CancelFindingsReport", "/reporting/cancel"),
+];
+
+/// A `@pattern` is a requirement about the WHOLE value: a value that merely CONTAINS a text
+/// the expression matches is refused 400 `ValidationException` with the same clause as one
+/// that matches nowhere — for every operation that binds the member, and before any state is
+/// looked at, so such a value is never answered as a lookup failure instead.
+#[tokio::test]
+async fn a_value_the_expression_only_partly_accounts_for_is_refused() {
+    let router = router();
+    // The rows differ along WHERE the unmatched text sits and what it is: before the value,
+    // after it, on both sides, a second copy of the value, and a line of its own.
+    let surrounded: [(&str, String); 6] = [
+        ("text before the value", format!("report {WHOLE_REPORT_ID}")),
+        ("text after the value", format!("{WHOLE_REPORT_ID} report")),
+        (
+            "text on both sides",
+            format!("report:{WHOLE_REPORT_ID}:latest"),
+        ),
+        (
+            "two values where one is asked for",
+            format!("{WHOLE_REPORT_ID},{WHOLE_REPORT_ID}"),
+        ),
+        (
+            "the value on a line of its own",
+            format!("x\n{WHOLE_REPORT_ID}\ny"),
+        ),
+        (
+            "a longer hex run the expression's groups sit inside",
+            format!("{WHOLE_REPORT_ID}0123456789abcdef"),
+        ),
+    ];
+
+    let expected = expected_message("reportId", REPORT_ID);
+    for (operation, uri) in REPORT_ID_OPERATIONS {
+        for (case, report_id) in &surrounded {
+            let body = json!({ "reportId": report_id });
+            let (status, error_type, response) =
+                send_in(&router, "POST", "us-east-1", uri, Some(&body)).await;
+            assert_eq!(
+                status, 400,
+                "case {operation} / {case}: expected 400, got {status} / {response}"
+            );
+            assert_eq!(
+                error_type.as_deref(),
+                Some("ValidationException"),
+                "case {operation} / {case}: expected ValidationException, got {error_type:?} / \
+                 {response}"
+            );
+            assert_eq!(
+                response["message"].as_str(),
+                Some(expected.as_str()),
+                "case {operation} / {case}: unexpected refusal wording, got {response}"
+            );
+        }
+
+        // The control: the value the expression accounts for end to end is NOT refused as a
+        // malformed one — whatever the operation behind the check then answers it with.
+        let (status, _, response) = send_in(
+            &router,
+            "POST",
+            "us-east-1",
+            uri,
+            Some(&json!({ "reportId": WHOLE_REPORT_ID })),
+        )
+        .await;
+        assert!(
+            status != 400 && response["message"].as_str() != Some(expected.as_str()),
+            "case {operation}: a value the expression accounts for must not be refused as \
+             malformed, got {status} / {response}"
+        );
+    }
+
+    // The same requirement under an ANCHORED expression and another member: a 12-digit
+    // account id with text around it is refused with that member's own clause — beside the
+    // length clause the padded value also breaks, since `AccountId` is exactly 12 long.
+    let (status, _, response) = send_in(
+        &router,
+        "POST",
+        "us-east-1",
+        "/members/associate",
+        Some(&json!({ "accountId": " 111122223333 " })),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "an account id with text around it: expected 400, got {status} / {response}"
+    );
+    assert_eq!(
+        response["message"].as_str(),
+        Some(
+            format!(
+                "2 validation errors detected: Value at 'accountId' failed to satisfy \
+                 constraint: Member must have length less than or equal to 12; Value at \
+                 'accountId' failed to satisfy constraint: Member must satisfy regular \
+                 expression pattern: {ACCOUNT_ID}"
+            )
+            .as_str()
+        ),
+        "an account id with text around it: unexpected refusal wording, got {response}"
     );
 }

@@ -31,6 +31,9 @@
 //! * `on_demand_scans` — the on-demand scans of a resource, keyed by their own scan id,
 //!   started by `StartOnDemandScan`, reported one at a time by `GetOnDemandScanStatus` and
 //!   paged through by `ListOnDemandScans` ([`on_demand_scan`]).
+//! * `sbom_exports` — the software bill of materials (SBOM) export reports, keyed by their
+//!   own report id, minted by `CreateSbomExport` and reported by `GetSbomExport`
+//!   ([`sbom_export`]).
 //! * `vulnerabilities` — the vulnerability database `SearchVulnerabilities` answers from,
 //!   seeded from the published records in [`vulnerability_catalog`] because no operation
 //!   of this API publishes a vulnerability.
@@ -47,11 +50,13 @@
 
 mod cis_session;
 mod on_demand_scan;
+mod sbom_export;
 mod scan_configuration;
 mod vulnerability_catalog;
 
 pub use cis_session::*;
 pub use on_demand_scan::*;
+pub use sbom_export::*;
 pub use scan_configuration::*;
 pub use vulnerability_catalog::*;
 
@@ -593,6 +598,12 @@ pub struct ComAmazonawsInspector2Inspector2State {
     pub on_demand_scans: BTreeMap<String, StoredOnDemandScan>,
     /// Monotonic source for a minted `ScanId`.
     pub next_on_demand_scan_id: u64,
+    /// The recorded software bill of materials (SBOM) export reports, keyed by their own
+    /// report id. Bounded by [`MAX_SBOM_EXPORTS`]: `CreateSbomExport`, the only operation
+    /// that adds one, refuses once the map holds that many.
+    pub sbom_exports: BTreeMap<String, StoredSbomExport>,
+    /// Monotonic source for the counter half of a minted `ReportId`.
+    pub next_sbom_export_id: u64,
 }
 
 impl Default for ComAmazonawsInspector2Inspector2State {
@@ -610,6 +621,8 @@ impl Default for ComAmazonawsInspector2Inspector2State {
             vulnerabilities: seed_vulnerability_catalog(),
             on_demand_scans: BTreeMap::new(),
             next_on_demand_scan_id: 0,
+            sbom_exports: BTreeMap::new(),
+            next_sbom_export_id: 0,
         }
     }
 }
