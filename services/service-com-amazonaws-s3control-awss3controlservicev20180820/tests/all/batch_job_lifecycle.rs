@@ -8,8 +8,9 @@
 //! action, the manifest or manifest generator, the report configuration, the
 //! priority, the description and the role — plus the status a created job has
 //! (`Suspended` while it awaits confirmation, otherwise `New`, which the clock
-//! moves on to `Ready` once the job's preparation falls due) and nothing about
-//! tasks nobody ran. A repeated `ClientRequestToken` is the idempotency token
+//! moves on to `Ready` once the job's preparation falls due) and a task
+//! accounting whose counters are all zero, claiming nothing about tasks nobody
+//! ran. A repeated `ClientRequestToken` is the idempotency token
 //! the model declares it to be: the same request under a token already used is
 //! answered with the job that token created, and a different request reusing it
 //! is refused. A request that names no one job — both or neither of `Manifest`
@@ -602,21 +603,39 @@ async fn create_then_describe_reports_the_stored_job_for_every_shape_of_create()
             described.body
         );
 
-        // Nothing ran this job's tasks, so nothing is claimed about them: no
-        // progress summary, no failure reasons, no termination date.
-        for absent in [
-            "<ProgressSummary>",
-            "<TotalNumberOfTasks>",
-            "<FailureReasons>",
-            "<TerminationDate>",
+        // Nothing ran this job's tasks, so nothing is CLAIMED about them — and
+        // the containers that account for them are still there to be read: the
+        // progress summary counts zero tasks and no failure reason is named,
+        // while no termination date is reported at all, because the job has not
+        // ended.
+        for (element, accounted) in [
+            ("TotalNumberOfTasks", "0"),
+            ("NumberOfTasksSucceeded", "0"),
+            ("NumberOfTasksFailed", "0"),
+            ("ElapsedTimeInActiveSeconds", "0"),
         ] {
-            assert!(
-                !described.body.contains(absent),
-                "case {:?}: expected no {absent} on a job whose tasks nothing ran, got body {}",
+            assert_eq!(
+                described.text(element).as_deref(),
+                Some(accounted),
+                "case {:?}: expected {element} to account for the nothing the job has run, \
+                 got body {}",
                 case.case,
                 described.body
             );
         }
+        assert!(
+            described.body.contains("<FailureReasons></FailureReasons>"),
+            "case {:?}: expected an empty FailureReasons on a job that failed for no reason, \
+             got body {}",
+            case.case,
+            described.body
+        );
+        assert!(
+            !described.body.contains("<TerminationDate>"),
+            "case {:?}: expected no TerminationDate on a job that has not ended, got body {}",
+            case.case,
+            described.body
+        );
 
         // A job's tag set is a separate resource: `JobDescriptor` declares no
         // `Tags` member, so even a job created with tags reports none here.

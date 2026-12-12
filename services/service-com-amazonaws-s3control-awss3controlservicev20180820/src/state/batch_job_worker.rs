@@ -452,6 +452,36 @@ fn action_of(operation: &JobOperation) -> Result<Action, String> {
     ))
 }
 
+/// How many tasks the object list a create NAMED comes to.
+///
+/// Read while the job is being accepted, so `ProgressSummary` accounts against
+/// the job's object list from the first read of the job rather than only once
+/// its run has started: the rows of the manifest the create named, or the
+/// objects its generator selects from its source bucket. Nothing is written —
+/// the manifest a generator asked to have saved is written by the run — so this
+/// is a reading of the list, not the start of the work.
+///
+/// `None` when this service could not resolve that list at all; a job whose
+/// object list it cannot read is failed by its run, with the reason that stopped
+/// it ([`run`]).
+pub async fn accepted_task_count(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    manifest: Option<&JobManifest>,
+    generator: Option<&JobManifestGenerator>,
+) -> Option<i64> {
+    let client = s3_client(callback, region);
+    let entries = match (manifest, generator) {
+        (Some(manifest), _) => manifest_entries(&client, manifest).await.ok()?,
+        (None, Some(JobManifestGenerator::S3JobManifestGenerator(generator))) => {
+            selected_entries(&client, generator).await.ok()?
+        }
+        // `CreateJob` refuses a job naming neither.
+        (None, None) => return None,
+    };
+    i64::try_from(entries.len()).ok()
+}
+
 /// The object list the job runs over: the rows of the manifest the create
 /// named, or the objects of the source bucket its generator selects — written
 /// out as a manifest object when the generator asks for one.
@@ -515,13 +545,20 @@ async fn manifest_entries(
     parse_csv_manifest(&body, manifest.spec.fields.as_deref().unwrap_or_default())
 }
 
-/// The object list a manifest GENERATOR selects from its source bucket, and the
-/// manifest object it wrote when `EnableManifestOutput` asked for one.
-async fn generated_list(
+/// The objects of its source bucket a manifest GENERATOR selects — the object
+/// list of a job whose create named a generator rather than a manifest.
+///
+/// Reads the source bucket and WRITES nothing: the manifest object a generator
+/// asked to have saved is written by the job's run ([`generated_list`]), so this
+/// can be asked while the job is being accepted as well.
+///
+/// BOUNDED: at most [`MAX_SOURCE_OBJECTS`] objects of the bucket are walked and
+/// at most [`MAX_JOB_TASKS`] are selected; past either the job is refused the
+/// list rather than run over part of the bucket.
+async fn selected_entries(
     client: &::aws_sdk_s3::Client,
     generator: &S3JobManifestGenerator,
-    job_id: &str,
-) -> Result<Listed, String> {
+) -> Result<Vec<ManifestEntry>, String> {
     let not_applied = super::batch_job_plan::filter_members_not_applied(generator.filter.as_ref());
     if !not_applied.is_empty() {
         return Err(format!(
@@ -596,6 +633,23 @@ async fn generated_list(
             break;
         }
     }
+    Ok(entries)
+}
+
+/// The object list a manifest GENERATOR selects from its source bucket, and the
+/// manifest object it wrote when `EnableManifestOutput` asked for one.
+async fn generated_list(
+    client: &::aws_sdk_s3::Client,
+    generator: &S3JobManifestGenerator,
+    job_id: &str,
+) -> Result<Listed, String> {
+    let entries = selected_entries(client, generator).await?;
+    let Some(source) = arn_bucket(&generator.source_bucket) else {
+        return Err(format!(
+            "The generator's SourceBucket names no bucket: {}",
+            generator.source_bucket
+        ));
+    };
 
     // "Determines whether the generated manifest should be saved to Amazon S3"
     // (`S3JobManifestGenerator$EnableManifestOutput`): only a generator asked

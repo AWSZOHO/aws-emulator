@@ -40,7 +40,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! Three modules beside this file carry what those seams are used FOR here, so
+//! Four modules beside this file carry what those seams are used FOR here, so
 //! the rules live in one place each rather than inside the seam bodies:
 //!
 //! - [`routes`] — the routes whose URI template puts literal segments after a
@@ -49,10 +49,13 @@
 //! - [`authorization`] — the account a request names, and whether the caller is
 //!   authorized for it, which is decided ahead of the operation it names;
 //! - [`envelope`] — the error envelope every refusal this service answers is
-//!   finished in, and the one dispatch seam `override_operation` hands back.
+//!   finished in, and the one dispatch seam `override_operation` hands back;
+//! - [`reported_instants`] — holding a finished response to the one form this
+//!   service's documents report an instant in.
 
 pub mod authorization;
 pub mod envelope;
+pub mod reported_instants;
 pub mod routes;
 
 use smithy_server_runtime::{

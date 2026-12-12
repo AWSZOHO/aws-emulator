@@ -42,6 +42,9 @@ pub mod account_public_access_block;
 /// The paging every S3 Access Grants listing reads: the page size a request asked
 /// for, and where a continuation token resumes the scan.
 pub mod access_grants_listing;
+/// The containers every answer about a job carries whether or not the job
+/// holds anything in them.
+pub mod batch_job_answer;
 /// Reading a job's manifest and rendering what its run writes back — the
 /// derivations the worker below runs over, held apart from it because they are
 /// pure functions of a manifest, a filter and a set of task outcomes.
@@ -66,6 +69,9 @@ pub mod data_access_session;
 /// two length limits every operation that takes a `Tag` holds one to — and the
 /// refusal of a tag outside it.
 pub mod resource_tag_text;
+/// The RESOLUTION every instant a document of this service reports is rendered
+/// at, and which elements report one.
+pub mod reported_instants;
 
 /// One stored access point: everything `GetAccessPoint`, `ListAccessPoints` and
 /// `GetAccessPointPolicy` report, recorded by `CreateAccessPoint`.
@@ -685,8 +691,8 @@ pub struct JobRecord {
     /// How many tasks the job's object list came to — `None` until the run has
     /// read the manifest (or generated one), which is what
     /// `ProgressSummary$TotalNumberOfTasks` reports ("the total number of tasks
-    /// that the specified job has run"). A job reports no progress summary
-    /// until there is an object list to account for.
+    /// that the specified job has started"). A job whose run has started none
+    /// accounts for zero of them.
     pub total_tasks: Option<i64>,
     /// How many of those tasks the run carried out, and how many it could not:
     /// `ProgressSummary$NumberOfTasksSucceeded` and `NumberOfTasksFailed`,
@@ -697,7 +703,8 @@ pub struct JobRecord {
     /// How long the job was `Active`, in seconds — `JobTimers$
     /// ElapsedTimeInActiveSeconds` — recorded when the run ends, so the value a
     /// read reports is the one the run measured rather than one computed per
-    /// read. `None` until then.
+    /// read. `None` until then, which a read reports as the zero seconds the
+    /// job has spent active.
     pub elapsed_active_seconds: Option<i64>,
     /// Why the job could not be run at all, if it could not: what
     /// `JobDescriptor$FailureReasons` reports. Empty for a job whose run was
@@ -716,8 +723,12 @@ impl JobRecord {
     ///
     /// `ProgressSummary` and `FailureReasons` report what the job's RUN
     /// accounted for ([`crate::state::batch_job_worker`]): the object list's
-    /// task count and the outcome of each task once the run has them, and
-    /// nothing at all before, so neither is a claim about work nothing did.
+    /// task count and the outcome of each task once the run has them, and the
+    /// zero and the empty list before, so neither claims work nothing did and
+    /// both are there to be read.
+    ///
+    /// The containers the answer carries whether or not the job holds anything
+    /// in them are filled in by [`batch_job_answer`].
     pub fn descriptor(&self) -> JobDescriptor {
         JobDescriptor {
             job_id: Some(self.job_id.clone()),
@@ -726,43 +737,50 @@ impl JobRecord {
             job_arn: Some(self.arn.clone()),
             status: Some(self.status.clone()),
             manifest: self.manifest.clone(),
-            operation: Some(self.operation.clone()),
+            operation: Some(batch_job_answer::reported_operation(&self.operation)),
             priority: self.priority,
-            progress_summary: self.progress_summary(),
+            progress_summary: Some(self.progress_summary()),
             status_update_reason: self.status_update_reason.clone(),
-            failure_reasons: (!self.failures.is_empty()).then(|| self.failures.clone()),
+            // "If the specified job failed, this field contains information
+            // describing the failure": a job that failed for no reason carries
+            // the list with no entry in it rather than no list.
+            failure_reasons: Some(self.failures.clone()),
             report: Some(self.report.clone()),
             creation_time: Some(self.creation_time),
             termination_date: self.termination_date,
             role_arn: Some(self.role_arn.clone()),
             suspended_date: self.suspended_date,
             suspended_cause: self.suspended_cause.clone(),
-            manifest_generator: self.manifest_generator.clone(),
+            manifest_generator: self
+                .manifest_generator
+                .as_ref()
+                .map(batch_job_answer::reported_manifest_generator),
             // A generated manifest is described only once the job's generator
             // has actually written one out.
             generated_manifest_descriptor: self.generated_manifest.clone(),
         }
     }
 
-    /// What the job's run has accounted for, or `None` while it has no object
-    /// list to account for yet.
+    /// What the job's run has accounted for.
     ///
-    /// `TotalNumberOfTasks` is the length of that list, and the two counters
-    /// are the outcomes the run recorded as it went, so a job read mid-run
-    /// reports the tasks already carried out rather than the whole list as
-    /// done. `Timers` carries the measured active span once the run has ended.
-    pub fn progress_summary(&self) -> Option<JobProgressSummary> {
-        let total = self.total_tasks?;
-        Some(JobProgressSummary {
-            total_number_of_tasks: Some(total),
+    /// `JobProgressSummary` "describes the total number of tasks that the
+    /// specified job has started, the number of tasks that succeeded, and the
+    /// number of tasks that failed", so a job that has started none accounts
+    /// for zero of each rather than for nothing at all: `TotalNumberOfTasks` is
+    /// the length of the object list once the run has read it, and the two
+    /// counters are the outcomes the run recorded as it went, so a job read
+    /// mid-run reports the tasks already carried out rather than the whole list
+    /// as done. `Timers` carries the active span the run measured, and the zero
+    /// it has spent active before the run starts.
+    pub fn progress_summary(&self) -> JobProgressSummary {
+        JobProgressSummary {
+            total_number_of_tasks: Some(self.total_tasks.unwrap_or(0)),
             number_of_tasks_succeeded: Some(self.tasks_succeeded),
             number_of_tasks_failed: Some(self.tasks_failed),
-            timers: self
-                .elapsed_active_seconds
-                .map(|elapsed| JobTimers {
-                    elapsed_time_in_active_seconds: Some(elapsed),
-                }),
-        })
+            timers: Some(JobTimers {
+                elapsed_time_in_active_seconds: Some(self.elapsed_active_seconds.unwrap_or(0)),
+            }),
+        }
     }
 
     /// The record as the `JobListDescriptor` summary shape a job listing
@@ -771,8 +789,8 @@ impl JobRecord {
     /// A SUMMARY of the same record [`Self::descriptor`] reports in full, so the
     /// two cannot disagree about one job: every member `JobListDescriptor`
     /// declares is the stored one, and `ProgressSummary` is the same derivation
-    /// — what the job's run accounted for, and nothing before it has an object
-    /// list to account for.
+    /// — what the job's run accounted for, and the zeros a job whose run has
+    /// accounted for nothing yet reports.
     pub fn list_descriptor(&self) -> JobListDescriptor {
         JobListDescriptor {
             job_id: Some(self.job_id.clone()),
@@ -782,7 +800,7 @@ impl JobRecord {
             status: Some(self.status.clone()),
             creation_time: Some(self.creation_time),
             termination_date: self.termination_date,
-            progress_summary: self.progress_summary(),
+            progress_summary: Some(self.progress_summary()),
         }
     }
 

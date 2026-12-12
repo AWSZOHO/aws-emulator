@@ -70,6 +70,13 @@
 //! handler raised. A request whose URI this service could not PARSE is the one
 //! exception: it addresses no resource at all, so it is stated in the service's
 //! own envelope whatever path it carried.
+//!
+//! One thing [`Dispatch`] finishes on a SUCCESS as well: every instant the
+//! answered document reports is rendered at the one resolution this service
+//! reports one ([`super::reported_instants`]), and a response that carries no
+//! body announces no media type for it ([`without_announced_media_type`]),
+//! because a `content-type` describes a document and this service's
+//! empty-output operations send none.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema_server::xml_escape;
@@ -501,6 +508,35 @@ fn error_response(
     );
     resp.headers_mut().insert("content-type", "application/xml");
     with_correlation_headers(resp, request_id, host_id)
+}
+
+/// The header a response uses to describe the media type of the body it
+/// carries.
+const MEDIA_TYPE_HEADER: &str = "content-type";
+
+/// `resp` with no media type announced when it carries NO body.
+///
+/// A `content-type` describes the body a response carries, so a response that
+/// carries none announces nothing: every operation of this service whose
+/// modelled output is `smithy.api#Unit` answers an empty body, and a client or
+/// proxy that trusts the header and parses the zero bytes as XML fails out of a
+/// success. The protocol serializer stamps the media type its envelope would
+/// have been written in before it knows whether anything was written
+/// (`vendor/smithy-schema-server/src/rest_xml.rs`, which is read-only from
+/// here), so the announcement is dropped on the way out instead.
+///
+/// Read off the BODY rather than off the status or the operation: what decides
+/// it is whether there is a document to describe, so the empty `200` this
+/// service's account-level put answers and the `204` its deletes answer are
+/// both bodyless, while every reader's document — and every failure's envelope —
+/// keeps the media type its renderer announced. No operation of this service is
+/// bound to `HEAD`, the one method that answers no body and still describes the
+/// representation a `GET` would have sent.
+fn without_announced_media_type(mut resp: RtResponse) -> RtResponse {
+    if resp.body().bytes().is_some_and(<[u8]>::is_empty) {
+        resp.headers_mut().remove(MEDIA_TYPE_HEADER);
+    }
+    resp
 }
 
 /// `resp` reporting `request_id` and `host_id` in the two headers whose values
@@ -1100,10 +1136,14 @@ impl ErasedOperation for Dispatch {
             let resp = restated(req, &resp).unwrap_or(resp);
             // Finished in the envelope this request's own resource answers in,
             // whichever layer rendered the document.
-            match Envelope::of(path) {
+            let resp = match Envelope::of(path) {
                 Envelope::Flat => as_flat_error(resp),
                 Envelope::Wrapped => with_error_correlation(resp),
-            }
+            };
+            // Reporting every instant at the one resolution this service's
+            // documents carry, and describing a body only where there is one to
+            // describe.
+            without_announced_media_type(super::reported_instants::with_second_resolution(resp))
         })
     }
 }

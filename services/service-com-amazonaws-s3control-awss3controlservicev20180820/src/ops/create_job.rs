@@ -15,6 +15,12 @@
 //! ([`crate::state::batch_job_worker`]). A job awaiting confirmation is handed
 //! its run by the `UpdateJobStatus` that confirms it instead.
 //!
+//! What the create does resolve before it answers is the job's OBJECT LIST —
+//! the rows of the manifest the request named, or the objects its generator
+//! selects — so the task count every answer about the job accounts against is
+//! that list's own length from the first read of the job, and not only once its
+//! run has started.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -231,6 +237,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // job.
         let fingerprint = crate::state::create_job_fingerprint(&input);
 
+        let region = crate::state::signing_region(ctx.parts());
+        // "The total number of tasks that the specified job has started"
+        // (`JobProgressSummary`) is accounted against the job's object LIST —
+        // the rows of the manifest the request named, or the objects its
+        // generator selects — so that list is resolved here, while the job is
+        // being accepted, and every later read of the job accounts against the
+        // count it came to. Read before the store's guard is taken, because it
+        // is a call to Amazon S3.
+        let total_tasks = crate::state::batch_job_worker::accepted_task_count(
+            ctx.callback(),
+            &region,
+            input.manifest.as_ref(),
+            input.manifest_generator.as_ref(),
+        )
+        .await;
+
         let mut store = state.lock();
 
         // `ClientRequestToken` is "an idempotency token to ensure that you
@@ -264,7 +286,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let region = crate::state::signing_region(ctx.parts());
         let job_id = store.new_job_id();
         let now = ::std::time::SystemTime::now();
         let creation_time = ::aws_smithy_types::DateTime::from(now);
@@ -311,10 +332,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.clone().unwrap_or_default(),
             client_request_token: input.client_request_token.clone(),
             request_fingerprint: fingerprint,
-            // Nothing has run yet, so there is no object list to account for
-            // and no outcome to report: the job's run records all of this
-            // (`crate::state::batch_job_worker`).
-            total_tasks: None,
+            // Nothing has run yet, so there is no outcome to report: the job's
+            // run records what each task did
+            // (`crate::state::batch_job_worker`). The task count the manifest
+            // came to is already known, and is zero of them carried out.
+            total_tasks,
             tasks_succeeded: 0,
             tasks_failed: 0,
             elapsed_active_seconds: None,

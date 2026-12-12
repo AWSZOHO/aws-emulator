@@ -319,16 +319,28 @@ async fn a_listing_reports_each_of_the_account_s_jobs_as_the_summary_of_its_reco
             "case {:?}: expected the job's creation instant, got summary {summary}",
             row.case
         );
-        // Nothing ran this job's tasks and nothing ended it, so the summary
-        // claims neither.
-        for absent in ["<TerminationDate>", "<ProgressSummary>", "<TotalNumberOfTasks>"] {
-            assert!(
-                !summary.contains(absent),
-                "case {:?}: expected no {absent} on a job whose tasks nothing ran, got \
-                 summary {summary}",
+        // Nothing ran this job's tasks and nothing ended it: the summary's task
+        // accounting is there and counts zero of each, and no termination date
+        // is claimed.
+        for (element, accounted) in [
+            ("TotalNumberOfTasks", "0"),
+            ("NumberOfTasksSucceeded", "0"),
+            ("NumberOfTasksFailed", "0"),
+        ] {
+            assert_eq!(
+                summary_text(summary, element).as_deref(),
+                Some(accounted),
+                "case {:?}: expected {element} to account for the nothing the job has run, \
+                 got summary {summary}",
                 row.case
             );
         }
+        assert!(
+            !summary.contains("<TerminationDate>"),
+            "case {:?}: expected no TerminationDate on a job that has not ended, got \
+             summary {summary}",
+            row.case
+        );
 
         // One record, two readers: every member the summary and the full
         // descriptor share reports the same value.

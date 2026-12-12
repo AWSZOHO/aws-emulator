@@ -646,13 +646,16 @@ async fn a_job_that_cannot_be_run_fails_with_the_reason_that_stopped_it() {
         )
         .await;
 
-    let rows: [(&str, String, String); 3] = [
+    let rows: [(&str, String, String, &str); 3] = [
         (
             "a manifest object the bucket does not hold",
             "<S3PutObjectTagging><TagSet><member><Key>k</Key><Value>v</Value></member>\
              </TagSet></S3PutObjectTagging>"
                 .to_string(),
             csv_manifest(bucket, "absent-manifest.csv", "\"0\""),
+            // The manifest could not be read at all, so the job has no object
+            // list to account against.
+            "0",
         ),
         (
             "an action this emulator does not run",
@@ -660,6 +663,9 @@ async fn a_job_that_cannot_be_run_fails_with_the_reason_that_stopped_it() {
              <GlacierJobTier>BULK</GlacierJobTier></S3InitiateRestoreObject>"
                 .to_string(),
             csv_manifest(bucket, "manifest.csv", &e_tag),
+            // The manifest IS readable and names one object, so the job
+            // accounts against that one task — and carries out none of it.
+            "1",
         ),
         (
             "a generated manifest whose filter this emulator cannot apply",
@@ -673,10 +679,13 @@ async fn a_job_that_cannot_be_run_fails_with_the_reason_that_stopped_it() {
                  <Filter><EligibleForReplication>true</EligibleForReplication></Filter>\
                  </S3JobManifestGenerator></ManifestGenerator>"
             ),
+            // A generator's object list is the selection it makes when the job
+            // runs, and this run never made one.
+            "0",
         ),
     ];
 
-    for (row_at, (case, operation, source)) in rows.iter().enumerate() {
+    for (row_at, (case, operation, source, accounted)) in rows.iter().enumerate() {
         let job_id = submit(
             &store,
             case,
@@ -707,10 +716,22 @@ async fn a_job_that_cannot_be_run_fails_with_the_reason_that_stopped_it() {
             "case {case:?}: expected the failure reason to say what stopped the job, got body {}",
             settled.body
         );
-        assert!(
-            settled.text("TotalNumberOfTasks").is_none(),
-            "case {case:?}: expected no task count on a job that ran nothing, got body {}",
+        assert_eq!(
+            settled.text("TotalNumberOfTasks").as_deref(),
+            Some(*accounted),
+            "case {case:?}: expected the task count to account for the job's object list, \
+             got body {}",
             settled.body
         );
+        // Whatever the list came to, the job carried out none of it.
+        for element in ["NumberOfTasksSucceeded", "NumberOfTasksFailed"] {
+            assert_eq!(
+                settled.text(element).as_deref(),
+                Some("0"),
+                "case {case:?}: expected {element} to account for the nothing the job ran, \
+                 got body {}",
+                settled.body
+            );
+        }
     }
 }
