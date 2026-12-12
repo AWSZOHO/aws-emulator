@@ -9,7 +9,7 @@
 //! name taken from the request), and carries for every `DomainNameConfigurations` entry the
 //! Route 53 hosted zone id AWS publishes for that KIND of endpoint — one per Region for a
 //! regional endpoint, the one CloudFront zone for an edge-optimized one — beside an
-//! `ApiGatewayDomainName` this emulator itself answers on; the create's `Tags` member is
+//! `ApiGatewayDomainName` that is an address this emulator itself answers the record at; the create's `Tags` member is
 //! present exactly when the request attached tags, while every reader reports the resource's
 //! collection. So the alias record a caller writes from the published pair resolves to the
 //! address the custom domain name is served at.**
@@ -116,9 +116,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 /// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
 /// `host:port` this emulator SERVES a custom domain name at.
 ///
-/// What API Gateway PUBLISHES for the record is a DNS host name, which carries no port
-/// (`DomainNameConfiguration$ApiGatewayDomainName`), so the port a client on this machine
-/// dials is read from the socket the create opened for the record.
+/// What API Gateway PUBLISHES for the record is the `host:port` of the socket the create opened
+/// for it (`DomainNameConfiguration$ApiGatewayDomainName`), and the suite reads that socket out of
+/// the store to check the published value against it.
 fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -132,9 +132,9 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// The `host:port` this emulator SERVES the custom domain name `domain` at: the address the
-/// name the record published stands for, read out of the shared engine's own store, where the
-/// handle that keeps that socket open is held.
+/// The `host:port` this emulator SERVES the custom domain name `domain` at, read out of the
+/// shared engine's own store, where the handle that keeps that socket open is held — which is the
+/// address the record PUBLISHES.
 fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
     let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
         .expect("the engine carries API Gateway v2's store");
@@ -556,18 +556,19 @@ async fn an_alias_written_from_the_published_pair_resolves_to_the_served_address
             .position(|endpoint_type| *endpoint_type == REGIONAL)
             .unwrap_or_else(|| panic!("case {case:?}: every aliased row carries a regional entry"));
         let (hosted_zone_id, published) = pairs[regional].clone();
-        // The published value is a DNS host NAME, so it carries no port and is no address:
-        // the address a client dials is the socket this emulator serves the record on.
-        assert!(
-            published.parse::<std::net::IpAddr>().is_err() && !published.contains(':'),
-            "case {case:?}: expected apiGatewayDomainName to be a DNS host name with no port, \
-             got {published:?}"
-        );
+        // The published value is the address a client DIALS as it stands: the `host:port` of the
+        // socket this emulator serves the record on.
         let authority: std::net::SocketAddr = served_authority(&engine, row.domain)
             .parse()
             .unwrap_or_else(|error| {
                 panic!("case {case:?}: the served address is no address: {error}")
             });
+        assert_eq!(
+            published,
+            authority.to_string(),
+            "case {case:?}: expected apiGatewayDomainName to be the address this emulator serves \
+             the record at, got {published:?}"
+        );
 
         // The zone the caller owns, and the ALIAS record set that points the custom domain
         // name at what API Gateway published — exactly the record AWS documents for this

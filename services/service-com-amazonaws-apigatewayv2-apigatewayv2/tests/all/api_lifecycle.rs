@@ -54,13 +54,13 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     (router, engine)
 }
 
-/// The `host:port` this emulator SERVES the custom domain name `domain` at: the address the
-/// name the record publishes (`DomainNameConfiguration$ApiGatewayDomainName`) stands for,
-/// which is the socket the create opened for it.
+/// The `host:port` this emulator SERVES the custom domain name `domain` at: the socket the
+/// create opened for it, which is the address the record PUBLISHES
+/// (`DomainNameConfiguration$ApiGatewayDomainName`).
 ///
 /// Read out of the SHARED ENGINE's own store, where the handle that keeps that socket open is
-/// held, because the published member is a domain name and carries no port: the port the core
-/// assigned is this emulator's own, and a client in this process reaches the socket at it.
+/// held, so a suite can assert that what the control plane published really is the address this
+/// emulator answers the record at.
 pub(crate) fn served_domain_name_authority(
     engine: &Arc<engine::InMemoryEngine>,
     domain: &str,
@@ -74,25 +74,23 @@ pub(crate) fn served_domain_name_authority(
         .unwrap_or_else(|| panic!("expected a socket to be open for {domain}"))
 }
 
-/// Whether `published` is the HOST a custom domain name publishes for the endpoint that serves
-/// it: a host THIS emulator answers that domain name on — the host the request that minted the
-/// record reached it at, which for a router reached in process is the name RFC 6761 reserves
-/// for the loopback interface the core binds its listeners on
-/// (`service_common::regional_custom_domain_host`).
+/// Whether `published` is the address a custom domain name publishes for the endpoint that serves
+/// it: an address a client DIALS AS IT STANDS — the `host:port` of the socket this emulator opened
+/// for the record ([`served_domain_name_authority`]), on the loopback interface the core binds its
+/// listeners on, carrying the port the core assigned.
 ///
-/// It is what a caller points a `CNAME` or a Route 53 ALIAS at and then DIALS, so it is a NAME
-/// — no port, no address literal — it is never a host AWS publishes its own endpoints at, and
-/// it is never the `host:port` of the socket the record is also served at
-/// ([`served_domain_name_authority`]).
-pub(crate) fn names_a_regional_endpoint_host(published: &str) -> bool {
+/// It is never a host AWS publishes its OWN endpoints at, and never a name of this emulator's own
+/// invention: nothing on the machine a client runs on resolves one, so a caller that does what the
+/// member documents — point its DNS record at the value and dial it — would reach nothing.
+pub(crate) fn publishes_a_dialable_endpoint_address(published: &str) -> bool {
     use service_common::data_plane_addressing as addressing;
 
-    !published.contains(':')
-        && published.parse::<std::net::IpAddr>().is_err()
-        && !addressing::addresses_an_aws_endpoint(published)
+    let host = addressing::host_only(published);
+    addressing::addressed_port(Some(published)).is_some_and(|port| port > 0)
         // Every record of these suites is created through a router reached in process, so the
-        // host published is the one the loopback interface answers.
-        && addressing::names_the_loopback_interface(published)
+        // socket the core opened for it answers on the loopback interface.
+        && addressing::names_the_loopback_interface(host)
+        && !addressing::addresses_an_aws_endpoint(host)
 }
 
 /// A fresh emulator holding this service AND the API Gateway (v1) service that owns REST

@@ -7,20 +7,25 @@
 //! RULE: the member is an endpoint a client RESOLVES and then DIALS. "You set up this
 //! association by adding a DNS record that points the custom domain name to this regional
 //! domain name" (`DomainName$regionalDomainName`), and the client that follows that record
-//! opens a connection to whatever it resolved — so the value has to be one of the hosts THIS
-//! emulator answers that custom domain name on, and a NAME, because the record a caller is told
-//! to write is a `CNAME` or a Route 53 ALIAS, whose target may be neither an address literal
-//! nor carry a port.
+//! opens a connection to whatever it resolved — so the value has to be an address that client
+//! reaches AS IT STANDS, on a plane this emulator really answers that custom domain name on.
 //!
-//! What satisfies both is the host this emulator was REACHED at ([`served_endpoint_host`]): the
-//! name of that host where the request addressed a name, and the name RFC 6761 reserves for the
-//! loopback interface the core binds its listeners on where it addressed an address. Every
-//! custom domain name of the account is answered there — a request arriving with the name as
-//! its `Host` is resolved through that record's own mappings to the api and stage they name,
-//! whichever address it arrived at — so the published host really serves the record, which is
-//! the whole of what the member promises.
+//! What satisfies that is the `host:port` of the SOCKET the owning service opened for the record
+//! through the core (`engine.listeners()`), which is what API Gateway V2 publishes
+//! (`service_com_amazonaws_apigatewayv2_apigatewayv2::ops::create_domain_name`): this emulator's
+//! sockets answer on ports the core assigns, so an address of one of them without its port names
+//! nothing a client can connect to, and the port travels in the value for exactly the reason
+//! every other published plane of this tree carries one
+//! ([`crate::data_plane_addressing::published_listener_authority`]).
 //!
-//! What is NOT published is a name of this emulator's own INVENTION: the
+//! This module composes what such a record publishes when there is NO socket of its own to name:
+//! the NAME of the host this emulator was reached at ([`served_endpoint_host`]), which is a value
+//! of the member's own shape for an emulator whose engine vends no listener, or whose runtime
+//! could bind none. Every custom domain name of the account is answered at that host as well — a
+//! request arriving with the name as its `Host` is resolved through that record's own mappings to
+//! the api and stage they name, whichever address it arrived at.
+//!
+//! What is NOT published either way is a name of this emulator's own INVENTION: the
 //! `d-<id>.execute-api.<region>` labels AWS gives that endpoint, written over a zone this
 //! emulator announces in, is a name no resolver on the machine a client runs on answers, so a
 //! caller that does exactly what the member documents — point its DNS record at the value and
@@ -29,22 +34,16 @@
 //! this process or, worse, at genuine API Gateway infrastructure, so a client handed it leaves
 //! the emulated environment carrying the credentials it holds.
 //!
-//! The PORT is no part of the value. The socket a regional custom domain name is served on
-//! besides is opened by the core, which assigns its port; that `host:port` stays what the owning
-//! service SERVES the record at and is not what the record publishes, because a member the model
-//! declares to be a domain name cannot carry a port and still be the target of the DNS record
-//! its own documentation tells a caller to write.
-//!
-//! One surface still publishes the invented name and is to be migrated onto this reading:
+//! One surface still publishes the invented name and is to be migrated onto a dialable address:
 //! `services/service-com-amazonaws-apigateway-backplanecontrolservice` composes its
 //! `DomainName$regionalDomainName` through [`minted_regional_endpoint_host`], which says what
-//! that costs. Nothing new composes a name — call [`served_endpoint_host`].
+//! that costs. Nothing new composes a name — publish the socket's own address.
 
 use crate::data_plane_addressing as addressing;
 
-/// The host a REGIONAL custom domain name PUBLISHES for the endpoint that serves it, for the
-/// request that MINTS the record — which stores the value, so every later read of that record
-/// reports the same one.
+/// The host a REGIONAL custom domain name publishes for the endpoint that serves it where it has
+/// no socket of its OWN to name, for the request that MINTS the record — which stores the value,
+/// so every later read of that record reports the same one.
 ///
 /// The host this emulator is reached at, read through [`endpoint_host_reached_at`] from the
 /// address this request STATED and the address this emulator is SERVED at: the one host a client
@@ -139,9 +138,9 @@ pub fn minted_regional_endpoint_host(endpoint_id: &str, region: &str, zone: &str
 mod tests {
     use super::*;
 
-    /// RULE: the published host is a host this emulator is reached at, as a name, with no port —
-    /// a host this emulator itself answers on, and never one of AWS's own nor one a caller merely
-    /// stated.
+    /// RULE: the host a record with no socket of its own falls back to publishing is a host this
+    /// emulator is reached at, as a name, with no port — a host this emulator itself answers on,
+    /// and never one of AWS's own nor one a caller merely stated.
     ///
     /// The rows span what the reading generalises over: the address a request stated it reached
     /// this emulator at (a loopback address, an IPv6 literal, a loopback name, the very host this

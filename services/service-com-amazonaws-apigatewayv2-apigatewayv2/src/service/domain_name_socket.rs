@@ -121,9 +121,9 @@ const MAX_CERTIFICATES_PRESENTED: usize =
 /// once the record is written ([`crate::state::domain_name_transport`]) — so a create that is
 /// refused after this point leaves nothing listening and displaces no socket another domain
 /// name holds. Dropping the handle closes the port. `Err` when this service was mounted on an
-/// engine with no listener surface, or when the core could not bind: the caller then falls
-/// back to the name API Gateway's own zone would carry, which no client on this machine
-/// resolves.
+/// engine with no listener surface, or when the core could not bind: the caller then publishes
+/// the NAME of a host this emulator answers the account's domain names on
+/// (`crate::state::api_gateway_domain_host`), there being no address of its own to hand out.
 ///
 /// `callback` is the in-process transport a request accepted there is served over — the handle
 /// the operation that mints the domain name is given (`OperationContext::callback`), kept for

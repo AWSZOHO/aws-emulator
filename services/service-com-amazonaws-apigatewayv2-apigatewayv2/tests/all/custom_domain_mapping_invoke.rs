@@ -129,9 +129,9 @@ pub(crate) async fn control(
 
 /// Create the custom domain name and answer the ADDRESS this emulator serves it at.
 ///
-/// The record publishes a DNS host name (`DomainNameConfiguration$ApiGatewayDomainName`),
-/// which carries no port, so what a client in this process dials is the socket that name
-/// stands for — read out of the shared engine
+/// The record publishes that very address (`DomainNameConfiguration$ApiGatewayDomainName`) — the
+/// `host:port` of the socket the create opened for it — so what a client in this process dials is
+/// what the control plane answered, checked here against the store
 /// (`crate::api_lifecycle::served_domain_name_authority`).
 pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
@@ -183,13 +183,18 @@ pub(crate) async fn given_domain_name_in_mode(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The member is a DNS host name a caller points its own DNS record AT, so it carries no
-    // port; what a client dials is the socket that name stands for.
+    // The member is the address a caller points its own DNS record AT and then DIALS, so it is
+    // the address of the socket this emulator serves the record at.
     assert!(
-        crate::api_lifecycle::names_a_regional_endpoint_host(&published),
-        "case {case:?}: expected the endpoint's own host name, got {published:?}"
+        crate::api_lifecycle::publishes_a_dialable_endpoint_address(&published),
+        "case {case:?}: expected an address a client can dial, got {published:?}"
     );
-    crate::api_lifecycle::served_domain_name_authority(engine, domain)
+    let authority = crate::api_lifecycle::served_domain_name_authority(engine, domain);
+    assert_eq!(
+        published, authority,
+        "case {case:?}: expected the address of the record's own socket, got {published:?}"
+    );
+    authority
 }
 
 /// Map `api`'s `stage` onto `key` of the domain name, and answer the mapping's id.

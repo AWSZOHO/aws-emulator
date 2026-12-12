@@ -264,35 +264,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             store.mint_domain_name_id()
         };
-        // Besides the endpoint it PUBLISHES, this record gets a socket of its own: it is
-        // opened with the store's guard released, and the record is written once it has landed.
-        // That socket is one more address this domain name is served at — a client handed its
-        // `host:port` reaches the record there — and what `ApiGatewayDomainName` publishes is a
-        // DNS host name instead, composed below, because the member carries no port.
+        // This record gets a socket of its own, opened with the store's guard released, and the
+        // record is written once it has landed.
         let opened = crate::service::domain_name_socket::open_for_domain_name(
             &*self.engine,
             ctx.callback().clone(),
             &input.domain_name,
         )
         .await;
-        // The host this emulator ANSWERS this domain name on, read off the address THIS request
-        // reached it at (`::service_common::regional_custom_domain_host`, the one composer of
-        // the host both API Gateway surfaces publish for a custom domain name).
-        let api_gateway_domain_name = crate::state::api_gateway_domain_host(ctx);
-        let socket = match opened {
-            Ok(opened) => Some(opened.listener),
+        // What `ApiGatewayDomainName` PUBLISHES is that socket's `host:port`: the member is an
+        // endpoint its reader DIALS — "you set up this association by adding a DNS record that
+        // points the custom domain name to this regional domain name", and the client that
+        // follows that record opens a connection to what it resolved — so the value has to be an
+        // address that client reaches as it stands, and this emulator's sockets answer on ports
+        // the core assigns. It is the same practice every other published plane of this service
+        // follows (`crate::state::portal_transport`, `crate::state::invoke_plane_transport`).
+        let (api_gateway_domain_name, socket) = match opened {
+            Ok(opened) => (opened.authority, Some(opened.listener)),
             Err(reason) => {
-                // An emulator that could not open a socket for this domain name still
-                // publishes the record's own name — its whole control plane is unaffected —
-                // and only the address that name would have stood for is missing, so nothing
-                // of this emulator answers for it.
+                // An emulator that could open no socket for this domain name has no address of
+                // its own to publish, so the record publishes the NAME of a host this emulator
+                // answers this account's domain names on
+                // (`crate::state::api_gateway_domain_host`) — a value of the member's own shape,
+                // for an emulator that can hand out no dialable address of any kind. Its whole
+                // control plane is unaffected.
                 ::tracing::warn!(
                     domain_name = %input.domain_name,
                     %reason,
-                    "this custom domain name's published name stands for no address of this \
-                     emulator: no socket could be opened for it"
+                    "this custom domain name publishes no address of this emulator's own: no \
+                     socket could be opened for it"
                 );
-                ::std::option::Option::None
+                (
+                    crate::state::api_gateway_domain_host(ctx),
+                    ::std::option::Option::None,
+                )
             }
         };
         let mut store = state.lock();
@@ -326,15 +331,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .domain_name_transport
                 .remember(&input.domain_name, socket);
         }
-        // The host the record PUBLISHES is recorded as one this emulator ANSWERS at, which is
+        // The address the record PUBLISHES is recorded as one this emulator ANSWERS at, which is
         // where Route 53 reads whether an alias or a `CNAME` a caller pointed at the value names
         // a plane of this emulator — and so what address it resolves that record to
         // (`::service_common::published_data_planes`). The hold is kept beside the record, so the
-        // delete releases it and nothing accumulates; the records of one account publish the one
-        // host this emulator answers them all on and share that hold, so it is withdrawn when the
-        // last of them is deleted. It is recorded whether or not a socket was opened above: that
-        // socket is an extra address of this record, while the host published is this emulator's
-        // own front door, which answers for the record either way.
+        // delete releases it and nothing accumulates; records that publish the SAME address share
+        // one hold, so it is withdrawn when the last of them is deleted. It is recorded whether or
+        // not a socket was opened above: an emulator that could open none publishes the host its
+        // own front door answers the record on, which answers for it either way.
         store.domain_name_transport.announces(
             &input.domain_name,
             &api_gateway_domain_name,

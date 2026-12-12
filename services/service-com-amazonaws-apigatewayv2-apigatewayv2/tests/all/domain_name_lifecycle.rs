@@ -68,7 +68,7 @@ use tokio::time::sleep;
 
 use crate::api_lifecycle::{
     as_str, call_in_region, emulator, emulator_with_engine, error_code,
-    names_a_regional_endpoint_host, served_domain_name_authority,
+    publishes_a_dialable_endpoint_address, served_domain_name_authority,
 };
 use crate::custom_domain_mapping_invoke::request_as;
 
@@ -406,46 +406,40 @@ async fn a_created_domain_name_is_reported_back_by_get_domain_name() {
 }
 
 #[tokio::test]
-async fn each_domain_name_publishes_a_served_host_and_an_address_of_its_own_a_client_can_dial() {
+async fn each_domain_name_publishes_an_address_of_its_own_a_client_can_dial() {
     let (emulator, engine) = emulator_with_engine();
     // `apiGatewayDomainName` is "the domain name associated with the regional endpoint for
     // this custom domain name" — the value a caller points its own DNS record AT and then
-    // DIALS — so what is published is a host THIS emulator answers the domain name on: the host
-    // the request reached it at, and never a name under API Gateway's own zone or one of this
-    // emulator's own invention, neither of which resolves anywhere on this machine. Every
-    // domain name of the account is answered there, its own `Host` selecting which — so two
-    // records publish the ONE host — while each is ALSO served at a socket of its own
-    // (`crate::service::domain_name_socket`), at DIFFERENT addresses.
-    let mut hosts = Vec::new();
-    let mut authorities = Vec::new();
+    // DIALS — so what is published is the address of the socket THIS emulator opened for the
+    // record (`crate::service::domain_name_socket`), and never a name under API Gateway's own
+    // zone or one of this emulator's own invention, neither of which resolves anywhere on this
+    // machine. Each record gets a socket of its own, so two records publish DIFFERENT
+    // addresses, and each publishes exactly the address its own socket answers at.
+    let mut published = Vec::new();
     for domain in ["host-a.example.com", "host-b.example.com"] {
         let body = created(&emulator, domain, &json!({
             "domainName": domain,
             "domainNameConfigurations": [{"certificateArn": certificate_arn("host")}]
         }))
         .await;
-        let host = configuration_member(&body, 0, "apiGatewayDomainName");
+        let address = configuration_member(&body, 0, "apiGatewayDomainName");
         assert!(
-            names_a_regional_endpoint_host(&host),
-            "case {domain:?}: expected the endpoint's own host name, got {host:?}"
+            publishes_a_dialable_endpoint_address(&address),
+            "case {domain:?}: expected an address of this emulator a client can dial, got \
+             {address:?}"
         );
         let authority = served_domain_name_authority(&engine, domain);
-        assert!(
-            authority.parse::<std::net::SocketAddr>().is_ok(),
-            "case {domain:?}: expected the record to be served at an address a client can \
-             dial, got {authority:?}"
+        assert_eq!(
+            address, authority,
+            "case {domain:?}: expected the address of the socket this emulator serves the \
+             record at, got {address:?}"
         );
-        hosts.push(host);
-        authorities.push(authority);
+        published.push(address);
     }
-    assert_eq!(
-        hosts[0], hosts[1],
-        "expected two domain names to be published on the one host this emulator answers them \
-         on, got {hosts:?}"
-    );
     assert_ne!(
-        authorities[0], authorities[1],
-        "expected two domain names to be served at distinct addresses, got {authorities:?}"
+        published[0], published[1],
+        "expected two domain names to publish the distinct addresses they are served at, got \
+         {published:?}"
     );
 }
 
@@ -1386,14 +1380,14 @@ async fn assert_serves_the_domain_name(case: &str, authority: &str, domain: &str
     );
 }
 
-/// Every READER of a custom domain name reports the account-less ARN of the resource and an
-/// `apiGatewayDomainName` this emulator SERVES that domain name on.
+/// Every READER of a custom domain name reports the account-less ARN of the resource and the
+/// `apiGatewayDomainName` this emulator SERVES that domain name at.
 ///
 /// `GetDomainName` is the operation a client of either value goes through, so both halves are
 /// asserted of the read's own answer — and of the collection reader's and of a patched
 /// record's, which have to agree with it — rather than only of what the create answered. The
-/// published host is then DIALLED: the member exists for a caller to point its own DNS record
-/// at, so what is published has to be an address that serves the api.
+/// published address is then DIALLED: the member exists for a caller to point its own DNS record
+/// at and connect to, so what is published has to be an address that serves the api.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_reader_reports_an_account_less_arn_and_an_address_this_emulator_serves() {
     let (emulator, engine) = emulator_with_engine();
@@ -1403,12 +1397,17 @@ async fn every_reader_reports_an_account_less_arn_and_an_address_this_emulator_s
         let created = create_for_representation(&emulator, &row).await;
         let published = published_address(case, &created);
         assert!(
-            names_a_regional_endpoint_host(&published),
-            "case {case:?}: expected the endpoint's own host name in apiGatewayDomainName, got \
+            publishes_a_dialable_endpoint_address(&published),
+            "case {case:?}: expected an address a client can dial in apiGatewayDomainName, got \
              {published:?}"
         );
-        // The ADDRESS that name stands for, which is what a client in this process dials.
+        // The socket this emulator opened for the record, which is what the value published has
+        // to be: a client dials exactly what it was told.
         let authority = served_domain_name_authority(&engine, row.domain);
+        assert_eq!(
+            published, authority,
+            "case {case:?}: expected the address of the record's own socket, got {published:?}"
+        );
 
         let (status, read) = call_in_region(
             &emulator,
@@ -1426,7 +1425,7 @@ async fn every_reader_reports_an_account_less_arn_and_an_address_this_emulator_s
         assert_eq!(
             published_address(case, &read),
             published,
-            "case {case:?}: expected GetDomainName to report the name the create did, got \
+            "case {case:?}: expected GetDomainName to report the address the create did, got \
              {read}"
         );
         assert_serves_the_domain_name(case, &authority, row.domain).await;
@@ -1443,7 +1442,7 @@ async fn every_reader_reports_an_account_less_arn_and_an_address_this_emulator_s
         assert_eq!(
             published_address(case, &entry),
             published,
-            "case {case:?}: expected GetDomainNames to report the same name, got {listed}"
+            "case {case:?}: expected GetDomainNames to report the same address, got {listed}"
         );
 
         // A patch of the record's own members moves neither value, and the address it was
@@ -1467,7 +1466,7 @@ async fn every_reader_reports_an_account_less_arn_and_an_address_this_emulator_s
         assert_eq!(
             published_address(case, &patched),
             published,
-            "case {case:?}: expected the patch to leave the published name alone, got \
+            "case {case:?}: expected the patch to leave the published address alone, got \
              {patched}"
         );
         assert_serves_the_domain_name(case, &authority, row.domain).await;
