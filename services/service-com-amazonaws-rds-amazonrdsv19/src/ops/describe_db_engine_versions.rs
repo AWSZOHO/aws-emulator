@@ -1630,13 +1630,14 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Neither,
         &AURORA_POSTGRESQL_13,
     ),
-    // The build each PostgreSQL-compatible family has MOVED TO, beside the older builds of
-    // the same family above it. A family's rows have to reach the builds the engine is being
+    // Each PostgreSQL-compatible family below lists its older builds and then the build the
+    // family has MOVED TO. A family's rows have to reach the builds the engine is being
     // created with today (see the Aurora MySQL 3 row above): a client that reads the newest
     // minor this catalogue lists for a family and creates with it is naming the version the
     // engine still offers, and a family whose rows stop at an older build hands that client a
-    // version AWS has long since moved past. Being the family's last row, each is also its
-    // default — an in-family automatic minor upgrade moves onto the family's default build.
+    // version AWS has long since moved past — and refuses a create that names a build the
+    // engine does offer. Being the family's last row, that build is also its default — an
+    // in-family automatic minor upgrade moves onto the family's default build.
     //
     // SOURCE: the Aurora PostgreSQL release list AWS publishes per major-version family
     // (`DescribeDBEngineVersions(Engine="aurora-postgresql")`), whose minors are the
@@ -1644,6 +1645,19 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     row(
         "aurora-postgresql",
         "13.20",
+        "13",
+        "aurora-postgresql13",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &AURORA_POSTGRESQL_13,
+    ),
+    // The community PostgreSQL release the 13 line ends at, which is the newest build this
+    // family is offered in — the same release this catalogue publishes for RDS for PostgreSQL's
+    // own 13 family, because an Aurora PostgreSQL family packages the community releases of its
+    // line and so moves with them.
+    row(
+        "aurora-postgresql",
+        "13.23",
         "13",
         "aurora-postgresql13",
         STATUS_AVAILABLE,
@@ -1662,6 +1676,17 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     row(
         "aurora-postgresql",
         "14.19",
+        "14",
+        "aurora-postgresql14",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &AURORA_POSTGRESQL_13,
+    ),
+    // The build the 14 line has moved to: the newest community PostgreSQL release of that line
+    // this catalogue publishes.
+    row(
+        "aurora-postgresql",
+        "14.22",
         "14",
         "aurora-postgresql14",
         STATUS_AVAILABLE,
@@ -1689,6 +1714,17 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     row(
         "aurora-postgresql",
         "15.14",
+        "15",
+        "aurora-postgresql15",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &AURORA_POSTGRESQL_15,
+    ),
+    // The build the 15 line has moved to: the newest community PostgreSQL release of that line
+    // this catalogue publishes.
+    row(
+        "aurora-postgresql",
+        "15.17",
         "15",
         "aurora-postgresql15",
         STATUS_AVAILABLE,
@@ -1730,6 +1766,17 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     row(
         "aurora-postgresql",
         "16.9",
+        "16",
+        "aurora-postgresql16",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &AURORA_POSTGRESQL_15,
+    ),
+    // The build the 16 line has moved to: the newest community PostgreSQL release of that line
+    // this catalogue publishes.
+    row(
+        "aurora-postgresql",
+        "16.13",
         "16",
         "aurora-postgresql16",
         STATUS_AVAILABLE,
