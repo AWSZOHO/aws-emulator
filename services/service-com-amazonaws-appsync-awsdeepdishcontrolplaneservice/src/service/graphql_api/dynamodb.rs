@@ -105,6 +105,30 @@ pub struct Configured<'a> {
     pub delta_sync_table_ttl: i64,
 }
 
+/// Everything one call of such a data source is made against: the data source it is made for,
+/// the permissions in force on it, and the table and Region those permissions are weighed over.
+///
+/// Carried as ONE value because a step makes more than one call against that table: the call the
+/// request object asks for, and the read AppSync itself makes to compare a write the table
+/// refused on its condition against the row the key holds ([`conditional`]). Both are calls of
+/// this data source, so both are weighed against the same permissions and made in the same
+/// Region — which is what keeps a read AppSync makes from being a read the data source may not
+/// make.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Calling<'a> {
+    /// The data source the call is made for, whose configuration says WHOSE permissions admit
+    /// it.
+    source: Configured<'a>,
+    /// Who the GraphQL request signed as, which is the principal weighed for a data source that
+    /// uses the caller's own credentials, and `None` for a request that presented none.
+    caller: Option<&'a SignedCaller>,
+    /// The Region the table is in.
+    region: &'a str,
+    /// The table of the data source's own configuration, which every non-batch call of it is
+    /// made against.
+    table: &'a str,
+}
+
 /// Make the call `requested` asks for against `source`'s table and answer the result the
 /// step's response half is handed, or what the step did not resolve with — a [`Refused`],
 /// whose type is what the step's own `ctx.error.type` carries.
@@ -165,6 +189,15 @@ pub async fn answered(
         .flatten();
     let requested = resumed.as_ref().unwrap_or(requested);
     let body = call.wire_request(table, requested)?;
+    // Everything the calls of this step are made against, stated once: a read AppSync itself
+    // makes about the table is a call of this data source like the one the request object asks
+    // for, so it is weighed against the same permissions ([`conditional`]).
+    let calling = Calling {
+        source: *source,
+        caller,
+        region,
+        table,
+    };
     // The call is made as a SESSION of the data source's role, so AppSync has to be able to TAKE
     // THAT ROLE ON before anything is read or written: a role whose trust policy withholds the
     // assume from this service makes no call at all, and the refusal is AppSync's OWN rather than
@@ -181,19 +214,12 @@ pub async fn answered(
     // nothing, which is what lets a denied read leave the item it addressed untouched. A
     // BATCH call addresses the tables its own request names, so each of them is weighed.
     for (action, named) in call.weighed(table, requested) {
-        let resource = ::engine::emulator_arn(
-            ARN_SERVICE,
-            region,
-            &format!("{TABLE_RESOURCE_PREFIX}{named}"),
-        );
-        if let Some(refusal) = unauthorized(context, source, caller, &action, &resource).await {
+        if let Some(refusal) = denied(context, &calling, &named, &action).await {
             return Err(Refused {
-                message: refusal,
-                error_type: answered_error_type(ACCESS_DENIED_EXCEPTION),
                 // A BATCH that was refused as a whole carried none of the items it addressed
                 // out, which is what it REPORTS per table ([`batch_refusal_result`]).
                 data: batch_refusal_result(call, &body).map(Box::new),
-                document: None,
+                ..refusal
             });
         }
     }
@@ -208,14 +234,14 @@ pub async fn answered(
     // is the same comparison and the same handler whether the data source keeps versions or
     // not, so both paths are answered through [`write_made`].
     if let Some(write) = versioned::Write::of(call) {
-        let made = write_made(context, source, sync, call, write, region, table, requested).await;
+        let made = write_made(context, &calling, sync, call, write, requested).await;
         let Err(mut refusal) = made else {
             return made;
         };
         if !conditional::condition_failed(&refusal) {
             return Err(refusal);
         }
-        return match conditional::handed(context, sync, region, table, requested).await? {
+        return match conditional::handed(context, &calling, sync, requested).await? {
             // The handler was shown the row the table holds, so the refusal it left the write
             // reports that row beside its sentence: the error of the field carries the item as
             // it stands, which is what a caller rebases its refused write onto.
@@ -231,7 +257,7 @@ pub async fn answered(
             // refused as the write it is rather than handed back to the handler, so a handler
             // that keeps retrying never holds the field open.
             conditional::Verdict::Retry(restated) => {
-                write_made(context, source, sync, call, write, region, table, &restated).await
+                write_made(context, &calling, sync, call, write, &restated).await
             }
             // A mapping naming another item or another call is no retry of THIS write: nothing
             // is made again — neither the item the write addressed nor the one that mapping
@@ -295,8 +321,8 @@ pub async fn answered(
     Ok(result)
 }
 
-/// Make the single-item write `write` against `table` and answer the result the step's response
-/// half is handed.
+/// Make the single-item write `write` against the table `calling` names and answer the result
+/// the step's response half is handed.
 ///
 /// The ONE place such a write is made, so a write the resolver asked for and the one a conflict
 /// handler asked to be made again are made the same way: through the version comparison where
@@ -306,41 +332,38 @@ pub async fn answered(
 ///
 /// The call is built from `requested` here rather than handed in, because a retry is made from
 /// the request object the handler's mapping restated rather than the one the resolver returned.
-#[allow(clippy::too_many_arguments)]
 async fn write_made(
     context: &PlaneContext,
-    source: &Configured<'_>,
+    calling: &Calling<'_>,
     sync: &versioned::Syncing<'_>,
     call: Call,
     write: versioned::Write,
-    region: &str,
-    table: &str,
     requested: &Json,
 ) -> Result<Json, Refused> {
-    let body = call.wire_request(table, requested)?;
-    let made = if source.versioned {
+    let body = call.wire_request(calling.table, requested)?;
+    let made = if calling.source.versioned {
         versioned::written(
             context,
-            source,
+            &calling.source,
             sync,
             &versioned::Asked {
                 write,
-                region,
-                table,
+                region: calling.region,
+                table: calling.table,
                 requested,
                 body: &body,
             },
         )
         .await
     } else {
-        called(context, region, call.target(), &body)
+        called(context, calling.region, call.target(), &body)
             .await
             .map(|answered| call.read_answer(requested, &body, &answered))
     };
     match made {
         Ok(result) => Ok(result),
         Err(refusal) => {
-            conditional::absorbed(context, region, table, write, requested, &body, refusal).await
+            conditional::absorbed(context, calling, write, requested, &body, refusal).await
         }
     }
 }
@@ -391,6 +414,43 @@ async fn unauthorized(
     }
     let role_arn = source.service_role_arn?;
     super::data_source_role::withheld(context, role_arn, action, resource).await
+}
+
+/// The refusal a call of `action` on `table` is answered with where the permissions in force do
+/// not admit it, or `None` where they do.
+///
+/// EVERY call this data source makes against a table is weighed through here — the one the
+/// request object asks for and the read AppSync itself makes to compare a refused condition
+/// against the row the key holds ([`conditional`]) — so one set of permissions decides them
+/// alike, and a read the data source may not make is not made at all. Nothing is read or
+/// written for such a refusal.
+///
+/// `table` is named rather than taken from `calling` because a BATCH or a transaction addresses
+/// the tables its own request names, each of which is weighed on its own.
+async fn denied(
+    context: &PlaneContext,
+    calling: &Calling<'_>,
+    table: &str,
+    action: &str,
+) -> Option<Refused> {
+    let resource = table_resource(calling.region, table);
+    let message = unauthorized(context, &calling.source, calling.caller, action, &resource).await?;
+    Some(Refused {
+        message,
+        error_type: answered_error_type(ACCESS_DENIED_EXCEPTION),
+        data: None,
+        document: None,
+    })
+}
+
+/// The ARN of `table` in `region`, which is the resource an IAM decision about a call of this
+/// data source is taken over.
+fn table_resource(region: &str, table: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{TABLE_RESOURCE_PREFIX}{table}"),
+    )
 }
 
 /// One call an `AMAZON_DYNAMODB` data source serves, as the request's own `operation` member

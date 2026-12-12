@@ -14,6 +14,12 @@
 //! difference — a write that would have changed the stored row — is surfaced as the condition
 //! failure its own service worded.
 //!
+//! That read is AppSync's OWN call of the data source rather than anything the caller asked for,
+//! so it is weighed against the data source's permissions exactly as the write was: a data source
+//! whose permissions do not admit the READ of its table cannot make the comparison at all, and
+//! the refusal the write already has is what the field reports — the caller is told the condition
+//! failed rather than being told about a read it never made.
+//!
 //! Two members of the request object's `condition` shape that comparison:
 //!
 //! * [`EQUALS_IGNORE_MEMBER`] — the attributes left OUT of it, which is what lets a row carrying
@@ -141,8 +147,7 @@ pub(super) fn condition_failed(refusal: &Refused) -> bool {
 /// the item a put would have written.
 pub(super) async fn absorbed(
     context: &PlaneContext,
-    region: &str,
-    table: &str,
+    calling: &Calling<'_>,
     write: versioned::Write,
     requested: &Json,
     body: &Json,
@@ -162,7 +167,7 @@ pub(super) async fn absorbed(
     };
     let key = wire_values(&addressed);
     let stated = requested.get(CONDITION_MEMBER);
-    let held = match stored(context, region, table, &key, consistently(stated)).await {
+    let held = match stored(context, calling, &key, consistently(stated)).await {
         Ok(held) => held,
         // The comparison could not be made, so there is nothing to absorb the refusal with and
         // the one the write already has is what the field reports.
@@ -228,9 +233,8 @@ pub(super) enum Verdict {
 /// `requested` is the resolver's own request object.
 pub(super) async fn handed(
     context: &PlaneContext,
+    calling: &Calling<'_>,
     sync: &versioned::Syncing<'_>,
-    region: &str,
-    table: &str,
     requested: &Json,
 ) -> Result<Verdict, Refused> {
     let stated = requested.get(CONDITION_MEMBER);
@@ -241,7 +245,7 @@ pub(super) async fn handed(
         return Ok(Verdict::Reject(None));
     };
     let key = wire_values(&addressed);
-    let held = match stored(context, region, table, &key, consistently(stated)).await {
+    let held = match stored(context, calling, &key, consistently(stated)).await {
         Ok(held) => held,
         // The row the handler would be shown could not be read, so there is no failure to hand
         // it and the refusal the write already has is what the field reports.
@@ -259,7 +263,7 @@ pub(super) async fn handed(
     );
     event.insert(
         versioned::RESOLVER_MEMBER.to_string(),
-        versioned::resolver_context(sync, region, table),
+        versioned::resolver_context(sync, calling.region, calling.table),
     );
     event.insert(
         versioned::IDENTITY_MEMBER.to_string(),
@@ -418,20 +422,28 @@ fn handler_arn(stated: Option<&Json>) -> Option<&str> {
 
 /// The item `key` addresses as the table holds it now, or `None` for a key holding none.
 ///
+/// The read is a CALL of the data source like the write it is made about, so the permissions in
+/// force on that data source have to admit the read of the table ([`denied`]): a read they
+/// withhold is not made at all, and there is then nothing the refused write can be compared
+/// with — which is reported to the caller as the refusal the write already has, since the read
+/// is AppSync's own and not one the caller asked for.
+///
 /// `consistent` is what the request's own `condition` asked of this read.
 async fn stored(
     context: &PlaneContext,
-    region: &str,
-    table: &str,
+    calling: &Calling<'_>,
     key: &Json,
     consistent: bool,
 ) -> Result<Option<Json>, Refused> {
+    if let Some(refusal) = denied(context, calling, calling.table, &Call::GetItem.action()).await {
+        return Err(refusal);
+    }
     let input = json!({
-        TABLE_NAME_INPUT: table,
+        TABLE_NAME_INPUT: calling.table,
         KEY_INPUT: key.clone(),
         CONSISTENT_READ_INPUT: consistent,
     });
-    let answered = called(context, region, Call::GetItem.target(), &input).await?;
+    let answered = called(context, calling.region, Call::GetItem.target(), &input).await?;
     Ok(answered
         .get(ITEM_OUTPUT)
         .filter(|item| item.is_object())

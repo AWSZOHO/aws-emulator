@@ -379,16 +379,27 @@ pub(crate) async fn create_table(router: &MultiServiceRouter) -> String {
 /// Create the data source's service role — trusted by AppSync, allowed every DynamoDB action
 /// on the table — and answer its ARN.
 ///
-/// Both documents are written compactly and free of the characters an
-/// `application/x-www-form-urlencoded` body treats specially (`&`, `=`, `+`, `%`, space), so
-/// they need no encoding.
-///
 /// `pub(crate)`: every suite whose data source reaches a table needs such a role, so there is
 /// one reading of how it is created.
 pub(crate) async fn create_role(
     router: &MultiServiceRouter,
     name: &str,
     table_arn: &str,
+) -> String {
+    create_role_allowing(router, name, &["dynamodb:*"], table_arn).await
+}
+
+/// The same role, allowed exactly `actions` on `resource` and nothing else: a suite whose rows
+/// turn on ONE kind of access being withheld grants less than every action.
+///
+/// Both documents are written compactly and free of the characters an
+/// `application/x-www-form-urlencoded` body treats specially (`&`, `=`, `+`, `%`, space), so
+/// they need no encoding.
+pub(crate) async fn create_role_allowing(
+    router: &MultiServiceRouter,
+    name: &str,
+    actions: &[&str],
+    resource: &str,
 ) -> String {
     let trust = format!(
         "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
@@ -407,7 +418,12 @@ pub(crate) async fn create_role(
         .unwrap_or_else(|| panic!("setup: CreateRole({name}) reports no <Arn>: {created}"));
     let document = format!(
         "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
-         \"Action\":[\"dynamodb:*\"],\"Resource\":\"{table_arn}\"}}]}}"
+         \"Action\":[{}],\"Resource\":\"{resource}\"}}]}}",
+        actions
+            .iter()
+            .map(|action| format!("\"{action}\""))
+            .collect::<Vec<_>>()
+            .join(",")
     );
     iam(
         router,
