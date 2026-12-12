@@ -15,11 +15,21 @@
 //!   ([`PREAMBLE`]) — only the leading count varies — where the framework inflects the noun
 //!   itself (`error` for one clause, `errors` for several);
 //! * several clauses are joined by [`CLAUSE_JOINER`], a bare comma, where the framework
-//!   joins with `"; "`;
+//!   joins with `"; "`, and they are stated in MEMBER PATH order
+//!   (`service_common::validation_message::in_member_path_order`) — a request breaking two
+//!   members' constraints is stated the same way whichever order the input shape declares
+//!   those members in, where the framework states them in the order its walk reached them;
 //! * a clause names only the member and the requirement: the value the caller submitted is
 //!   NOT quoted back ([`SUBMITTED_SUBJECT`]), and the `null` half stays only for a member the
 //!   request did not carry at all ([`ABSENT_SUBJECT`]), because absence IS what that clause
 //!   states — where the framework interpolates the rejected value into every clause;
+//! * a value outside an enumerated type's value set is the one class stated by NAMING the
+//!   member instead of quoting its path behind the constraint marker
+//!   (`service_common::validation_message::member_named_clause`), with the admissible values
+//!   listed in the order the layer in front of this service walks the table it holds them in
+//!   (`service_common::validation_message::in_tabled_enum_order`) — where the framework wraps
+//!   that requirement in the same generic clause as every other and lists the values as the
+//!   model declares them;
 //! * a `@pattern` requirement quotes the expression WITHOUT the anchors a whole-value
 //!   pattern is written with (`service_common::validation::unanchored`): the `^` and `$` are
 //!   how Smithy turns a find into a whole-string match, not part of the expression a value
@@ -39,7 +49,10 @@
 
 use ::aws_smithy_schema_server::{Violation, ViolationKind};
 use ::service_common::validation::unanchored;
-use ::service_common::validation_message::requirement as stated_requirement;
+use ::service_common::validation_message::{
+    in_member_path_order, in_tabled_enum_order, member_named_clause,
+    requirement as stated_requirement,
+};
 use ::smithy_server_runtime::{Refusal, Refused};
 
 /// The error code this service answers a constraint refusal with, and the one the
@@ -72,8 +85,8 @@ const ABSENT_SUBJECT: &str = "Value null at";
 ///
 /// This is the whole `Service::override_refusal` body: a constraint refusal — a `@required`
 /// member absent, or a value outside a declared `@length`, `@range`, `@pattern` or
-/// enumerated set — becomes the counted envelope over one clause per violation, in the order
-/// the validating walk found them. `None` for anything that is not a constraint refusal (an
+/// enumerated set — becomes the counted envelope over one clause per violation, stated in
+/// member-path order. `None` for anything that is not a constraint refusal (an
 /// unauthenticated caller keeps the framework's 403 code and wording) and for a refusal with
 /// nothing to state.
 #[must_use]
@@ -84,7 +97,10 @@ pub fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
     if violations.is_empty() {
         return None;
     }
-    let clauses: Vec<String> = violations.iter().map(clause).collect();
+    let clauses: Vec<String> = in_member_path_order(violations)
+        .into_iter()
+        .map(clause)
+        .collect();
     Some(Refused {
         code: VALIDATION_EXCEPTION.to_string(),
         message: stated_message(&clauses),
@@ -119,6 +135,15 @@ pub fn pattern_clause(member: &str, pattern: &str) -> String {
 
 /// One violation as this service states it.
 fn clause(violation: &Violation) -> String {
+    // A value outside an enumerated type's value set is stated by NAMING the member, which
+    // leaves no place for the constraint marker or for the value the caller sent — over the
+    // set in the order this service's front door walks the table it holds those values in.
+    // Both are the tree's own readings of those two facts, so neither the clause form nor
+    // the order is spelled here.
+    if matches!(violation.kind, ViolationKind::EnumValue(_)) {
+        let listed = in_tabled_enum_order(violation);
+        return member_named_clause(&listed.path, &stated_requirement(listed.kind));
+    }
     let requirement = match &violation.kind {
         ViolationKind::Pattern(pattern) => pattern_requirement(pattern),
         kind => stated_requirement(kind.clone()),
@@ -185,8 +210,9 @@ mod tests {
 
     /// RULE: a clause states the member and the requirement it failed, and quotes the value
     /// the caller sent only where there was none to send — so every constraint class but an
-    /// absent member is stated value-free, and a `@pattern` quotes the modelled expression
-    /// with the anchors that make it a whole-value match removed.
+    /// absent member is stated value-free, a `@pattern` quotes the modelled expression
+    /// with the anchors that make it a whole-value match removed, and an enumerated type's
+    /// value set NAMES the member rather than quoting its path behind the marker.
     #[test]
     fn a_clause_states_the_requirement_and_withholds_the_submitted_value() {
         // (case, the violation the walk reports, the clause this service states)
@@ -240,15 +266,14 @@ mod tests {
                     .to_string(),
             ),
             (
+                // The one class stated by naming the member: no marker, no value.
                 "a value outside an enumerated set",
                 violation(
                     "status",
                     ViolationKind::EnumValue(vec!["ACTIVE".to_string(), "FAILED".to_string()]),
                     Some("AVAILABLE"),
                 ),
-                "Value at 'status' failed to satisfy constraint: Member must satisfy enum value \
-                 set: [ACTIVE, FAILED]"
-                    .to_string(),
+                "Member status must satisfy enum value set: [ACTIVE, FAILED]".to_string(),
             ),
             (
                 "a repeated element",
@@ -807,6 +832,325 @@ mod tests {
                  at its published bound, got {status} and {body}"
             );
         }
+    }
+
+    /// A role ARN inside every bound `RoleArn` declares, and a resource ARN inside every
+    /// bound `Arn` declares, used to fill the OTHER members of a request whose subject is
+    /// one member's enumerated type — so each case below states exactly one clause.
+    ///
+    /// `smithy_query(query="operation", operation="DisassociateIamRoleFromResource")`:
+    /// `iamRoleArn` targets `RoleArn` (`@length {min:20,max:2048}`, an IAM role ARN
+    /// `@pattern`) and `resourceArn` targets `Arn` (an ODB cluster ARN `@pattern`).
+    const IN_BOUND_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/odb-integration";
+    const IN_BOUND_RESOURCE_ARN: &str =
+        "arn:aws:odb:us-west-2:000000000000:cloud-vm-cluster/vmc-001";
+
+    /// One case of the enum refusal below: a request that carries `sent` in `member`, and
+    /// the values the refusal has to list for the type that member targets.
+    struct EnumCase {
+        case: &'static str,
+        operation: &'static str,
+        request: Value,
+        member: &'static str,
+        sent: &'static str,
+        listed: &'static [&'static str],
+    }
+
+    /// RULE, end to end: a member carrying a value outside the enumerated type it targets
+    /// is refused HTTP 400 `ValidationException` whose message NAMES that member — no
+    /// `failed to satisfy constraint` wrapper and none of the value the caller sent — and
+    /// lists the values that type admits in the order this service walks them.
+    ///
+    /// The rows span every input member of this API that targets an enumerated type: both
+    /// operations carrying the one-value integration set, both filters of a backup listing,
+    /// and a version listing's workload — one value set of one, one of four, one of five
+    /// and one of six. The listed sets are written out rather than derived, so a case fails
+    /// if the walk changes; the values themselves are the model's
+    /// (`smithy_query(query="shape", shape="SupportedAwsIntegration,
+    /// AutonomousDatabaseBackupStatus,AutonomousDatabaseBackupType,DbWorkload")`).
+    #[tokio::test]
+    async fn an_enum_refusal_names_the_member_and_lists_the_permitted_values() {
+        let rows: Vec<EnumCase> = vec![
+            EnumCase {
+                case: "the integration a role is held for, on the disassociation",
+                operation: "DisassociateIamRoleFromResource",
+                request: json!({
+                    "iamRoleArn": IN_BOUND_ROLE_ARN,
+                    "awsIntegration": "KmsTDE",
+                    "resourceArn": IN_BOUND_RESOURCE_ARN,
+                }),
+                member: "awsIntegration",
+                sent: "KmsTDE",
+                listed: &["KmsTde"],
+            },
+            EnumCase {
+                case: "the same integration member on the association",
+                operation: "AssociateIamRoleToResource",
+                request: json!({
+                    "iamRoleArn": IN_BOUND_ROLE_ARN,
+                    "awsIntegration": "kmstde",
+                    "resourceArn": IN_BOUND_RESOURCE_ARN,
+                }),
+                member: "awsIntegration",
+                sent: "kmstde",
+                listed: &["KmsTde"],
+            },
+            EnumCase {
+                case: "a backup listing's status filter",
+                operation: "ListAutonomousDatabaseBackups",
+                request: json!({"autonomousDatabaseId": IN_BOUND_ID, "status": "AVAILABLE"}),
+                member: "status",
+                sent: "AVAILABLE",
+                listed: &["ACTIVE", "FAILED", "DELETING", "UPDATING", "CREATING"],
+            },
+            EnumCase {
+                case: "the other filter of the same listing",
+                operation: "ListAutonomousDatabaseBackups",
+                request: json!({"autonomousDatabaseId": IN_BOUND_ID, "type": "HOURLY"}),
+                member: "type",
+                sent: "HOURLY",
+                listed: &[
+                    "CUMULATIVE_INCREMENTAL",
+                    "LONGTERM",
+                    "VIRTUAL_FULL",
+                    "ROLL_FORWARD_IMAGE_COPY",
+                    "FULL",
+                    "INCREMENTAL",
+                ],
+            },
+            EnumCase {
+                case: "a version listing's workload filter",
+                operation: "ListAutonomousDatabaseVersions",
+                request: json!({"dbWorkload": "OLAP"}),
+                member: "dbWorkload",
+                sent: "OLAP",
+                listed: &["AJD", "OLTP", "APEX", "LH"],
+            },
+        ];
+
+        let router = emulator();
+        for EnumCase {
+            case,
+            operation,
+            request,
+            member,
+            sent,
+            listed,
+        } in rows
+        {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to be refused HTTP 400, got {status} and \
+                 {body}"
+            );
+            let code = body.get("__type").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                code.ends_with("ValidationException"),
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(
+                message,
+                format!(
+                    "1 validation error(s) detected: Member {member} must satisfy enum value \
+                     set: [{}]",
+                    listed.join(", ")
+                ),
+                "case {case:?}: expected the member-named enum clause, got {message:?}"
+            );
+            assert!(
+                !message.contains(CONSTRAINT_MARKER.trim_end()) && !message.contains(sent),
+                "case {case:?}: expected no constraint wrapper and no rejected value, got \
+                 {message:?}"
+            );
+        }
+    }
+
+    /// RULE: the member-named enum clause is one clause among the others — a request
+    /// breaking an enumerated type AND another constraint is counted and joined exactly as
+    /// any other refusal, with each class stated in its own form.
+    #[tokio::test]
+    async fn an_enum_clause_sits_beside_the_clauses_of_other_classes() {
+        let router = emulator();
+        let (status, body) = call(
+            &router,
+            "DisassociateIamRoleFromResource",
+            &json!({
+                "iamRoleArn": "arn:aws",
+                "awsIntegration": "kmstde",
+                "resourceArn": IN_BOUND_RESOURCE_ARN,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "expected the request to be refused HTTP 400, got {status} and {body}"
+        );
+        let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+        assert!(
+            message.starts_with("3 validation error(s) detected: "),
+            "expected the three broken constraints counted in the preamble, got {message:?}"
+        );
+        for clause in [
+            "Member awsIntegration must satisfy enum value set: [KmsTde]",
+            "Value at 'iamRoleArn' failed to satisfy constraint: Member must have length greater \
+             than or equal to 20",
+        ] {
+            assert!(
+                message.contains(clause),
+                "expected the envelope to state {clause:?}, got {message:?}"
+            );
+        }
+        assert!(
+            !message.contains("kmstde") && !message.contains("arn:aws:"),
+            "expected no rejected value in the envelope, got {message:?}"
+        );
+    }
+
+    /// RULE, end to end: a request that omits several `@required` members is refused with
+    /// ONE CLAUSE PER omitted member, counted in the preamble and stated in member-path
+    /// order — where a read that stops at the first absence can state only that one.
+    ///
+    /// The rows span operations requiring two members and three, a request that omits all
+    /// of them and one that omits some, and the single-absence case the read reports on its
+    /// own. The members each operation requires are the model's
+    /// (`smithy_query(query="operation", operation="...")`): `DisassociateIamRoleFromResource`
+    /// declares `iamRoleArn` BEFORE `awsIntegration`, so the stated order is not the order
+    /// the input shape declares them in.
+    #[tokio::test]
+    async fn every_absent_required_member_is_stated() {
+        // (case, operation, request, the omitted members in the order stated)
+        let rows: Vec<(&str, &str, Value, Vec<&str>)> = vec![
+            (
+                "a disassociation that states nothing at all",
+                "DisassociateIamRoleFromResource",
+                json!({}),
+                vec!["awsIntegration", "iamRoleArn", "resourceArn"],
+            ),
+            (
+                "the association, which requires the same three",
+                "AssociateIamRoleToResource",
+                json!({}),
+                vec!["awsIntegration", "iamRoleArn", "resourceArn"],
+            ),
+            (
+                "a tagging that states neither the resource nor the tags",
+                "TagResource",
+                json!({}),
+                vec!["resourceArn", "tags"],
+            ),
+            (
+                "an untagging that states neither the resource nor the keys",
+                "UntagResource",
+                json!({}),
+                vec!["resourceArn", "tagKeys"],
+            ),
+            (
+                "an association of virtual machines that states neither member",
+                "AssociateVirtualMachinesToCloudVmCluster",
+                json!({}),
+                vec!["cloudVmClusterId", "dbServers"],
+            ),
+            (
+                "a tagging that states the tags and not the resource",
+                "TagResource",
+                json!({"tags": {"owner": "odb"}}),
+                vec!["resourceArn"],
+            ),
+            (
+                "an operation requiring one member, which states that one",
+                "StopDbNode",
+                json!({}),
+                vec!["dbNodeId"],
+            ),
+        ];
+
+        let router = emulator();
+        for (case, operation, request, omitted) in rows {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to be refused HTTP 400, got {status} and \
+                 {body}"
+            );
+            let code = body.get("__type").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                code.ends_with("ValidationException"),
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            let clauses: Vec<String> = omitted
+                .iter()
+                .map(|member| {
+                    format!(
+                        "Value null at '{member}' failed to satisfy constraint: Member must not \
+                         be null"
+                    )
+                })
+                .collect();
+            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(
+                message,
+                stated_message(&clauses),
+                "case {case:?}: expected a clause for each of {omitted:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// RULE: a request the model ACCEPTS is served by the operation itself — the wrapper in
+    /// front of every operation that states each absent required member
+    /// (`crate::service::stated_absences`) refuses nothing else, so an accepted request
+    /// reaches its handler and answers that handler's own output.
+    #[tokio::test]
+    async fn a_request_the_model_accepts_is_served_by_the_operation() {
+        let router = emulator();
+        // A create and a read of this service's one implemented resource, both stating
+        // every member the model requires.
+        let (created_status, created) = call(
+            &router,
+            "CreateOdbNetwork",
+            &json!({
+                "displayName": "odb_net_one",
+                "availabilityZone": "us-west-2a",
+                "clientSubnetCidr": "10.0.1.0/24",
+                "backupSubnetCidr": "10.0.2.0/24",
+            }),
+        )
+        .await;
+        assert_eq!(
+            created_status, 200,
+            "expected the create the model accepts to be served, got {created_status} and \
+             {created}"
+        );
+        let minted = created
+            .get("odbNetworkId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            !minted.is_empty(),
+            "expected the create to answer the id it minted, got {created}"
+        );
+
+        let (listed_status, listed) = call(&router, "ListOdbNetworks", &json!({})).await;
+        assert_eq!(
+            listed_status, 200,
+            "expected the listing the model accepts to be served, got {listed_status} and \
+             {listed}"
+        );
+        let networks = listed
+            .get("odbNetworks")
+            .and_then(Value::as_array)
+            .map(|held| {
+                held.iter()
+                    .filter_map(|network| network.get("odbNetworkId").and_then(Value::as_str))
+                    .any(|id| id == minted)
+            })
+            .unwrap_or_default();
+        assert!(
+            networks,
+            "expected the listing to report the network the create minted ({minted:?}), got \
+             {listed}"
+        );
     }
 
     /// The whole message a single `@range` violation of `member` is stated in, with `bound`

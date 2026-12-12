@@ -16,16 +16,18 @@ use super::{
     enum_value_not_found,
     envelope_over, float_value_text, hashed_enum_order, in_float_value_rendering,
     in_hashed_enum_order, in_member_path_order, in_pattern_first_order, in_stated_enum_order,
-    instance_type_mismatch, map_key_refusal,
-    map_key_refusal_quoting, map_key_requirements_refusal, must_be_at_least, must_be_at_most,
+    in_tabled_enum_order, instance_type_mismatch, map_key_refusal,
+    map_key_refusal_quoting, map_key_requirements_refusal, member_named_clause,
+    must_be_at_least, must_be_at_most,
     must_be_one_of,
     must_match_pattern, parameter_pattern_mismatch, parameter_pattern_refusal,
     parameter_value_mismatch, parameters_value_mismatch, pattern_constraint_report,
     pattern_mismatch, pattern_requirement_unstated, property_count_refusal,
     quoting_the_submitted_collection, quoting_the_whole_submitted_value, requirement,
-    stated_enum_value_set, stated_length, string_too_long, string_too_short,
+    stated_enum_value_set, stated_length, string_too_long, string_too_short, tabled_enum_order,
     StatedEnumValueSets,
 };
+use crate::submitted_collections::{map_entry_bucket, MAP_ENTRY_TABLE_MIN_BUCKETS};
 use crate::validation::{rendered_blob, rendered_list, unanchored_grouping_alternation,
     SubmittedEcho};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
@@ -1748,6 +1750,146 @@ fn a_hashed_value_set_is_stated_in_the_order_its_table_is_walked() {
         in_hashed_enum_order(&other).message(),
         other.message(),
         "a violation that is not an enum value set must be left alone"
+    );
+}
+
+/// RULE: the OTHER table an enum value set is seen listed from is walked forwards — by
+/// ascending bucket of the sixteen-bucket folded table a submitted map's entries are
+/// stated from, two values of one bucket in the order they were declared — and listing a
+/// set re-orders it and changes nothing else.
+#[test]
+fn a_tabled_value_set_is_stated_in_the_order_that_table_is_walked() {
+    // (case, the values as declared, the order that table is walked in). The first row is
+    // a set a refusal is recorded stating: `com.amazonaws.odb#AutonomousDatabaseBackupStatus`
+    // (`smithy_query(query="shape", shape="AutonomousDatabaseBackupStatus")` declares
+    // `ACTIVE, CREATING, UPDATING, DELETING, FAILED`), where `ACTIVE` and `FAILED` share a
+    // bucket and are read declaration-first.
+    let rows: &[(&str, &[&str], &[&str])] = &[
+        (
+            "a five-value status set with a collision",
+            &["ACTIVE", "CREATING", "UPDATING", "DELETING", "FAILED"],
+            &["ACTIVE", "FAILED", "DELETING", "UPDATING", "CREATING"],
+        ),
+        (
+            "the same five, the colliding pair declared the other way round",
+            &["FAILED", "CREATING", "UPDATING", "DELETING", "ACTIVE"],
+            &["FAILED", "ACTIVE", "DELETING", "UPDATING", "CREATING"],
+        ),
+        ("one value", &["KmsTde"], &["KmsTde"]),
+        ("no values at all", &[], &[]),
+    ];
+
+    assert_eq!(
+        map_entry_bucket("ACTIVE", MAP_ENTRY_TABLE_MIN_BUCKETS),
+        map_entry_bucket("FAILED", MAP_ENTRY_TABLE_MIN_BUCKETS),
+        "the collision rows need two values of ONE bucket, got {} and {}",
+        map_entry_bucket("ACTIVE", MAP_ENTRY_TABLE_MIN_BUCKETS),
+        map_entry_bucket("FAILED", MAP_ENTRY_TABLE_MIN_BUCKETS)
+    );
+
+    for (case, declared, expected) in rows {
+        let actual = tabled_enum_order(declared);
+        assert_eq!(
+            actual,
+            expected.to_vec(),
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+
+        // A set is RE-ORDERED, never changed, and listing a listed set moves nothing.
+        let mut sorted_actual = actual.clone();
+        sorted_actual.sort_unstable();
+        let mut sorted_declared = declared.to_vec();
+        sorted_declared.sort_unstable();
+        assert_eq!(
+            sorted_actual, sorted_declared,
+            "case {case:?}: the stated set is the declared one re-ordered, got {actual:?}"
+        );
+        let again = tabled_enum_order(&actual);
+        assert_eq!(
+            again, actual,
+            "case {case:?}: expected a listed set to be listed the same way again, got \
+             {again:?}"
+        );
+
+        // On the violation: only the values move, and the clause is the framework's.
+        let values: Vec<String> = declared.iter().map(|v| (*v).to_owned()).collect();
+        let reported = violation("status", ViolationKind::EnumValue(values), "AVAILABLE");
+        let restated = in_tabled_enum_order(&reported);
+        assert_eq!(
+            restated.kind,
+            ViolationKind::EnumValue(expected.iter().map(|v| (*v).to_owned()).collect()),
+            "case {case:?}: wrong value set on the violation, got {:?}",
+            restated.kind
+        );
+        assert_eq!(
+            (restated.path.as_str(), restated.value.as_deref()),
+            ("status", Some("AVAILABLE")),
+            "case {case:?}: nothing but the value set may move"
+        );
+    }
+
+    // Every other violation kind is returned unchanged, and the two tables are not one
+    // order: this set is listed differently by each.
+    let other = violation("name", ViolationKind::MinLength(1), "");
+    assert_eq!(
+        in_tabled_enum_order(&other).message(),
+        other.message(),
+        "a violation that is not an enum value set must be left alone"
+    );
+    let declared = ["ACTIVE", "CREATING", "UPDATING", "DELETING", "FAILED"];
+    assert_ne!(
+        tabled_enum_order(&declared),
+        hashed_enum_order(&declared),
+        "the two recorded tables are different orders, not one"
+    );
+}
+
+/// RULE: the member-named clause states the member where the framework's requirement
+/// sentence names none, carries neither the constraint marker nor a value, and keeps the
+/// framework's own requirement wording for every class.
+#[test]
+fn a_member_named_clause_names_the_member_and_keeps_the_frameworks_requirement() {
+    // (case, the violation kind, the clause)
+    let rows: Vec<(&str, ViolationKind, &str)> = vec![
+        (
+            "a value outside an enumerated set",
+            ViolationKind::EnumValue(vec!["KmsTde".to_owned()]),
+            "Member awsIntegration must satisfy enum value set: [KmsTde]",
+        ),
+        (
+            "a length ceiling, whose sentence opens the same way",
+            ViolationKind::MaxLength(64),
+            "Member awsIntegration must satisfy Member must have length less than or equal to \
+             64",
+        ),
+    ];
+
+    for (case, kind, expected) in rows {
+        let stated = member_named_clause("awsIntegration", &requirement(kind));
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains("failed to satisfy constraint"),
+            "case {case:?}: a member-named clause carries no constraint marker, got {stated:?}"
+        );
+    }
+
+    // The framework's sentence for an enumerated set opens with the text the member is
+    // stated in place of, so a drift in that opening would show as a doubled sentence.
+    assert!(
+        requirement(ViolationKind::EnumValue(vec!["KmsTde".to_owned()]))
+            .starts_with("Member must satisfy "),
+        "the framework's requirement sentence must open by naming no member, got {:?}",
+        requirement(ViolationKind::EnumValue(vec!["KmsTde".to_owned()]))
+    );
+
+    // A sentence that does NOT open that way is stated whole after the member.
+    assert_eq!(
+        member_named_clause("status", "its own sentence"),
+        "Member status must satisfy its own sentence",
+        "an unrecognised requirement is stated whole"
     );
 }
 

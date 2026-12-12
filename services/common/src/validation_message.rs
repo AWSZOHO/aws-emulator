@@ -774,9 +774,10 @@ pub fn in_sorted_enum_order(violation: &Violation) -> Violation {
 /// `violation` with an enumerated type's value set stated in the order the set's own HASH
 /// TABLE is walked, and any other violation returned unchanged.
 ///
-/// The third of the three orders a refusal of a value outside an enumerated type is seen
-/// listing that type's values in, beside [`in_sorted_enum_order`] (lexicographic) and
-/// [`in_stated_enum_order`] (a set the service publishes): a front door that holds the
+/// One of the orders a refusal of a value outside an enumerated type is seen listing that
+/// type's values in, beside [`in_sorted_enum_order`] (lexicographic),
+/// [`in_stated_enum_order`] (a set the service publishes) and [`in_tabled_enum_order`] (the
+/// OTHER table a front door is seen walking, below): a front door that holds the
 /// admissible values in a hash table keyed on each value's own text, and enumerates the
 /// table rather than the type's declaration, lists them
 ///
@@ -791,11 +792,11 @@ pub fn in_sorted_enum_order(violation: &Violation) -> Violation {
 ///   ABSOLUTE`: `ABSOLUTE` and `DAYS` share a bucket and the later-declared `DAYS` comes
 ///   first.
 ///
-/// The width and the chain direction are what the recorded listings show, and those sets
-/// are small — the two cited above hold six and five values. A type with MORE values than
-/// the table has buckets would make the width observable in a way no recording here pins,
-/// so a listing of one that does not match is a reason to revisit [`ENUM_VALUE_SET_BUCKETS`]
-/// rather than to add a row somewhere.
+/// The width and the chain direction are what the recorded listings of THESE front doors
+/// show, and those sets are small — the two cited above hold six and five values. Another
+/// front door is recorded walking a table of the other shape ([`in_tabled_enum_order`]), so
+/// a listing that matches neither is a reason to revisit the two widths rather than to add a
+/// row somewhere.
 ///
 /// The order is computed from the declared values themselves, so it belongs to the
 /// enumerated TYPE and not to a member, an operation or a depth: one type is stated alike
@@ -872,6 +873,92 @@ pub fn string_hash(value: &str) -> u32 {
         hash.wrapping_mul(31).wrapping_add(u32::from(unit))
     })
 }
+
+/// `violation` with an enumerated type's value set stated in the order the TABLE a front
+/// door holds those values in is walked, and any other violation returned unchanged.
+///
+/// The second table an enum value set is seen listed from, beside the one
+/// [`in_hashed_enum_order`] walks: this is the SAME table a submitted map's entries are
+/// stated from ([`crate::submitted_collections::map_entry_table_buckets`],
+/// [`crate::submitted_collections::map_entry_bucket`]) — sixteen buckets doubling past three
+/// quarters full, the bucket being the low bits of the value's [`string_hash`] folded by its
+/// own high half — and it is read FORWARD, a bucket's chain in the order the values were
+/// declared.
+///
+/// Both are hash tables of the admissible values and neither is derived from the other: a
+/// front door is recorded listing a five-value status set `ACTIVE, FAILED, DELETING,
+/// UPDATING, CREATING` where the model declares `ACTIVE, CREATING, UPDATING, DELETING,
+/// FAILED` — `ACTIVE` and `FAILED` share a bucket of THIS table and are read
+/// declaration-first, and the three others follow from theirs, which the other table's
+/// width and chain direction do not produce. So a service takes the one its own recordings
+/// show, exactly as it chooses between the sorted and the published orders.
+///
+/// The order is computed from the declared values and their count alone, so it belongs to
+/// the enumerated TYPE and not to a member, an operation or a depth: one type is stated
+/// alike wherever it is carried, and a type the model gains needs no row anywhere. It is
+/// the type's up to the order of values that COLLIDE, which follows the order they were
+/// declared in, so a model revision that reorders a type's declaration moves the stated set
+/// only where two of its values share a bucket. The CLAUSE stays the framework's: this only
+/// re-orders what goes into it, so the member path, the echoed value and the requirement's
+/// wording keep coming from the one place that writes them.
+#[must_use]
+pub fn in_tabled_enum_order(violation: &Violation) -> Violation {
+    let ViolationKind::EnumValue(declared) = &violation.kind else {
+        return violation.clone();
+    };
+    Violation {
+        path: violation.path.clone(),
+        kind: ViolationKind::EnumValue(
+            tabled_enum_order(declared)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ),
+        value: violation.value.clone(),
+        sensitive: violation.sensitive,
+    }
+}
+
+/// `declared` — an enumerated type's admissible values, in the order they reached the
+/// clause — in the order [`in_tabled_enum_order`] states them, for a caller holding the
+/// values rather than a [`Violation`].
+#[must_use]
+pub fn tabled_enum_order<S: AsRef<str>>(declared: &[S]) -> Vec<&str> {
+    let buckets = crate::submitted_collections::map_entry_table_buckets(declared.len());
+    let mut stated: Vec<&str> = declared.iter().map(AsRef::as_ref).collect();
+    // STABLE, so two values sharing a bucket keep the order they were declared in, which is
+    // the order that bucket's chain was filled in.
+    stated.sort_by_key(|value| crate::submitted_collections::map_entry_bucket(value, buckets));
+    stated
+}
+
+/// The clause a front door states a violation with by NAMING the member, where the
+/// requirement sentence `requirement` names none: `Member <member> must satisfy <what it
+/// had to satisfy>`.
+///
+/// The form a front door states ONE class in — a value outside an enumerated type's set,
+/// recorded as `Member <member> must satisfy enum value set: [<values>]` — while stating
+/// every other class in the clause that quotes the member's PATH behind the constraint
+/// marker (`Value at '<path>' failed to satisfy constraint: <requirement>`). It carries no
+/// marker and no value: the member is named and the requirement follows, so there is nowhere
+/// for the rejected value to appear.
+///
+/// `requirement` is the framework's own sentence for the violation
+/// ([`requirement`]), which opens by naming no particular member; that opening is dropped
+/// here and the member named in its place, so the words a member-named clause states cannot
+/// drift from the words the member-path clause states for the same constraint. A sentence
+/// that does not open that way is stated whole after the member.
+#[must_use]
+pub fn member_named_clause(member: &str, requirement: &str) -> String {
+    let tail = requirement
+        .strip_prefix(MEMBER_MUST_SATISFY)
+        .unwrap_or(requirement);
+    format!("Member {member} must satisfy {tail}")
+}
+
+/// What the framework's requirement sentence opens with when it names no particular member,
+/// and what [`member_named_clause`] states the member in place of.
+const MEMBER_MUST_SATISFY: &str = "Member must satisfy ";
 
 /// The violations of ONE refusal in the order a front door states them that reports a
 /// member's `@pattern` requirement before that member's other requirements: the members
@@ -1001,9 +1088,11 @@ pub fn in_member_path_order(violations: &[Violation]) -> Vec<&Violation> {
 /// ([`crate::submitted_collections::map_entry_table_buckets`],
 /// [`crate::submitted_collections::map_entry_bucket`]): 16 buckets doubling past three
 /// quarters full, and the bucket taken from the shared [`string_hash`] folded by its own high
-/// half. A value SET of an enumerated type sits in a different collection and is ordered by
-/// [`in_hashed_enum_order`] instead, whose recordings show a 32-bucket unfolded table read
-/// backwards; neither order is derived from the other.
+/// half. A value SET of an enumerated type sits in a different collection, ordered by
+/// [`in_hashed_enum_order`] for a front door whose recordings show a 32-bucket unfolded table
+/// read backwards and by [`in_tabled_enum_order`] for one whose recordings show this same
+/// table read forwards; none of the three orders is derived from another, and which one a
+/// service states is decided by its own recordings.
 ///
 /// STABLE, and over the path alone, so two requirements of ONE member keep the order the walk
 /// collected them in and only the members move. Only the ORDER changes: each clause, its

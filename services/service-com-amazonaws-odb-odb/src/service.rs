@@ -41,10 +41,13 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 pub mod constraint_refusal;
+mod enum_value_set;
+mod stated_absences;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The `com-amazonaws-odb-odb` emulated service: the generated [`ServiceDefinition`] plus
@@ -54,6 +57,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// One wrapper per modelled operation, keyed by the routing key the model names that
+    /// operation by ([`stated_absences`]): where the generated read stops at the first
+    /// `@required` member a request omitted, the wrapper states a clause for every one of
+    /// them. Built once here, never per request; each entry holds the operation's TYPE
+    /// only, so this is a table of names rather than a second set of operations.
+    absences: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -61,9 +70,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        Self {
-            entry: crate::ServiceDefinition::new(engine),
-        }
+        // The generated entry is built first: its routing table holds the one instance of
+        // each generated operation, which is what each wrapper reads the auth schemes of
+        // the operation it fronts from.
+        let entry = crate::ServiceDefinition::new(engine);
+        let absences = stated_absences::absence_table::<Eng>(&entry);
+        Self { entry, absences }
     }
 }
 
@@ -89,12 +101,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every modelled operation is served behind the wrapper that states a clause for
+        // each `@required` member a request omitted ([`stated_absences`]), because the
+        // generated read reports only the first one and the refusal seam below is handed no
+        // request to find the others in. The wrapper delegates every other request —
+        // including every one this service serves — to the generated operation in the
+        // routing table, which stays the only thing that answers it.
+        //
+        // A request that names no modelled operation has nothing to read: the routing
+        // failure is the answer it gets.
+        let key = self.definition().protocol().routing_key(req).ok()?;
+        self.absences.get(key).map(|wrapper| &**wrapper)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -4691,7 +4691,7 @@ fn clause(violation: &Violation) -> StatedClause {
     // member's.
     if !element && matches!(violation.kind, ViolationKind::EnumValue(_)) {
         return StatedClause {
-            text: format!("Member {path} must satisfy {}", requirement_tail(&requirement)),
+            text: ::service_common::validation_message::member_named_clause(&path, &requirement),
             path,
             member_named: true,
         };
@@ -4709,14 +4709,6 @@ fn clause(violation: &Violation) -> StatedClause {
         path,
         member_named: false,
     }
-}
-
-/// A requirement without the `Member must satisfy ` it opens with, so the member-named
-/// clause can name the member where that wording names no particular one.
-fn requirement_tail(requirement: &str) -> &str {
-    requirement
-        .strip_prefix("Member must satisfy ")
-        .unwrap_or(requirement)
 }
 
 /// The requirement half of a violation's clause: what the value had to satisfy.
