@@ -165,6 +165,28 @@ pub fn parameter_not_found_message(parameter_name: &str) -> String {
     format!("Could not find parameter with name: {parameter_name}")
 }
 
+/// Why a RESET naming parameters the group's family does not publish is refused,
+/// listing every name of the request that is not one of the group's parameters.
+///
+/// Amazon Redshift's own wording for this error class on the reset path: fixed
+/// text that says the names are not defined for the group the request specified
+/// — the group itself is NOT named in it — followed by those names, and with no
+/// trailing punctuation. The whole set the request got wrong is reported rather
+/// than the first name reached, so one call tells the caller every name it has
+/// to fix; a name the request carries twice is one name.
+pub fn parameters_not_defined_message<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut listed: Vec<&str> = Vec::new();
+    for name in names {
+        if !listed.contains(&name) {
+            listed.push(name);
+        }
+    }
+    format!(
+        "The following parameters are not defined for the specified group: {}",
+        listed.join(", ")
+    )
+}
+
 /// `Parameter$ApplyType` for a parameter an associated cluster picks up without
 /// being rebooted.
 ///

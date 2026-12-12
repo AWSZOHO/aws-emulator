@@ -208,9 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchDeleteCluste
             return Err(
                 BatchDeleteClusterSnapshotsErrorModeled::BatchDeleteRequestSizeExceededFault(
                     BatchDeleteRequestSizeExceededFault {
-                        message: Some(format!(
-                            "The maximum number for a batch delete of snapshots is {}; {requested_count} were supplied.",
-                            st::BATCH_SNAPSHOT_IDENTIFIER_LIMIT
+                        message: Some(st::batch_snapshot_request_size_message(
+                            st::BatchSnapshotRequest::Delete,
+                            requested_count,
                         )),
                     },
                 )

@@ -4,9 +4,9 @@
 //!
 //! Puts the parameters of one cluster parameter group back to their family's
 //! engine defaults: the values a caller SET on the group are dropped (all of
-//! them for `ResetAllParameters`, the named subset otherwise), so every later
-//! `DescribeClusterParameters` reports those parameters with `Source`
-//! `engine-default` again.
+//! them for `ResetAllParameters`, the named subset otherwise — never both in one
+//! request), so every later `DescribeClusterParameters` reports those parameters
+//! with `Source` `engine-default` again.
 //!
 //! ## Shape of an operation
 //!
@@ -220,13 +220,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResetClusterParam
         // what a reset does, so only the names are read.
         let named = input.parameters.as_deref().unwrap_or_default();
 
+        // The name is PARSED before anything is looked up: the validator that
+        // judges it is the one the rest of the family shares, so a value the
+        // identifier grammar does not admit — a dot, a leading non-letter, a
+        // trailing or doubled hyphen — is a request failure under the name that
+        // validator reports the member by, and it is reached before any check
+        // about the group the name would have identified (a default group's own
+        // name carries a dot, so it never gets past this).
+        if let Err(message) = st::check_parameter_group_identifier(&input.parameter_group_name) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                message,
+            ));
+        }
+
+        // "If true, all parameters in the specified parameter group will be
+        // reset to their default values" and "an array of names of parameters to
+        // be reset" each name the whole of what the call resets, so a request
+        // carrying both asks for two different resets and the service cannot
+        // know which: refused on the request alone, before the store is read.
+        if input.reset_all_parameters == Some(true) && !named.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+                "May not specify both ResetAllParameters and a list of parameters to reset."
+                    .to_string(),
+            ));
+        }
+
         // "If true, all parameters in the specified parameter group will be reset
         // to their default values. Default: true", read together with "If
         // ResetAllParameters option is not used, then at least one parameter name
         // must be supplied": the documented default governs the request that
         // names no parameter, which is the only request it can mean anything for.
-        // A request that names parameters and asks for all of them anyway resets
-        // all of them — the named subset is already included.
         let reset_all = input.reset_all_parameters.unwrap_or(named.is_empty());
         if !reset_all && named.is_empty() {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
@@ -261,25 +284,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResetClusterParam
         };
         let group = &store.parameter_groups[position];
 
-        // A DEFAULT parameter group is Redshift's own: the Amazon Redshift
-        // Cluster Management Guide ("Amazon Redshift parameter groups") says you
-        // can't change parameter values in one, and a group whose values cannot
-        // be changed has none to put back either. Refused exactly as
-        // `ModifyClusterParameterGroup` refuses the write, and for the same
-        // reason it is the parameter-value refusal rather than a group-state
-        // fault: nothing about this group is in a transient state.
-        if group.default_group {
-            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
-                "Invalid value for ParameterGroupName: '{}'. Default parameter group cannot be reset.",
-                input.parameter_group_name
-            )));
-        }
+        // A DEFAULT parameter group has no check of its own here: its name is
+        // `default.<family>` ([`st::family_default_parameter_group`]), and the
+        // `.` is a character the identifier grammar does not admit — so the name
+        // parse above has already refused it, which is the constraint the service
+        // reports for such a name.
 
         // Resolve every named parameter against the catalog its family publishes
         // FIRST — whether or not the request also asks for all of them, so a name
         // the family does not publish is answered the same way either way, and a
-        // refused request leaves the whole group as it was.
+        // refused request leaves the whole group as it was. Every name that is
+        // not one of the group's parameters is collected, because the refusal
+        // reports the WHOLE set the request got wrong rather than the first name
+        // reached.
         let mut named_entries: Vec<&'static st::EngineParameter> = Vec::with_capacity(named.len());
+        let mut undefined: Vec<&str> = Vec::new();
         for (index, requested) in named.iter().enumerate() {
             // The wire numbers a list member from 1, so a refusal names the
             // member the caller sent.
@@ -290,12 +309,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResetClusterParam
                     "Invalid value for {member}.ParameterName: a parameter name must be supplied for each parameter to be reset."
                 )));
             }
-            let Some(parameter) = group.family_parameter(name) else {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                    st::parameter_not_found_message(name),
-                ));
-            };
-            named_entries.push(parameter);
+            match group.family_parameter(name) {
+                Some(parameter) => named_entries.push(parameter),
+                None => undefined.push(name),
+            }
+        }
+        if !undefined.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                st::parameters_not_defined_message(undefined),
+            ));
         }
 
         // The parameters this reset actually puts back: the ones the group was

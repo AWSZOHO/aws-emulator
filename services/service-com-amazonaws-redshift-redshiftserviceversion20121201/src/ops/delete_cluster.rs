@@ -341,12 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteCluster<Eng
         {
             return Err(DeleteClusterErrorModeled::InvalidRetentionPeriodFault(
                 InvalidRetentionPeriodFault {
-                    message: Some(format!(
-                        "Invalid value for FinalClusterSnapshotRetentionPeriod: {final_retention}. It must be either {} or an integer between {} and {}.",
-                        st::MANUAL_RETENTION_INDEFINITE,
-                        st::MANUAL_RETENTION_BOUNDS.0,
-                        st::MANUAL_RETENTION_BOUNDS.1
-                    )),
+                    message: Some(st::manual_retention_refusal_message(final_retention)),
                 },
             )
             .into());

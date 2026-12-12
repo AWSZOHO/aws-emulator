@@ -274,13 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if !admitted {
             let message = if manual {
-                format!(
-                    "Invalid value for RetentionPeriod: {period}. It must be either {} or an \
-                     integer between {} and {}.",
-                    st::MANUAL_RETENTION_INDEFINITE,
-                    st::MANUAL_RETENTION_BOUNDS.0,
-                    st::MANUAL_RETENTION_BOUNDS.1
-                )
+                st::manual_retention_refusal_message(period)
             } else {
                 format!(
                     "Invalid value for RetentionPeriod: {period}. It must be a value from {} \

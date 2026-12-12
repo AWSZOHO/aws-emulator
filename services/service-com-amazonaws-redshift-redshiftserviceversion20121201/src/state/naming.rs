@@ -317,9 +317,11 @@ pub const PARAMETER_GROUP_NAME_PARAMETER: &str = "DBParameterGroupName";
 /// ([`identifier_syntax_holds`]) — so a value that breaks both is refused for
 /// being too long. Neither sentence echoes the value the request carried.
 ///
-/// Only a name a CREATE mints is judged this way: a name an operation merely
-/// dereferences is resolved rather than parsed, and the default parameter group of
-/// a family carries a `.` in its name, which this grammar does not admit.
+/// Both the create that MINTS a parameter-group name and the reset that
+/// dereferences one are judged this way — the validator runs ahead of any
+/// lookup, which is why a default parameter group of a family, whose name
+/// carries a `.` this grammar does not admit, is refused for its SYNTAX rather
+/// than for being Redshift's own.
 pub fn check_parameter_group_identifier(value: &str) -> Result<(), String> {
     let max_len = PARAMETER_GROUP_NAME_RULE.max_len;
     if value.chars().count() > max_len {

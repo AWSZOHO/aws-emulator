@@ -32,7 +32,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{Answer, Emulator};
+use crate::cluster_lifecycle::{assert_refusal, Answer, Emulator};
 use crate::endpoint_access::{
     assert_served, available_cluster, borrowed, create_endpoint, create_subnet_group,
     name_of_length, settle, OTHER_ACCOUNT,
@@ -46,25 +46,6 @@ fn pair(name: &str, value: &str) -> (String, String) {
 /// POST one action with owned parameters.
 async fn call(emulator: &Emulator, action: &str, params: &[(String, String)]) -> Answer {
     emulator.call(action, &borrowed(params)).await
-}
-
-/// Assert one refusal's status, error code and message.
-fn assert_refusal(case: &str, answer: &Answer, status: u16, code: &str, message: &str) {
-    assert_eq!(
-        (answer.status, answer.error_code()),
-        (status, Some(code.to_string())),
-        "case {case}: expected {status} {code}, got {} / {:?} with body {}",
-        answer.status,
-        answer.error_code(),
-        answer.body
-    );
-    assert_eq!(
-        answer.text("Message").as_deref(),
-        Some(message),
-        "case {case}: expected the message {message:?}, got {:?} with body {}",
-        answer.text("Message"),
-        answer.body
-    );
 }
 
 // ---------------------------------------------------------------------------

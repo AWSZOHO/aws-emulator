@@ -37,27 +37,10 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{Answer, Emulator, REGION};
+use crate::cluster_lifecycle::{assert_refusal, Answer, Emulator, REGION};
 use crate::cluster_parameters::create_group;
 use crate::copy_cluster_snapshot::seed_automated;
 use crate::modify_cluster_parameter_group::modify;
-
-/// Assert the status, awsQuery `<Code>` and `<Message>` of one refusal.
-fn assert_refusal(case: &str, answer: &Answer, status: u16, code: &str, message: &str) {
-    assert_eq!(
-        (answer.status, answer.error_code(), answer.text("Message")),
-        (
-            status,
-            Some(code.to_string()),
-            Some(message.to_string())
-        ),
-        "case {case}: expected {status} {code} {message:?}, got {} / {:?} / {:?} with body {}",
-        answer.status,
-        answer.error_code(),
-        answer.text("Message"),
-        answer.body
-    );
-}
 
 /// One row of the atomicity table: the case, the name-value pairs one request
 /// carries and the whole sentence the refusal must carry.

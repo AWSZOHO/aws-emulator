@@ -783,7 +783,9 @@ async fn a_restore_the_service_cannot_perform_is_refused_with_its_modelled_fault
                 ("AutomatedSnapshotRetentionPeriod", "36"),
             ],
             400,
-            "ValidationException",
+            // The refusal every operation answers a period outside the
+            // published automated range with (`crate::retention_refusal_wording`).
+            "InvalidParameterValue",
         ),
         (
             "an automated retention period one past the documented lower bound",
@@ -793,7 +795,7 @@ async fn a_restore_the_service_cannot_perform_is_refused_with_its_modelled_fault
                 ("AutomatedSnapshotRetentionPeriod", "-1"),
             ],
             400,
-            "ValidationException",
+            "InvalidParameterValue",
         ),
         (
             "a manual retention period one past the documented upper bound",
@@ -803,7 +805,9 @@ async fn a_restore_the_service_cannot_perform_is_refused_with_its_modelled_fault
                 ("ManualSnapshotRetentionPeriod", "3654"),
             ],
             400,
-            "ValidationException",
+            // The fault every operation that bounds a manual-snapshot retention
+            // period raises (`crate::retention_refusal_wording`).
+            "InvalidRetentionPeriodFault",
         ),
         (
             "a manual retention period below the documented lower bound",
@@ -813,7 +817,7 @@ async fn a_restore_the_service_cannot_perform_is_refused_with_its_modelled_fault
                 ("ManualSnapshotRetentionPeriod", "0"),
             ],
             400,
-            "ValidationException",
+            "InvalidRetentionPeriodFault",
         ),
         (
             "a node count no cluster can have",

@@ -1051,6 +1051,23 @@ pub(crate) fn all_text(xml: &str, tag: &str) -> Vec<String> {
     found
 }
 
+/// Assert one refusal's status, awsQuery `<Code>` and whole `<Message>`.
+///
+/// `pub(crate)` and written ONCE here, beside the [`Answer`] it reads, so every
+/// suite that holds a refusal to its wording asserts it the same way instead of
+/// keeping a copy of this function.
+pub(crate) fn assert_refusal(case: &str, answer: &Answer, status: u16, code: &str, message: &str) {
+    assert_eq!(
+        (answer.status, answer.error_code(), answer.text("Message")),
+        (status, Some(code.to_string()), Some(message.to_string())),
+        "case {case}: expected {status} {code} {message:?}, got {} / {:?} / {:?} with body {}",
+        answer.status,
+        answer.error_code(),
+        answer.text("Message"),
+        answer.body
+    );
+}
+
 /// The five XML entities the framework's serializer emits.
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")

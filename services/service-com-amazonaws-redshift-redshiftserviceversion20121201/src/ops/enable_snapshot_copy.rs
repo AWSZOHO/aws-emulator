@@ -310,13 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !st::manual_retention_admitted(manual_retention) {
             return Err(EnableSnapshotCopyErrorModeled::InvalidRetentionPeriodFault(
                 InvalidRetentionPeriodFault {
-                    message: Some(format!(
-                        "Invalid value for ManualSnapshotRetentionPeriod: {manual_retention}. \
-                         It must be either {} or an integer between {} and {}.",
-                        st::MANUAL_RETENTION_INDEFINITE,
-                        st::MANUAL_RETENTION_BOUNDS.0,
-                        st::MANUAL_RETENTION_BOUNDS.1
-                    )),
+                    message: Some(st::manual_retention_refusal_message(manual_retention)),
                 },
             )
             .into());

@@ -1006,6 +1006,28 @@ pub fn manual_retention_admitted(period: i32) -> bool {
         || (MANUAL_RETENTION_BOUNDS.0..=MANUAL_RETENTION_BOUNDS.1).contains(&period)
 }
 
+/// What a request naming a manual-snapshot retention period this service does
+/// not admit ([`manual_retention_admitted`]) is refused with, whichever member
+/// carried it.
+///
+/// Recorded Amazon Redshift wording for this error class, and entirely FIXED
+/// text: the sentence names the bound the value broke — the published maximum
+/// ([`MANUAL_RETENTION_BOUNDS`]) above, and below it the only values under a day
+/// the member admits, zero being neither a day count nor the "indefinitely"
+/// sentinel ([`MANUAL_RETENTION_INDEFINITE`]) — and echoes neither the value the
+/// request carried nor the member it carried it in, so a caller matching the
+/// sentence sees the same one whatever it sent and through whichever operation.
+pub fn manual_retention_refusal_message(period: i32) -> String {
+    if period > MANUAL_RETENTION_BOUNDS.1 {
+        format!(
+            "Retention period cannot exceed {} days.",
+            MANUAL_RETENTION_BOUNDS.1
+        )
+    } else {
+        format!("Retention period cannot be 0 or less than {MANUAL_RETENTION_INDEFINITE}.")
+    }
+}
+
 /// How many days automated snapshots copied to another Region are retained
 /// there when the call that enables the copy names no retention period.
 ///
@@ -1467,6 +1489,44 @@ pub fn invalid_snapshot_type_message(snapshot_type: &str) -> String {
 /// shape="BatchModifyClusterSnapshotsLimitExceededFault")` — "The maximum number
 /// for snapshot identifiers has been reached. The limit is 100."
 pub const BATCH_SNAPSHOT_IDENTIFIER_LIMIT: usize = 100;
+
+/// Which batch snapshot operation a request-size refusal is about: the batch
+/// request the refusal names.
+#[derive(Debug, Clone, Copy)]
+pub enum BatchSnapshotRequest {
+    /// `BatchDeleteClusterSnapshots`.
+    Delete,
+    /// `BatchModifyClusterSnapshots`.
+    Modify,
+}
+
+impl BatchSnapshotRequest {
+    /// What the refusal calls the request.
+    fn named(self) -> &'static str {
+        match self {
+            Self::Delete => "batch delete",
+            Self::Modify => "batch modify",
+        }
+    }
+}
+
+/// What a batch snapshot operation refuses a request carrying more identifiers
+/// than [`BATCH_SNAPSHOT_IDENTIFIER_LIMIT`] with.
+///
+/// Recorded Amazon Redshift wording for this error class: one template, with the
+/// batch request it is about named in it, whose variable parts are the number of
+/// identifiers the REQUEST carried and the service limit it is over. Written
+/// once here so the two batch operations cannot word one rule two ways.
+pub fn batch_snapshot_request_size_message(
+    request: BatchSnapshotRequest,
+    supplied: usize,
+) -> String {
+    format!(
+        "The supplied number of input identifiers [{supplied}] in {} request exceeded the limit \
+         [{BATCH_SNAPSHOT_IDENTIFIER_LIMIT}].",
+        request.named()
+    )
+}
 
 /// The `SnapshotErrorMessage$FailureCode` a batch snapshot operation reports for
 /// an entry naming no snapshot this store holds.

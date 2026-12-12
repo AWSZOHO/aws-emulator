@@ -545,15 +545,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             if !(st::AUTOMATED_RETENTION_BOUNDS.0..=st::AUTOMATED_RETENTION_BOUNDS.1)
                 .contains(&automated_retention)
             {
-                return Err(ModifyClusterErrorModeled::InvalidRetentionPeriodFault(
-                    InvalidRetentionPeriodFault {
-                        message: Some(format!(
-                            "Invalid value for AutomatedSnapshotRetentionPeriod: {automated_retention}. It must be a value from {} to {}.",
-                            st::AUTOMATED_RETENTION_BOUNDS.0, st::AUTOMATED_RETENTION_BOUNDS.1
-                        )),
-                    },
-                )
-                .into());
+                // Refused exactly as `CreateCluster` refuses the same value: the
+                // recorded code for a period outside the published range is
+                // `InvalidParameterValue` rather than the modelled
+                // `InvalidRetentionPeriodFault`, because the value is one the
+                // member cannot take at all.
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    st::automated_retention_refusal_message(automated_retention),
+                ));
             }
         }
         if let Some(manual_retention) = input.manual_snapshot_retention_period {
@@ -563,12 +562,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             {
                 return Err(ModifyClusterErrorModeled::InvalidRetentionPeriodFault(
                     InvalidRetentionPeriodFault {
-                        message: Some(format!(
-                            "Invalid value for ManualSnapshotRetentionPeriod: {manual_retention}. It must be either {} or an integer between {} and {}.",
-                            st::MANUAL_RETENTION_INDEFINITE,
-                            st::MANUAL_RETENTION_BOUNDS.0,
-                            st::MANUAL_RETENTION_BOUNDS.1
-                        )),
+                        message: Some(st::manual_retention_refusal_message(manual_retention)),
                     },
                 )
                 .into());

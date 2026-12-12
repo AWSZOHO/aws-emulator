@@ -172,9 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 BatchModifyClusterSnapshotsErrorModeled::BatchModifyClusterSnapshotsLimitExceededFault(
                     BatchModifyClusterSnapshotsLimitExceededFault {
-                        message: Some(format!(
-                            "The maximum number of snapshot identifiers is {}; {requested_count} were supplied.",
-                            st::BATCH_SNAPSHOT_IDENTIFIER_LIMIT
+                        message: Some(st::batch_snapshot_request_size_message(
+                            st::BatchSnapshotRequest::Modify,
+                            requested_count,
                         )),
                     },
                 )
@@ -188,12 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     BatchModifyClusterSnapshotsErrorModeled::InvalidRetentionPeriodFault(
                         InvalidRetentionPeriodFault {
-                            message: Some(format!(
-                                "Invalid value for ManualSnapshotRetentionPeriod: {period}. It must be either {} or an integer between {} and {}.",
-                                st::MANUAL_RETENTION_INDEFINITE,
-                                st::MANUAL_RETENTION_BOUNDS.0,
-                                st::MANUAL_RETENTION_BOUNDS.1
-                            )),
+                            message: Some(st::manual_retention_refusal_message(period)),
                         },
                     )
                     .into(),

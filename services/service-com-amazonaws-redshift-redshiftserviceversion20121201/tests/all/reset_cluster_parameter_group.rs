@@ -15,13 +15,15 @@
 //! reset-all and named-subset requests, static and dynamic parameters, and
 //! counts from none to the documented maximum; that the reset is idempotent;
 //! that the documented per-request bound, the "at least one parameter name"
-//! rule, an unpublished parameter name, the default group and a group that does
-//! not exist are each refused, changing nothing; and that a static reset leaves
-//! every associated cluster `pending-reboot` while a dynamic one does not.
+//! rule, an unpublished parameter name, a group name the identifier grammar does
+//! not admit, `ResetAllParameters` beside a list of parameters and a group that
+//! does not exist are each refused, changing nothing; and that a static reset
+//! leaves every associated cluster `pending-reboot` while a dynamic one does
+//! not.
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, assert_refusal, Answer, Emulator};
 use crate::cluster_parameters::create_group;
 use crate::modify_cluster_parameter_group::{
     catalog_entry, create_cluster_on, membership_of, modify, reported,
@@ -239,15 +241,6 @@ async fn every_reset_puts_the_named_parameters_back_on_their_engine_default() {
             held: vec![("statement_timeout", "60000")],
             reset_all: None,
             named: vec!["statement_timeout", "statement_timeout"],
-            remaining: Vec::new(),
-        },
-        ResetCase {
-            // Resetting everything already includes whatever the list names.
-            case: "reset all beside a named parameter",
-            group: "reset-all-and-named",
-            held: vec![("require_ssl", "true"), ("query_group", "etl")],
-            reset_all: Some(true),
-            named: vec!["require_ssl"],
             remaining: Vec::new(),
         },
     ];
@@ -606,4 +599,303 @@ async fn a_static_reset_leaves_every_associated_cluster_pending_reboot() {
     );
     // The value itself went back to the engine default all the same.
     assert_reported(&emulator, "a dynamic reset", "reset-dynamic-group", &[]).await;
+}
+
+/// What the shared validator answers a `ParameterGroupName` the identifier
+/// grammar does not admit, and what it answers one that is merely too long.
+///
+/// Spelled out here rather than read off the crate under test, so a case cannot
+/// pass by restating whatever the handler happened to build. The validator
+/// reports the member under the name the rest of the family carries it by.
+const NOT_A_VALID_IDENTIFIER: &str = "The parameter DBParameterGroupName is not a valid identifier. \
+     Identifiers must begin with a letter; must contain only ASCII letters, digits, and hyphens; \
+     and must not end with a hyphen or contain two consecutive hyphens.";
+
+/// The sentence for a name longer than the documented maximum, which the
+/// validator judges before the grammar.
+const NAME_IS_TOO_LONG: &str = "The parameter DBParameterGroupName is not a valid identifier \
+     because it is longer than 255 characters.";
+
+/// The refusal for a request that carries `ResetAllParameters` and a list of
+/// parameters at once — entirely fixed text.
+const BOTH_RESETS_SPECIFIED: &str =
+    "May not specify both ResetAllParameters and a list of parameters to reset.";
+
+/// The refusal for a request naming parameters the group's family does not
+/// publish, which states the fixed sentence and then lists those names.
+fn not_defined_for_the_group(names: &[&str]) -> String {
+    format!(
+        "The following parameters are not defined for the specified group: {}",
+        names.join(", ")
+    )
+}
+
+/// The group name is PARSED under the identifier grammar before anything is
+/// looked up: a name the grammar does not admit is refused for its syntax,
+/// whether or not it names a group this account holds, while a name the grammar
+/// admits is resolved and answered by what it resolves to.
+///
+/// The table spans what the grammar generalises over: each constraint it states
+/// (a character outside the alphabet, a leading non-letter, a trailing hyphen,
+/// two consecutive hyphens), the documented maximum length at the bound and one
+/// past it, and — as the controls — a grammar-valid name that resolves to a
+/// group and one that resolves to nothing.
+#[tokio::test]
+async fn the_group_name_is_parsed_under_the_identifier_grammar_before_it_is_resolved() {
+    let emulator = Emulator::new();
+    const GROUP: &str = "reset-name-syntax";
+    create_group(&emulator, GROUP).await;
+    let held = [("require_ssl", "true")];
+    hold(&emulator, GROUP, &held).await;
+
+    // The default parameter group of a family is named with a `.`, which the
+    // grammar does not admit: the account HOLDS it, and it is still refused for
+    // its syntax, which is what makes the parse-before-lookup order observable.
+    let default_group = crate::cluster_parameters::default_group_name();
+    let longest: String = std::iter::once('p')
+        .chain(std::iter::repeat_n(
+            'x',
+            state::PARAMETER_GROUP_NAME_RULE.max_len - 1,
+        ))
+        .collect();
+    let too_long: String = std::iter::once('p')
+        .chain(std::iter::repeat_n(
+            'x',
+            state::PARAMETER_GROUP_NAME_RULE.max_len,
+        ))
+        .collect();
+
+    let cases: Vec<(&str, String, u16, &str, &str)> = vec![
+        (
+            "the account's own default parameter group",
+            default_group.clone(),
+            400,
+            "InvalidParameterValue",
+            NOT_A_VALID_IDENTIFIER,
+        ),
+        (
+            "a dotted name nothing created",
+            "default.redshift-9.9".to_string(),
+            400,
+            "InvalidParameterValue",
+            NOT_A_VALID_IDENTIFIER,
+        ),
+        (
+            "a name opening with a digit",
+            "1-parameter-group".to_string(),
+            400,
+            "InvalidParameterValue",
+            NOT_A_VALID_IDENTIFIER,
+        ),
+        (
+            "a name ending with a hyphen",
+            "parameter-group-".to_string(),
+            400,
+            "InvalidParameterValue",
+            NOT_A_VALID_IDENTIFIER,
+        ),
+        (
+            "a name carrying two consecutive hyphens",
+            "parameter--group".to_string(),
+            400,
+            "InvalidParameterValue",
+            NOT_A_VALID_IDENTIFIER,
+        ),
+        (
+            "a name carrying an underscore",
+            "parameter_group".to_string(),
+            400,
+            "InvalidParameterValue",
+            NOT_A_VALID_IDENTIFIER,
+        ),
+        (
+            "one character past the documented maximum length",
+            too_long,
+            400,
+            "InvalidParameterValue",
+            NAME_IS_TOO_LONG,
+        ),
+        (
+            "the longest name the documented rule admits",
+            longest,
+            404,
+            "ClusterParameterGroupNotFound",
+            "",
+        ),
+        (
+            "a grammar-valid name nothing created",
+            "no-such-group".to_string(),
+            404,
+            "ClusterParameterGroupNotFound",
+            "",
+        ),
+    ];
+
+    for (case, name, status, code, message) in &cases {
+        let answer = reset(&emulator, name, Some(true), &[]).await;
+        // A name the grammar ADMITS is resolved, so the 404 rows carry the
+        // not-found sentence this operation words, which names the group asked
+        // about.
+        let expected = if message.is_empty() {
+            format!("ParameterGroup not found: {name}")
+        } else {
+            (*message).to_string()
+        };
+        assert_refusal(case, &answer, *status, code, &expected);
+        // Nothing the refused request named changed.
+        assert_reported(&emulator, case, GROUP, &held).await;
+    }
+
+    // A grammar-valid name that DOES resolve is served, so no case above passed
+    // because every reset is refused.
+    let served = reset(&emulator, GROUP, Some(true), &[]).await;
+    assert_eq!(
+        served.status, 200,
+        "case a grammar-valid name that resolves: expected 200, got {} with body {}",
+        served.status, served.body
+    );
+}
+
+/// `ResetAllParameters` and a list of parameters each name the whole of what the
+/// call resets, so a request carrying both is refused as a parameter combination
+/// and resets nothing; a request carrying either on its own is served.
+///
+/// The table spans how many parameters stand beside the flag (one, several, the
+/// documented maximum), and the controls span the three ways a request carries
+/// the flag on its own or leaves it out.
+#[tokio::test]
+async fn reset_all_parameters_may_not_stand_beside_a_list_of_parameters() {
+    let emulator = Emulator::new();
+    const GROUP: &str = "reset-exclusive-pair";
+    create_group(&emulator, GROUP).await;
+    let held = [("require_ssl", "true"), ("statement_timeout", "60000")];
+    hold(&emulator, GROUP, &held).await;
+
+    let at_bound = vec!["require_ssl"; state::MAX_RESETTABLE_PARAMETERS];
+    let refused: Vec<(&str, Vec<&str>)> = vec![
+        ("one parameter beside the flag", vec!["require_ssl"]),
+        (
+            "several parameters beside the flag",
+            vec!["require_ssl", "statement_timeout", "query_group"],
+        ),
+        (
+            "the documented maximum of parameters beside the flag",
+            at_bound,
+        ),
+        (
+            "a parameter the family does not publish beside the flag",
+            vec!["no_such_parameter"],
+        ),
+    ];
+
+    for (case, named) in &refused {
+        let answer = reset(&emulator, GROUP, Some(true), named).await;
+        assert_refusal(
+            case,
+            &answer,
+            400,
+            "InvalidParameterCombination",
+            BOTH_RESETS_SPECIFIED,
+        );
+        // The refused request reset NOTHING: every value the caller set is
+        // still the caller's.
+        assert_reported(&emulator, case, GROUP, &held).await;
+    }
+
+    // Either half on its own is served. The flag left out with a list, and set
+    // to false with a list, each reset the named subset; set to true with no
+    // list it resets everything.
+    let named_only = reset(&emulator, GROUP, None, &["require_ssl"]).await;
+    assert_eq!(
+        named_only.status, 200,
+        "case a list with the flag left out: expected 200, got {} with body {}",
+        named_only.status, named_only.body
+    );
+    assert_reported(
+        &emulator,
+        "a list with the flag left out",
+        GROUP,
+        &[("statement_timeout", "60000")],
+    )
+    .await;
+
+    let flag_false = reset(&emulator, GROUP, Some(false), &["statement_timeout"]).await;
+    assert_eq!(
+        flag_false.status, 200,
+        "case a list with the flag false: expected 200, got {} with body {}",
+        flag_false.status, flag_false.body
+    );
+    assert_reported(&emulator, "a list with the flag false", GROUP, &[]).await;
+
+    hold(&emulator, GROUP, &held).await;
+    let flag_only = reset(&emulator, GROUP, Some(true), &[]).await;
+    assert_eq!(
+        flag_only.status, 200,
+        "case the flag with no list: expected 200, got {} with body {}",
+        flag_only.status, flag_only.body
+    );
+    assert_reported(&emulator, "the flag with no list", GROUP, &[]).await;
+}
+
+/// A request naming parameters the group's family does not publish is refused
+/// with the sentence that LISTS every such name, and resets nothing.
+///
+/// The table spans what the rule generalises over: one unpublished name, several
+/// of them (reported in the order the request carried them), a published name
+/// standing beside unpublished ones, a name belonging to another database
+/// engine, a published name in the wrong case (the catalog publishes names in
+/// lower case), and the same unpublished name carried twice, which is one name.
+#[tokio::test]
+async fn a_name_the_family_does_not_publish_is_listed_in_the_refusal() {
+    let emulator = Emulator::new();
+    const GROUP: &str = "reset-undefined-names";
+    create_group(&emulator, GROUP).await;
+    let held = [("require_ssl", "true")];
+    hold(&emulator, GROUP, &held).await;
+
+    let cases: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+        (
+            "one name the family does not publish",
+            vec!["no_such_setting"],
+            vec!["no_such_setting"],
+        ),
+        (
+            "several names the family does not publish",
+            vec!["no_such_setting", "another_missing_setting"],
+            vec!["no_such_setting", "another_missing_setting"],
+        ),
+        (
+            "a published name beside two unpublished ones",
+            vec!["require_ssl", "no_such_setting", "another_missing_setting"],
+            vec!["no_such_setting", "another_missing_setting"],
+        ),
+        (
+            "a name of another database engine",
+            vec!["shared_buffers"],
+            vec!["shared_buffers"],
+        ),
+        (
+            "a published name in the wrong case",
+            vec!["REQUIRE_SSL"],
+            vec!["REQUIRE_SSL"],
+        ),
+        (
+            "the same unpublished name twice",
+            vec!["no_such_setting", "no_such_setting"],
+            vec!["no_such_setting"],
+        ),
+    ];
+
+    for (case, named, listed) in &cases {
+        let answer = reset(&emulator, GROUP, None, named).await;
+        assert_refusal(
+            case,
+            &answer,
+            400,
+            "InvalidParameterValue",
+            &not_defined_for_the_group(listed),
+        );
+        // The refused request reset nothing.
+        assert_reported(&emulator, case, GROUP, &held).await;
+    }
 }

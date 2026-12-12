@@ -298,7 +298,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-redshift-redshiftservic
 // here — hence the `RestoreFromClusterSnapshotError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.redshift#RestoreFromClusterSnapshot")]
+// `InvalidRetentionPeriodFault` is widened in: the model does not list it here, but
+// the service declares the shape and it is the fault every other operation that
+// bounds a manual-snapshot retention period raises — so the one rule for that
+// member answers with one code as well as one sentence.
+#[smithy_macros::operation_error(
+    "com.amazonaws.redshift#RestoreFromClusterSnapshot",
+    extra_errors = ["InvalidRetentionPeriodFault"]
+)]
 #[derive(Debug)]
 pub enum RestoreFromClusterSnapshotErrorModeled {
     AccessToSnapshotDeniedFault(AccessToSnapshotDeniedFault),
@@ -320,6 +327,7 @@ pub enum RestoreFromClusterSnapshotErrorModeled {
     InvalidElasticIpFault(InvalidElasticIpFault),
     InvalidReservedNodeStateFault(InvalidReservedNodeStateFault),
     InvalidRestoreFault(InvalidRestoreFault),
+    InvalidRetentionPeriodFault(InvalidRetentionPeriodFault),
     InvalidSubnet(InvalidSubnet),
     InvalidTagFault(InvalidTagFault),
     InvalidVPCNetworkStateFault(InvalidVPCNetworkStateFault),
@@ -871,8 +879,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFromCluste
         }
 
         // "Default: The value selected for the cluster from which the snapshot
-        // was taken." This operation models no `InvalidRetentionPeriodFault`, so
-        // an out-of-range period is refused as a bad request.
+        // was taken." A period outside the published automated range is refused
+        // with the service's own `InvalidParameterValue`, exactly as
+        // `CreateCluster` and `ModifyCluster` refuse the same value; the manual
+        // period below carries the modelled retention fault, as it does on every
+        // other operation that bounds that member.
         let automated_retention = input
             .automated_snapshot_retention_period
             .or_else(|| source.and_then(|cluster| cluster.automated_snapshot_retention_period))
@@ -880,10 +891,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFromCluste
         if !(st::AUTOMATED_RETENTION_BOUNDS.0..=st::AUTOMATED_RETENTION_BOUNDS.1)
             .contains(&automated_retention)
         {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Invalid value for AutomatedSnapshotRetentionPeriod: {automated_retention}. It must be a value from {} to {}.",
-                st::AUTOMATED_RETENTION_BOUNDS.0, st::AUTOMATED_RETENTION_BOUNDS.1
-            )));
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                st::automated_retention_refusal_message(automated_retention),
+            ));
         }
         let manual_retention = input
             .manual_snapshot_retention_period
@@ -893,12 +903,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreFromCluste
             && !(st::MANUAL_RETENTION_BOUNDS.0..=st::MANUAL_RETENTION_BOUNDS.1)
                 .contains(&manual_retention)
         {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Invalid value for ManualSnapshotRetentionPeriod: {manual_retention}. It must be either {} or an integer between {} and {}.",
-                st::MANUAL_RETENTION_INDEFINITE,
-                st::MANUAL_RETENTION_BOUNDS.0,
-                st::MANUAL_RETENTION_BOUNDS.1
-            )));
+            return Err(
+                RestoreFromClusterSnapshotErrorModeled::InvalidRetentionPeriodFault(
+                    InvalidRetentionPeriodFault {
+                        message: Some(st::manual_retention_refusal_message(manual_retention)),
+                    },
+                )
+                .into(),
+            );
         }
 
         let identifier = input.cluster_identifier.clone();
