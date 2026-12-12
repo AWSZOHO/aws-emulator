@@ -46,6 +46,15 @@
 //! same sentence as its first, so they have to be found before the sentence is built, and
 //! the seam is handed the violations alone — never the request they came from.
 //!
+//! # Why the deserialization layer is read first
+//!
+//! A value the modelled member it is bound to cannot be READ from never became a value at
+//! all, so it broke no rule the model declares and is refused one layer earlier, as the
+//! protocol's own marshalling failure ([`super::unreadable_values`]). That layer is asked
+//! first for every request this front door serves, because the two refusals are ordered and
+//! not alternatives: a body whose member carries the wrong JSON class is answered there
+//! whatever else the constraint walk would have found wrong with the rest of it.
+//!
 //! So every modelled operation is served behind [`InvalidInput`], wired through
 //! `Service::override_operation` ahead of the generated routing table. It asks the
 //! workspace's one collecting walk what the request breaks
@@ -171,8 +180,22 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for InvalidInput<Eng> {
                 // own routing failure rather than anything about an input's fields.
                 return svc.definition().routing_error_response(req);
             };
-            if let Some(violations) = violations_under::<Eng>(key, protocol, req).await {
-                if !violations.is_empty() {
+            match refusal_under::<Eng>(key, protocol, req).await {
+                // The DESERIALIZATION layer's: a value nothing could be read from, refused
+                // under the protocol's own error code and sentence.
+                Some(Unserved::Unreadable(sentence)) => {
+                    let response =
+                        super::unreadable_values::refusal_response(svc.definition(), req, &sentence);
+                    record_refusal(
+                        ctx,
+                        key,
+                        &response,
+                        started.elapsed(),
+                        super::unreadable_values::SERIALIZATION_EXCEPTION,
+                    );
+                    return response;
+                }
+                Some(Unserved::Invalid(violations)) if !violations.is_empty() => {
                     // Worded by this service ([`refused`]) and rendered in the protocol's
                     // own refusal envelope — the same status, body member and headers the
                     // framework's boundary answers a refusal with.
@@ -182,9 +205,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for InvalidInput<Eng> {
                         chosen,
                         req,
                     );
-                    record_refusal(ctx, key, &response, started.elapsed());
+                    record_refusal(
+                        ctx,
+                        key,
+                        &response,
+                        started.elapsed(),
+                        BOUNDARY_REFUSAL_CODE,
+                    );
                     return response;
                 }
+                _ => {}
             }
             // Nothing to refuse: the generated operation serves the request, running the
             // whole framework sequence (deserialize, validate, handle, serialize) over the
@@ -213,11 +243,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for InvalidInput<Eng> {
 /// carries), the same folded handle (this service's signing name and the operation the
 /// request named), and the same already sanitized request metadata. Everything is gated on
 /// a client collecting, exactly as the framework gates it.
+///
+/// `answered_under` is the code the LAYER that answered refuses under, used only where the
+/// rendered response carries no error-type header to read it off — so the row's class is the
+/// layer's own rather than one code standing in for both.
 fn record_refusal(
     ctx: &OperationContext<'_>,
     operation: &str,
     response: &RtResponse,
     latency: ::std::time::Duration,
+    answered_under: &str,
 ) {
     if !::emulator_telemetry::recording_active() {
         return;
@@ -226,7 +261,7 @@ fn record_refusal(
     let code = response
         .headers()
         .get("x-amzn-errortype")
-        .unwrap_or(BOUNDARY_REFUSAL_CODE);
+        .unwrap_or(answered_under);
     let handle = ::emulator_telemetry::OperationHandle::folded(
         ctx.identity().signing_name_static(),
         operation,
@@ -240,8 +275,25 @@ fn record_refusal(
     );
 }
 
+/// What refuses a request before the handler it named runs: the one sentence the
+/// DESERIALIZATION layer states for a value nothing could be read from, or every violation of
+/// the model the request's values break.
+///
+/// The two are ordered rather than alternatives (see the module docs), and they are not the
+/// same error class on the wire, so they are kept apart from the moment they are found.
+enum Unserved {
+    /// A value the modelled member it is bound to cannot be read from
+    /// ([`super::unreadable_values::unreadable_value`]).
+    Unreadable(String),
+    /// Every rule of the model the request's values break — empty for a request that breaks
+    /// none, which is served by the operation it named.
+    Invalid(Vec<Violation>),
+}
+
 /// Every violation that refuses `req` before the handler of `O` runs, with every
-/// `@required` member the request omitted stated rather than only the first.
+/// `@required` member the request omitted stated rather than only the first — unless the
+/// request carries a value nothing could be read from, which is the earlier layer's refusal
+/// and is answered without weighing anything.
 ///
 /// Both halves are the workspace's own shared walks over the framework's own machinery, so
 /// this can find no violation the walk that follows it would not, and nothing here decides
@@ -249,29 +301,40 @@ fn record_refusal(
 /// is asked only where it could add anything (`worth_walking`: the single absence a read
 /// that stopped at the first omission produces), so a request that satisfies the model, and
 /// one already refused in full, pay for no second read.
-async fn violations_of<O: Operation>(
+async fn refusal_of<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
-) -> Vec<Violation> {
+) -> Unserved {
+    // The input shape the framework reads this request into, so the layer below needs no
+    // table of its own: what each member is read from comes off the operation's own schema.
+    if let Some(sentence) = super::unreadable_values::unreadable_value(
+        <O as Operation>::INPUT_SCHEMA,
+        req.body().bytes().unwrap_or_default(),
+    ) {
+        return Unserved::Unreadable(sentence);
+    }
     let violations = ::service_common::validation::refusing_violations::<O>(protocol, req);
     if violations.is_empty() || !::service_common::unstated_members::worth_walking(&violations) {
-        return violations;
+        return Unserved::Invalid(violations);
     }
     let unstated = ::service_common::unstated_members::unstated_members::<O>(protocol, req).await;
-    ::service_common::unstated_members::stating_every_absence(violations, &unstated.omitted)
+    Unserved::Invalid(::service_common::unstated_members::stating_every_absence(
+        violations,
+        &unstated.omitted,
+    ))
 }
 
-/// [`violations_of`] for the operation `key` names, or `None` when it names none of this
+/// [`refusal_of`] for the operation `key` names, or `None` when it names none of this
 /// service's operations.
 ///
 /// Each arm is matched on the operation type's OWN routing key
 /// ([`Operation::NAME`], the key the generated routing table registers it under), so this
 /// file spells no part of the service's surface itself.
-async fn violations_under<Eng: Send + Sync + 'static>(
+async fn refusal_under<Eng: Send + Sync + 'static>(
     key: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
-) -> Option<Vec<Violation>> {
+) -> Option<Unserved> {
     macro_rules! violations_by_key {
         ($($module:ident :: $operation:ident),+ $(,)?) => {
             match key {
@@ -279,7 +342,7 @@ async fn violations_under<Eng: Send + Sync + 'static>(
                     _ if key
                         == <crate::ops::$module::$operation<Eng> as Operation>::NAME =>
                     {
-                        Some(violations_of::<crate::ops::$module::$operation<Eng>>(
+                        Some(refusal_of::<crate::ops::$module::$operation<Eng>>(
                             protocol, req,
                         ).await)
                     }

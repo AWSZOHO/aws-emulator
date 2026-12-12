@@ -41,11 +41,14 @@
 //! do not write it; editing the entry would let this file drift from the model.
 //!
 //! Beside those seams, [`authorization`] holds the IAM decision every implemented
-//! operation of this service takes before it reads or writes state, and
-//! [`invalid_input`] the words this service puts a boundary refusal in.
+//! operation of this service takes before it reads or writes state, [`invalid_input`]
+//! the words this service puts a boundary refusal in, and [`unreadable_values`] the
+//! protocol's own refusal of a body value the modelled member it is bound to cannot be
+//! read from — the layer [`invalid_input`] reads before it weighs anything.
 
 pub mod authorization;
 pub mod invalid_input;
+pub mod unreadable_values;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
