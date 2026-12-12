@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateHostKey
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateHostKey`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateHostKey::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Rewrites the MUTABLE half of one stored host-key record — the `Description` that
+//! identifies it to a reader and the `StorageType` that says where its material is
+//! kept — and leaves the key's IDENTITY alone: its `HostKeyId`, ARN, fingerprint,
+//! algorithm `Type` and import date are properties of the material the import read, so
+//! no update can change them and `DescribeHostKey` keeps reporting them.
+//!
+//! A member the request does NOT name leaves the stored value as it is — the same
+//! partial-update reading `UpdateCertificate` gives its own members — so updating one
+//! member never resets another to a default.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +170,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateHostKey` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateHostKeyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateHostKey"))
+        use crate::state as st;
+
+        // This operation reads no request metadata; the engine comes from `self`.
+        let _ = ctx;
+        let state = st::service_state(&*self.engine).ok_or_else(|| {
+            UpdateHostKeyErrorModeled::InternalServiceError(InternalServiceError {
+                message: "the transfer service state is unavailable".to_string(),
+            })
+        })?;
+
+        let mut guard = state.lock();
+
+        if !guard.servers.contains_key(&input.server_id) {
+            return Err(st::not_found(
+                UpdateHostKeyErrorModeled::ResourceNotFoundException(st::unknown_server(
+                    &input.server_id,
+                )),
+            ));
+        }
+
+        // A key is addressed by the id the import minted on THIS server, so an id the
+        // resolved server does not hold — never imported, minted on another server, or
+        // already deleted — is a not-found on the KEY, the same pair `DescribeHostKey`
+        // and `DeleteHostKey` resolve, and it changes nothing.
+        let key = (input.server_id.clone(), input.host_key_id.clone());
+        let stored = guard.host_keys.get_mut(&key).ok_or_else(|| {
+            st::not_found(UpdateHostKeyErrorModeled::ResourceNotFoundException(
+                st::resource_not_found(&st::NOT_FOUND_HOST_KEY, &input.host_key_id),
+            ))
+        })?;
+
+        // Only what the request NAMES is rewritten. `Description` has no documented
+        // default to fall back to, and `StorageType`'s default belongs to the import
+        // that resolved it once, so an update naming neither leaves both as the stored
+        // record holds them. Everything else the record carries is derived from the
+        // key's own material, which no update supplies.
+        if let Some(description) = input.description {
+            stored.description = Some(description);
+        }
+        if let Some(storage_type) = input.storage_type {
+            stored.storage_type = storage_type;
+        }
+        // `KmsKey` names the key that would encrypt the Secrets Manager secret holding
+        // the private material. This emulator keeps no private material and holds no
+        // such secret — which is why `DescribeHostKey` reports no `SecretId` — so there
+        // is nothing for it to encrypt and no modelled member reports it back; it is
+        // read the same way `ImportHostKey` reads it.
+        let _ = &input.kms_key;
+
+        Ok(UpdateHostKeyOutput {
+            server_id: input.server_id,
+            host_key_id: input.host_key_id,
+        })
     }
 }
