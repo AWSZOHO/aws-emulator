@@ -303,9 +303,11 @@ fn id_mapping_workflow_supported(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use serde_json::{json, Value};
 
-    use crate::state::test_emulator::{at, error_code, error_message, Emulator};
+    use crate::state::test_emulator::{at, error_code, error_message, Emulator, REGION};
 
     /// Every `IdNamespaceType` the model declares
     /// (`smithy_query(query="shape",shape="IdNamespaceType")`: SOURCE | TARGET), so the
@@ -793,6 +795,305 @@ mod tests {
                 "case {association_id:?}: expected {expected:?}, got {stated:?}"
             );
         }
+    }
+
+    /// One row of the create table: what the caller sends, and the namespace its reference
+    /// resolves to.
+    struct Create {
+        label: &'static str,
+        name: String,
+        description: Option<String>,
+        /// `IdMappingConfig$allowUseAsDimensionColumn`, or `None` to send no
+        /// `idMappingConfig` member at all.
+        allow_use_as_dimension_column: Option<bool>,
+        manage_resource_policies: bool,
+        namespace: &'static str,
+        namespace_type: &'static str,
+        tags: Vec<(&'static str, &'static str)>,
+    }
+
+    /// Whether `id` has the form the model's `IdNamespaceAssociationIdentifier` declares
+    /// (`smithy_query(query="shape",shape="IdNamespaceAssociation")`, member `id`:
+    /// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).
+    fn is_model_uuid(id: &str) -> bool {
+        let groups: Vec<&str> = id.split('-').collect();
+        groups.len() == 5
+            && groups
+                .iter()
+                .zip([8usize, 4, 4, 4, 12])
+                .all(|(group, length)| {
+                    group.len() == length
+                        && group.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                })
+    }
+
+    /// RULE: a create persists ONE record holding what the caller sent (the name, the
+    /// optional description and ID mapping configuration, the input reference configuration
+    /// and the tags) beside the identity the service mints for it (an id of the modelled
+    /// form, an ARN nested in the membership's, and one create instant as both `createTime`
+    /// and `updateTime`), and the response is that stored record rather than values computed
+    /// beside it.
+    ///
+    /// The rows span what the rule generalises over: which optional members the request
+    /// carries, both values of the mapping configuration's boolean, the name length bounds
+    /// the model declares (1..100) and the number of tags (none, one, several).
+    #[tokio::test]
+    async fn a_create_records_what_the_caller_sent_and_what_the_service_mints() {
+        let emulator = Emulator::new();
+        let (collaboration_id, membership_id) =
+            collaboration_and_membership(&emulator, "recorded-creates").await;
+        let (membership_arn, collaboration_arn) = {
+            let store = emulator.store();
+            let store = store.lock();
+            let held = store
+                .memberships
+                .get(&membership_id)
+                .expect("the membership the create is made under");
+            (held.arn.clone(), held.collaboration_arn.clone())
+        };
+
+        let rows = [
+            Create {
+                label: "no optional member, the shortest name the model admits",
+                name: "a".to_string(),
+                description: None,
+                allow_use_as_dimension_column: None,
+                manage_resource_policies: true,
+                namespace: "people-plain",
+                namespace_type: ALL_ID_NAMESPACE_TYPES[0],
+                tags: vec![],
+            },
+            Create {
+                label: "a description, a dimension-column mapping config and one tag",
+                name: "people link".to_string(),
+                description: Some("the partner's people namespace".to_string()),
+                allow_use_as_dimension_column: Some(true),
+                manage_resource_policies: false,
+                namespace: "people-described",
+                namespace_type: ALL_ID_NAMESPACE_TYPES[1],
+                tags: vec![("team", "analytics")],
+            },
+            Create {
+                label: "the longest name and description the model admits, several tags",
+                name: "n".repeat(100),
+                description: Some("d".repeat(255)),
+                allow_use_as_dimension_column: Some(false),
+                manage_resource_policies: true,
+                namespace: "people-bounded",
+                namespace_type: ALL_ID_NAMESPACE_TYPES[0],
+                tags: vec![("team", "science"), ("tier", "gold"), ("owner", "partner")],
+            },
+        ];
+
+        let mut minted_ids: Vec<String> = Vec::new();
+        for row in rows {
+            let Create {
+                label,
+                name,
+                description,
+                allow_use_as_dimension_column,
+                manage_resource_policies,
+                namespace,
+                namespace_type,
+                tags,
+            } = row;
+            let referenced = id_namespace(&emulator, namespace, namespace_type, None).await;
+
+            let mut body = json!({
+                "name": name,
+                "inputReferenceConfig": {
+                    "inputReferenceArn": referenced,
+                    "manageResourcePolicies": manage_resource_policies,
+                },
+            });
+            if let Some(description) = description.as_deref() {
+                body["description"] = json!(description);
+            }
+            if let Some(allow) = allow_use_as_dimension_column {
+                body["idMappingConfig"] = json!({ "allowUseAsDimensionColumn": allow });
+            }
+            if !tags.is_empty() {
+                body["tags"] = Value::Object(
+                    tags.iter()
+                        .map(|(key, value)| ((*key).to_string(), json!(value)))
+                        .collect(),
+                );
+            }
+
+            let (status, answered) = emulator
+                .cleanrooms(
+                    "POST",
+                    &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                    Some(body),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: expected HTTP 200, got {status}: {answered}"
+            );
+
+            let id = at(&answered, "/idNamespaceAssociation/id").to_string();
+            assert!(
+                is_model_uuid(&id),
+                "case {label:?}: expected a minted id in the modelled UUID form, got {id:?}"
+            );
+            let reported_arn = at(&answered, "/idNamespaceAssociation/arn").to_string();
+            let nested = super::id_namespace_association_arn(REGION, &membership_id, &id);
+            assert_eq!(
+                reported_arn, nested,
+                "case {label:?}: expected the ARN {nested:?}, got {reported_arn:?}"
+            );
+
+            for (pointer, expected) in [
+                ("/idNamespaceAssociation/name", name.as_str()),
+                ("/idNamespaceAssociation/membershipId", membership_id.as_str()),
+                ("/idNamespaceAssociation/membershipArn", membership_arn.as_str()),
+                (
+                    "/idNamespaceAssociation/collaborationId",
+                    collaboration_id.as_str(),
+                ),
+                (
+                    "/idNamespaceAssociation/collaborationArn",
+                    collaboration_arn.as_str(),
+                ),
+                (
+                    "/idNamespaceAssociation/inputReferenceConfig/inputReferenceArn",
+                    referenced.as_str(),
+                ),
+            ] {
+                let answered_value = at(&answered, pointer);
+                assert_eq!(
+                    answered_value, expected,
+                    "case {label:?}: expected {pointer} to be {expected:?}, got \
+                     {answered_value:?}"
+                );
+            }
+
+            let managed = answered
+                .pointer("/idNamespaceAssociation/inputReferenceConfig/manageResourcePolicies")
+                .and_then(Value::as_bool);
+            assert_eq!(
+                managed,
+                Some(manage_resource_policies),
+                "case {label:?}: expected manageResourcePolicies to be \
+                 {manage_resource_policies:?}, got {managed:?}"
+            );
+
+            let reported_description = answered
+                .pointer("/idNamespaceAssociation/description")
+                .and_then(Value::as_str);
+            assert_eq!(
+                reported_description,
+                description.as_deref(),
+                "case {label:?}: expected the description {:?}, got {reported_description:?}",
+                description.as_deref()
+            );
+
+            // An absent `idMappingConfig` stays absent: the member is optional, so a create
+            // that sent none reports none rather than a configuration nothing asked for.
+            let reported_config = answered.pointer("/idNamespaceAssociation/idMappingConfig");
+            assert_eq!(
+                reported_config.is_some(),
+                allow_use_as_dimension_column.is_some(),
+                "case {label:?}: expected an idMappingConfig only when one was sent, got \
+                 {reported_config:?}"
+            );
+            let reported_allow = answered
+                .pointer("/idNamespaceAssociation/idMappingConfig/allowUseAsDimensionColumn")
+                .and_then(Value::as_bool);
+            assert_eq!(
+                reported_allow, allow_use_as_dimension_column,
+                "case {label:?}: expected allowUseAsDimensionColumn to be \
+                 {allow_use_as_dimension_column:?}, got {reported_allow:?}"
+            );
+
+            // One instant: nothing has updated the association yet, so its two timestamps
+            // are the create's own.
+            let created_at = answered
+                .pointer("/idNamespaceAssociation/createTime")
+                .and_then(Value::as_f64);
+            let updated_at = answered
+                .pointer("/idNamespaceAssociation/updateTime")
+                .and_then(Value::as_f64);
+            assert!(
+                created_at.is_some() && created_at == updated_at,
+                "case {label:?}: expected one create instant as both timestamps, got \
+                 createTime {created_at:?} and updateTime {updated_at:?}"
+            );
+
+            {
+                let store = emulator.store();
+                let store = store.lock();
+                let held = store
+                    .id_namespace_associations
+                    .get(&id)
+                    .unwrap_or_else(|| panic!("case {label:?}: nothing stored under {id}"));
+                assert_eq!(
+                    held.association.arn, reported_arn,
+                    "case {label:?}: expected the stored ARN {reported_arn:?}, got {:?}",
+                    held.association.arn
+                );
+                assert_eq!(
+                    held.association.name, name,
+                    "case {label:?}: expected the stored name {name:?}, got {:?}",
+                    held.association.name
+                );
+                assert_eq!(
+                    held.association.description,
+                    description,
+                    "case {label:?}: expected the stored description {description:?}, got {:?}",
+                    held.association.description
+                );
+                assert_eq!(
+                    held.creator_account_id,
+                    ::engine::emulator_account_id(),
+                    "case {label:?}: expected the creating account {:?}, got {:?}",
+                    ::engine::emulator_account_id(),
+                    held.creator_account_id
+                );
+                let indexed = store
+                    .id_namespace_association_named(&membership_id, &name)
+                    .map(|held| held.association.id.clone());
+                assert_eq!(
+                    indexed.as_deref(),
+                    Some(id.as_str()),
+                    "case {label:?}: expected the membership's name index to hold {id:?}, got \
+                     {indexed:?}"
+                );
+
+                // The tags a create carried are kept under the association's ARN, in the
+                // one entry the tagging operations read and write. They are checked there
+                // rather than through `ListTagsForResource`, whose `resourceArn` the model
+                // caps at 100 characters — shorter than the ARN an association of a
+                // membership gets, so no tag request can address one.
+                let expected_tags: BTreeMap<String, String> = tags
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect();
+                let stored_tags: BTreeMap<String, String> = store
+                    .tags
+                    .get(&reported_arn)
+                    .map(|held| {
+                        held.iter()
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                assert_eq!(
+                    stored_tags, expected_tags,
+                    "case {label:?}: expected the tags {expected_tags:?}, got {stored_tags:?}"
+                );
+            }
+
+            minted_ids.push(id);
+        }
+
+        let distinct: BTreeSet<&String> = minted_ids.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            minted_ids.len(),
+            "each create mints its own id, got {minted_ids:?}"
+        );
     }
 }
 
