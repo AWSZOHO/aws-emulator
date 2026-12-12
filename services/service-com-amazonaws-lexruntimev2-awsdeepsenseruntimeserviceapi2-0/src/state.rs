@@ -652,6 +652,13 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
         if !plan.activated_contexts.is_empty() {
             session.activate_contexts(plan.activated_contexts, now);
         }
+        // Whose step the dialog stood on when this turn OPENED, taken off the
+        // session and handed to the turn: the step the conversation now stands
+        // on is the one the engine's own ordering decided for this utterance, so
+        // what the session holds from here on is that, and a code hook that
+        // names a step of its own writes it back
+        // ([`code_hook::run_code_hooks`]).
+        let conducted = std::mem::replace(&mut session.conducted, nlu::Conducted::ByLex);
 
         let turn = Turn {
             session_id: session.session_id.clone(),
@@ -671,6 +678,7 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
             elicitation: plan.elicitation,
             asked: plan.asked,
             opened_intent: plan.opened_intent,
+            conducted,
             // No function has had its say yet: the attributes this turn reports
             // are the request's own until a code hook answers with its own map.
             request_attributes: None,
@@ -958,6 +966,13 @@ pub struct Session {
     /// prompt's asks ([`nlu::SlotElicitation`]). It is the bot's own, not part of
     /// the modelled `SessionState`, so no caller reads or writes it.
     pub elicitation: Option<nlu::SlotElicitation>,
+    /// Who chose the step the dialog now stands on ([`nlu::Conducted`]): the
+    /// engine's own ordering of the bot's steps, or a code hook's reply that
+    /// named a step of its own. Like [`Session::elicitation`] it is the bot's own
+    /// bookkeeping rather than a modelled member, and it is what the NEXT turn of
+    /// the conversation reads to tell a dialog it is conducting from one it has
+    /// handed to a function ([`code_hook`]).
+    pub conducted: nlu::Conducted,
 }
 
 impl Session {
@@ -975,6 +990,9 @@ impl Session {
             updated_at: now,
             turns: 0,
             elicitation: None,
+            // A conversation nothing has said anything to yet stands on no step
+            // a function chose.
+            conducted: nlu::Conducted::ByLex,
         }
     }
 
@@ -1090,6 +1108,7 @@ impl Session {
             elicitation: None,
             asked: None,
             opened_intent: false,
+            conducted: self.conducted,
             request_attributes: None,
         }
     }
@@ -1149,6 +1168,9 @@ impl Session {
         // The elicitation the replaced dialog was in the middle of is gone with
         // it, so the asks a prompt of the new one makes start from none.
         self.elicitation = None;
+        // The dialog this call SET is the caller's, so no step a function chose
+        // stands behind it either.
+        self.conducted = nlu::Conducted::ByLex;
         if let Some(active_contexts) = active_contexts {
             self.set_active_contexts(active_contexts, now);
         }
@@ -1307,6 +1329,13 @@ pub struct Turn {
     /// Did this turn ACTIVATE its intent? The other half of which step the turn
     /// reached ([`nlu::TurnPlan::opened_intent`]).
     pub opened_intent: bool,
+    /// Who chose the step the dialog stood on when this turn OPENED
+    /// ([`nlu::Conducted`]): the engine's own ordering, or a code hook's reply
+    /// that named a step of its own on the previous turn. It is what tells the
+    /// dialog pass of this turn whether Amazon Lex V2 has a step of its own to
+    /// propose and, where the pass hands the next step back, whether the engine's
+    /// own question is still outstanding ([`code_hook`]).
+    pub conducted: nlu::Conducted,
     /// The request attributes the turn REPORTS, where a code hook answered with
     /// a map of its own ([`code_hook::CodeHookReply::request_attributes`]), or
     /// `None` where none did: the attributes are "request-specific information

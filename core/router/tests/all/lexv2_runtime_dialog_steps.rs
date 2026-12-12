@@ -36,6 +36,14 @@
 //! 6. Every turn of a session is taken the same way: a later utterance re-resolves the matched
 //!    intent and invokes the code hooks it enables, reading the session's stored attributes
 //!    when the request carries no dialog state of its own.
+//! 7. A dialog code hook that names a step of its OWN — any dialog action but `Delegate`, the
+//!    one that asks Amazon Lex V2 to decide — takes the dialog over: the invocation that
+//!    follows it carries no `proposedNextState`, because Amazon Lex V2 handed the turn back
+//!    rather than planning a step, and a `Delegate` reply on that invocation does not send the
+//!    dialog back to the intent's `slotPriorities` order but on to the stage that follows the
+//!    elicitation — its fulfilment, with the slots the hook never elicited left `null` ("if a
+//!    slot has not been filled, the value is null", `Intent$slots`). A dialog Amazon Lex V2 is
+//!    conducting is proposed each next slot of that order in turn.
 //!
 //! Only these three services together can show any of it: the steps are the control plane's
 //! records, the function's run is Lambda's, and the turn is the runtime's.
@@ -1139,5 +1147,265 @@ async fn a_later_turn_of_a_session_invokes_the_matched_intents_hooks_again() {
         said(&second),
         vec![expected],
         "a later turn of the session must invoke the matched intent's hook again, got {second}"
+    );
+}
+
+/// The intent whose dialog the hook STEERS: it elicits the lower-priority slot itself, out of
+/// the order the intent's `slotPriorities` elicits them.
+const STEERED_INTENT: &str = "SteeredShip";
+/// See [`STEERED_INTENT`].
+const STEERED_UTTERANCE: &str = "ship a parcel";
+
+/// The TWIN intent of the same bot, whose hook never names a step of its own: Amazon Lex V2
+/// conducts its dialog throughout, which is the other half of the rule.
+const PLAIN_INTENT: &str = "MailCrate";
+/// See [`PLAIN_INTENT`].
+const PLAIN_UTTERANCE: &str = "mail a crate";
+
+/// The slot both intents elicit FIRST (`slotPriorities` priority 1) — the one the steering hook
+/// skips and never elicits.
+const FIRST_SLOT: &str = "Speed";
+/// The slot both intents elicit SECOND, which the steering hook elicits itself.
+const SECOND_SLOT: &str = "Wrap";
+
+/// The handler of the steering test's bot.
+///
+/// Every pass records what it was handed — which pass it is, the slots the dialog has filled,
+/// and the step Amazon Lex V2 proposed to take next (or `-` where it proposed none) — so the
+/// trail IS the sequence of invocations the conversation made. On the intent it steers it
+/// elicits [`SECOND_SLOT`] itself while that slot has no value, and otherwise it hands the next
+/// step back; the fulfilment pass completes the intent.
+fn steering_handler() -> String {
+    format!(
+        r#"
+import json
+
+
+def handler(event, context):
+    state = event["sessionState"]
+    intent = state["intent"]
+    slots = intent.get("slots") or {{}}
+    filled = sorted(name for name, value in slots.items() if value)
+    proposal = event.get("proposedNextState")
+    step = "-"
+    if proposal is not None:
+        action = proposal.get("dialogAction") or {{}}
+        step = "{{}}:{{}}".format(action.get("type", ""), action.get("slotToElicit") or "")
+    attributes = dict(state.get("sessionAttributes") or {{}})
+    trail = json.loads(attributes.get("trail", "[]"))
+    trail.append(
+        "{{}}|{{}}|{{}}".format(event["invocationSource"], ",".join(filled), step)
+    )
+    attributes["trail"] = json.dumps(trail)
+    reply = {{"intent": {{"name": intent["name"]}}, "sessionAttributes": attributes}}
+    if event["invocationSource"] == "FulfillmentCodeHook":
+        reply["dialogAction"] = {{"type": "Close"}}
+        reply["intent"] = {{"name": intent["name"], "state": "Fulfilled"}}
+    elif intent["name"] == "{STEERED_INTENT}" and "{SECOND_SLOT}" not in filled:
+        reply["dialogAction"] = {{"type": "ElicitSlot", "slotToElicit": "{SECOND_SLOT}"}}
+    else:
+        reply["dialogAction"] = {{"type": "Delegate"}}
+    return {{"sessionState": reply}}
+"#
+    )
+}
+
+/// One intent of the steering test's bot: two `Required` slots, elicited in the order the
+/// `slotPriorities` an authored intent is built with gives them, with both its dialog and its
+/// fulfilment handed to the function.
+fn two_slot_intent(name: &str, utterance: &str) -> Authored {
+    Authored {
+        intent: json!({
+            "intentName": name,
+            "sampleUtterances": [{"utterance": utterance}],
+            "dialogCodeHook": {"enabled": true},
+            "fulfillmentCodeHook": {"enabled": true},
+        }),
+        slots: vec![
+            json!({
+                "slotName": FIRST_SLOT,
+                "slotTypeId": BUILT_IN_SLOT_TYPE,
+                "valueElicitationSetting": {
+                    "slotConstraint": "Required",
+                    "promptSpecification": prompt("How fast?", 2),
+                },
+            }),
+            json!({
+                "slotName": SECOND_SLOT,
+                "slotTypeId": BUILT_IN_SLOT_TYPE,
+                "valueElicitationSetting": {
+                    "slotConstraint": "Required",
+                    "promptSpecification": prompt("Wrapped how?", 2),
+                },
+            }),
+        ],
+    }
+}
+
+/// The trail of invocations the handler recorded for a session, read off the attributes a turn
+/// reports.
+fn trail(case: &str, turn: &Value) -> Vec<String> {
+    let raw = turn["sessionState"]["sessionAttributes"]["trail"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the hook must record its trail, got {turn}"))
+        .to_string();
+    serde_json::from_str(&raw).unwrap_or_else(|error| {
+        panic!("case {case:?}: the trail must be the JSON list the hook wrote ({error}): {raw}")
+    })
+}
+
+/// RULE 7: a dialog code hook that names a step of its own takes the dialog over, so the
+/// invocation that follows it is handed NO proposed next state — Amazon Lex V2 has no step of
+/// its own in mind, having handed the turn back — and a `Delegate` reply on that invocation does
+/// not send the dialog back to the intent's `slotPriorities` order: it goes on to the
+/// fulfilment, invoking the fulfilment code hook with the slots the hook did elicit and leaving
+/// the ones it skipped `null`. Its TWIN, the intent of the same bot whose hook never names a
+/// step, shows the other half: a dialog Amazon Lex V2 conducts is proposed each next slot of
+/// that order in turn.
+#[tokio::test]
+async fn a_hook_that_elicits_a_slot_itself_is_handed_the_dialog_back() {
+    let router = build_router();
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
+        &router,
+        "lex-steering-hook",
+        &steering_handler(),
+    )
+    .await;
+    let fixture = Fixture::create(
+        &router,
+        "SteeredBot",
+        Some(&function),
+        vec![
+            two_slot_intent(STEERED_INTENT, STEERED_UTTERANCE),
+            two_slot_intent(PLAIN_INTENT, PLAIN_UTTERANCE),
+        ],
+    )
+    .await;
+
+    // The STEERED session. Its opening turn is proposed the first slot of the intent's own
+    // order, and the hook elicits the second slot instead.
+    let session = "steered";
+    let case = "the opening turn, whose hook elicits the second slot itself";
+    let opened = fixture
+        .say(&router, case, session, STEERED_UTTERANCE, None)
+        .await;
+    assert_eq!(
+        (
+            opened["sessionState"]["dialogAction"]["type"].as_str(),
+            opened["sessionState"]["dialogAction"]["slotToElicit"].as_str(),
+            trail(case, &opened),
+        ),
+        (
+            Some("ElicitSlot"),
+            Some(SECOND_SLOT),
+            vec![format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}")],
+        ),
+        "case {case:?}: the hook's own step must be taken, over a proposal of the intent's \
+         first slot, got {opened}"
+    );
+
+    // The answer fills the slot the HOOK elicited. Amazon Lex V2 proposes nothing — the dialog
+    // is the function's — and the `Delegate` that follows carries the intent to its fulfilment
+    // rather than back to the slot the hook skipped.
+    let case = "the hand-back turn, which fills the hook's slot";
+    let handed_back = fixture
+        .say(&router, case, session, "envelope", None)
+        .await;
+    assert_eq!(
+        trail(case, &handed_back),
+        vec![
+            format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}"),
+            format!("DialogCodeHook|{SECOND_SLOT}|-"),
+            format!("FulfillmentCodeHook|{SECOND_SLOT}|-"),
+        ],
+        "case {case:?}: the invocation after a step the hook chose must carry no proposal, and \
+         the delegated dialog must reach the fulfilment pass, got {handed_back}"
+    );
+    assert_eq!(
+        (
+            handed_back["sessionState"]["dialogAction"]["type"].as_str(),
+            handed_back["sessionState"]["intent"]["state"].as_str(),
+            slot(&handed_back, SECOND_SLOT)["value"]["interpretedValue"].as_str(),
+            slot(&handed_back, FIRST_SLOT),
+        ),
+        (
+            Some("Close"),
+            Some("Fulfilled"),
+            Some("envelope"),
+            Value::Null,
+        ),
+        "case {case:?}: the intent must be fulfilled with the hook's slot filled and the one \
+         it skipped left null, got {handed_back}"
+    );
+
+    // ROUND TRIP: what the fulfilled dialog left is the session's, so a read reports it.
+    let read = dispatch(&router, "GET", &fixture.session_path(session), "").await;
+    assert_eq!(
+        (
+            read.status,
+            read.body["sessionState"]["intent"]["state"].as_str(),
+            read.body["sessionState"]["intent"]["slots"][SECOND_SLOT]["value"]
+                ["interpretedValue"]
+                .as_str(),
+            read.body["sessionState"]["intent"]["slots"][FIRST_SLOT].clone(),
+        ),
+        (200, Some("Fulfilled"), Some("envelope"), Value::Null),
+        "case {case:?}: the session must read back as the hook-steered dialog left it, got {} \
+         {:?}: {}",
+        read.status,
+        read.error_code,
+        read.raw_body
+    );
+
+    // The TWIN session, on the intent whose hook names no step of its own: every invocation is
+    // proposed the next slot of the intent's own order, until there is none left to propose.
+    let twin = "plain";
+    let case = "the twin's opening turn, which Lex conducts";
+    let first = fixture
+        .say(&router, case, twin, PLAIN_UTTERANCE, None)
+        .await;
+    assert_eq!(
+        (
+            first["sessionState"]["dialogAction"]["slotToElicit"].as_str(),
+            trail(case, &first),
+        ),
+        (
+            Some(FIRST_SLOT),
+            vec![format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}")],
+        ),
+        "case {case:?}: a dialog Lex conducts elicits the first slot of its own order, got \
+         {first}"
+    );
+
+    let case = "the twin's second turn, proposed the next slot of the order";
+    let second = fixture.say(&router, case, twin, "express", None).await;
+    assert_eq!(
+        (
+            second["sessionState"]["dialogAction"]["slotToElicit"].as_str(),
+            trail(case, &second),
+        ),
+        (
+            Some(SECOND_SLOT),
+            vec![
+                format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}"),
+                format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
+            ],
+        ),
+        "case {case:?}: the invocation that follows a slot LEX elicited must carry its next \
+         proposal, got {second}"
+    );
+
+    let case = "the twin's last turn, which fills the order's last slot";
+    let last = fixture.say(&router, case, twin, "bubble", None).await;
+    assert_eq!(
+        trail(case, &last),
+        vec![
+            format!("DialogCodeHook||ElicitSlot:{FIRST_SLOT}"),
+            format!("DialogCodeHook|{FIRST_SLOT}|ElicitSlot:{SECOND_SLOT}"),
+            format!("DialogCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
+            format!("FulfillmentCodeHook|{FIRST_SLOT},{SECOND_SLOT}|-"),
+        ],
+        "case {case:?}: with the order exhausted Lex proposes nothing and the dialog reaches \
+         the fulfilment pass, got {last}"
     );
 }

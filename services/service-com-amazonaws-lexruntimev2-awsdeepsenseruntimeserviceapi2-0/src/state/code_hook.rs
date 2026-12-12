@@ -627,9 +627,17 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
         // carried forward goes on to the step that state is now due, its
         // fulfilment included.
         if delegated {
-            if let Some(decided) =
-                nlu::delegated_step(model, &turn.session_state, turn.asked.as_ref())
-            {
+            if let Some(decided) = nlu::delegated_step(
+                model,
+                &turn.session_state,
+                turn.asked.as_ref(),
+                // Whose step the dialog stood on when this turn opened: the
+                // engine decides again over its OWN ordering only while it is
+                // the one conducting the dialog, and a dialog a function had
+                // taken over goes on to the stage that follows the elicitation
+                // ([`nlu::Conducted`]).
+                turn.conducted,
+            ) {
                 turn = record_step(store, key, now, decided, reply.messages.is_some(), turn);
             }
         }
@@ -893,6 +901,9 @@ fn record_timed_out(
         ..crate::ops::types::DialogAction::default()
     });
     session.elicitation = None;
+    // Nothing came back to carry the dialog on, so the step this turn ends on is
+    // the engine's own ([`nlu::Conducted`]).
+    session.conducted = nlu::Conducted::ByLex;
     if !played.is_empty() {
         // Rule 7 ([`nlu::rendered`]): these are the BOT AUTHOR's words, so a
         // `{SlotName}` in them stands for the value the dialog holds for it.
@@ -906,6 +917,7 @@ fn record_timed_out(
         elicitation: None,
         asked: turn.asked,
         opened_intent: turn.opened_intent,
+        conducted: turn.conducted,
         // Nothing came back, so no function said anything about the attributes
         // this turn reports.
         request_attributes: turn.request_attributes,
@@ -966,6 +978,10 @@ fn record_step(
         session.messages = decided.messages;
     }
     session.elicitation = decided.elicitation.clone();
+    // The step the conversation now stands on is the ENGINE's: the function that
+    // delegated handed the dialog back, so the next turn is one Amazon Lex V2 has
+    // a step of its own in mind for ([`nlu::Conducted`]).
+    session.conducted = nlu::Conducted::ByLex;
     Turn {
         session_id: session.session_id.clone(),
         session_state: session.visible_session_state(now),
@@ -974,6 +990,7 @@ fn record_step(
         elicitation: decided.elicitation,
         asked: turn.asked,
         opened_intent: turn.opened_intent,
+        conducted: turn.conducted,
         // The step is the engine's; what the turn REPORTS for the attributes is
         // whatever the pass that delegated to it left.
         request_attributes: turn.request_attributes,
@@ -1316,6 +1333,18 @@ fn record_reply(
     if let Some(messages) = reply.messages.clone() {
         session.messages = messages;
     }
+    // Whose step the dialog now stands on: a reply that named a dialog action of
+    // its own CHOSE the next step — every action but `Delegate` does, that one
+    // being the only one that asks Amazon Lex V2 to decide — so the conversation
+    // is one the function is conducting from here, and the engine's own ordering
+    // has no question outstanding on it ([`nlu::Conducted`]). A dialog the reply
+    // CLOSED, or left in a state its dialog has ended in, has no next step for
+    // anyone to take, so a turn that follows it opens a dialog of its own.
+    session.conducted = if !delegates(reply) && continues(session) {
+        nlu::Conducted::ByCodeHook
+    } else {
+        nlu::Conducted::ByLex
+    };
     Turn {
         session_id: session.session_id.clone(),
         session_state: session.visible_session_state(now),
@@ -1327,6 +1356,9 @@ fn record_reply(
         elicitation: turn.elicitation,
         asked: turn.asked,
         opened_intent: turn.opened_intent,
+        // Who conducted the dialog this turn OPENED on is a fact about the turn
+        // before it, which a reply to this one does not change.
+        conducted: turn.conducted,
         // "The attributes sent in the request" as the FUNCTION answered with
         // them: a reply that carried a map of its own is what the turn reports,
         // and one that carried none says nothing about them, so what the caller
@@ -1336,6 +1368,18 @@ fn record_reply(
             .clone()
             .or(turn.request_attributes),
     }
+}
+
+/// Is the dialog this session now holds still being CONDUCTED — is there a next
+/// step at all?
+///
+/// What ENDS a dialog is one question with one answer ([`nlu::conducting`]): a
+/// dialog that closed is waiting for nothing, and the two states a dialog ends in
+/// say the same of the intent, so what follows either is the opening of a turn of
+/// its own rather than the next step of this one. A session on no intent at all is
+/// conducting no dialog either.
+fn continues(session: &super::Session) -> bool {
+    nlu::conducting(&session.session_state).is_some()
 }
 
 /// The intent a code hook returned, with every slot of it held under the ARITY
@@ -1539,7 +1583,15 @@ fn code_hook_event(
         // proposal and may replace it. A turn the engine has nothing left to
         // propose for carries no proposal at all: its dialog is closing, so
         // there is no next step to hand over.
-        if let Some(proposed) = proposed_next_state(&session_state) {
+        //
+        // Nor has the engine one to propose on the turn that follows a step a
+        // FUNCTION chose for the dialog ([`nlu::Conducted`]): that dialog is the
+        // function's to conduct, so the engine has handed the turn back rather
+        // than planned a step of its own, and the member says exactly that by
+        // being absent.
+        if let Some(proposed) = proposed_next_state(&session_state)
+            .filter(|_| turn.conducted == nlu::Conducted::ByLex)
+        {
             event["proposedNextState"] = proposed;
         }
     }
@@ -1959,6 +2011,7 @@ mod tests {
             elicitation: asking.map(|(slot, asks)| question(name, slot, asks)),
             asked: asked.map(|(slot, asks)| question(name, slot, asks)),
             opened_intent,
+            conducted: nlu::Conducted::ByLex,
             request_attributes: None,
         }
     }

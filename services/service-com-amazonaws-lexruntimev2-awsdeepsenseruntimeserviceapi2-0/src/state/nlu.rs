@@ -44,7 +44,9 @@
 //!    ([`crate::state::bot_model::ModelIntent::bot_completes_fulfillment`]) —
 //!    and `ReadyForFulfillment` where the fulfilment is the caller's. The whole
 //!    of that ordering is [`decide_step`], which is also what settles a turn a
-//!    delegating code hook handed back ([`delegated_step`]). The step
+//!    delegating code hook handed back ([`delegated_step`]) — asking the
+//!    ordering's own question only while the ENGINE is the one conducting the
+//!    dialog ([`Conducted`]). The step
 //!    is the bot's decision, but the members that configure HOW a slot is
 //!    elicited — `DialogAction$slotElicitationStyle` and
 //!    `DialogAction$subSlotToElicit` — are the client's, so an elicitation of
@@ -562,6 +564,11 @@ fn plan_turn(
         confirming(state)
             .then_some(text)
             .filter(|_| continued.is_some() && !restated),
+        // The turn's own step is the engine's to decide: an utterance is
+        // interpreted against the bot's dialog, and what a function made of the
+        // previous turn is applied to the step this one reached rather than
+        // deciding it ([`delegated_step`]).
+        Conducted::ByLex,
     );
     let (intent_state, dialog_action) = (decided.intent_state, decided.dialog_action);
     // Rule 7: the messages the step sends carry the conversation's own slot
@@ -679,6 +686,33 @@ fn next_unfilled<'a>(
         .find(|slot| slot.required && !has_value(slots, &slot.name))
 }
 
+/// WHO chose the step the dialog stands on: the engine's own ordering of the
+/// bot's steps, or a code hook's reply that named a step of its own.
+///
+/// "`Delegate`: the next action is determined by Amazon Lex V2"
+/// (`DialogAction$type`) is the one dialog action that asks the engine to decide,
+/// so a reply naming ANY other action decides the step itself — and the dialog it
+/// took away from the engine's ordering stays its own: the engine does not go
+/// back to the question that ordering would have asked next, because the function
+/// it handed the dialog to is the one conducting it. That is what lets a function
+/// elicit a slot out of the intent's `slotPriorities` order and have the answer
+/// carry the dialog ON, rather than back to the slot the function steered around;
+/// the slots it left unelicited keep the `null` an unfilled slot is reported with
+/// ("if a slot has not been filled, the value is null", `Intent$slots`).
+///
+/// Once the function hands the next step back the engine is conducting the dialog
+/// again, so the question is asked afresh of every turn rather than answered once
+/// for the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conducted {
+    /// By Amazon Lex V2 itself: the step the dialog stands on is the one the
+    /// engine's own ordering of the bot's steps reached.
+    ByLex,
+    /// By the code hook: the step the dialog stands on is the one a reply named,
+    /// so the engine has no question of its own outstanding for this intent.
+    ByCodeHook,
+}
+
 /// The step one turn of a dialog ends on, and everything the turn reports about
 /// it.
 #[derive(Debug, Clone)]
@@ -711,7 +745,10 @@ pub struct DecidedStep {
 /// was waiting on; `elicited` is how far that question had already been asked,
 /// which is what bounds its retries. `carried_state` is the state the session
 /// holds for an intent the locale does not declare, the one case this decision
-/// cannot be made from the bot.
+/// cannot be made from the bot. `conducted` says whose step the dialog stands on
+/// ([`Conducted`]): the elicitation of the intent's remaining slots is the
+/// ENGINE's own question, so a dialog a function is conducting is not sent back
+/// to it and goes on to the stage that follows.
 #[allow(clippy::too_many_arguments)]
 fn decide_step(
     authored: Option<&ModelIntent>,
@@ -722,6 +759,7 @@ fn decide_step(
     seed: &SessionState,
     elicited: Option<&SlotElicitation>,
     answer: Option<&str>,
+    conducted: Conducted,
 ) -> DecidedStep {
     // An intent the locale does not declare — a name a caller put in the session
     // itself — has no step authored anywhere: this turn elicits nothing, the
@@ -743,7 +781,15 @@ fn decide_step(
 
     // The slot the dialog asks for next, with one more ask counted for it so the
     // bound on its prompt can be applied to the next turn's answer.
-    if let Some(unfilled) = next_unfilled(authored, slots) {
+    //
+    // That question is the ENGINE's, asked in the order the intent elicits its
+    // slots: a dialog the FUNCTION is conducting ([`Conducted::ByCodeHook`]) has
+    // none of it outstanding, so the step is decided over the stages that follow
+    // the elicitation instead and a slot the function did not elicit is left with
+    // no value.
+    if let Some(unfilled) =
+        next_unfilled(authored, slots).filter(|_| conducted == Conducted::ByLex)
+    {
         return DecidedStep {
             intent_state: Some(INTENT_STATE_IN_PROGRESS.to_string()),
             confirmation_state: held_confirmation,
@@ -864,7 +910,7 @@ fn fulfilment_step(authored: &ModelIntent, confirmation_state: Option<String>) -
 /// utterance is matched afresh against the locale's intents, it answers no prompt
 /// that intent is no longer asking, and the intent it reaches is ACTIVATED again,
 /// whichever intent that is.
-fn conducting(state: &SessionState) -> Option<&Intent> {
+pub(crate) fn conducting(state: &SessionState) -> Option<&Intent> {
     let intent = state.intent.as_ref()?;
     if intent.state.as_deref().is_some_and(ended_dialog) {
         return None;
@@ -893,10 +939,17 @@ pub(crate) fn ended_dialog(intent_state: &str) -> bool {
 /// and the slots that state holds, exactly as [`decide_step`] decides the step of
 /// a turn the engine planned alone. A state naming no intent proposes no step,
 /// since there is no dialog to continue.
+///
+/// `conducted` is whose step the dialog the function handed back STOOD on
+/// ([`Conducted`]): a dialog the engine was conducting carries on through the
+/// engine's own ordering, and one a function had taken over goes on to the stage
+/// that follows the elicitation, since the engine has no question of its own left
+/// outstanding for it.
 pub fn delegated_step(
     model: &BotLocaleModel,
     state: &SessionState,
     elicited: Option<&SlotElicitation>,
+    conducted: Conducted,
 ) -> Option<DecidedStep> {
     let intent = state.intent.as_ref()?;
     // A function that ENDED the dialog delegated nothing: "the bot has completed
@@ -923,6 +976,7 @@ pub fn delegated_step(
         // The function's answer is not an utterance, so it answers no question
         // the dialog was waiting on.
         None,
+        conducted,
     ))
     .map(|decided| DecidedStep {
         // Rule 7: the step's messages carry the dialog's own slot values,
@@ -1694,10 +1748,15 @@ fn overlap(pattern: &[PatternToken], said: &[Token]) -> f64 {
 #[cfg(test)]
 mod tests {
     //! Rule 7 over the forms an authored message takes, where the end-to-end
-    //! dialog that sends one is driven in `tests/all/intent_confirmation.rs`.
+    //! dialog that sends one is driven in `tests/all/intent_confirmation.rs`, and
+    //! Rule 3 over WHO is conducting the dialog a code hook handed back
+    //! ([`Conducted`]), whose own end-to-end conversation needs the function that
+    //! conducts it and so is driven in
+    //! `core/router/tests/all/lexv2_runtime_dialog_steps.rs`.
 
     use super::*;
     use crate::ops::types::ImageResponseCard;
+    use crate::state::bot_model::{ModelConfirmation, ModelFulfillment};
 
     /// The slot the conversation filled, and one it declares without a value:
     /// "if a slot has not been filled, the value is null" (`Intent$slots`).
@@ -1807,5 +1866,210 @@ mod tests {
             ("Book a suite room", Some("For {Nights} nights")),
             "a card's title and subtitle carry the dialog's slot values, got {card:?}"
         );
+    }
+
+    /// One slot of the intent below: `Required` or not, under a slot type that
+    /// reads back whatever is said for it.
+    fn model_slot(name: &str, required: bool) -> ModelSlot {
+        ModelSlot {
+            name: name.to_string(),
+            required,
+            prompt_messages: vec![plain(&format!("Which {name}?"))],
+            max_retries: 2,
+            failure_messages: Vec::new(),
+            slot_type: None,
+            allow_multiple_values: false,
+            built_in_slot_type: Some("AMAZON.AlphaNumeric".to_string()),
+            obfuscated: false,
+            sub_slots: Vec::new(),
+            elicitation_code_hook: None,
+            capture_code_hook: None,
+        }
+    }
+
+    /// The intent a hand-back is decided for: two `Required` slots in the order
+    /// its `slotPriorities` elicits them, one slot it does not require, and a
+    /// fulfilment that is a function's — so a dialog that reaches the fulfilment
+    /// is "ready to fulfill the intent" rather than completed by the bot.
+    fn handed_back_intent(confirmed: bool) -> ModelIntent {
+        ModelIntent {
+            name: "ShipParcel".to_string(),
+            parent_intent_signature: None,
+            sample_utterances: vec!["ship a parcel".to_string()],
+            slots: vec![
+                model_slot("Speed", true),
+                model_slot("Wrap", true),
+                model_slot("Note", false),
+            ],
+            confirmation: confirmed.then(|| ModelConfirmation {
+                active: true,
+                prompt_messages: vec![plain("Shall I ship it?")],
+                max_retries: 2,
+                declination_messages: Vec::new(),
+                failure_messages: Vec::new(),
+                code_hook: None,
+                elicitation_code_hook: None,
+            }),
+            closing_messages: Vec::new(),
+            fulfillment: Some(ModelFulfillment {
+                enabled: true,
+                success_messages: Vec::new(),
+                failure_messages: Vec::new(),
+                timeout_messages: Vec::new(),
+            }),
+            dialog_by_code_hook: true,
+            initial_response_code_hook: None,
+            input_contexts: Vec::new(),
+            output_contexts: Vec::new(),
+        }
+    }
+
+    /// The dialog state a function handed back: the intent it is still on, with
+    /// a value for each slot of `filled` and none for the rest.
+    fn handed_back_state(intent: &ModelIntent, has_value: &[&str]) -> SessionState {
+        SessionState {
+            intent: Some(Intent {
+                name: intent.name.clone(),
+                slots: Some(
+                    has_value
+                        .iter()
+                        .map(|name| {
+                            (
+                                (*name).to_string(),
+                                filled(Value {
+                                    original_value: Some((*name).to_lowercase()),
+                                    interpreted_value: Some((*name).to_lowercase()),
+                                    resolved_values: Some(vec![(*name).to_lowercase()]),
+                                }),
+                            )
+                        })
+                        .collect(),
+                ),
+                state: Some(INTENT_STATE_IN_PROGRESS.to_string()),
+                confirmation_state: None,
+            }),
+            ..SessionState::default()
+        }
+    }
+
+    /// One row of the table below: the case, who conducted the dialog, whether
+    /// the intent is confirmed before it is fulfilled, the slots that have a
+    /// value, and the step owed — its dialog action, the slot it elicits, and
+    /// the state it leaves the intent in.
+    type HandBackRow<'a> = (
+        &'a str,
+        Conducted,
+        bool,
+        &'a [&'a str],
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+    );
+
+    /// RULE (Rule 3, over who is conducting the dialog): the elicitation of the
+    /// intent's remaining required slots is the ENGINE's own question, so a
+    /// delegated step is decided over `slotPriorities` only while Amazon Lex V2
+    /// is the one conducting the dialog; a dialog a code hook took over by naming
+    /// a step of its own is not sent back to that ordering and goes on to the
+    /// stage that follows it — the intent's confirmation where it authors one,
+    /// else its fulfilment — with the slots nothing elicited left unfilled.
+    #[test]
+    fn a_handed_back_step_follows_the_slot_order_only_while_lex_conducts_the_dialog() {
+        // (case, who conducted the dialog, whether the intent is confirmed
+        //  first, the slots the dialog has filled, the step it ends on, the slot
+        //  it elicits, the state it leaves the intent in) — the rows differ along
+        //  the conductor, how many of the intent's required slots are still
+        //  unfilled and which, and whether a stage stands between the
+        //  elicitation and the fulfilment.
+        let rows: [HandBackRow; 7] = [
+            (
+                "Lex conducts and nothing is filled",
+                Conducted::ByLex,
+                false,
+                &[],
+                DIALOG_ACTION_ELICIT_SLOT,
+                Some("Speed"),
+                INTENT_STATE_IN_PROGRESS,
+            ),
+            (
+                "Lex conducts with the lower-priority slot filled",
+                Conducted::ByLex,
+                false,
+                &["Wrap"],
+                DIALOG_ACTION_ELICIT_SLOT,
+                Some("Speed"),
+                INTENT_STATE_IN_PROGRESS,
+            ),
+            (
+                "the hook conducts with the lower-priority slot filled",
+                Conducted::ByCodeHook,
+                false,
+                &["Wrap"],
+                DIALOG_ACTION_CLOSE,
+                None,
+                INTENT_STATE_READY_FOR_FULFILLMENT,
+            ),
+            (
+                "the hook conducts and nothing is filled",
+                Conducted::ByCodeHook,
+                false,
+                &[],
+                DIALOG_ACTION_CLOSE,
+                None,
+                INTENT_STATE_READY_FOR_FULFILLMENT,
+            ),
+            (
+                "the hook conducts an intent that is confirmed first",
+                Conducted::ByCodeHook,
+                true,
+                &["Wrap"],
+                DIALOG_ACTION_CONFIRM_INTENT,
+                None,
+                INTENT_STATE_IN_PROGRESS,
+            ),
+            (
+                "Lex conducts an intent whose confirmation is still due",
+                Conducted::ByLex,
+                true,
+                &["Speed", "Wrap"],
+                DIALOG_ACTION_CONFIRM_INTENT,
+                None,
+                INTENT_STATE_IN_PROGRESS,
+            ),
+            (
+                // Both conductors agree once no required slot is outstanding:
+                // the slot the intent does not require is elicited by neither.
+                "Lex conducts with every required slot filled",
+                Conducted::ByLex,
+                false,
+                &["Speed", "Wrap"],
+                DIALOG_ACTION_CLOSE,
+                None,
+                INTENT_STATE_READY_FOR_FULFILLMENT,
+            ),
+        ];
+
+        for (case, conducted, confirmed, filled, action, elicited, intent_state) in rows {
+            let intent = handed_back_intent(confirmed);
+            let state = handed_back_state(&intent, filled);
+            let model = BotLocaleModel {
+                nlu_intent_confidence_threshold: 0.4,
+                voice: None,
+                intents: vec![intent],
+            };
+            let decided = delegated_step(&model, &state, None, conducted)
+                .unwrap_or_else(|| panic!("case {case:?}: a dialog still on an intent is a dialog with a step to decide"));
+            let actual = (
+                decided.dialog_action.r#type.as_str(),
+                decided.dialog_action.slot_to_elicit.as_deref(),
+                decided.intent_state.as_deref(),
+            );
+            assert_eq!(
+                actual,
+                (action, elicited, Some(intent_state)),
+                "case {case:?}: expected {action}/{elicited:?} leaving the intent \
+                 {intent_state}, got {actual:?}"
+            );
+        }
     }
 }
