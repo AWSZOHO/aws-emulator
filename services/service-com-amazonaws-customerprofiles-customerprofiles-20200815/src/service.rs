@@ -56,6 +56,7 @@
 //! ([`crate::state::MAX_UPLOAD_FILE_BYTES`], [`crate::state::MAX_STORED_UPLOAD_FILE_BYTES`]).
 
 pub mod modelled_refusal;
+pub mod requirement_clauses;
 pub mod unreadable_values;
 pub mod wire;
 
@@ -274,18 +275,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // protocol: restJson1 renders a refusal as HTTP 400, which is
         // `BadRequestException`'s modelled status.
         //
-        // The value half of a clause about a member the model marks `@sensitive` is dropped
-        // by the same decision that layer makes (`modelled_refusal::withholds_value`), so
-        // one member is never disclosed by whichever of the two seams worded the refusal.
+        // The value half of a clause about a member the model marks `@sensitive`, the value
+        // half of a clause about a `@range` bound, and the expression a `@pattern` clause
+        // quotes are all the same module's decision ([`requirement_clauses`]) as that
+        // layer's, so one member is never disclosed — and one clause never worded two ways —
+        // by whichever of the two seams worded the refusal.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: "BadRequestException".to_string(),
-                message: ::service_common::validation_message::aws_validation_refusal_withholding(
-                    &Refusal::Invalid(violations.clone()),
-                    modelled_refusal::withholds_value,
-                )
-                .map(|refused| refused.message)
-                .unwrap_or_else(|| "The input you provided is invalid.".to_string()),
+                message:
+                    ::service_common::validation_message::aws_validation_refusal_withholding_violations_with(
+                        &Refusal::Invalid(violations.clone()),
+                        requirement_clauses::published_pattern,
+                        requirement_clauses::withholds_value,
+                    )
+                    .map(|refused| refused.message)
+                    .unwrap_or_else(|| "The input you provided is invalid.".to_string()),
             }),
             // Authentication is not this service's concern; the framework's 403 wording
             // is already what a caller needs.

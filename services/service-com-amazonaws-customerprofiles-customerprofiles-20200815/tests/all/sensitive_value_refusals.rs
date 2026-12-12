@@ -114,8 +114,12 @@ async fn a_clause_about_a_sensitive_member_states_no_value() {
 /// the trait and not on the kind of member.
 ///
 /// The members are `SearchProfilesRequest$AdditionalSearchKeys` (`additionalSearchKeysList`,
-/// `@length` 1..4) and `ListDomainsRequest$MaxResults` (`maxSize100`, 1..100), per
-/// `smithy_query(query="operation", operation="SearchProfiles,ListDomains")`.
+/// `@length` 1..4) and `SearchProfilesRequest$LogicalOperator` (`logicalOperator`, which the
+/// model does not mark sensitive), per `smithy_query(query="operation",
+/// operation="SearchProfiles")`. The ONE class whose clause states no value for a
+/// non-sensitive member is the `@range` bound, which `tests/all/modelled_refusal_envelope.rs`
+/// covers: that is a property of the constraint class and not of the member, which is why
+/// neither row here is one.
 #[tokio::test]
 async fn a_clause_about_a_member_the_model_does_not_mark_sensitive_states_its_value() {
     let emulator = Emulator::new();
@@ -144,19 +148,23 @@ async fn a_clause_about_a_member_the_model_does_not_mark_sensitive_states_its_va
 
     let stated = refusal(
         &emulator,
-        "a page size below its floor",
-        "GET",
-        "/domains?max-results=0",
-        None,
+        "an operator outside its enumerated set",
+        "POST",
+        &format!("/domains/{DOMAIN}/profiles/search"),
+        Some(json!({
+            "KeyName": "_account",
+            "Values": ["A-1"],
+            "LogicalOperator": "XOR",
+        })),
     )
     .await;
     assert_eq!(
         stated,
         one_error(
-            "Value '0' at 'maxResults' failed to satisfy constraint: \
-             Member must have value greater than or equal to 1"
+            "Value 'XOR' at 'logicalOperator' failed to satisfy constraint: \
+             Member must satisfy enum value set: [OR, AND]"
         ),
-        "case \"a page size below its floor\": expected the clause to quote the number, \
-         got {stated:?}"
+        "case \"an operator outside its enumerated set\": expected the clause to quote the \
+         value, got {stated:?}"
     );
 }

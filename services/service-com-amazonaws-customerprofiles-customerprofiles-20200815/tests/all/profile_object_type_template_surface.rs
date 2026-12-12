@@ -37,10 +37,19 @@ const BAD_REQUEST: &str = "BadRequestException";
 /// The shape a reference to a template the catalogue does not list is refused as.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// AWS's validation envelope over one clause.
+/// AWS's validation envelope over one clause that quotes the value it was about.
 fn one_error(value: &str, member: &str, requirement: &str) -> String {
     format!(
         "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: {requirement}"
+    )
+}
+
+/// AWS's validation envelope over one clause that states NO value: the form this service
+/// words a `@range` bound in (see `tests/all/modelled_refusal_envelope.rs`).
+fn one_bound_error(member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy \
          constraint: {requirement}"
     )
 }
@@ -306,7 +315,9 @@ async fn a_template_id_the_catalogue_does_not_list_is_not_found() {
 }
 
 /// RULE over the listing's two pagination arguments: a page size outside `1..100` or a
-/// token longer than 1024 is refused as `BadRequestException` naming the bound it broke.
+/// token longer than 1024 is refused as `BadRequestException` naming the bound it broke —
+/// the page size with no value quoted, as this service words every `@range` bound, and the
+/// token with the value it carried.
 ///
 /// Both bounds are driven AT their published value and one past it.
 #[tokio::test]
@@ -335,7 +346,7 @@ async fn the_template_listing_refuses_a_page_size_or_token_outside_its_modelled_
             &emulator,
             case,
             &format!("/templates?max-results={submitted}"),
-            &one_error(submitted, "maxResults", requirement),
+            &one_bound_error("maxResults", requirement),
         )
         .await;
     }

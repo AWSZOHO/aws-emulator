@@ -117,11 +117,14 @@ pub fn domain_layout_not_found(layout_definition_name: &str) -> String {
 
 /// The `ResourceNotFoundException` message the DOMAIN-LAYOUT operations word an absent
 /// domain with: the operations bound under `/domains/{DomainName}/layouts` report that
-/// absence in the sentence this service's domain-scoped operations share
-/// ([`super::domain_not_found`]), whose only variable part is the `DomainName` the
-/// request's URI label carried.
+/// absence in the sentence that names the domain "with name" and ends plainly "not found"
+/// ([`super::domain_with_name_not_found`]), whose only variable part is the `DomainName` the
+/// request's URI label carried. Shared by every operation of that surface, so the same
+/// absent name reads the same whichever of them was called — the form the rest of this
+/// surface's refusals take too ([`domain_layout_exists`], [`domain_layout_does_not_exist`],
+/// which both name the layout "with name").
 pub fn domain_layout_domain_not_found(domain_name: &str) -> String {
-    super::domain_not_found(domain_name)
+    super::domain_with_name_not_found(domain_name)
 }
 
 /// The `BadRequestException` message for a layout name the domain already holds: the

@@ -43,6 +43,15 @@ const STATS_SHAPE: &str = "com.amazonaws.customerprofiles#DomainStats";
 /// The member this crate declares locally, which the snapshot does not.
 const LOCAL_MEMBER: &str = "PendingIngestionObjectCount";
 
+/// The shapes the overlay restates with a value set of its OWN, because the live service
+/// admits values the snapshot does not declare. They are checked against the snapshot by
+/// `tests/all/service_enum_value_sets.rs` (which requires every modelled value to survive
+/// in them) rather than for equality here.
+const WIDENED_VALUE_SETS: &[&str] = &[
+    "com.amazonaws.customerprofiles#LayoutType",
+    "com.amazonaws.customerprofiles#WorkflowType",
+];
+
 /// The shapes of one model file, by shape id.
 fn shapes(model: &str) -> Map<String, Value> {
     serde_json::from_str::<Value>(model)
@@ -126,13 +135,19 @@ fn the_overlay_restates_the_snapshot_and_adds_one_member() {
 }
 
 /// Every other shape the overlay restates is declared as the snapshot declares it — so the
-/// local declaration cannot drift from the model it stands in for.
+/// local declaration cannot drift from the model it stands in for. The shapes whose value
+/// set the service widens ([`WIDENED_VALUE_SETS`]) are the one exception, checked in the
+/// suite named on that constant.
 #[test]
 fn every_other_shape_the_overlay_restates_matches_the_snapshot() {
     let snapshot = shapes(SNAPSHOT);
     let overlay = shapes(OVERLAY);
 
-    let restated: Vec<&String> = overlay.keys().filter(|id| *id != STATS_SHAPE).collect();
+    let restated: Vec<&String> = overlay
+        .keys()
+        .filter(|id| *id != STATS_SHAPE)
+        .filter(|id| !WIDENED_VALUE_SETS.contains(&id.as_str()))
+        .collect();
     assert!(
         !restated.is_empty(),
         "case \"the overlay\": expected it to restate the shape the members target"

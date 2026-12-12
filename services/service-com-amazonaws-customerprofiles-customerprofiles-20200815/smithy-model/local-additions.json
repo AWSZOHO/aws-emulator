@@ -29,6 +29,283 @@
     "com.amazonaws.customerprofiles#long": {
       "type": "long",
       "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.customerprofiles#LayoutType": {
+      "type": "enum",
+      "members": {
+        "PROFILE_EXPLORER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PROFILE_EXPLORER" }
+        },
+        "INSIGHTS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INSIGHTS" }
+        }
+      }
+    },
+    "com.amazonaws.customerprofiles#WorkflowType": {
+      "type": "enum",
+      "members": {
+        "APPFLOW_INTEGRATION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "APPFLOW_INTEGRATION" }
+        },
+        "GLUE_INTEGRATION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GLUE_INTEGRATION" }
+        },
+        "REPLACE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "REPLACE" }
+        }
+      }
+    },
+    "com.amazonaws.customerprofiles#CreateDomainLayout": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.customerprofiles#CreateDomainLayoutRequest" },
+      "output": { "target": "com.amazonaws.customerprofiles#CreateDomainLayoutResponse" },
+      "errors": [
+        { "target": "com.amazonaws.customerprofiles#AccessDeniedException" },
+        { "target": "com.amazonaws.customerprofiles#BadRequestException" },
+        { "target": "com.amazonaws.customerprofiles#InternalServerException" },
+        { "target": "com.amazonaws.customerprofiles#ResourceNotFoundException" },
+        { "target": "com.amazonaws.customerprofiles#ThrottlingException" }
+      ],
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/domains/{DomainName}/layouts/{LayoutDefinitionName}",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.customerprofiles#UpdateDomainLayout": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.customerprofiles#UpdateDomainLayoutRequest" },
+      "output": { "target": "com.amazonaws.customerprofiles#UpdateDomainLayoutResponse" },
+      "errors": [
+        { "target": "com.amazonaws.customerprofiles#AccessDeniedException" },
+        { "target": "com.amazonaws.customerprofiles#BadRequestException" },
+        { "target": "com.amazonaws.customerprofiles#InternalServerException" },
+        { "target": "com.amazonaws.customerprofiles#ResourceNotFoundException" },
+        { "target": "com.amazonaws.customerprofiles#ThrottlingException" }
+      ],
+      "traits": {
+        "smithy.api#http": {
+          "method": "PUT",
+          "uri": "/domains/{DomainName}/layouts/{LayoutDefinitionName}",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.customerprofiles#ListWorkflows": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.customerprofiles#ListWorkflowsRequest" },
+      "output": { "target": "com.amazonaws.customerprofiles#ListWorkflowsResponse" },
+      "errors": [
+        { "target": "com.amazonaws.customerprofiles#AccessDeniedException" },
+        { "target": "com.amazonaws.customerprofiles#BadRequestException" },
+        { "target": "com.amazonaws.customerprofiles#InternalServerException" },
+        { "target": "com.amazonaws.customerprofiles#ResourceNotFoundException" },
+        { "target": "com.amazonaws.customerprofiles#ThrottlingException" }
+      ],
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/domains/{DomainName}/workflows",
+          "code": 200
+        }
+      }
+    },
+    "com.amazonaws.customerprofiles#CreateDomainLayoutRequest": {
+      "type": "structure",
+      "members": {
+        "DomainName": {
+          "target": "com.amazonaws.customerprofiles#name",
+          "traits": { "smithy.api#required": {}, "smithy.api#httpLabel": {} }
+        },
+        "LayoutDefinitionName": {
+          "target": "com.amazonaws.customerprofiles#name",
+          "traits": { "smithy.api#required": {}, "smithy.api#httpLabel": {} }
+        },
+        "Description": {
+          "target": "com.amazonaws.customerprofiles#sensitiveText",
+          "traits": { "smithy.api#required": {} }
+        },
+        "DisplayName": {
+          "target": "com.amazonaws.customerprofiles#displayName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "IsDefault": {
+          "target": "com.amazonaws.customerprofiles#boolean",
+          "traits": { "smithy.api#default": false }
+        },
+        "LayoutType": {
+          "target": "com.amazonaws.customerprofiles#LayoutType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Layout": {
+          "target": "com.amazonaws.customerprofiles#sensitiveString1To2000000",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Tags": {
+          "target": "com.amazonaws.customerprofiles#TagMap"
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.customerprofiles#UpdateDomainLayoutRequest": {
+      "type": "structure",
+      "members": {
+        "DomainName": {
+          "target": "com.amazonaws.customerprofiles#name",
+          "traits": { "smithy.api#required": {}, "smithy.api#httpLabel": {} }
+        },
+        "LayoutDefinitionName": {
+          "target": "com.amazonaws.customerprofiles#name",
+          "traits": { "smithy.api#required": {}, "smithy.api#httpLabel": {} }
+        },
+        "Description": {
+          "target": "com.amazonaws.customerprofiles#sensitiveText"
+        },
+        "DisplayName": {
+          "target": "com.amazonaws.customerprofiles#displayName"
+        },
+        "IsDefault": {
+          "target": "com.amazonaws.customerprofiles#boolean",
+          "traits": { "smithy.api#default": false }
+        },
+        "LayoutType": {
+          "target": "com.amazonaws.customerprofiles#LayoutType"
+        },
+        "Layout": {
+          "target": "com.amazonaws.customerprofiles#sensitiveString1To2000000"
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.customerprofiles#ListWorkflowsRequest": {
+      "type": "structure",
+      "members": {
+        "DomainName": {
+          "target": "com.amazonaws.customerprofiles#name",
+          "traits": { "smithy.api#required": {}, "smithy.api#httpLabel": {} }
+        },
+        "WorkflowType": {
+          "target": "com.amazonaws.customerprofiles#WorkflowType"
+        },
+        "Status": {
+          "target": "com.amazonaws.customerprofiles#Status"
+        },
+        "QueryStartDate": {
+          "target": "com.amazonaws.customerprofiles#timestamp"
+        },
+        "QueryEndDate": {
+          "target": "com.amazonaws.customerprofiles#timestamp"
+        },
+        "NextToken": {
+          "target": "com.amazonaws.customerprofiles#token",
+          "traits": { "smithy.api#httpQuery": "next-token" }
+        },
+        "MaxResults": {
+          "target": "com.amazonaws.customerprofiles#maxSize100",
+          "traits": { "smithy.api#httpQuery": "max-results" }
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.customerprofiles#Status": {
+      "type": "enum",
+      "members": {
+        "NOT_STARTED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NOT_STARTED" }
+        },
+        "IN_PROGRESS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "IN_PROGRESS" }
+        },
+        "COMPLETE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "COMPLETE" }
+        },
+        "FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "FAILED" }
+        },
+        "SPLIT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SPLIT" }
+        },
+        "RETRY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RETRY" }
+        },
+        "CANCELLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CANCELLED" }
+        }
+      }
+    },
+    "com.amazonaws.customerprofiles#name": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 64 },
+        "smithy.api#pattern": "^[a-zA-Z0-9_-]+$"
+      }
+    },
+    "com.amazonaws.customerprofiles#displayName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[a-zA-Z_][a-zA-Z_0-9-\\s]*$"
+      }
+    },
+    "com.amazonaws.customerprofiles#sensitiveText": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1000 },
+        "smithy.api#sensitive": {}
+      }
+    },
+    "com.amazonaws.customerprofiles#sensitiveString1To2000000": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2000000 },
+        "smithy.api#sensitive": {}
+      }
+    },
+    "com.amazonaws.customerprofiles#token": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1024 } }
+    },
+    "com.amazonaws.customerprofiles#maxSize100": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 100 } }
+    },
+    "com.amazonaws.customerprofiles#boolean": {
+      "type": "boolean",
+      "traits": { "smithy.api#default": false }
+    },
+    "com.amazonaws.customerprofiles#timestamp": {
+      "type": "timestamp"
+    },
+    "com.amazonaws.customerprofiles#TagMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.customerprofiles#TagKey" },
+      "value": { "target": "com.amazonaws.customerprofiles#TagValue" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 50 } }
+    },
+    "com.amazonaws.customerprofiles#TagKey": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^(?!aws:)[a-zA-Z+-=._:/]+$"
+      }
+    },
+    "com.amazonaws.customerprofiles#TagValue": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 256 } }
     }
   }
 }

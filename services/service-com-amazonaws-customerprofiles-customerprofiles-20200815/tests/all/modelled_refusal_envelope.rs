@@ -11,10 +11,10 @@
 //! * a value the model's own constraints refuse is stated in AWS's validation envelope,
 //!   `<n> validation error(s) detected: Value '<value>' at '<member path>' failed to
 //!   satisfy constraint: <requirement>`, with the value withheld for a member the model
-//!   marks `@sensitive`, an enumerated type's value set listed in the order the layer in
-//!   front of the service walks its own table of the admissible values, and a `@pattern`
-//!   quoted as the model declares it for a value bound to the request URI and without its
-//!   whole-value anchors for a BODY member;
+//!   marks `@sensitive` and for a `@range` bound, an enumerated type's value set listed in
+//!   the order the layer in front of the service walks its own table of the admissible
+//!   values, and a `@pattern` quoted as the service publishes it for the violated member's
+//!   target type;
 //! * a value whose JSON type the member it is bound to cannot be read from never became an
 //!   input at all, so it is stated as the class it was sent as and the modelled type it
 //!   could not become: `<CLASS>_VALUE can not be converted to a <Type>`.
@@ -56,15 +56,18 @@ async fn refused(emulator: &Emulator, rows: Vec<Row>) {
         assert_eq!(
             (status, error_code(&body), error_type.as_str()),
             (400, BAD_REQUEST, BAD_REQUEST),
-            "case {:?}: expected 400 {BAD_REQUEST} in the body and the error-type header, \
-             got {status} {error_type:?} {body:?}",
-            row.case
+            "case {:?} ({} {}): expected 400 {BAD_REQUEST} in the body and the error-type \
+             header, got {status} {error_type:?} {body:?}",
+            row.case,
+            row.method,
+            row.path
         );
         let stated = error_message(&body);
         assert_eq!(
             stated, row.message,
-            "case {:?}: expected the Message {:?}, got {stated:?} (whole body {body:?})",
-            row.case, row.message
+            "case {:?} ({} {}): expected the Message {:?}, got {stated:?} \
+             (whole body {body:?})",
+            row.case, row.method, row.path, row.message
         );
     }
 }
@@ -79,18 +82,25 @@ fn clause(value: &str, member: &str, requirement: &str) -> String {
     format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
 }
 
-/// The clause for a member the model marks `@sensitive`, whose value is NOT echoed.
+/// The clause that states NO value: the form this service words a clause about a member the
+/// model marks `@sensitive` in, and the form it words every `@range` bound in.
 fn withheld_clause(member: &str, requirement: &str) -> String {
     format!("Value at '{member}' failed to satisfy constraint: {requirement}")
 }
 
-/// RULE over the `@range` class, on both halves of a request: the clause names the
-/// submitted number, the member path and the modelled bound it broke. The rows differ along
-/// which bound was broken (floor, ceiling), where the value travels (an `@httpQuery`
-/// parameter, a body member), and which operation carries it — `ListDomains$MaxResults`
-/// (`maxSize100`, 1..100) and `CreateDomain`/`UpdateDomain$DefaultExpirationDays`
-/// (`expirationDaysInteger`, 1..1098), per `smithy_query(query="operation",
-/// operation="ListDomains,CreateDomain,UpdateDomain")`; each bound is tested AT the value
+/// RULE over the `@range` class, on both halves of a request: the clause names the member
+/// path and the modelled bound it broke and states NO value — that half is what a `@range`
+/// violation of this service withholds, where a `@pattern`, an enumerated set and a
+/// `@length` all quote the value the request carried.
+///
+/// The rows differ along which bound was broken (floor, ceiling), where the value travels
+/// (an `@httpQuery` parameter, a body member), and which operation carries it —
+/// `ListDomains$MaxResults` (`maxSize100`, 1..100), `ListRecommenders$MaxResults`
+/// (`ListRecommendersRequestMaxResultsInteger`, 1..100),
+/// `ListRecommenderSchemas$MaxResults` (`maxSize100`) and
+/// `CreateDomain`/`UpdateDomain$DefaultExpirationDays` (`expirationDaysInteger`, 1..1098),
+/// per `smithy_query(query="operation", operation="ListDomains,ListRecommenders,
+/// ListRecommenderSchemas,CreateDomain,UpdateDomain")`; each bound is tested AT the value
 /// one past it.
 #[tokio::test]
 async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke() {
@@ -98,7 +108,8 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
     emulator.create_domain(DOMAIN, 90).await;
 
     let mut rows = Vec::new();
-    // (case, the submitted number, the bound sentence) for the query-bound page size.
+    // (case, the submitted number, the bound sentence) for the query-bound page size, on
+    // each listing that publishes one.
     for (case, submitted, requirement) in [
         ("a page size below the floor", "0", "Member must have value greater than or equal to 1"),
         (
@@ -112,13 +123,25 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
             "Member must have value greater than or equal to 1",
         ),
     ] {
-        rows.push(Row {
-            case,
-            method: "GET",
-            path: format!("/domains?max-results={submitted}"),
-            body: None,
-            message: one_error(&clause(submitted, "maxResults", requirement)),
-        });
+        for (_surface, path) in [
+            ("domains", format!("/domains?max-results={submitted}")),
+            (
+                "recommenders",
+                format!("/domains/{DOMAIN}/recommenders?max-results={submitted}"),
+            ),
+            (
+                "recommender schemas",
+                format!("/domains/{DOMAIN}/recommender-schemas?max-results={submitted}"),
+            ),
+        ] {
+            rows.push(Row {
+                case,
+                method: "GET",
+                path,
+                body: None,
+                message: one_error(&withheld_clause("maxResults", requirement)),
+            });
+        }
     }
     // The same class on a BODY member, on the create and the update that share the bound.
     for (case, submitted, requirement) in [
@@ -133,11 +156,7 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
             "Member must have value less than or equal to 1098",
         ),
     ] {
-        let message = one_error(&clause(
-            &submitted.to_string(),
-            "defaultExpirationDays",
-            requirement,
-        ));
+        let message = one_error(&withheld_clause("defaultExpirationDays", requirement));
         rows.push(Row {
             case,
             method: "POST",
@@ -158,19 +177,25 @@ async fn a_number_outside_its_modelled_range_is_refused_with_the_bound_it_broke(
 }
 
 /// RULE over the `@pattern` class: the clause names the submitted value, the member path
-/// and the expression the value had to satisfy — quoted as the model declares it for a
-/// value bound to the request URI, and without the whole-value `^`/`$` for a BODY member.
+/// and the expression the value had to satisfy — the expression this service PUBLISHES for
+/// the violated member's target type, which is the modelled one for every type of this model
+/// but the 32-character hex id, whose refusals quote it without the whole-value `^`/`$`
+/// (`src/service/requirement_clauses.rs`). Where the value travelled decides nothing: a
+/// body member's expression is quoted whole for one type and anchor-free for another.
 ///
-/// The rows differ along the binding (an `@httpLabel` path segment, a body member), the
-/// expression (`name`'s `^[a-zA-Z0-9_-]+$`, `uuid`'s `^[a-f0-9]{32}$`, per
-/// `smithy_query(query="shape", shape="name,uuid")`) and the shape of the rejected value.
+/// The rows differ along the type (`name`'s `^[a-zA-Z0-9_-]+$`, `displayName`'s
+/// `^[a-zA-Z_][a-zA-Z_0-9-\s]*$`, `typeName`'s `^[a-zA-Z_][a-zA-Z_0-9-]*$` and `uuid`'s
+/// `^[a-f0-9]{32}$`, per `smithy_query(query="shape",
+/// shape="name,displayName,typeName,uuid")`), the binding (an `@httpLabel` path segment, a
+/// body member) and the shape of the rejected value.
 #[tokio::test]
 async fn a_value_outside_its_modelled_pattern_is_refused_with_the_expression() {
     let emulator = Emulator::new();
     emulator.create_domain(DOMAIN, 90).await;
 
     let mut rows = Vec::new();
-    // A value bound to the request URI: the expression is quoted as the model writes it.
+    // A value bound to the request URI, on two types: the expression is quoted as the model
+    // writes it.
     for (case, submitted) in [
         ("a domain name carrying dots", "probe.ccp.ad.5a90d3e6"),
         ("a domain name carrying a tilde", "probe~ccp"),
@@ -188,7 +213,42 @@ async fn a_value_outside_its_modelled_pattern_is_refused_with_the_expression() {
             )),
         });
     }
-    // A BODY member: the expression is quoted without the pair the model wraps it in.
+    for (case, submitted) in [
+        ("a calculated-attribute name opening with a digit", "9lives"),
+        ("a calculated-attribute name carrying a dot", "nine.lives"),
+    ] {
+        rows.push(Row {
+            case,
+            method: "PUT",
+            path: format!("/domains/{DOMAIN}/calculated-attributes/{submitted}"),
+            body: Some(json!({ "DisplayName": "Nine lives" })),
+            message: one_error(&clause(
+                submitted,
+                "calculatedAttributeName",
+                "Member must satisfy regular expression pattern: ^[a-zA-Z_][a-zA-Z_0-9-]*$",
+            )),
+        });
+    }
+    // A BODY member whose type's expression the service publishes as modelled: the anchors
+    // are quoted back.
+    for (case, submitted) in [
+        ("a display name opening with a digit", "9 lives"),
+        ("a display name carrying a dot", "Nine.lives"),
+    ] {
+        rows.push(Row {
+            case,
+            method: "PUT",
+            path: format!("/domains/{DOMAIN}/calculated-attributes/ninelives"),
+            body: Some(json!({ "DisplayName": submitted })),
+            message: one_error(&clause(
+                submitted,
+                "displayName",
+                r"Member must satisfy regular expression pattern: ^[a-zA-Z_][a-zA-Z_0-9-\s]*$",
+            )),
+        });
+    }
+    // A BODY member whose type's expression the service publishes WITHOUT the pair the
+    // model wraps it in.
     for (case, submitted) in [
         ("a profile id that is not hex at all", "not-a-profile-id".to_string()),
         ("a profile id in upper-case hex", "A".repeat(32)),

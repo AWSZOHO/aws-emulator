@@ -25,7 +25,9 @@ use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::LAY
 
 use crate::domain_profile_lifecycle::{error_code, error_message, Emulator};
 
-/// The one `LayoutType` the model admits (`LayoutType`, one of: PROFILE_EXPLORER).
+/// The `LayoutType` these rows carry. The whole set the service admits — which the overlay
+/// model declares and the snapshot does not — is driven by
+/// `tests/all/service_enum_value_sets.rs`.
 const LAYOUT_TYPE: &str = "PROFILE_EXPLORER";
 
 /// `CreateDomainLayout` over the wire:
@@ -821,7 +823,10 @@ async fn an_absent_domain_or_layout_is_refused() {
                 "case {case:?}: expected ResourceNotFoundException from {operation}, got \
                  {refused:?}"
             );
-            let expected = format!("Domain {domain} is not found");
+            // The sentence this surface words an absent domain with: the domain named
+            // "with name", ending plainly "not found" (recorded for CreateDomainLayout and
+            // shared by every operation under `/domains/{DomainName}/layouts`).
+            let expected = format!("Domain with name {domain} not found");
             assert_eq!(
                 error_message(&refused),
                 expected,

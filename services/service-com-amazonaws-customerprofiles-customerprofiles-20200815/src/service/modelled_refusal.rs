@@ -48,7 +48,7 @@
 //! the generated `ErasedOperation::run`, which owns deserialize -> validate -> handle ->
 //! serialize, telemetry and every modelled error.
 //!
-//! THE TWO RENDERINGS THIS SERVICE CHOOSES, which the envelope and the clauses are
+//! THE THREE RENDERINGS THIS SERVICE CHOOSES, which the envelope and the clauses are
 //! otherwise entirely the framework's and the shared renderer's:
 //!
 //! * **an enumerated type's value set is listed in the order the layer in front of this
@@ -57,17 +57,14 @@
 //!   is a property of the TYPE — computed from the declared values themselves — so every
 //!   member targeting one enum is stated alike and a type the model gains needs no entry
 //!   anywhere;
-//! * **a `@pattern` requirement is quoted as the model declares it for a value bound to the
-//!   request URI, and without the whole-value anchors for a BODY member**
-//!   (`service_common::validation::unanchored`). The two halves of a request are read by
-//!   two layers — the body against the operation's input schema, a path segment or a query
-//!   parameter by the service itself — and the body layer quotes the expression a value has
-//!   to satisfy while the other quotes the expression the model publishes. WHICH half a
-//!   violated member belongs to is read off that operation's own input schema
-//!   (`service_common::front_door::binds_to_body`), which is why this is decided per
-//!   operation here rather than at the service-level refusal seam, where two operations
-//!   binding one member name differently are indistinguishable. The CHECK always runs the
-//!   model's pattern as written; only the quoting differs.
+//! * **a `@pattern` requirement is quoted as this service PUBLISHES it for the violated
+//!   member's target type** ([`super::requirement_clauses::published_pattern`]), which is
+//!   the modelled expression for every type but the ones that module records. Like the
+//!   order above it is a property of the TYPE, so every member targeting one type is stated
+//!   alike. The CHECK always runs the model's pattern as written; only the quoting differs;
+//! * **a clause about a `@range` bound states NO value** — the member and the bound it
+//!   broke ([`super::requirement_clauses::withholds_value`]), a property of the constraint
+//!   CLASS, where every other class states the value the request carried.
 //!
 //! THE ONE HALF OF A CLAUSE THAT IS NEITHER: a member the model marks `@sensitive` is one
 //! the service never discloses, so its clause names the member and the requirement and
@@ -85,20 +82,20 @@
 use std::sync::{Arc, LazyLock};
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
-use aws_smithy_schema::Schema;
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
-use service_common::front_door::binds_to_body;
 use service_common::sensitive_members::WithheldMembers;
-use service_common::validation::{refusing_violations_with_echoes, unanchored};
+use service_common::validation::refusing_violations_with_echoes;
 use service_common::validation_message::{
-    aws_validation_refusal_withholding_with, in_hashed_enum_order,
+    aws_validation_refusal_withholding_violations_with, in_hashed_enum_order,
     quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
-    ServerHttpProtocol, Service, Violation, ViolationKind,
+    ServerHttpProtocol, Service, Violation,
 };
+
+use super::requirement_clauses::{published_pattern, withholds_value as clause_withholds_value};
 
 use crate::ops::types::{BadRequestException, SCHEMA_BAD_REQUEST_EXCEPTION};
 
@@ -364,8 +361,8 @@ fn refusal<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> 
         .or_else(|| constraint_refusal::<O>(protocol, req))
 }
 
-/// AWS's validation envelope over every modelled constraint `req` breaks, in the two
-/// renderings this service chooses (see the module docs), or `None` when it breaks none.
+/// AWS's validation envelope over every modelled constraint `req` breaks, in the renderings
+/// this service chooses (see the module docs), or `None` when it breaks none.
 fn constraint_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -387,36 +384,22 @@ fn constraint_refusal<O: Operation>(
             let quoted = quoting_the_submitted_collection(violation, echo.clone());
             quoting_the_whole_submitted_value(quoted, &echo)
         })
-        .map(|violation| as_this_service_states(O::INPUT_SCHEMA, &in_hashed_enum_order(&violation)))
+        .map(|violation| in_hashed_enum_order(&violation))
         .collect();
     // The envelope, the member paths, the clause and every requirement are the shared
-    // renderer's and the framework's; the `@pattern` quoting is already applied above, so
-    // the expression is passed through here, and the value half of a clause about a
-    // `@sensitive` member is already absent from the violation. Only the MESSAGE is taken:
-    // the code that renderer travels with is `ValidationException`, a shape this model does
-    // not declare, and the code this service answers with is decided in `bad_request` for
-    // every layer alike.
-    aws_validation_refusal_withholding_with(&Refusal::Invalid(stated), str::to_string, |path| {
-        withholds_value(path)
-    })
+    // renderer's and the framework's; the `@pattern` quoting and the value half of a
+    // `@range` clause are the one module's ([`super::requirement_clauses`]), passed in rather
+    // than applied here so this layer and the service-level seam cannot word one clause two
+    // ways. Only the MESSAGE is
+    // taken: the code that renderer travels with is `ValidationException`, a shape this
+    // model does not declare, and the code this service answers with is decided in
+    // `bad_request` for every layer alike.
+    aws_validation_refusal_withholding_violations_with(
+        &Refusal::Invalid(stated),
+        published_pattern,
+        clause_withholds_value,
+    )
     .map(|refused| refused.message)
-}
-
-/// `violation` as this service states it: a `@pattern` broken by a BODY member quoted
-/// without the whole-value anchors the model writes around it, and every other violation —
-/// a `@pattern` broken by a value bound to the request URI included — left exactly as the
-/// framework's walk reported it.
-fn as_this_service_states(input_schema: &Schema, violation: &Violation) -> Violation {
-    let ViolationKind::Pattern(pattern) = &violation.kind else {
-        return violation.clone();
-    };
-    if !binds_to_body(input_schema, &violation.path) {
-        return violation.clone();
-    }
-    Violation {
-        kind: ViolationKind::Pattern(unanchored(pattern)),
-        ..violation.clone()
-    }
 }
 
 /// This service's refusal of an input carrying `message`: HTTP 400 with the prose in the
