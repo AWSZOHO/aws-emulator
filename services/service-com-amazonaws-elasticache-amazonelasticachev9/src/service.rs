@@ -97,9 +97,28 @@
 //! `AccessDenied` before a handler reaches the store. It is asked at the same wrapper the
 //! envelope element is added by ([`query_error_envelope::RequestIdEnvelopeOperation`]), so the
 //! refusal travels in this service's own envelope like every other failure.
+//!
+//! # A request this endpoint's own front door answers
+//!
+//! The decision above is about a caller that WAS authenticated. A request this endpoint cannot
+//! authenticate at all is answered a stage earlier, and two seams here carry that stage:
+//!
+//! * `can_handle` claims a request that arrives in this protocol's own wire form and names NO
+//!   service — which is how a conforming client reaches this emulator, since it answers on an
+//!   address rather than on any service's DNS name and a caller holding no credential sends no
+//!   credential scope either (see [`::service_common::query_wire_form`]). Without that claim
+//!   such a request is claimed only by this endpoint's wire-form peers, none of which names an
+//!   operation for it, and the answer a client reads is the router's own cross-service envelope
+//!   instead of this service's;
+//! * the definition states the refusal in THIS service's vocabulary
+//!   ([`authentication_refusal`]): the rule and the fixed sentences are the shared ones
+//!   ([`::service_common::authentication_refusal`]) and only the codes are named here, so a
+//!   request presenting no credential at all is refused the missing-credential class rather
+//!   than the authorization denial a resolved principal gets.
 
 pub mod absent_parameter;
 pub mod access_string_categories;
+pub mod authentication_refusal;
 pub mod authorization;
 pub mod cache_parameter_group_not_found;
 pub mod enum_value;
@@ -162,13 +181,35 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
-        // Claim a request whose resolved route key is this service's signing
-        // name. Edit this for anything the model does not express — a signing
-        // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
-        }
+        // Claim a request whose resolved route key is this service's signing name — and one
+        // addressed to this service in the AWS Query API's own wire form by the signals that
+        // protocol carries, which is how a client pointed at this emulator reaches it: the
+        // emulator answers on an ADDRESS rather than on any service's DNS name, so the host
+        // names no service, and a caller whose credential chain came up empty sends no
+        // credential scope to name one by either. Such a request resolves to no routing key
+        // at all, so the first claim is false for it and the request is left to this
+        // endpoint's wire-form peers — none of which names an operation for it — which is how
+        // a conforming unsigned call ends up answered in the router's own cross-service
+        // envelope instead of this service's.
+        //
+        // The second claim is the tree's one reading of that wire form
+        // ([`::service_common::query_wire_form::addresses_query_request`]): a `POST` of a
+        // form-encoded body to the root path, with nothing in the request naming ANOTHER
+        // service. It is not authentication and opens nothing — the router authenticates the
+        // request it selected, so an unsigned call to an operation the model signs is still
+        // refused; what changes is that THIS service's front door words that refusal, in its
+        // own `awsQuery` envelope (see [`authentication_refusal`]).
+        //
+        // Claiming the shared form is not deciding, either: every query API arrives in it, so
+        // the router keeps the claimants that name an operation for the request, and
+        // `override_operation` below names one only when this model's own routing table serves
+        // the body's `Action`.
+        ::service_common::routes_to(parts, self.entry.identity().signing_name())
+            || ::service_common::query_wire_form::addresses_query_request(
+                parts,
+                self.entry.identity().signing_name(),
+                self.entry.identity().shape_id(),
+            )
     }
 
     fn override_operation(

@@ -311,8 +311,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
 ///
 /// Identity, the routing table and the protocol come from the generated
 /// [`crate::ServiceDefinition`] untouched — nothing model-derived is restated here.
+///
+/// The generated entry is reached through the shared statement of an AUTHENTICATION refusal
+/// ([`::service_common::authentication_refusal`]), which restates the verdict the emulator's
+/// authentication layer reported in this service's own vocabulary
+/// ([`crate::service::authentication_refusal`]) — so a request this endpoint could not
+/// authenticate is refused the class AWS names for it and not the layer's generic
+/// authorization denial. It sits INSIDE this envelope, so the restated refusal is finished
+/// with the `<RequestId>` every other error of this service carries.
 pub struct ElastiCacheDefinition<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
+        crate::ServiceDefinition<Eng>,
+    >,
 }
 
 impl<Eng: Send + Sync + 'static> ElastiCacheDefinition<Eng> {
@@ -320,7 +330,10 @@ impl<Eng: Send + Sync + 'static> ElastiCacheDefinition<Eng> {
     /// into every operation.
     pub fn new(engine: std::sync::Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition::new(
+                crate::ServiceDefinition::new(engine),
+                crate::service::authentication_refusal::AUTHENTICATION_REFUSAL,
+            ),
         }
     }
 
