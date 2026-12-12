@@ -800,8 +800,11 @@ pub fn failure(declared: &[StoredResource]) -> Option<PropertyFailure> {
 /// value of the wrong structure or of the wrong scalar type states no value for any of the
 /// conditions below to judge.
 ///
-/// Within ONE condition this emulator still answers the first value it refuses, as it knows each
-/// condition one row at a time.
+/// Within ONE condition, each ROW of that condition's catalogue a declaration breaks is its own
+/// error — a property document whose two capacity figures are both under the minimum its schema
+/// states for each of them is refused with the two errors those two bounds are — and within one
+/// row this emulator still answers the first value it refuses, as it knows each row one value at
+/// a time.
 fn resource_failures(resource: &StoredResource) -> Vec<PropertyFailure> {
     let missing = required_members(resource);
     if !missing.is_empty() {
@@ -816,10 +819,10 @@ fn resource_failures(resource: &StoredResource) -> Vec<PropertyFailure> {
         return vec![structural];
     }
     [
-        enum_properties::value_outside_its_enum(resource),
-        bounded_properties::value_outside_its_length(resource),
-        patterned_properties::value_outside_its_pattern(resource),
-        ranged_properties::value_outside_its_range(resource),
+        enum_properties::values_outside_their_enums(resource),
+        bounded_properties::values_outside_their_lengths(resource),
+        patterned_properties::values_outside_their_patterns(resource),
+        ranged_properties::values_outside_their_ranges(resource),
     ]
     .into_iter()
     .flatten()

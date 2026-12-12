@@ -183,18 +183,107 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         min_length: Some(0),
         max_length: Some(1024),
     },
+    // Amazon DynamoDB publishes the length bounds of every NAME an `AWS::DynamoDB::Table`
+    // declaration states on the member each of them is passed to — `CreateTable$TableName`
+    // ("the name of the table to create", `TableName`'s `@length 3..255`), the `AttributeName`
+    // of each attribute definition and of each key schema element (`KeySchemaAttributeName`'s
+    // `@length 1..255`, the one bound both members publish), the `IndexName` of each secondary
+    // index (`IndexName`'s `@length 3..255`) and each name a `Projection` projects
+    // (`NonKeyAttributeName`'s `@length 1..255`)
+    // (`smithy_query(query="shape", shape="TableName,KeySchemaAttributeName,IndexName,\
+    // NonKeyAttributeName")` of the `com-amazonaws-dynamodb-dynamodb-20120810` model) — which
+    // this type's schema states as those members' `minLength`/`maxLength`. Each row names the
+    // CHAIN down to the judged value, so a name is judged wherever the declaration states it:
+    // inside the elements of either index list and of the two key lists as well as on the
+    // document itself.
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["TableName"],
+        min_length: Some(3),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["AttributeDefinitions", "AttributeName"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["KeySchema", "AttributeName"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "IndexName"],
+        min_length: Some(3),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "KeySchema", "AttributeName"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "Projection", "NonKeyAttributes"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["LocalSecondaryIndexes", "IndexName"],
+        min_length: Some(3),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["LocalSecondaryIndexes", "KeySchema", "AttributeName"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["LocalSecondaryIndexes", "Projection", "NonKeyAttributes"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    // ...and the attribute its `TimeToLiveSpecification` expires items by, whose bounds that
+    // service publishes on `TimeToLiveSpecification$AttributeName`
+    // (`TimeToLiveAttributeName`'s `@length 1..255`).
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["TimeToLiveSpecification", "AttributeName"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    // ...and the stream its Kinesis destination delivers into, whose bounds that service
+    // publishes on the `StreamArn` the destination is enabled for (`StreamArn`'s
+    // `@length 37..1024`): the shortest well-formed stream ARN there is, and the longest an ARN
+    // can be.
+    BoundedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["KinesisStreamSpecification", "StreamArn"],
+        min_length: Some(37),
+        max_length: Some(1024),
+    },
 ];
 
-/// `Some(failure)` for a resource carrying a property value outside the length bounds its type's
-/// schema states for that property ([`BOUNDED_PROPERTIES`]) — the first such property in the
-/// order the catalogue states them, and within a list-valued one the first element outside the
-/// bounds; `None` for a type with no row, for a property the declaration does not carry, for a
-/// value that is not text, and for every value inside its bounds.
-pub(super) fn value_outside_its_length(resource: &StoredResource) -> Option<PropertyFailure> {
+/// Every failure a resource's values earn against the length bounds its type's schema states
+/// ([`BOUNDED_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue
+/// states them, and within a row the first element outside the bounds; empty for a type with no
+/// row, for a property the declaration does not carry, for a value that is not text, and for
+/// every value inside its bounds.
+///
+/// Each row is a condition of the schema in its own right, so a document breaking two of them is
+/// refused with the two errors they are ([`super::resource_failures`] says why).
+pub(super) fn values_outside_their_lengths(resource: &StoredResource) -> Vec<PropertyFailure> {
     BOUNDED_PROPERTIES
         .iter()
         .filter(|row| row.resource_type == resource.resource_type)
-        .find_map(|row| {
+        .filter_map(|row| {
             let (at, bound, length) =
                 super::patterned_properties::judged_values(&resource.properties, row.property)
                     .into_iter()
@@ -209,6 +298,7 @@ pub(super) fn value_outside_its_length(resource: &StoredResource) -> Option<Prop
                 path: super::member_path(&resource.logical_id, &at),
             })
         })
+        .collect()
 }
 
 /// Which bound `declared` is outside, and how long it is — `None` for a value inside both.
@@ -298,6 +388,21 @@ mod tests {
         }
     }
 
+    /// The property document one row's judged value sits in: the chain of members the row
+    /// names, nested one inside the next, with `value` at the end of it.
+    ///
+    /// A row names the CHAIN down to the judged value, so probing a row means building the
+    /// document that carries a value THERE rather than one carrying it at the top — the walk
+    /// behind every question of this stage steps through a member whether the declaration states
+    /// a structure or a list at it ([`super::super::judged_at`]), so the structures are what a
+    /// chain of any length is probed through.
+    fn document_at(chain: &[&str], value: Value) -> Value {
+        chain
+            .iter()
+            .rev()
+            .fold(value, |nested, member| json!({ *member: nested }))
+    }
+
     /// RULE: a value shorter than its property's `minLength` or longer than its `maxLength` is
     /// reported with the bound it was held to and the length it had, and a value at either bound
     /// passes — so every row is exercised on each published bound and one past it.
@@ -328,17 +433,20 @@ mod tests {
                 ));
             }
             for (case, length, outside) in cases {
-                let resource =
-                    declared("R", row.resource_type, json!({ property: "a".repeat(length) }));
-                let failed = value_outside_its_length(&resource);
+                let resource = declared(
+                    "R",
+                    row.resource_type,
+                    document_at(row.property, json!("a".repeat(length))),
+                );
+                let failed = values_outside_their_lengths(&resource);
                 match outside {
                     None => assert!(
-                        failed.is_none(),
+                        failed.is_empty(),
                         "case {property} {case:?}: expected a value inside the bounds to pass, \
                          got {failed:?}"
                     ),
                     Some(bound) => {
-                        let failure = failed.unwrap_or_else(|| {
+                        let failure = failed.first().unwrap_or_else(|| {
                             panic!(
                                 "case {property} {case:?}: expected the bound to be reported, \
                                  got none"
@@ -369,10 +477,11 @@ mod tests {
         for row in BOUNDED_PROPERTIES {
             let property = row.property.last().copied().unwrap_or_default();
             for value in [json!(7), json!(true), json!({"Ref": "AParameter"}), json!([])] {
-                let resource = declared("R", row.resource_type, json!({ property: value }));
-                let failed = value_outside_its_length(&resource);
+                let resource =
+                    declared("R", row.resource_type, document_at(row.property, value.clone()));
+                let failed = values_outside_their_lengths(&resource);
                 assert!(
-                    failed.is_none(),
+                    failed.is_empty(),
                     "case {property} {value:?}: expected a value that is no text to be admitted, \
                      got {failed:?}"
                 );

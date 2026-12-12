@@ -244,12 +244,19 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// ([`BEDROCK_BLUEPRINT_TYPE_VALUES`]), that blueprint's `BlueprintStage` and the
 /// `ProjectStage` of an `AWS::Bedrock::DataAutomationProject`
 /// ([`BEDROCK_DATA_AUTOMATION_STAGE_VALUES`], the one set both schemas state), and that
-/// project's `ProjectType` ([`BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES`]). The last two are
+/// project's `ProjectType` ([`BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES`]). The next two are
 /// the Amazon Inspector pair, each a property of the resource itself: the `FilterAction` an
 /// `AWS::InspectorV2::Filter` applies to the findings it matches
 /// ([`INSPECTORV2_FILTER_ACTION_VALUES`]) and the `Level` an
 /// `AWS::InspectorV2::CodeSecurityScanConfiguration` applies at
-/// ([`INSPECTORV2_CONFIGURATION_LEVEL_VALUES`]).
+/// ([`INSPECTORV2_CONFIGURATION_LEVEL_VALUES`]). The last rows are
+/// the `AWS::DynamoDB::Table` group ([`DYNAMODB_SCALAR_ATTRIBUTE_TYPE_VALUES`] and the sets
+/// beside it): the type of each attribute the table defines and the role of each key schema
+/// element — the table's own and each secondary index's, every one of them nested inside a list
+/// — what each index projects, what the table's stream captures, the encryption type its
+/// specification asks for, the precision its Kinesis destination stamps records with, the format
+/// and the compression an import reads its source in, and which keys its Contributor Insights
+/// reports on.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -449,7 +456,149 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["Level"],
         values: INSPECTORV2_CONFIGURATION_LEVEL_VALUES,
     },
+    // The `AWS::DynamoDB::Table` group: every member of that type's property document whose
+    // value set Amazon DynamoDB states as an `enum` of its own, each held to that set wherever
+    // the declaration states it — the TYPE of each attribute the table defines and the ROLE of
+    // each key schema element (the table's own and each secondary index's), both nested inside
+    // lists; what each index PROJECTS; what the table's stream captures; and the encryption type
+    // its `SSESpecification` asks for. A value outside one of those sets is one no handler of
+    // the type could be given, so the schema validation refuses it before anything is asked of
+    // DynamoDB — which is what fails the RESOURCE and rolls the stack back rather than leaving
+    // a table that service would have refused.
+    //
+    // The type's `BillingMode` and `TableClass` are NOT rows here: their sets come from the
+    // type's published property reference, which is also what words their refusal
+    // ([`super::CONSTRAINED_PROPERTIES`]).
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["AttributeDefinitions", "AttributeType"],
+        values: DYNAMODB_SCALAR_ATTRIBUTE_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["KeySchema", "KeyType"],
+        values: DYNAMODB_KEY_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "KeySchema", "KeyType"],
+        values: DYNAMODB_KEY_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["LocalSecondaryIndexes", "KeySchema", "KeyType"],
+        values: DYNAMODB_KEY_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "Projection", "ProjectionType"],
+        values: DYNAMODB_PROJECTION_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["LocalSecondaryIndexes", "Projection", "ProjectionType"],
+        values: DYNAMODB_PROJECTION_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["StreamSpecification", "StreamViewType"],
+        values: DYNAMODB_STREAM_VIEW_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["SSESpecification", "SSEType"],
+        values: DYNAMODB_SSE_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["KinesisStreamSpecification", "ApproximateCreationDateTimePrecision"],
+        values: DYNAMODB_CREATION_DATE_TIME_PRECISION_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["ImportSourceSpecification", "InputFormat"],
+        values: DYNAMODB_INPUT_FORMAT_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["ImportSourceSpecification", "InputCompressionType"],
+        values: DYNAMODB_INPUT_COMPRESSION_TYPE_VALUES,
+    },
+    // ...and WHICH KEYS the table's Contributor Insights reports on, which that type's schema
+    // states the `enum` of on every `ContributorInsightsSpecification` it carries: the table's
+    // own, and each secondary index's, every one of the latter nested inside the list its index
+    // sits in.
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["ContributorInsightsSpecification", "Mode"],
+        values: DYNAMODB_CONTRIBUTOR_INSIGHTS_MODE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &[
+            "GlobalSecondaryIndexes",
+            "ContributorInsightsSpecification",
+            "Mode",
+        ],
+        values: DYNAMODB_CONTRIBUTOR_INSIGHTS_MODE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &[
+            "LocalSecondaryIndexes",
+            "ContributorInsightsSpecification",
+            "Mode",
+        ],
+        values: DYNAMODB_CONTRIBUTOR_INSIGHTS_MODE_VALUES,
+    },
 ];
+
+/// The `enum`s the registry schema of `AWS::DynamoDB::Table` states for the members of its
+/// property document, in the order that schema states each set's values.
+///
+/// These are the values of Amazon DynamoDB's own `ScalarAttributeType`, `KeyType`,
+/// `ProjectionType`, `StreamViewType` and `SSEType` (`smithy_query(query="shape",
+/// shape="ScalarAttributeType,KeyType,ProjectionType,StreamViewType,SSEType")` of the
+/// `com-amazonaws-dynamodb-dynamodb-20120810` model), in each enum's declaration order, which is
+/// the order a refusal lists them back in — since what the author has to act on is the set as
+/// the schema publishes it. Every one of them is the enum the member the property is passed to
+/// targets on `CreateTable`, so a value outside it is one that service would refuse and the
+/// validation refuses it first.
+pub const DYNAMODB_SCALAR_ATTRIBUTE_TYPE_VALUES: &[&str] = &["S", "N", "B"];
+/// See [`DYNAMODB_SCALAR_ATTRIBUTE_TYPE_VALUES`].
+pub const DYNAMODB_KEY_TYPE_VALUES: &[&str] = &["HASH", "RANGE"];
+/// See [`DYNAMODB_SCALAR_ATTRIBUTE_TYPE_VALUES`].
+pub const DYNAMODB_PROJECTION_TYPE_VALUES: &[&str] = &["ALL", "KEYS_ONLY", "INCLUDE"];
+/// See [`DYNAMODB_SCALAR_ATTRIBUTE_TYPE_VALUES`].
+pub const DYNAMODB_STREAM_VIEW_TYPE_VALUES: &[&str] = &[
+    "NEW_IMAGE",
+    "OLD_IMAGE",
+    "NEW_AND_OLD_IMAGES",
+    "KEYS_ONLY",
+];
+/// See [`DYNAMODB_SCALAR_ATTRIBUTE_TYPE_VALUES`].
+pub const DYNAMODB_SSE_TYPE_VALUES: &[&str] = &["AES256", "KMS"];
+/// The precision of the timestamp the table's Kinesis destination stamps a record with, which
+/// that type's schema states the `enum` of on its `KinesisStreamSpecification` — the values of
+/// DynamoDB's own `ApproximateCreationDateTimePrecision`, the enum
+/// `EnableKinesisStreamingConfiguration` carries ("the values are either `MILLISECOND` or
+/// `MICROSECOND`"), in that enum's declaration order.
+pub const DYNAMODB_CREATION_DATE_TIME_PRECISION_VALUES: &[&str] = &["MILLISECOND", "MICROSECOND"];
+/// The format of the data an import fills the table from, and the compression it arrives under,
+/// which that type's schema states the `enum`s of on its `ImportSourceSpecification` — the
+/// values of DynamoDB's own `InputFormat` ("valid values for `ImportFormat` are `CSV`,
+/// `DYNAMODB_JSON` or `ION`") and `InputCompressionType` ("type of compression to be used on the
+/// input coming from the imported table"), each in its enum's declaration order.
+pub const DYNAMODB_INPUT_FORMAT_VALUES: &[&str] = &["DYNAMODB_JSON", "ION", "CSV"];
+/// See [`DYNAMODB_INPUT_FORMAT_VALUES`].
+pub const DYNAMODB_INPUT_COMPRESSION_TYPE_VALUES: &[&str] = &["GZIP", "ZSTD", "NONE"];
+/// Which keys the table's Contributor Insights reports on, which that type's schema states the
+/// `enum` of on its `ContributorInsightsSpecification` — the values of DynamoDB's own
+/// `ContributorInsightsMode` (`smithy_query(query="shape", shape="ContributorInsightsMode")` of
+/// the `com-amazonaws-dynamodb-dynamodb-20120810` model), in that enum's declaration order,
+/// which is the order a refusal lists them back in.
+pub const DYNAMODB_CONTRIBUTOR_INSIGHTS_MODE_VALUES: &[&str] =
+    &["ACCESSED_AND_THROTTLED_KEYS", "THROTTLED_KEYS"];
 
 /// The `enum` the registry schema of `AWS::InspectorV2::Filter` states for the action the
 /// filter applies to the findings its criteria match, in the order that schema states them —
@@ -588,11 +737,14 @@ pub const APPSYNC_MERGE_TYPE_VALUES: &[&str] = &["AUTO_MERGE", "MANUAL_MERGE"];
 /// before anything is asked of that service, and the set a refusal lists back is this one.
 pub const PERSONALIZE_DATASET_TYPE_VALUES: &[&str] = &["Interactions", "Items", "Users"];
 
-/// `Some(failure)` for a resource carrying a value outside the set its type's schema states
-/// for a property ([`ENUM_PROPERTIES`]) — the first such property in the order the catalogue
-/// states them, and within it the first value outside the set in the order the declaration
-/// states them; `None` for a type with no row, for a property the declaration does not carry,
-/// and for every value the schema admits.
+/// Every failure a resource's values earn against the sets its type's schema states
+/// ([`ENUM_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue states
+/// them, and within a row the first value outside the set in the order the declaration states
+/// them; empty for a type with no row, for a property the declaration does not carry, and for
+/// every value the schema admits.
+///
+/// Each row is a condition of the schema in its own right, so a document breaking two of them
+/// is refused with the two errors they are ([`super::resource_failures`] says why).
 ///
 /// A row's chain of members is walked by the ONE walk of this stage that steps a property
 /// document down a chain of members over every element of every list it passes through
@@ -605,11 +757,11 @@ pub const PERSONALIZE_DATASET_TYPE_VALUES: &[&str] = &["Interactions", "Items", 
 /// Only TEXT is judged, for the reason the module docs give: a value that is not text is no
 /// value of the set either way, so it is passed over while every value the chain names keeps
 /// its own place.
-pub(super) fn value_outside_its_enum(resource: &StoredResource) -> Option<PropertyFailure> {
+pub(super) fn values_outside_their_enums(resource: &StoredResource) -> Vec<PropertyFailure> {
     ENUM_PROPERTIES
         .iter()
         .filter(|row| row.resource_type == resource.resource_type)
-        .find_map(|row| {
+        .filter_map(|row| {
             let (at, rejected) = super::judged_at(&resource.properties, row.property)
                 .into_iter()
                 .filter_map(|(at, declared)| declared.as_str().map(|value| (at, value)))
@@ -625,6 +777,7 @@ pub(super) fn value_outside_its_enum(resource: &StoredResource) -> Option<Proper
                 path: member_path(&resource.logical_id, &at),
             })
         })
+        .collect()
 }
 
 /// How the schema validator reports a value outside the set its property's schema states:

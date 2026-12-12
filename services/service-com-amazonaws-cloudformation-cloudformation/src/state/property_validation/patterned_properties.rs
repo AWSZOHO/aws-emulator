@@ -364,6 +364,28 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["OriginAccessControlConfig", "SigningBehavior"],
         pattern: r"^(never|always|no-override|always-amz-auth)$",
     },
+    // Amazon DynamoDB publishes the alphabet every NAME an `AWS::DynamoDB::Table` declaration
+    // states is over on the member it is passed to — `CreateTable$TableName` and the `IndexName`
+    // of each secondary index, both `@pattern("^[a-zA-Z0-9_.-]+$")`
+    // (`smithy_query(query="shape", shape="TableName,IndexName")` of the
+    // `com-amazonaws-dynamodb-dynamodb-20120810` model) — which this type's schema states
+    // verbatim, anchors and all. Each row names the CHAIN down to the judged value, so an index
+    // name is judged at its own element of the list it sits in.
+    PatternedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["TableName"],
+        pattern: r"^[a-zA-Z0-9_.-]+$",
+    },
+    PatternedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "IndexName"],
+        pattern: r"^[a-zA-Z0-9_.-]+$",
+    },
+    PatternedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["LocalSecondaryIndexes", "IndexName"],
+        pattern: r"^[a-zA-Z0-9_.-]+$",
+    },
     // The config's `OriginAccessControlOriginType` is deliberately NOT a row, though that API
     // publishes it as an enum too: the service that owns the resource admits an origin type
     // BEYOND the set its published enum states (the origin of an API Gateway endpoint), so a
@@ -372,16 +394,19 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
     // cannot decide gets: left to the owning service, which judges it on the create itself.
 ];
 
-/// `Some(failure)` for a resource carrying a property value outside the pattern its type's
-/// schema states for that property ([`PATTERNED_PROPERTIES`]) — the first such property in the
-/// order the catalogue states them, and within a list-valued one the first element outside the
-/// pattern; `None` for a type with no row, for a property the declaration does not carry, for a
-/// value that is not text, and for every value its pattern matches.
-pub(super) fn value_outside_its_pattern(resource: &StoredResource) -> Option<PropertyFailure> {
+/// Every failure a resource's values earn against the patterns its type's schema states
+/// ([`PATTERNED_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue
+/// states them, and within a row the first element outside the pattern; empty for a type with no
+/// row, for a property the declaration does not carry, for a value that is not text, and for
+/// every value its pattern matches.
+///
+/// Each row is a condition of the schema in its own right, so a document breaking two of them is
+/// refused with the two errors they are ([`super::resource_failures`] says why).
+pub(super) fn values_outside_their_patterns(resource: &StoredResource) -> Vec<PropertyFailure> {
     PATTERNED_PROPERTIES
         .iter()
         .filter(|row| row.resource_type == resource.resource_type)
-        .find_map(|row| {
+        .filter_map(|row| {
             let (at, rejected) = judged_values(&resource.properties, row.property)
                 .into_iter()
                 .find(|(_, declared)| !admits(row.pattern, declared))?;
@@ -396,6 +421,7 @@ pub(super) fn value_outside_its_pattern(resource: &StoredResource) -> Option<Pro
                 path: super::member_path(&resource.logical_id, &at),
             })
         })
+        .collect()
 }
 
 /// Whether `pattern` ADMITS `value`, by the ONE evaluation of a published expression this tree

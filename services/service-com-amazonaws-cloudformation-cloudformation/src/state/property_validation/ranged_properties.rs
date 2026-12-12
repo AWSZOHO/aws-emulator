@@ -69,7 +69,7 @@ pub struct RangedProperty {
     /// The chain of members leading from the resource's property document down to the property
     /// the schema states the bound on, each spelled as a template spells it: one name for a
     /// property of the resource itself, and the members stepped through for one nested inside a
-    /// structured property.
+    /// structured or list-valued property.
     pub property: &'static [&'static str],
     /// The smallest number the schema admits, where it states one.
     pub minimum: Option<i64>,
@@ -80,18 +80,28 @@ pub struct RangedProperty {
 impl RangedProperty {
     /// Why this row refuses `judged`, or `None` for a number inside the bound.
     ///
+    /// `at` is where the judged number SITS in the resource's property document — the row's own
+    /// member chain, with the index of each element the chain stepped through — which is what
+    /// the sentence points at.
+    ///
     /// The MAXIMUM is asked first and the two are exclusive: a closed range is broken at one
     /// end, and the sentence names the end it was broken at.
-    fn broken_bound(&self, resource_type: &str, rejected: &str, judged: f64) -> Option<String> {
+    fn broken_bound(
+        &self,
+        resource_type: &str,
+        at: &[&str],
+        rejected: &str,
+        judged: f64,
+    ) -> Option<String> {
         let reported = super::reported_value(resource_type, rejected);
         if let Some(maximum) = self.maximum {
             if judged > maximum as f64 {
-                return Some(maximum_failure_reason(self.property, reported, maximum));
+                return Some(maximum_failure_reason(at, reported, maximum));
             }
         }
         if let Some(minimum) = self.minimum {
             if judged < minimum as f64 {
-                return Some(minimum_failure_reason(self.property, reported, minimum));
+                return Some(minimum_failure_reason(at, reported, minimum));
             }
         }
         None
@@ -200,6 +210,51 @@ pub const IVSCHAT_ROOM_MAX_MESSAGE_RATE_PER_SECOND: i64 = 100;
 pub const S3TABLES_MIN_TARGET_FILE_SIZE_MB: i64 = 64;
 /// See [`S3TABLES_MIN_TARGET_FILE_SIZE_MB`].
 pub const S3TABLES_MAX_TARGET_FILE_SIZE_MB: i64 = 512;
+
+/// The floor the `AWS::DynamoDB::Table` schema admits each figure of a `ProvisionedThroughput`
+/// in, and the window it admits a `PointInTimeRecoverySpecification`'s recovery period in.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for each member, which are the bounds Amazon DynamoDB states on the
+/// members they are passed to — `ProvisionedThroughput$ReadCapacityUnits` and its
+/// `WriteCapacityUnits` ("the maximum number of strongly consistent reads consumed per second",
+/// both `@range min 1`) and `PointInTimeRecoverySpecification$RecoveryPeriodInDays` ("the number
+/// of preceding days for which continuous backups are taken and maintained", `@range 1..35`),
+/// from `smithy_query(query="shape",
+/// shape="ProvisionedThroughput,PointInTimeRecoverySpecification")` of the
+/// `com-amazonaws-dynamodb-dynamodb-20120810` model — and which that type's registry schema
+/// carries as its `minimum`/`maximum`. A capacity figure is what a provisioned table is charged
+/// for per second, so no table is provisioned below one unit of it; the recovery window's own
+/// ceiling is the longest window that service keeps continuous backups for.
+pub const DYNAMODB_MIN_CAPACITY_UNITS: i64 = 1;
+/// See [`DYNAMODB_MIN_CAPACITY_UNITS`].
+pub const DYNAMODB_MIN_RECOVERY_PERIOD_IN_DAYS: i64 = 1;
+/// See [`DYNAMODB_MIN_CAPACITY_UNITS`].
+pub const DYNAMODB_MAX_RECOVERY_PERIOD_IN_DAYS: i64 = 35;
+
+/// The floor the same schema admits each figure of a `WarmThroughput` in.
+///
+/// Source: the `Minimum` that type's entry in the "AWS resource and property types reference"
+/// publishes for each member of `WarmThroughput`, which that type's registry schema carries as
+/// their `minimum`. Amazon DynamoDB types the members the properties are passed to as plain
+/// longs with no range at all (`WarmThroughput$ReadUnitsPerSecond` and its
+/// `WriteUnitsPerSecond`, "represents the number of read operations your base table can
+/// instantaneously support", in `smithy_query(query="shape", shape="WarmThroughput")` of that
+/// model), so this bound is CloudFormation's to enforce: a figure is the operations per second
+/// the table is prewarmed for, and no table is prewarmed for less than one of them.
+pub const DYNAMODB_MIN_WARM_UNITS_PER_SECOND: i64 = 1;
+
+/// The floor the same schema admits each ceiling of an `OnDemandThroughput` in.
+///
+/// Source: the `Minimum` that type's entry in the "AWS resource and property types reference"
+/// publishes for each member of `OnDemandThroughput`, which that type's registry schema carries
+/// as their `minimum`, and which is the floor Amazon DynamoDB itself publishes for them: "to
+/// specify a maximum OnDemandThroughput on your table, set the value of MaxReadRequestUnits as
+/// greater than or equal to 1" (`smithy_query(query="shape", shape="OnDemandThroughput")` of the
+/// `com-amazonaws-dynamodb-dynamodb-20120810` model, which types both members as plain longs
+/// with no range at all) — so this bound is CloudFormation's to enforce: a ceiling below one
+/// request unit is no ceiling an on-demand table could be given.
+pub const DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS: i64 = 1;
 
 /// The properties this stage knows a schema-stated numeric bound of.
 ///
@@ -313,32 +368,134 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         minimum: Some(S3TABLES_MIN_TARGET_FILE_SIZE_MB),
         maximum: Some(S3TABLES_MAX_TARGET_FILE_SIZE_MB),
     },
+    // The two capacity figures an `AWS::DynamoDB::Table`'s `ProvisionedThroughput` states, each
+    // nested one level down inside that structured property and each held to its own floor — so
+    // a declaration whose two figures are both under it is refused with the two errors those two
+    // bounds are.
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["ProvisionedThroughput", "ReadCapacityUnits"],
+        minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["ProvisionedThroughput", "WriteCapacityUnits"],
+        minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
+        maximum: None,
+    },
+    // ...and the window that type's `PointInTimeRecoverySpecification` keeps continuous backups
+    // over, nested one level down inside that structured property.
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["PointInTimeRecoverySpecification", "RecoveryPeriodInDays"],
+        minimum: Some(DYNAMODB_MIN_RECOVERY_PERIOD_IN_DAYS),
+        maximum: Some(DYNAMODB_MAX_RECOVERY_PERIOD_IN_DAYS),
+    },
+    // ...and the two figures its `WarmThroughput` prewarms the table for, each held to the same
+    // floor a capacity figure is: an operation per second is what the table is prewarmed for, so
+    // no table is prewarmed below one of them.
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["WarmThroughput", "ReadUnitsPerSecond"],
+        minimum: Some(DYNAMODB_MIN_WARM_UNITS_PER_SECOND),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["WarmThroughput", "WriteUnitsPerSecond"],
+        minimum: Some(DYNAMODB_MIN_WARM_UNITS_PER_SECOND),
+        maximum: None,
+    },
+    // ...and the two ceilings its `OnDemandThroughput` sets, each held to its own floor, on the
+    // table itself and on every secondary index that states one of its own — an index's
+    // throughput is the same property of the same type, so the chain steps through the list it
+    // sits in and each index declared is held to the bound at its own element.
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["OnDemandThroughput", "MaxReadRequestUnits"],
+        minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["OnDemandThroughput", "MaxWriteRequestUnits"],
+        minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "OnDemandThroughput", "MaxReadRequestUnits"],
+        minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "OnDemandThroughput", "MaxWriteRequestUnits"],
+        minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
+        maximum: None,
+    },
+    // ...and the provisioned pair of every secondary index that states one, held to the floor
+    // the table's own pair is.
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "ProvisionedThroughput", "ReadCapacityUnits"],
+        minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
+        maximum: None,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
+        property: &["GlobalSecondaryIndexes", "ProvisionedThroughput", "WriteCapacityUnits"],
+        minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
+        maximum: None,
+    },
 ];
 
-/// `Some(failure)` for a resource carrying a number outside the bound its type's schema states
-/// for a property ([`RANGED_PROPERTIES`]) — the first such property in the order the catalogue
-/// states them; `None` for a type with no row, for a property the declaration does not carry,
-/// for a value that is no number, and for every number the bound admits.
+/// Every failure a resource's numbers earn against the bounds its type's schema states
+/// ([`RANGED_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue
+/// states them, and within a row the first number it REFUSES — a number the bound admits is
+/// passed over, so a later one outside it is still judged; empty for a type with no row, for
+/// a property the declaration does not carry, for a value that is no number, and for every
+/// number the bound admits.
 ///
-/// A row's chain of members is walked by the ONE walker of this crate's state that steps a
-/// declaration's property document down a nested member path
-/// ([`crate::state::template::property_at`]), so a chain that runs into a value no member can
-/// be read off judges nothing — the same reading an absent member gets, since neither is a
-/// number held to the bound.
-pub(super) fn value_outside_its_range(resource: &StoredResource) -> Option<PropertyFailure> {
+/// Each row is a condition of the schema in its own right, so a document breaking two of them is
+/// refused with the two errors they are ([`super::resource_failures`] says why), which is what a
+/// schema validator reports.
+///
+/// A row's chain of members is walked by the ONE walk of this stage that steps a property
+/// document down a chain of members over every element of every list it passes through
+/// ([`super::judged_at`]), so a number the schema states the bound on is judged wherever the
+/// declaration states it — in a member of the elements of a list of structures as well as on the
+/// document itself — and the path reported is that number's own pointer, element indices
+/// included. A chain that runs into a value no member can be read off judges nothing, and so
+/// does a value that is no number: neither is a number held to the bound.
+pub(super) fn values_outside_their_ranges(resource: &StoredResource) -> Vec<PropertyFailure> {
     RANGED_PROPERTIES
         .iter()
         .filter(|row| row.resource_type == resource.resource_type)
-        .find_map(|row| {
-            let declared = crate::state::template::property_at(&resource.properties, row.property);
-            let (rejected, judged) = judged_number(declared?)?;
+        .filter_map(|row| {
+            // The first number of the walk the bound REFUSES, which is the same reading the
+            // length and the spelling questions of this stage take of their own rows
+            // ([`super::bounded_properties`], [`super::patterned_properties`]): a value the
+            // condition admits is no failure, so the walk goes on to the next one.
+            let (at, reason) = super::judged_at(&resource.properties, row.property)
+                .into_iter()
+                .find_map(|(at, declared)| {
+                    let (rejected, judged) = judged_number(declared)?;
+                    let places: Vec<&str> = at.iter().map(String::as_str).collect();
+                    let reason =
+                        row.broken_bound(&resource.resource_type, &places, &rejected, judged)?;
+                    Some((at, reason))
+                })?;
+            let at: Vec<&str> = at.iter().map(String::as_str).collect();
             Some(PropertyFailure {
                 logical_id: resource.logical_id.clone(),
                 resource_type: resource.resource_type.clone(),
-                reason: row.broken_bound(&resource.resource_type, &rejected, judged)?,
-                path: member_path(&resource.logical_id, row.property),
+                reason,
+                path: member_path(&resource.logical_id, &at),
             })
         })
+        .collect()
 }
 
 /// The number one declared member carries, with the text a refusal of it quotes: the value

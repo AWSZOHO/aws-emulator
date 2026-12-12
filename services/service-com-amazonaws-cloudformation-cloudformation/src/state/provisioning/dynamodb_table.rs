@@ -304,6 +304,9 @@ pub(super) async fn create(
     // ...and the one rule the handler holds the declaration's own two key properties to,
     // before the owning service is called at all ([`refuse_undefined_key_attributes`]).
     refuse_undefined_key_attributes(&resource.properties)?;
+    // ...and the rule that relates the declaration's capacity MODE to its capacity figures
+    // ([`refuse_provisioned_throughput_outside_its_mode`]).
+    refuse_provisioned_throughput_outside_its_mode(&resource.properties)?;
     // A declaration that states where the table's DATA comes from asks for the create that
     // fills it from there, which is a different call of this service ([`import_source`]): the
     // table a client reads back holds the items of that source, and the declaration's other
@@ -601,6 +604,10 @@ pub(super) async fn update(
     declared: &Value,
 ) -> Result<Option<Created>, Refusal> {
     refuse_unapplied_properties(declared, &resource.resource_type)?;
+    // The declaration an update deploys is held to the handler's own rules exactly as the one
+    // a create deploys is: the mode it asks for decides which capacity figures it may state,
+    // whatever the table carries today ([`refuse_provisioned_throughput_outside_its_mode`]).
+    refuse_provisioned_throughput_outside_its_mode(declared)?;
     // The settings that are calls of their own: what takes each from what the table has to
     // what this declaration asks for, or `None` where one of those changes has no call of
     // this service to express it — which is reported as not applied, exactly as a change to a
@@ -1523,6 +1530,60 @@ fn refuse_undefined_key_attributes(properties: &Value) -> Result<(), Refusal> {
     Err(Refusal {
         code: DECLARATION_REFUSED.to_string(),
         message: UNDEFINED_KEY_ATTRIBUTE.to_string(),
+    })
+}
+
+/// The sentence the handler refuses a declaration that states a provisioned capacity the
+/// capacity mode it asks for has no setting for with.
+///
+/// Entirely FIXED text: it names the PROPERTY the declaration carries and the mode that rules
+/// it out, and nothing of the declaration itself — neither the index that carried the property
+/// nor the figures in it. The handler holds the declaration to the rule before the owning
+/// service is called at all, so what a resource's failed event reports is the rule the template
+/// broke, stated over the property a template author would remove — not the index-oriented
+/// `ValidationException` DynamoDB words its own `CreateTable` refusal with, which names one
+/// index of a declaration whose fault is the pair of properties ([`UNDEFINED_KEY_ATTRIBUTE`] is
+/// the handler's own sentence for the other rule it enforces, and is fixed for the same
+/// reason).
+const PROVISIONED_THROUGHPUT_IN_ON_DEMAND_MODE: &str =
+    "Property ProvisionedThroughput can't be used with PAY_PER_REQUEST BillingMode.";
+
+/// Hold the declaration to the one rule that relates its capacity MODE and its capacity
+/// figures: the provisioned pair is the capacity a `PROVISIONED` table is charged for and "if
+/// you set BillingMode as `PAY_PER_REQUEST`, you cannot specify this property", so a
+/// declaration whose mode is the on-demand one states no `ProvisionedThroughput` at all.
+///
+/// Asked of the whole declaration, because the rule is about the declaration as a whole: the
+/// mode is the TABLE's, and a provisioned pair is that same property wherever the declaration
+/// states it — on the table itself, or on any secondary index it declares, each of which is an
+/// index of a table in that one mode ([`INDEX_PROPERTIES`]).
+///
+/// The mode a declaration stating none resolves to is the provisioned one ([`capacity_mode`]),
+/// which takes the pair, so such a declaration is held back by nothing here.
+fn refuse_provisioned_throughput_outside_its_mode(properties: &Value) -> Result<(), Refusal> {
+    if capacity_mode(properties) != ON_DEMAND_CAPACITY_MODE {
+        return Ok(());
+    }
+    if !states_a_provisioned_pair(properties) {
+        return Ok(());
+    }
+    Err(Refusal {
+        code: DECLARATION_REFUSED.to_string(),
+        message: PROVISIONED_THROUGHPUT_IN_ON_DEMAND_MODE.to_string(),
+    })
+}
+
+/// Whether the declaration states a `ProvisionedThroughput` anywhere: on the table itself, or
+/// on an element of either secondary-index list it carries.
+fn states_a_provisioned_pair(properties: &Value) -> bool {
+    if declared_in(properties, PROVISIONED_THROUGHPUT_PROPERTY).is_some() {
+        return true;
+    }
+    INDEX_PROPERTIES.iter().any(|property| {
+        matches!(declared_in(properties, property), Some(Value::Array(indexes))
+            if indexes
+                .iter()
+                .any(|index| declared_in(index, PROVISIONED_THROUGHPUT_PROPERTY).is_some()))
     })
 }
 
