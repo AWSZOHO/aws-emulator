@@ -32,18 +32,15 @@ tracing = { workspace = true }
 # Writes the PDF report documents this service's data plane serves, so a report
 # document is produced by a PDF writer rather than hand-assembled bytes.
 pdf-writer = "0.13"
-# RFC 3986 percent-encoding for the `termToken` the announced document URL carries, so the
-# URL is well formed for every token the model's `TermToken` admits.
-percent-encoding = "2"
 # Digests the `clientToken` idempotency record fingerprints a create request with, and
 # seals the opaque `nextToken` pagination cursors in `src/state.rs`.
 sha2 = { workspace = true }
 # Renders those digests as the hex strings the idempotency record and the pagination
 # cursors are encoded as.
 hex = { workspace = true }
-# Mints the download token an export's presigned URL carries, which is what authorises an
-# unsigned fetch of that document: a v4 UUID, so a caller that was handed no URL holds
-# nothing that fits.
+# Mints the download token an export's presigned URL carries, which is what authorises a
+# fetch of that document, and the key the document planes sign those URLs under: a v4 UUID,
+# so a caller that was handed no URL holds nothing that fits.
 uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
@@ -53,6 +50,9 @@ emulator-core-build-support = { workspace = true }
 # Declares one suite per `tests/all/<name>.rs`, so the single integration-test target
 # needs no hand-written module list.
 automod = { workspace = true }
+# RFC 3986 percent-encoding for the suites that send a tag key, an inquiry name or a
+# document path spelled in escapes, so a case sends the spelling it means to send.
+percent-encoding = "2"
 
 [lints]
 workspace = true

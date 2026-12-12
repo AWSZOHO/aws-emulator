@@ -9,7 +9,8 @@
 //!
 //! 1. a read (`GET`, `HEAD`) is served and any other method is refused `405`, naming the
 //!    methods the document is served by in `Allow`;
-//! 2. a fetch presenting no authorisation the plane accepts is refused `403 AccessDenied`
+//! 2. a fetch whose address this service signed but which presents no authorisation the
+//!    plane accepts is refused `403 AccessDenied`
 //!    with this service's one invalid-token text, BEFORE any existence check — so the same
 //!    unauthorised fetch of a path naming no document is still `403`, never `404`;
 //! 3. an authorised fetch of an object the plane does not publish is `404 NoSuchKey`;
@@ -20,14 +21,18 @@
 //! The rows span both planes and what each generalises over — document kind (a report
 //! document, the term governing it, an exported inquiry), the report version, and the
 //! receipt parameter the plane reads — so a rule that held on only one plane fails here.
+//! Every address a case presents is one this service SIGNED (the announced one, or one the
+//! harness signs over the path and receipt the case varies), because an address this
+//! service did not sign is refused by the signature rule ahead of all of this
+//! (`document_presigned_url.rs` pins that rule).
 //! Every case goes through the router: claiming, routing, the handler, the persisted state
 //! and serialization, which is the path a client takes.
 
 use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{a_gated_report, call, emulator, get};
+use crate::harness::{a_gated_report, call, emulator, get, signed_document_uri, xml_element};
 
 /// The endpoint the harness addresses the emulator on, and therefore the endpoint every
 /// URL it is announced resolves at.
@@ -68,12 +73,16 @@ struct Published {
     case: String,
     /// The path the document is published at, without the query string.
     path: String,
-    /// The query string the announced URL carried: the receipt that authorises the fetch.
+    /// The query string the announced URL carried: the receipt that authorises the fetch
+    /// and the signature over the whole address.
     authorisation: String,
+    /// The receipt that authorises the fetch, as `(parameter, token)` — what a case that
+    /// addresses another path has to present over that path.
+    receipt: (String, String),
     /// The content type this plane serves the document under.
     content_type: &'static str,
-    /// Query strings presenting no authorisation this plane accepts, each with its label.
-    unauthorised: Vec<(String, String)>,
+    /// Receipts presenting no authorisation this plane accepts, each with its label.
+    unauthorised: Vec<(String, Vec<(String, String)>)>,
 }
 
 impl Published {
@@ -92,9 +101,20 @@ impl Published {
         format!("{parent}/not-published-{object}")
     }
 
-    /// That absent path, under the authorisation the URL carried.
+    /// That absent path, under the receipt the URL carried — a signed address, because an
+    /// address this service did not sign is refused before anything is looked up.
     fn absent_uri(&self) -> String {
-        format!("{}?{}", self.absent_path(), self.authorisation)
+        let (parameter, token) = &self.receipt;
+        signed_document_uri(&self.absent_path(), &[(parameter, token)])
+    }
+
+    /// One of the unauthorised receipts above, presented over `path` as a signed address.
+    fn unauthorised_uri(&self, path: &str, receipt: &[(String, String)]) -> String {
+        let receipt: Vec<(&str, &str)> = receipt
+            .iter()
+            .map(|(parameter, token)| (parameter.as_str(), token.as_str()))
+            .collect();
+        signed_document_uri(path, &receipt)
     }
 }
 
@@ -112,8 +132,10 @@ struct Fetched {
 }
 
 impl Fetched {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    /// The `<Code>` or `<Message>` the object store's `<Error>` document states, or `None`
+    /// for an answer that is not one (a served document, a `HEAD`).
+    fn element(&self, name: &str) -> Option<String> {
+        xml_element(&self.text(), name)
     }
 
     fn text(&self) -> String {
@@ -170,21 +192,27 @@ fn followed(url: &str) -> (String, String) {
     (path.to_string(), query.to_string())
 }
 
-/// The ways a fetch can present no authorisation a plane accepts, as a table: no query
-/// string, an empty receipt, a receipt nobody was issued, and the receipt under the SIBLING
-/// plane's parameter — which is the one thing that differs between the two planes, so each
-/// must read its own.
-fn unauthorised(param: &str, sibling: &str, token: &str) -> Vec<(String, String)> {
+/// The ways a fetch can present no authorisation a plane accepts, as a table: no receipt
+/// beside the signature, an empty receipt, a receipt nobody was issued, and the receipt
+/// under the SIBLING plane's parameter — which is the one thing that differs between the
+/// two planes, so each must read its own.
+///
+/// Each row is the receipt fields of an address this suite then SIGNS, so every row is
+/// judged by the plane's authorisation rule rather than by its signature.
+fn unauthorised(param: &str, sibling: &str, token: &str) -> Vec<(String, Vec<(String, String)>)> {
     vec![
-        ("no query string at all".to_string(), String::new()),
-        (format!("an empty {param}"), format!("{param}=")),
+        ("no receipt at all".to_string(), Vec::new()),
+        (
+            format!("an empty {param}"),
+            vec![(param.to_string(), String::new())],
+        ),
         (
             format!("a {param} nobody was issued"),
-            format!("{param}=never-issued-receipt"),
+            vec![(param.to_string(), "never-issued-receipt".to_string())],
         ),
         (
             format!("the receipt under the sibling plane's {sibling}"),
-            format!("{sibling}={token}"),
+            vec![(sibling.to_string(), token.to_string())],
         ),
     ]
 }
@@ -232,6 +260,7 @@ async fn published(router: &MultiServiceRouter) -> Vec<Published> {
             case: format!("the term document of {} v{version}", report.id),
             path: term_path,
             authorisation: term_query,
+            receipt: (TERM_TOKEN_PARAM.to_string(), token.clone()),
             // A `.txt` document is `text/plain`, by the extension mapping in
             // `src/state.rs` (`content_type_of`).
             content_type: "text/plain",
@@ -260,6 +289,7 @@ async fn published(router: &MultiServiceRouter) -> Vec<Published> {
             case: format!("the report document of {} v{version}", report.id),
             path: report_path,
             authorisation: report_query,
+            receipt: (TERM_TOKEN_PARAM.to_string(), token.clone()),
             // A `.pdf` document is `application/pdf`, by the same mapping.
             content_type: "application/pdf",
             unauthorised: unauthorised(TERM_TOKEN_PARAM, EXPORT_TOKEN_PARAM, &token),
@@ -314,14 +344,18 @@ async fn published(router: &MultiServiceRouter) -> Vec<Published> {
                 )
             }),
     );
+    // The receipt the announced address carries, read by NAME out of its query: the
+    // address carries the signing fields beside it.
     let export_token = export_query
-        .strip_prefix(&format!("{EXPORT_TOKEN_PARAM}="))
-        .unwrap_or_else(|| panic!("the export URL carries its {EXPORT_TOKEN_PARAM}"))
-        .to_string();
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(name, value)| (name == EXPORT_TOKEN_PARAM).then(|| value.to_string()))
+        .unwrap_or_else(|| panic!("the export URL carries its {EXPORT_TOKEN_PARAM}"));
     rows.push(Published {
         case: format!("the exported document of {inquiry_id}"),
         path: export_path,
         authorisation: export_query,
+        receipt: (EXPORT_TOKEN_PARAM.to_string(), export_token.clone()),
         // `crate::state`'s `INQUIRY_EXPORT_CONTENT_TYPE`.
         content_type: "application/json",
         unauthorised: unauthorised(EXPORT_TOKEN_PARAM, TERM_TOKEN_PARAM, &export_token),
@@ -422,14 +456,11 @@ async fn both_document_planes_serve_a_fetch_under_one_rule() {
         // 2. A fetch presenting no authorisation this plane accepts is refused 403, under
         //    both read methods, and BEFORE any existence check — so the same fetch of a
         //    path naming no document is refused the same way rather than reported absent.
-        for (label, query) in &row.unauthorised {
+        //    Each address is signed, so what the plane is judging is the receipt.
+        for (label, receipt) in &row.unauthorised {
             for path in [&row.path, &row.absent_path()] {
                 for method in ["GET", "HEAD"] {
-                    let uri = if query.is_empty() {
-                        path.clone()
-                    } else {
-                        format!("{path}?{query}")
-                    };
+                    let uri = row.unauthorised_uri(path, receipt);
                     let answer = fetch(&router, method, &uri).await;
                     let case = format!("{case}: {label} ({method}) at {path}");
                     assert_eq!(
@@ -445,18 +476,17 @@ async fn both_document_planes_serve_a_fetch_under_one_rule() {
                         answer.error_type
                     );
                     if method == "GET" {
-                        let body = answer.json();
                         assert_eq!(
-                            body["code"].as_str(),
+                            answer.element("Code").as_deref(),
                             Some(ACCESS_DENIED),
                             "case {case:?}: expected the {ACCESS_DENIED:?} code, got {:?}",
-                            body["code"]
+                            answer.text()
                         );
                         assert_eq!(
-                            body["message"].as_str(),
+                            answer.element("Message").as_deref(),
                             Some(INVALID_TOKEN_MESSAGE),
                             "case {case:?}: expected this service's invalid-token text, got {:?}",
-                            body["message"]
+                            answer.text()
                         );
                     }
                     assert_ne!(
@@ -481,12 +511,11 @@ async fn both_document_planes_serve_a_fetch_under_one_rule() {
             "case {case:?}: expected the {NO_SUCH_KEY:?} error type, got {:?}",
             absent.error_type
         );
-        let absent_body = absent.json();
         assert_eq!(
-            absent_body["message"].as_str(),
+            absent.element("Message").as_deref(),
             Some(DOCUMENT_NOT_FOUND_MESSAGE),
             "case {case:?}: expected the absent-document text, got {:?}",
-            absent_body["message"]
+            absent.text()
         );
 
         // 4. And none of that changed what a later authorised fetch sees: a fetch is a

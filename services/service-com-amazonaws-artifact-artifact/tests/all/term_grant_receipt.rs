@@ -33,7 +33,9 @@ use std::collections::BTreeSet;
 use bytes::Bytes;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{emulator, get_report, get_term_for_report, Answer, Expected, CATALOG};
+use crate::harness::{
+    emulator, get_report, get_term_for_report, signed_document_uri, Answer, Expected, CATALOG,
+};
 
 /// The endpoint this emulator is addressed on, which is the endpoint an announced URL
 /// therefore names.
@@ -74,16 +76,21 @@ struct Accepted {
 
 impl Accepted {
     /// The document URI a caller that holds this receipt follows.
+    ///
+    /// SIGNED, as the announced URL is: a document plane serves only the address this
+    /// service signed, so a case about the RECEIPT presents a signature over the address it
+    /// is asking about ([`crate::harness::signed_document_uri`]).
     fn authorised_uri(&self) -> String {
-        format!("{}?termToken={}", self.document_path, self.receipt)
+        self.uri_presenting(&self.receipt)
     }
 
-    /// The same document URI, presenting `token` instead of the receipt.
+    /// The same document URI, presenting `token` instead of the receipt — and nothing at
+    /// all beside the signature for an empty one.
     fn uri_presenting(&self, token: &str) -> String {
         if token.is_empty() {
-            return self.document_path.clone();
+            return signed_document_uri(&self.document_path, &[]);
         }
-        format!("{}?termToken={token}", self.document_path)
+        signed_document_uri(&self.document_path, &[("termToken", token)])
     }
 }
 

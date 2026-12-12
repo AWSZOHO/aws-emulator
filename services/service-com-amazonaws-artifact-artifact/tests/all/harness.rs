@@ -99,6 +99,49 @@ pub fn fraction_digits(text: &str) -> usize {
 /// caller reached the emulator on.
 pub const ENDPOINT: &str = "artifact.eu-west-1.amazonaws.com";
 
+/// A document address a suite drives one of the document planes with: `path`, carrying
+/// `query` (the receipt that authorises the fetch, decoded), SIGNED exactly as this service
+/// signs the URLs it announces — addressed to [`ENDPOINT`], because that is the endpoint
+/// this harness's requests reach the emulator on and so the one an announced URL names.
+///
+/// A document plane serves only the address it SIGNED (`state::document_url_signature`), so
+/// a suite that drives one over a path or a receipt of its own — a path naming no published
+/// object, a receipt nobody was issued — has to present a signature over that address, as
+/// every announced URL does. Minted through the service's own signer, so a suite cannot
+/// disagree with it about what an address is.
+pub fn signed_document_url(path: &str, query: &[(&str, &str)]) -> String {
+    service_com_amazonaws_artifact_artifact::state::presigned_document_url(
+        ENDPOINT,
+        path,
+        query,
+        std::time::SystemTime::now(),
+        service_com_amazonaws_artifact_artifact::state::DOCUMENT_URL_TTL,
+    )
+}
+
+/// That address as the request URI a client sends it on: its path and query, with the
+/// endpoint the address names stripped off.
+pub fn signed_document_uri(path: &str, query: &[(&str, &str)]) -> String {
+    let url = signed_document_url(path, query);
+    let rest = url
+        .strip_prefix(&format!("https://{ENDPOINT}"))
+        .unwrap_or_else(|| panic!("a signed document address names the endpoint, got {url:?}"));
+    rest.to_string()
+}
+
+/// The text of `<name>…</name>` in `document`, or `None` when it carries no such element.
+///
+/// A document plane answers a refusal in the object store's own XML `<Error>` document — a
+/// presigned address is followed by a plain HTTP client, which reads a refusal as XML — so
+/// the suites that assert a refusal's `<Code>` and `<Message>` read them through this one
+/// reader rather than each parsing the envelope its own way.
+pub fn xml_element(document: &str, name: &str) -> Option<String> {
+    document
+        .split_once(&format!("<{name}>"))
+        .and_then(|(_before, rest)| rest.split_once(&format!("</{name}>")))
+        .map(|(text, _after)| text.to_string())
+}
+
 /// A SigV4 credential scope naming this service. It is what routes a request to the
 /// artifact service; its region is the one the CALLER presented, which is not what an ARN
 /// this service mints names (see [`HOME_REGION`]).

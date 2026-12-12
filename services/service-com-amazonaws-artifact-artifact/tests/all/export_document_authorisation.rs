@@ -8,9 +8,11 @@
 //! authorise the document the path names, is refused `403 AccessDenied` before any
 //! document is looked up.** It is the rule the report and term plane already answers under
 //! (`document_data_plane.rs` covers its `termToken` refusals), asked of the export plane:
-//! both planes are reached unsigned — that is what a presigned URL is for — so the token
-//! the URL carries is the only thing that distinguishes the caller the URL was handed to
-//! from everyone else.
+//! both planes are reached with no credential of the caller's — that is what a presigned
+//! URL is for — so the token the URL carries is the only thing that distinguishes the
+//! caller the URL was handed to from everyone else. Every address a case presents is one
+//! this service SIGNED, because an address it did not sign is refused by the signature rule
+//! ahead of this one (`document_presigned_url.rs` pins that rule).
 //!
 //! The ids the path carries authorise nothing, and this suite says so twice: they are
 //! minted from counters, so a caller that never called the control plane can derive the
@@ -23,7 +25,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, emulator};
+use crate::harness::{call, emulator, signed_document_uri, xml_element};
 
 /// The path prefix the export documents are published under (`crate::state`'s
 /// `EXPORT_DOCUMENT_PATH_PREFIX`), spelled out here so a change to it has to be made
@@ -57,15 +59,25 @@ struct Announced {
     export_id: String,
     /// The path the document is published at, without the query string.
     path: String,
+    /// The whole query the announced address carries: the receipt and the signature.
+    query: String,
     /// The download token the URL carries — the one thing that authorises the fetch.
     token: String,
 }
 
 impl Announced {
-    /// The request URI a client follows this URL with: the document's path, carrying the
-    /// token the URL was announced with.
+    /// The request URI a client follows this URL with: the document's path and the whole
+    /// query the announced address carries — the token that authorises the fetch and the
+    /// signature over the address.
     fn authorised_uri(&self) -> String {
-        format!("{}?{EXPORT_TOKEN_PARAM}={}", self.path, self.token)
+        format!("{}?{}", self.path, self.query)
+    }
+
+    /// One receipt of this suite's own, presented over `path` as an address this service
+    /// SIGNED: a document plane serves only what it signed, so a case about the RECEIPT has
+    /// to present a signature over the address it is asking about.
+    fn receipt_uri(&self, path: &str, receipt: &[(&str, &str)]) -> String {
+        signed_document_uri(path, receipt)
     }
 }
 
@@ -85,10 +97,13 @@ fn announced(url: &str, inquiry_id: &str) -> Announced {
     let (path, query) = path_and_query
         .split_once('?')
         .unwrap_or_else(|| panic!("{url:?} must carry the token that authorises the fetch"));
+    // The receipt is read by NAME out of the query, which carries the address's signing
+    // fields beside it.
     let token = query
-        .strip_prefix(&format!("{EXPORT_TOKEN_PARAM}="))
-        .unwrap_or_else(|| panic!("{url:?} must carry its {EXPORT_TOKEN_PARAM}"))
-        .to_string();
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(name, value)| (name == EXPORT_TOKEN_PARAM).then(|| value.to_string()))
+        .unwrap_or_else(|| panic!("{url:?} must carry its {EXPORT_TOKEN_PARAM}"));
     assert!(
         !token.is_empty(),
         "the announced URL must carry a token, got {url:?}"
@@ -107,6 +122,7 @@ fn announced(url: &str, inquiry_id: &str) -> Announced {
         inquiry_id: inquiry_id.to_string(),
         export_id,
         path,
+        query: query.to_string(),
         token,
     }
 }
@@ -227,64 +243,68 @@ async fn only_the_token_an_export_url_carries_authorises_its_document() {
     );
 
     // One row per way a fetch can fail to present the authorisation the URL carries: no
-    // query string at all, an empty token, the token under the parameter the sibling
-    // plane reads, a token this service never minted, a counter-shaped guess, each id the
-    // path itself carries, the token mangled three ways, and the token of another export
-    // — of the same inquiry and of another.
-    let unauthorised = vec![
-        ("no query string at all", String::new()),
-        ("an empty token", format!("{EXPORT_TOKEN_PARAM}=")),
+    // receipt beside the signature, an empty token, the token under the parameter the
+    // sibling plane reads, a token this service never minted, a counter-shaped guess, each
+    // id the path itself carries, the token mangled three ways, and the token of another
+    // export — of the same inquiry and of another. Each is presented over an address this
+    // service SIGNED, so what is being judged is the receipt.
+    let unauthorised: Vec<(&str, Vec<(&str, String)>)> = vec![
+        ("no receipt at all", Vec::new()),
+        ("an empty token", vec![(EXPORT_TOKEN_PARAM, String::new())]),
         (
             "the token under the report plane's parameter",
-            format!("termToken={}", export.token),
+            vec![("termToken", export.token.clone())],
         ),
         (
             "a token this service never minted",
-            format!("{EXPORT_TOKEN_PARAM}=00000000000000000000000000000000"),
+            vec![(
+                EXPORT_TOKEN_PARAM,
+                "00000000000000000000000000000000".to_string(),
+            )],
         ),
         (
             "a counter-shaped guess",
-            format!("{EXPORT_TOKEN_PARAM}=export-0000000000000001"),
+            vec![(EXPORT_TOKEN_PARAM, "export-0000000000000001".to_string())],
         ),
         (
             "the export id as the token",
-            format!("{EXPORT_TOKEN_PARAM}={}", export.export_id),
+            vec![(EXPORT_TOKEN_PARAM, export.export_id.clone())],
         ),
         (
             "the inquiry id as the token",
-            format!("{EXPORT_TOKEN_PARAM}={}", export.inquiry_id),
+            vec![(EXPORT_TOKEN_PARAM, export.inquiry_id.clone())],
         ),
         (
             "the token truncated",
-            format!("{EXPORT_TOKEN_PARAM}={}", truncated(&export.token)),
+            vec![(EXPORT_TOKEN_PARAM, truncated(&export.token))],
         ),
         (
             "the token in upper case",
-            format!("{EXPORT_TOKEN_PARAM}={}", export.token.to_uppercase()),
+            vec![(EXPORT_TOKEN_PARAM, export.token.to_uppercase())],
         ),
         (
             "the token with a digit appended",
-            format!("{EXPORT_TOKEN_PARAM}={}0", export.token),
+            vec![(EXPORT_TOKEN_PARAM, format!("{}0", export.token))],
         ),
         (
             "another export of the same inquiry's token",
-            format!("{EXPORT_TOKEN_PARAM}={}", sibling.token),
+            vec![(EXPORT_TOKEN_PARAM, sibling.token.clone())],
         ),
         (
             "another inquiry's export token",
-            format!("{EXPORT_TOKEN_PARAM}={}", other.token),
+            vec![(EXPORT_TOKEN_PARAM, other.token.clone())],
         ),
     ];
 
-    for (label, query) in unauthorised {
+    for (label, receipt) in unauthorised {
         // Under both read methods, because the refusal is of the fetch and not of the
         // method: a `HEAD` is a fetch of the same document.
         for method in ["GET", "HEAD"] {
-            let uri = if query.is_empty() {
-                export.path.clone()
-            } else {
-                format!("{}?{query}", export.path)
-            };
+            let receipt: Vec<(&str, &str)> = receipt
+                .iter()
+                .map(|(parameter, token)| (*parameter, token.as_str()))
+                .collect();
+            let uri = export.receipt_uri(&export.path, &receipt);
             let answer = fetch(&router, method, &uri).await;
             let case = format!("{label} ({method})");
             assert_eq!(
@@ -299,18 +319,17 @@ async fn only_the_token_an_export_url_carries_authorises_its_document() {
                 answer.error_type
             );
             if method == "GET" {
-                let body = answer.json();
                 assert_eq!(
-                    body["code"].as_str(),
+                    xml_element(&answer.text(), "Code").as_deref(),
                     Some(ACCESS_DENIED),
                     "case {case:?}: expected the {ACCESS_DENIED:?} code, got {:?}",
-                    body["code"]
+                    answer.text()
                 );
                 assert_eq!(
-                    body["message"].as_str(),
+                    xml_element(&answer.text(), "Message").as_deref(),
                     Some(INVALID_TOKEN_MESSAGE),
                     "case {case:?}: expected this service's invalid-token text, got {:?}",
-                    body["message"]
+                    answer.text()
                 );
             }
             // The refusal states nothing of the request and nothing of the document: it
@@ -341,9 +360,12 @@ async fn only_the_token_an_export_url_carries_authorises_its_document() {
             ("the announced URL", handed.authorised_uri()),
             (
                 "the token beside another parameter",
-                format!(
-                    "{}?response-content-type=application%2Fjson&{EXPORT_TOKEN_PARAM}={}",
-                    handed.path, handed.token
+                handed.receipt_uri(
+                    &handed.path,
+                    &[
+                        ("response-content-type", "application/json"),
+                        (EXPORT_TOKEN_PARAM, handed.token.as_str()),
+                    ],
                 ),
             ),
         ] {
@@ -382,7 +404,7 @@ async fn a_refused_fetch_changes_nothing_an_authorised_one_sees() {
     );
 
     for attempt in 1..=3 {
-        let refused = fetch(&router, "GET", &handed.path).await;
+        let refused = fetch(&router, "GET", &handed.receipt_uri(&handed.path, &[])).await;
         assert_eq!(
             refused.status, 403,
             "attempt {attempt}: a fetch carrying no token must be refused, got {} with {:?}",
@@ -422,10 +444,11 @@ async fn a_derivable_document_path_authorises_nobody() {
     let router = emulator();
 
     // Before anything is minted: a derived path names no export, and the fetch presents no
-    // token, so it is refused rather than reported absent.
+    // token, so it is refused rather than reported absent. The address is signed, so what
+    // is being judged is the derived path and not the signature.
     for (nth_inquiry, nth_export) in [(1, 1), (2, 2)] {
         let path = derivable_path(nth_inquiry, nth_export);
-        let answer = fetch(&router, "GET", &path).await;
+        let answer = fetch(&router, "GET", &signed_document_uri(&path, &[])).await;
         assert_eq!(
             answer.status, 403,
             "case {path:?}: a derived path must authorise nothing, got {} with {:?}",
@@ -453,7 +476,7 @@ async fn a_derivable_document_path_authorises_nobody() {
              rests on; got {:?}",
             handed.path
         );
-        let refused = fetch(&router, "GET", &path).await;
+        let refused = fetch(&router, "GET", &signed_document_uri(&path, &[])).await;
         assert_eq!(
             refused.status, 403,
             "case {label:?}: the derived path must still authorise nothing, got {} with {:?}",

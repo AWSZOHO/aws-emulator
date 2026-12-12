@@ -20,7 +20,7 @@ use serde_json::Value;
 use service_com_amazonaws_artifact_artifact::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::ACCEPTANCE_PASSTHROUGH;
+use crate::harness::{signed_document_uri, ACCEPTANCE_PASSTHROUGH};
 
 /// A SigV4 credential scope naming this service: what routes a control-plane request to
 /// it.
@@ -318,13 +318,22 @@ async fn every_announced_document_url_serves_its_stored_document() {
                 "case {case:?}: two fetches of one URL must serve the same document"
             );
 
-            // And the same fetch addressed to the emulator's socket — where neither a
-            // credential nor the host names a service — serves the same document: a
-            // client that was handed a URL fetches it however it reaches the emulator.
-            let direct = get_from_socket(&authenticated, &fetchable(&report_url)).await;
+            // And the same fetch addressed to the emulator's SOCKET rather than to the
+            // endpoint the URL names is refused: the address is presigned over the endpoint
+            // it was announced on, so the signature a fetch through another endpoint
+            // presents was not computed over what was presented
+            // (`document_presigned_url.rs` pins that refusal's code and message).
+            let elsewhere = get_from_socket(&authenticated, &fetchable(&report_url)).await;
             assert_eq!(
-                direct.bytes, document.bytes,
-                "case {case:?}: a document URL must resolve however the emulator is addressed"
+                elsewhere.status, 403,
+                "case {case:?}: a presigned address is bound to the endpoint it was signed \
+                 over, got {} with {:?}",
+                elsewhere.status,
+                String::from_utf8_lossy(&elsewhere.bytes)
+            );
+            assert_ne!(
+                elsewhere.bytes, document.bytes,
+                "case {case:?}: a fetch through another endpoint must serve no document"
             );
 
             // Including the absolute-form request URI an SDK-built request carries.
@@ -409,29 +418,35 @@ async fn a_document_is_served_only_under_a_grant_for_its_term() {
 
     // The rule generalises over what is wrong with the fetch, so the rows are: no grant
     // at all, a grant nobody was issued, a grant issued under another report's term, a
-    // document the report never published, and a path naming no document.
+    // document the report never published, and a path naming no document. Each address is
+    // SIGNED, as the announced one is, so what is being judged is the receipt and the path
+    // rather than the signature (`document_presigned_url.rs` pins that rule).
     let cases = [
-        ("no termToken", path.clone(), 403),
+        ("no termToken", signed_document_uri(&path, &[]), 403),
         (
             "a token nobody was issued",
-            format!("{path}?termToken=never-issued"),
+            signed_document_uri(&path, &[("termToken", "never-issued")]),
             403,
         ),
         (
             "a token issued under another report's term",
-            format!("{path}?termToken={other_token}"),
+            signed_document_uri(&path, &[("termToken", &other_token)]),
             403,
         ),
         (
             "a document the report never published",
-            format!(
-                "/v1/report/download/report/{id}/v{version}/not-published.pdf?termToken={token}"
+            signed_document_uri(
+                &format!("/v1/report/download/report/{id}/v{version}/not-published.pdf"),
+                &[("termToken", &token)],
             ),
             404,
         ),
         (
             "a path naming no document",
-            format!("/v1/report/download/report/{id}?termToken={token}"),
+            signed_document_uri(
+                &format!("/v1/report/download/report/{id}"),
+                &[("termToken", &token)],
+            ),
             // Not a document path at all, so no modelled operation matches it either:
             // the request is refused as unrouted rather than as unauthorised.
             501,
@@ -543,12 +558,12 @@ async fn a_report_requiring_no_acceptance_still_serves_its_document_only_under_a
             );
 
             // And the data plane applies the same rule: the receipt the URL carries is what
-            // authorises the fetch, so the same path without it serves nothing.
+            // authorises the fetch, so the same address without it serves nothing.
             let path = url
                 .split_once('?')
                 .map_or(url.as_str(), |(path, _)| path)
                 .to_string();
-            let bare = get_unsigned(&router, &path).await;
+            let bare = get_unsigned(&router, &signed_document_uri(&path, &[])).await;
             assert_eq!(
                 bare.status, 403,
                 "case {case:?}: a fetch carrying no receipt must be refused, got {} with {:?}",

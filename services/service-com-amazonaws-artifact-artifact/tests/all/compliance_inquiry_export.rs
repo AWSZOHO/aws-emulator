@@ -709,9 +709,18 @@ async fn a_document_url_that_names_no_export_of_this_caller_s_is_refused() {
         .expect("the URL carries an export id")
         .to_string();
     let object = path.rsplit('/').next().expect("the URL carries an object");
+    // The receipt the announced address carries, read by NAME out of its query: the address
+    // carries the signing fields beside it.
+    let token = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find_map(|(name, value)| (name == "exportToken").then(|| value.to_string()))
+        .unwrap_or_else(|| panic!("{url:?} must carry its exportToken"));
 
     // One row per way a path can name no document this caller was handed, each presenting
-    // the token the announced URL carried, with the refusal the plane answers under. That
+    // the token the announced URL carried over a SIGNED address — the document plane serves
+    // only what it signed, so a case about the PATH presents a signature over the path it is
+    // asking about. That
     // token authorises ONE export under the inquiry it was taken from and nothing else, so
     // an export id this store never minted and the right export crossed with another
     // inquiry are refused as unauthorised rather than reported absent — a 404 there would
@@ -721,26 +730,25 @@ async fn a_document_url_that_names_no_export_of_this_caller_s_is_refused() {
         (
             "an export id that was never minted",
             format!(
-                "{EXPORT_DOCUMENT_PATH_PREFIX}/{first_id}/export/export-dead0000beef0000/\
-                 {object}?{query}"
+                "{EXPORT_DOCUMENT_PATH_PREFIX}/{first_id}/export/export-dead0000beef0000/{object}"
             ),
             403,
         ),
         (
             "the export under another inquiry",
-            format!("{EXPORT_DOCUMENT_PATH_PREFIX}/{second_id}/export/{export_id}/{object}?{query}"),
+            format!("{EXPORT_DOCUMENT_PATH_PREFIX}/{second_id}/export/{export_id}/{object}"),
             403,
         ),
         (
             "the export under another object name",
             format!(
-                "{EXPORT_DOCUMENT_PATH_PREFIX}/{first_id}/export/{export_id}/\
-                 other-report.json?{query}"
+                "{EXPORT_DOCUMENT_PATH_PREFIX}/{first_id}/export/{export_id}/other-report.json"
             ),
             404,
         ),
     ];
     for (label, candidate, expected) in refused {
+        let candidate = crate::harness::signed_document_uri(&candidate, &[("exportToken", &token)]);
         let answer = follow(&router, "GET", &format!("https://{host}{candidate}")).await;
         assert_eq!(
             answer.status, expected,

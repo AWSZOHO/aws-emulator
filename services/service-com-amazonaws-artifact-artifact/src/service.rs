@@ -115,6 +115,13 @@
 //! nobody — and a fetch presenting no such token is refused `403`, as the report plane
 //! below refuses a fetch carrying no term grant.
 //!
+//! Each announced URL is SIGNED, as a presigned URL is: the address carries the SigV4
+//! query-string signature this service computed over it
+//! (`crate::state::presigned_document_url`), and a fetch is judged against that signature
+//! before anything is read ([`query_auth_refusal`]) — so an address with a signing field
+//! stripped, a window extended by hand, another endpoint host or another document's path is
+//! refused in the object store's own `<Error>` envelope rather than served.
+//!
 //! The REPORT and TERM documents `GetReport` and `GetTermForReport` hand out are served
 //! the same way, by [`Documents`] under `crate::state::DOCUMENT_PATH_PREFIX`: their bytes
 //! are PERSISTED beside the catalog record they belong to (`crate::state::Document`), so
@@ -623,7 +630,10 @@ trait DocumentPlane {
 /// A document is READ, so `GET` carries it and `HEAD` reports its metadata without the
 /// bytes; anything else is refused as the method it is.
 ///
-/// DELIBERATE ORDERING: authorization answers first, so a path naming a document this
+/// DELIBERATE ORDERING: the address's own SIGNATURE answers first, because this plane
+/// stands in for the object store a presigned download is served from and that store serves
+/// what it signed ([`query_auth_refusal`]). Past it, authorization answers before existence,
+/// so a path naming a document this
 /// service does not hold is refused as unauthorised (403) rather than reported as absent —
 /// a document URL is handed to ONE caller, and a 404 here would let anyone probe which ids
 /// exist. Only a path the plane's rule authorises can be answered `404`, for an object that
@@ -641,6 +651,9 @@ where
 {
     if !matches!(req.method(), "GET" | "HEAD") {
         return method_not_allowed();
+    }
+    if let Some(refused) = query_auth_refusal(req) {
+        return refused;
     }
     let Some(target) = target else {
         return document_error(404, "NoSuchKey", DOCUMENT_NOT_FOUND_MESSAGE);
@@ -701,11 +714,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Documents<Eng> {
         })
     }
 
-    /// Served UNSIGNED. A document URL is handed to a caller to fetch directly, so the
-    /// fetch carries no SigV4 `Authorization` header; the term grant the URL carries is
-    /// what authorises it, and a fetch without one is refused. The modelled operations
-    /// are unaffected — the router reads their schemes from the model, which this answer
-    /// cannot weaken.
+    /// Served without the framework's own signature check, and verified by this plane
+    /// instead. A document URL is handed to a caller to fetch directly, so the fetch
+    /// carries no SigV4 `Authorization` header: what it carries is the QUERY-STRING
+    /// signature this service put on the address it announced
+    /// (`crate::state::document_url_signature`), computed under the document planes' own
+    /// key, which the framework's verifier — which checks a caller's SigV4 against the
+    /// credentials the emulator minted — neither holds nor should. The term grant the
+    /// address carries is what then authorises the fetch, and a fetch without one is
+    /// refused. The modelled operations are unaffected — the router reads their schemes
+    /// from the model, which this answer cannot weaken.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         Some(&[])
     }
@@ -1434,23 +1452,138 @@ fn method_not_allowed() -> RtResponse {
     response
 }
 
-/// One document-plane error response: the status, the code in `x-amzn-errortype`, and a
-/// JSON body carrying the reason.
+/// One document-plane error response: the status, the code in `x-amzn-errortype`, and the
+/// `<Error>` document the object store this plane stands in for answers a refused fetch
+/// with — its `<Code>` and its `<Message>`.
 ///
-/// The document plane is plain HTTPS rather than a modelled operation, so it answers in
-/// its own small envelope instead of the service's restJson1 one. The message is built
-/// from constants, never from the request.
+/// A document URL is a presigned object address rather than a modelled operation, and every
+/// client of one — the SDKs, the CLI, any S3-style downloader — reads a refusal of it as an
+/// XML `<Error>` document, so the plane answers in that store's envelope instead of this
+/// service's restJson1 one. Every code and message is a constant of this module, never
+/// built from the request, and each is still output-encoded on the way into the document,
+/// through the one XML escape this tree's response encoders use.
 fn document_error(status: u16, code: &str, message: &str) -> RtResponse {
-    let body = ::serde_json::json!({ "message": message, "code": code }).to_string();
+    let escape = ::aws_smithy_schema_server::xml_escape;
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{}</Code>\
+         <Message>{}</Message></Error>",
+        escape(code),
+        escape(message),
+    );
     let mut resp = RtResponse::new(
         StatusCode::try_from(status).expect("the status is a constant of this module"),
         SdkBody::from(body),
     );
-    resp.headers_mut()
-        .insert("content-type", crate::state::INQUIRY_EXPORT_CONTENT_TYPE);
+    resp.headers_mut().insert("content-type", DOCUMENT_ERROR_MEDIA_TYPE);
     resp.headers_mut()
         .insert("x-amzn-errortype", code.to_string());
     resp
+}
+
+/// The media type a document-plane refusal is served as: the XML an object store's
+/// `<Error>` document is.
+const DOCUMENT_ERROR_MEDIA_TYPE: &str = "application/xml";
+
+/// How this plane refuses a fetch whose SigV4 query-string authorization it does not
+/// honour, or `None` for one it does — the verdict every fetch of both document planes is
+/// judged by, before the store is read.
+///
+/// The address a document URL names is signed over the endpoint it was announced on and the
+/// target it names (`crate::state::document_url_signature`), so the refusals are the object
+/// store's own for each way an address can fail to be the one this service minted:
+///
+/// * an address stating SOME of the six query-authorization fields and not all of them has
+///   stated an incomplete authorization, which S3's query-string authentication refuses
+///   `400 AuthorizationQueryParametersError` — the class a client that strips or drops one
+///   field sees;
+/// * one stating NONE of them presents no credential at all, which is an anonymous fetch of
+///   an object only a presigned address reaches, and is denied;
+/// * one whose window has closed is an expired request, which is a different answer from
+///   one that never verified; and
+/// * one presenting a signature that was not computed over the address it was presented on
+///   is the signature mismatch it is.
+fn query_auth_refusal(req: &RtRequest) -> Option<RtResponse> {
+    match crate::state::document_url_signature(
+        request_authority(req),
+        request_target(req.uri()),
+        ::std::time::SystemTime::now(),
+    ) {
+        crate::state::DocumentUrlSignature::Honoured => None,
+        crate::state::DocumentUrlSignature::Incomplete => Some(document_error(
+            400,
+            "AuthorizationQueryParametersError",
+            QUERY_AUTH_INCOMPLETE_MESSAGE,
+        )),
+        crate::state::DocumentUrlSignature::Absent => {
+            Some(document_error(403, "AccessDenied", DOCUMENT_UNSIGNED_MESSAGE))
+        }
+        crate::state::DocumentUrlSignature::Expired => {
+            Some(document_error(403, "AccessDenied", DOCUMENT_EXPIRED_MESSAGE))
+        }
+        crate::state::DocumentUrlSignature::Invalid => Some(document_error(
+            403,
+            "SignatureDoesNotMatch",
+            SIGNATURE_MISMATCH_MESSAGE,
+        )),
+    }
+}
+
+/// The body of a refusal whose address states part of a query-string authorization and not
+/// the whole of it: entirely fixed text, as the object store words that class — it names
+/// the six fields version 4 of query-string authentication requires and nothing of the
+/// request.
+const QUERY_AUTH_INCOMPLETE_MESSAGE: &str = "Query-string authentication version 4 requires \
+     the X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, \
+     and X-Amz-Expires parameters.";
+
+/// The body of a refusal that presented no authorization at all: an anonymous request for
+/// content only a presigned address reaches.
+const DOCUMENT_UNSIGNED_MESSAGE: &str = "Access Denied";
+
+/// The body of a refusal whose address is past the window it states.
+const DOCUMENT_EXPIRED_MESSAGE: &str = "Request has expired";
+
+/// The body of a refusal whose address presents a signature that was not computed over what
+/// was presented — the fixed sentence the object store this plane stands in for answers a
+/// signature mismatch with.
+const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated does not \
+     match the signature you provided. Check your key and signing method.";
+
+/// The endpoint a request reached this emulator on: its `Host` header, or the authority an
+/// HTTP/2 or SDK-built request carries on the URI instead of one. It is the host a published
+/// URL was signed over, so an address is verified against the endpoint it is followed
+/// through — the same two sources, in the same order, that
+/// `crate::state::document_url_host` names a URL after.
+fn request_authority(req: &RtRequest) -> &str {
+    req.headers()
+        .get(::http::header::HOST.as_str())
+        .or_else(|| {
+            req.uri()
+                .split_once("://")
+                .map(|(_scheme, rest)| match rest.find(['/', '?', '#']) {
+                    Some(end) => &rest[..end],
+                    None => rest,
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// The request TARGET of a request URI: its path and its query, with any scheme and
+/// authority removed — the two halves of the address a published URL's signature covers.
+///
+/// [`split_uri`] reads the two apart for the seams that need them apart; a signature covers
+/// the address as one string, which is what this answers.
+fn request_target(uri: &str) -> &str {
+    // The scheme is looked for only BEFORE the query: a query VALUE may carry `://`, which
+    // a scan over the whole URI would mistake for the authority.
+    let query_at = uri.find('?').unwrap_or(uri.len());
+    let path_at = match uri[..query_at].find("://") {
+        Some(scheme_end) => uri[scheme_end + 3..query_at]
+            .find('/')
+            .map_or(query_at, |slash| scheme_end + 3 + slash),
+        None => 0,
+    };
+    &uri[path_at..]
 }
 
 

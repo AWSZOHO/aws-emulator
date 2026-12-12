@@ -117,6 +117,11 @@ pub use compliance_sources::{published_compliance_sources, ComplianceSource};
 mod resource_arn;
 pub use resource_arn::is_resource_arn;
 
+/// The SigV4 query-string signature every document URL this service announces carries, and
+/// the reading of the one a fetch of such a URL presents.
+mod document_signature;
+pub use document_signature::*;
+
 /// The accessibility-conformance class of the published report catalog: the rows AWS
 /// publishes one of per evaluated product, which [`seed_catalog`] materialises beside
 /// [`SEED`].
@@ -2271,8 +2276,9 @@ pub fn document_path(kind: &str, report_id: &str, version: i64, object: &str) ->
 /// ([`tokened_document_url`]): it is the receipt that authorises the download, and it is
 /// what makes two acceptances of the same report yield two distinct URLs.
 ///
-/// NO SigV4 signature is attached — this emulator does not sign documents, and a
-/// fabricated signature would claim a computation nothing performed.
+/// The address is SIGNED, as the member that carries it says it is: the query-string
+/// signature over it is what a presigned URL is ([`presigned_document_url`]), and the
+/// document plane serves only the address it signed.
 fn document_url(
     host: &str,
     kind: &str,
@@ -2298,27 +2304,24 @@ pub const TERM_TOKEN_PARAM: &str = "termToken";
 pub const INQUIRY_EXPORT_TOKEN_PARAM: &str = "exportToken";
 
 /// One document URL this service announces: the endpoint the caller reached
-/// ([`document_url_host`]), the path the document is published at, and the token that
-/// authorises a fetch of it.
+/// ([`document_url_host`]), the path the document is published at, the token that
+/// authorises a fetch of it, and the query-string signature over the whole address.
 ///
 /// The ONE place a document URL of this service is assembled, so both planes announce
-/// their documents under one convention. The token is PERCENT-ENCODED on the way in, so
-/// the announced URL is well formed for every token either plane mints rather than only
-/// for the ones whose characters happen to need no escaping; the data plane reads it back
-/// through the framework's query decoder, which undoes exactly this.
+/// their documents under one convention. The token travels as a query field the SIGNER
+/// encodes (and reads back) — so the announced URL is well formed for every token either
+/// plane mints rather than only for the ones whose characters happen to need no escaping —
+/// and it is signed IN, so the receipt is part of the address rather than a field a holder
+/// of one URL could move to another.
 fn tokened_document_url(host: &str, path: &str, parameter: &str, token: &str) -> String {
-    let token = ::percent_encoding::utf8_percent_encode(token, QUERY_VALUE);
-    format!("https://{host}{path}?{parameter}={token}")
+    presigned_document_url(
+        host,
+        path,
+        &[(parameter, token)],
+        SystemTime::now(),
+        DOCUMENT_URL_TTL,
+    )
 }
-
-/// What a query-string VALUE must escape: everything but RFC 3986's unreserved set
-/// (`ALPHA / DIGIT / "-" / "." / "_" / "~"`), so a value carrying a space, an `&` or a
-/// `=` cannot be read as the end of the parameter.
-const QUERY_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
 
 /// The endpoint the request reached this emulator on, as every document URL this service
 /// announces names it: the request's own `Host`, else the authority its URI carries, else
@@ -2403,9 +2406,8 @@ pub fn export_document_path(inquiry_id: &str, export_id: &str) -> String {
 ///
 /// The path is built from the stored export — the inquiry it was exported from and the
 /// export's own id — so each export of an inquiry has its own URL and the URL names the
-/// record it can be traced back to. As with [`report_document_url`], NO SigV4 signature is
-/// attached: this emulator does not sign documents, and a fabricated signature would claim
-/// a computation nothing performed.
+/// record it can be traced back to. As with [`report_document_url`], the address carries the
+/// SigV4 query-string signature over it ([`presigned_document_url`]).
 ///
 /// What authorises the fetch instead is `download_token`, the receipt this export was
 /// minted with ([`InquiryExport::download_token`]), carried in the query string exactly as

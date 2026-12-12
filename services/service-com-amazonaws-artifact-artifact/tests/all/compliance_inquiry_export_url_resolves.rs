@@ -330,24 +330,35 @@ async fn an_announced_export_url_names_the_caller_s_endpoint_and_serves_the_docu
             String::from_utf8_lossy(&absolute.bytes)
         );
 
-        // And however else the emulator is addressed: the PATH is what identifies a
-        // document fetch, so a client that reaches the emulator on another endpoint, or
-        // with no `Host` header at all, is served the same document.
+        // But the address is BOUND to the endpoint it was signed over: the signature covers
+        // the host as well as the path, so a client that reaches the emulator on another
+        // endpoint — in a `Host` header or on the request URI — presents a signature that
+        // was not computed over what it presented, and is refused rather than served
+        // (`document_presigned_url.rs` pins that refusal's code and message).
+        //
+        // The other endpoint is one no row above reaches the emulator on, so the case is
+        // about a DIFFERENT endpoint for every row.
+        const ANOTHER_ENDPOINT: &str = "127.0.0.2:9298";
         for (how, host, uri) in [
-            ("addressed to another endpoint", Some("127.0.0.1:9297"), path.clone()),
+            ("addressed to another endpoint", Some(ANOTHER_ENDPOINT), path.clone()),
             (
                 "with no Host header at all",
                 None,
-                format!("https://127.0.0.1:9297{path}"),
+                format!("https://{ANOTHER_ENDPOINT}{path}"),
             ),
         ] {
             let elsewhere = send(&authenticated, "GET", &uri, host, false, Bytes::new()).await;
             assert_eq!(
-                elsewhere.bytes, fetched.bytes,
-                "case {label:?} ({how}): a document URL must resolve however the emulator is \
-                 addressed, got {} with {:?}",
+                elsewhere.status, 403,
+                "case {label:?} ({how}): a presigned address is bound to the endpoint it was \
+                 signed over, got {} with {:?}",
                 elsewhere.status,
                 String::from_utf8_lossy(&elsewhere.bytes)
+            );
+            assert_ne!(
+                elsewhere.bytes, fetched.bytes,
+                "case {label:?} ({how}): a fetch through another endpoint must serve no \
+                 document"
             );
         }
     }
