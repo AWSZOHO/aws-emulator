@@ -10,12 +10,18 @@ use super::*;
 // out so each file stays readable; re-exported, so this module is the one path to them.
 mod compute_and_developer_tools;
 mod certificates_and_dns;
+// The nested configurations of an `AWS::EKS::Cluster` — the EKS Auto Mode capabilities, the
+// hybrid remote networks and the Outpost a local control plane sits on — each mapped onto the
+// `CreateCluster` member that service takes it under. A concern of its own, since these are
+// the properties whose own members are structures rather than one `(property, member)` table.
+mod eks_cluster_configurations;
 // The DNS validation records CloudFormation publishes for a declared certificate, which are
 // this group's one piece of per-type work in ANOTHER service's zones. Reached by its own
 // path, so what is published and what is withdrawn names the concern it belongs to.
 mod certificate_validation_records;
 pub(crate) use certificates_and_dns::*;
 pub(crate) use compute_and_developer_tools::*;
+pub(crate) use eks_cluster_configurations::*;
 
 /// Create the security group an `AWS::EC2::SecurityGroup` declares, in Amazon EC2, and
 /// authorize the inline rules its declaration asks for.

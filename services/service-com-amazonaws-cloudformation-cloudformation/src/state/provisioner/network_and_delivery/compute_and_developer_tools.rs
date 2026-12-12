@@ -259,8 +259,10 @@ pub(crate) const EKS_ACCESS_CONFIG_MEMBERS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The members of the type's `KubernetesNetworkConfig` property as that create's
-/// `kubernetesNetworkConfig` (a `KubernetesNetworkConfigRequest`) takes them.
+/// The SCALAR members of the type's `KubernetesNetworkConfig` property as that create's
+/// `kubernetesNetworkConfig` (a `KubernetesNetworkConfigRequest`) takes them. Its
+/// `ElasticLoadBalancing` is a structure of its own, mapped beside these in
+/// [`super::eks_cluster_configurations::eks_kubernetes_network_config`].
 pub(crate) const EKS_NETWORK_CONFIG_MEMBERS: &[(&str, &str)] = &[
     ("IpFamily", "ipFamily"),
     ("ServiceIpv4Cidr", "serviceIpv4Cidr"),
@@ -331,21 +333,26 @@ pub(crate) fn eks_cluster_logging(properties: &Map<String, Value>) -> Option<Val
 /// ([`refuse_unmapped_properties`]): a cluster created without what its declaration asked
 /// for is not the cluster the template declared.
 ///
-/// `ComputeConfig`, `StorageConfig`, `RemoteNetworkConfig` and `OutpostConfig` are the
-/// properties no arm maps: each is a nested configuration of a cluster this emulator holds
-/// no state for (auto mode's compute and storage, a hybrid remote network, an Outpost
-/// control plane), so a declaration that asks for one is refused rather than silently
-/// created without it.
+/// Every property the type publishes is one `CreateCluster` takes a member for, so every one
+/// of them is here: the flat configurations through a `(property, member)` table each, and
+/// the ones whose own members are structures — the EKS Auto Mode compute, block storage and
+/// load balancing capabilities, the hybrid remote networks and the Outpost a local control
+/// plane sits on — through [`super::eks_cluster_configurations`]. The refusal is what a
+/// property added to the type later earns until an arm maps it.
 pub(crate) const EKS_CLUSTER_MAPPED_PROPERTIES: &[&str] = &[
     "AccessConfig",
     "BootstrapSelfManagedAddons",
+    "ComputeConfig",
     "DeletionProtection",
     "EncryptionConfig",
     "KubernetesNetworkConfig",
     EKS_LOGGING_PROPERTY,
     "Name",
+    "OutpostConfig",
+    "RemoteNetworkConfig",
     "ResourcesVpcConfig",
     "RoleArn",
+    "StorageConfig",
     "Tags",
     "UpgradePolicy",
     "Version",
@@ -431,16 +438,32 @@ pub(crate) async fn create_eks_cluster(
             EKS_VPC_CONFIG_MEMBERS,
         ),
         ("AccessConfig", "accessConfig", EKS_ACCESS_CONFIG_MEMBERS),
-        (
-            "KubernetesNetworkConfig",
-            "kubernetesNetworkConfig",
-            EKS_NETWORK_CONFIG_MEMBERS,
-        ),
         ("UpgradePolicy", "upgradePolicy", EKS_UPGRADE_POLICY_MEMBERS),
         ("ZonalShiftConfig", "zonalShiftConfig", EKS_ZONAL_SHIFT_MEMBERS),
     ] {
         if let Some(declared) = properties.get(property) {
             request.insert(member.to_string(), mapped_members(declared, pairs));
+        }
+    }
+    // The configurations whose own members are structures: the Kubernetes network with the
+    // load balancing capability nested in it, the compute and block storage capabilities a
+    // cluster runs EKS Auto Mode with, the hybrid remote node and pod networks, and the
+    // Outpost a local control plane is placed on. Each travels as the declaration wrote it,
+    // and a combination of the capabilities Amazon EKS does not serve is refused BY that
+    // service — the handler relays its sentence rather than wording one of its own
+    // ([`super::eks_cluster_configurations`]).
+    for (member, mapped) in [
+        (
+            "kubernetesNetworkConfig",
+            eks_kubernetes_network_config(&properties),
+        ),
+        ("computeConfig", eks_compute_config(&properties)),
+        ("storageConfig", eks_storage_config(&properties)),
+        ("remoteNetworkConfig", eks_remote_network_config(&properties)),
+        ("outpostConfig", eks_outpost_config(&properties)),
+    ] {
+        if let Some(value) = mapped {
+            request.insert(member.to_string(), value);
         }
     }
     // "The encryption configuration for the cluster" is a LIST of at most one entry, each

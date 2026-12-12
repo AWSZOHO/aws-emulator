@@ -220,6 +220,18 @@ pub const AUTO_MODE_ALL_OR_NOTHING: &str =
 pub const AUTO_MODE_NODE_ROLE_REQUIRED: &str =
     "When Compute Config nodeRoleArn is null or empty, nodePool list cannot be populated.";
 
+/// The refusal a compute capability that names a node role but no node pools earns.
+///
+/// The role exists for the instances of the pools to run as — "The ARN of the IAM
+/// Role EKS will assign to EC2 Managed Instances in your EKS Auto Mode cluster"
+/// (`ComputeConfigRequest$nodeRoleArn`) — so naming it without naming a pool asks
+/// for a role nothing runs as, which is the same relation
+/// [`AUTO_MODE_NODE_ROLE_REQUIRED`] states from the other side. The whole sentence
+/// is fixed text, naming the two members of that relation and nothing from the
+/// request.
+pub const AUTO_MODE_NODE_POOLS_REQUIRED: &str =
+    "When Compute Config nodeRoleArn is not null or empty, nodePool value(s) must be provided.";
+
 /// The refusal a `kubernetesNetworkConfig.serviceIpv4Cidr` earns, or `None` when
 /// the block is one Amazon EKS assigns Kubernetes services from.
 ///
@@ -375,10 +387,12 @@ impl AutoModeRequest {
     /// ("will create and delete load balancers") — so they are enabled or
     /// disabled TOGETHER: a cluster with compute managed by Auto Mode but storage
     /// or load balancing managed by the caller is not a configuration the mode
-    /// has. A compute capability that names node pools also names the role the
-    /// instances of those pools run as ("The ARN of the IAM Role EKS will assign
-    /// to EC2 Managed Instances in your EKS Auto Mode cluster",
-    /// `ComputeConfigRequest$nodeRoleArn`).
+    /// has. The compute capability's node pools and the role their instances run
+    /// as ("The ARN of the IAM Role EKS will assign to EC2 Managed Instances in
+    /// your EKS Auto Mode cluster", `ComputeConfigRequest$nodeRoleArn`) go
+    /// TOGETHER as well, so each without the other is refused: pools with no role
+    /// name instances nothing can run as, and a role with no pool names a role
+    /// nothing runs as.
     pub fn refusal(&self) -> Option<String> {
         let compute = self.compute.unwrap_or(false);
         let block_storage = self.block_storage.unwrap_or(false);
@@ -388,6 +402,9 @@ impl AutoModeRequest {
         }
         if self.has_node_pools && !self.has_node_role_arn {
             return Some(AUTO_MODE_NODE_ROLE_REQUIRED.to_string());
+        }
+        if self.has_node_role_arn && !self.has_node_pools {
+            return Some(AUTO_MODE_NODE_POOLS_REQUIRED.to_string());
         }
         None
     }
