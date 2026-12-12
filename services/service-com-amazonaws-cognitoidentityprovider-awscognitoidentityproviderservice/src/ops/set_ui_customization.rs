@@ -209,12 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // "The ID of the app client that you want to customize" (this
         // operation's `ClientId`): branding named for an app client the request's
-        // pool does not hold customizes nothing. That is ONE lookup by the pair
-        // `UserPoolId` + `ClientId`, so a pool this emulator does not hold is
-        // not reported as a missing resource of its own — it fails the same
-        // app-client lookup, which
-        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`]
-        // words.
+        // pool does not hold customizes nothing. The `UserPoolId` is resolved
+        // first, so a pool this emulator does not hold is reported as the absent
+        // pool it is; inside a stored pool the app-client lookup is what fails,
+        // worded by
+        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`].
         let pool = guard.pool(&input.user_pool_id);
         if client_id == crate::state::UI_CUSTOMIZATION_ALL_CLIENTS {
             // The pool-level default is a level of the POOL itself rather than

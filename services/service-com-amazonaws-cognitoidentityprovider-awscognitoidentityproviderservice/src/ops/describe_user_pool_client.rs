@@ -163,10 +163,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A read: this handler takes the lock to READ and writes nothing.
         //
-        // This operation is addressed by the PAIR `UserPoolId` + `ClientId` and reports ONE
-        // resource: the app client of that pool. So the pool is not reported as a missing
-        // resource of its own — a `ClientId` that names a client of ANOTHER pool, and a pool
-        // this emulator does not hold, both fail the same single lookup, which
+        // This operation is addressed by the PAIR `UserPoolId` + `ClientId`, and the
+        // `UserPoolId` is resolved FIRST: a value that names no stored pool is the missing
+        // resource the request failed on and is reported as that absent pool, whichever
+        // `ClientId` it carried. Inside a pool that IS stored, a `ClientId` that names an
+        // app client of another pool and one that names none are both the app-client
+        // lookup, which
         // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`]
         // words.
         let guard = state.lock();

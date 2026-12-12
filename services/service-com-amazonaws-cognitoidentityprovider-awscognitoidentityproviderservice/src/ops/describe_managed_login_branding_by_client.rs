@@ -165,11 +165,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let guard = state.lock();
         // The request is addressed by the PAIR `UserPoolId` + `ClientId`, which resolves
-        // the app client whose branding style is read, so the pool is not reported as a
-        // missing resource of its own: a pool this emulator does not hold fails that same
-        // app-client lookup, which
-        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`]
-        // words.
+        // the app client whose branding style is read. The `UserPoolId` is resolved first,
+        // so a pool this emulator does not hold is reported as the absent pool it is;
+        // inside a stored pool the app-client lookup is what fails, worded by
+        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`].
         //
         // "The app client that's assigned to the branding style that you want
         // more information about" (this operation's `ClientId`): a style is

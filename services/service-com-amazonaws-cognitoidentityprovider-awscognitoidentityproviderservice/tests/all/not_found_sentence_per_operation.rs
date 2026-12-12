@@ -16,12 +16,12 @@
 //! * `StopUserImportJob` refuses a job that is not running by reporting the
 //!   status the STORE and the clock put that job in, with no job id in the text.
 //! * An operation that resolves ONE app client by the pair `UserPoolId` +
-//!   `ClientId` reports the unresolved app client rather than the pool: a
-//!   `UserPoolId` no create minted fails that same lookup, and the sentence
-//!   names both ids the request carried, as it does for an id that names an app
-//!   client of another pool. Only a STORED pool that holds no such app client is
-//!   reported with the sentence the asking operation words for an id that names
-//!   none.
+//!   `ClientId` resolves the POOL first: a `UserPoolId` no create minted is
+//!   reported as the absent pool it is, whichever `ClientId` it was paired with.
+//!   Inside a STORED pool, an id that names an app client of another pool is
+//!   reported with both ids the request carried, and one that names no app
+//!   client at all with the sentence the asking operation words for an id that
+//!   names none.
 //! * A `UserPoolId` no stored pool answers to carries the sentence its own
 //!   operation words: `CreateUserPoolDomain` and `CreateUserPoolReplica` join
 //!   `UserPool with ID: ` to `does not exist.` with no separator, as
@@ -390,8 +390,8 @@ async fn stopping_a_job_that_is_not_running_reports_the_status_the_store_put_it_
 /// names does not hold.
 #[derive(Debug, Clone, Copy)]
 enum Unresolved {
-    /// The `UserPoolId` names no pool this emulator holds, so the pool it names
-    /// is not the one holding the app client.
+    /// The `UserPoolId` names no pool this emulator holds, so the lookup that
+    /// failed is the POOL's, reported before the app client is reached.
     PoolNoCreateMinted,
     /// A live app client of ANOTHER pool: the id resolves, the pairing does not.
     AppClientOfAnotherPool,
@@ -400,7 +400,7 @@ enum Unresolved {
 }
 
 #[tokio::test]
-async fn a_pair_addressed_app_client_lookup_names_both_ids_unless_the_pool_is_stored() {
+async fn a_pair_addressed_app_client_lookup_reports_the_pool_it_could_not_resolve_first() {
     // The operations that resolve ONE app client by the pair `UserPoolId` +
     // `ClientId`, with the members each one carries beside the pair so the
     // app-client lookup is what the request fails on.
@@ -428,8 +428,8 @@ async fn a_pair_addressed_app_client_lookup_names_both_ids_unless_the_pool_is_st
             live.clone(),
         ));
         // The same absent pool paired with an id no create minted anywhere: the
-        // pool named is still not one holding the app client, so the sentence is
-        // the same whether the id resolves elsewhere or nowhere.
+        // pool is what the request failed to resolve either way, so the sentence
+        // is the same whether the client id resolves elsewhere or nowhere.
         ways.push((
             format!("a pool no create minted, {absent}, and an app client no create minted"),
             Unresolved::PoolNoCreateMinted,
@@ -472,15 +472,19 @@ async fn a_pair_addressed_app_client_lookup_names_both_ids_unless_the_pool_is_st
                 "ResourceNotFoundException",
             )
             .await;
-            // A pool that is not the one holding the app client — whether it
-            // holds another or is not stored at all — is reported with both ids
-            // the request carried; only a stored pool holding no such client is
-            // reported with this operation's sentence for an id that names none.
+            // The `UserPoolId` is resolved first, so a pool nothing minted is
+            // reported as the absent pool it is; inside a STORED pool, an id
+            // that names another pool's app client is reported with both ids the
+            // request carried, and one that names no app client at all with this
+            // operation's sentence for an id that names none.
             let expected = match unresolved {
+                Unresolved::PoolNoCreateMinted => {
+                    format!("User pool {asked_pool} does not exist.")
+                }
                 Unresolved::AppClientNoCreateMinted => {
                     format!("User pool client {asked_client} does not exist.")
                 }
-                _ => format!(
+                Unresolved::AppClientOfAnotherPool => format!(
                     "User pool client {asked_client} does not exist in user pool {asked_pool}."
                 ),
             };

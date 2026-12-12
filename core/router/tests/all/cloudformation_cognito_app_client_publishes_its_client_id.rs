@@ -473,10 +473,11 @@ fn drive(wire: &Wire<'_>, row: &Row) {
             .is_some_and(|code| code.ends_with("ResourceNotFoundException")),
         "case {case:?}: expected ResourceNotFoundException for the deleted pool, got {refusal}"
     );
-    let worded = format!("User pool client {client} does not exist in user pool {pool}.");
+    let worded = format!("User pool {pool} does not exist.");
     assert_eq!(
         refusal["message"].as_str().or(refusal["Message"].as_str()),
         Some(worded.as_str()),
-        "case {case:?}: expected the refusal to name the pair of the request, got {refusal}"
+        "case {case:?}: expected the refusal to name the pool the teardown took away, got \
+         {refusal}"
     );
 }

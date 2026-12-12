@@ -167,11 +167,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // This operation is addressed by the PAIR `UserPoolId` + `ClientId` and
         // resolves ONE resource: the app client of that pool whose secrets are
-        // listed. So the pool is not reported as a missing resource of its own —
-        // a `ClientId` that names a client of ANOTHER pool, and a pool this
-        // emulator does not hold, both fail the same single lookup, which
-        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`]
-        // words.
+        // listed. The `UserPoolId` is resolved first, so a pool this emulator
+        // does not hold is reported as the absent pool it is; inside a stored
+        // pool the app-client lookup is what fails, worded by
+        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`].
         let client = guard
             .pool(&input.user_pool_id)
             .and_then(|pool| pool.clients.get(&input.client_id))

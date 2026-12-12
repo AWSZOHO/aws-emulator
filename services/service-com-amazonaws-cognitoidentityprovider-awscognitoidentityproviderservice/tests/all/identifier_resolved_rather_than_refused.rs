@@ -333,15 +333,15 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
 }
 
 #[tokio::test]
-async fn a_pair_addressed_read_or_delete_reports_the_app_client_rather_than_the_pool() {
+async fn a_pair_addressed_read_or_delete_reports_the_absent_pool_rather_than_the_app_client() {
     let router = router();
     let user_pool_id = pool(&router, "the pool the pair rows address").await;
     let live_client = client(&router, &user_pool_id, "the-pair-client").await;
 
-    // A pool id INSIDE the form the model declares that no create minted. The operations
-    // that resolve ONE app client by the pair fail that single lookup, so each reports the
-    // app client rather than the pool — with both ids the request carried, as it does for an
-    // id that names an app client of another pool.
+    // A pool id INSIDE the form the model declares that no create minted. The `UserPoolId`
+    // is resolved before the app client, so each of these rows fails on the POOL and is
+    // reported as the absent pool it is — the same sentence the operations that take a
+    // `UserPoolId` alone answer — whichever `ClientId` it was paired with.
     let mut rows = Vec::new();
     for asked_pool in ["us-east-1_absentpool", "eu-west-2_0000000000", "a_b"] {
         for operation in [
@@ -355,9 +355,7 @@ async fn a_pair_addressed_read_or_delete_reports_the_app_client_rather_than_the_
                 operation,
                 body: body(asked_pool, &live_client, &json!({})),
                 class: NOT_FOUND,
-                expected: format!(
-                    "User pool client {live_client} does not exist in user pool {asked_pool}."
-                ),
+                expected: format!("User pool {asked_pool} does not exist."),
             });
         }
     }

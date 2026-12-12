@@ -1934,16 +1934,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ///
     /// A `ClientId` is minted per app client and lives in exactly one pool
     /// ([`Self::pool_of_client`]), so such a lookup fails in three different
-    /// ways and Amazon Cognito words them in two. An id that names an app client
-    /// of ANOTHER pool, and an id asked for in a pool this emulator does not
-    /// hold at all, are both reported with both halves of what was asked for
-    /// ([`app_client_not_found_in_pool_message`]) — in each case the pool the
-    /// request named is not one holding that app client. An id that names no app
-    /// client at all, asked for in a pool that IS stored, carries `unresolved`:
-    /// the sentence the ASKING operation answers for that case, which is
-    /// [`APP_CLIENT_NOT_FOUND_MESSAGE`] for the operations that address the app
-    /// client itself and [`app_client_not_found_message`] for the ones that
-    /// quote the id.
+    /// ways and Amazon Cognito words them in three.
+    ///
+    /// The `UserPoolId` is resolved FIRST: a value that could name a pool and
+    /// names none is the missing resource the request failed on, reported as the
+    /// absent pool ([`absent_pool_for_app_client_message`], which also words the
+    /// one case a `UserPoolId` names no pool to report at all), whatever
+    /// `ClientId` it was paired with — the same sentence the operations that
+    /// resolve the pool of their own accord answer. Inside a pool that IS
+    /// stored, an id that names an app client of ANOTHER pool is reported with
+    /// both halves of what was asked for
+    /// ([`app_client_not_found_in_pool_message`]), and an id that names no app
+    /// client at all carries `unresolved`: the sentence the ASKING operation
+    /// answers for that case, which is [`APP_CLIENT_NOT_FOUND_MESSAGE`] for the
+    /// operations that address the app client itself and
+    /// [`app_client_not_found_message`] for the ones that quote the id.
     ///
     /// Call it only where the lookup in `user_pool_id` has already failed.
     pub fn app_client_lookup_refusal(
@@ -1952,10 +1957,12 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         client_id: &str,
         unresolved: &str,
     ) -> String {
-        if self.pool(user_pool_id).is_none()
-            || self
-                .pool_of_client(client_id)
-                .is_some_and(|pool| pool.id != user_pool_id)
+        if self.pool(user_pool_id).is_none() {
+            return absent_pool_for_app_client_message(user_pool_id, client_id);
+        }
+        if self
+            .pool_of_client(client_id)
+            .is_some_and(|pool| pool.id != user_pool_id)
         {
             return app_client_not_found_in_pool_message(client_id, user_pool_id);
         }
