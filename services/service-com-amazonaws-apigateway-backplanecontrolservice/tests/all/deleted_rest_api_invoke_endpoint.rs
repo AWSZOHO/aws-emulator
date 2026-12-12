@@ -51,10 +51,12 @@ const OWN_ENDPOINT: &str = "127.0.0.1:9297";
 const DATA_PLANE_PREFIX: &str = "/_aws/execute-api";
 
 /// The refusal the endpoint owes every request made at it once the api is gone: the status and
-/// the body VERBATIM, separator and terminating newline included, which is the gateway
-/// response's own default template rendered for this class. Entirely fixed text — the one
-/// member `message` and the literal value, with nothing of the request or the state in it.
-const FORBIDDEN: (u16, &str) = (403, concat!(r#"{"message":"Forbidden"}"#, "\n"));
+/// the body VERBATIM, separator included and with nothing after the document, which is the
+/// gateway response's own default template rendered for this class (the rendering
+/// `crate::stage_serves_the_deployed_snapshot`'s `gateway_body` and
+/// `crate::gateway_response_wire_rendering` pin). Entirely fixed text — the one member
+/// `message` and the literal value, with nothing of the request or the state in it.
+const FORBIDDEN: (u16, &str) = (403, r#"{"message":"Forbidden"}"#);
 
 /// The exception class that refusal names in the header a client classifies an answer by.
 const FORBIDDEN_EXCEPTION: &str = "ForbiddenException";

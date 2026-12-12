@@ -76,18 +76,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `CreateApplication` lists no errors of its own, so the two service-wide shapes this
-// handler needs are widened in with `extra_errors`: `ServiceQuotaExceededException`
-// (HTTP 402, "The request exceeds a service quota") and `InternalServerException`
-// (HTTP 500).
+// `CreateApplication` lists no errors of its own, so the three service-wide shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400, "The
+// input fails to satisfy the constraints specified by the service", the shape this model
+// answers a request it cannot act on with), `ServiceQuotaExceededException` (HTTP 402,
+// "The request exceeds a service quota") and `InternalServerException` (HTTP 500).
 #[smithy_macros::operation_error(
     "com.amazonaws.securityagent#CreateApplication",
-    extra_errors = ["InternalServerException", "ServiceQuotaExceededException"]
+    extra_errors = ["InternalServerException", "ServiceQuotaExceededException", "ValidationException"]
 )]
 #[derive(Debug)]
 pub enum CreateApplicationErrorModeled {
     InternalServerException(InternalServerException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -141,14 +143,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let _ = ctx;
+        // `roleArn` is "The Amazon Resource Name (ARN) of the IAM role to associate with
+        // the application", and the SERVICE enforces it at runtime even though the model
+        // leaves the member optional: an application runs as that role, so one created
+        // without it could never act. A request that carries none, or carries an empty
+        // one, is therefore refused as a bad request BEFORE anything is stored — absent
+        // and empty are the same request here, since an empty ARN names no role either.
+        let role_arn = match input.role_arn.as_deref() {
+            Some(role_arn) if !role_arn.is_empty() => role_arn.to_string(),
+            _ => {
+                return Err(CreateApplicationErrorModeled::ValidationException(
+                    ValidationException {
+                        // The service's own sentence for this refusal
+                        // (`crate::state::ROLE_ARN_REQUIRED`): wholly fixed, carrying
+                        // nothing the request sent.
+                        message: crate::state::ROLE_ARN_REQUIRED.to_string(),
+                        field_list: None,
+                    },
+                )
+                .into())
+            }
+        };
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateApplicationErrorModeled::InternalServerException(InternalServerException {
                 message: "the application store is unavailable".to_string(),
             })
         })?;
-        // The region the derived domain names comes from the request's own credential
-        // scope, so it is read before the store is locked.
-        let region = crate::state::request_region(ctx.parts());
         let mut state = state.lock();
 
         // Every application is a stored record, so the number of them a caller can
@@ -169,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A fresh identity per call: the id, the name and the domain are the service's
         // to choose, so two calls are two distinct records whatever the inputs were.
-        let identity = state.mint_application_identity(&region);
+        let identity = state.mint_application_identity();
         // IAM Identity Center is configured only when the caller named an instance to
         // associate; the application ARN inside it is the one this emulator minted.
         let idc_configuration =
@@ -187,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             application_id: identity.application_id.clone(),
             application_name: identity.application_name,
             domain: identity.domain,
-            role_arn: input.role_arn,
+            role_arn: Some(role_arn),
             default_kms_key_id: input.default_kms_key_id,
             idc_configuration,
             // Persisted at create time so the tagging operations have state to read.

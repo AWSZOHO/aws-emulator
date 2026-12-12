@@ -641,7 +641,10 @@ async fn inputs_the_service_cannot_act_on_are_refused() {
         ok(
             &router,
             "CreateApplication",
-            &json!({}),
+            // `CreateApplication` refuses a request with no `roleArn`
+            // (`crate::application_identity`), so each application that fills this page
+            // carries one.
+            &json!({"roleArn": "arn:aws:iam::000000000000:role/Paged"}),
             200,
             &format!("application {index}"),
         )

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::{
-    MAX_APPLICATIONS, MAX_PAGE_SIZE,
+    application_domain, application_not_found, APPLICATION_NAME, MAX_APPLICATIONS, MAX_PAGE_SIZE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -31,6 +31,14 @@ use smithy_server_runtime::MultiServiceRouter;
 // /<Operation>` call — lives in `crate::support`, shared by every suite in this test
 // target rather than copied into one of them.
 use crate::support::{call, call_in, emulator, member, ok};
+
+/// A `CreateApplication` request carrying only what the service requires of one: the
+/// `roleArn` the application runs as, which `CreateApplication` refuses a request without
+/// (`crate::application_identity` owns that rule). Used by the cases that are not about
+/// which optional members a request carries.
+fn minimal_request() -> Value {
+    json!({"roleArn": "arn:aws:iam::000000000000:role/Minimal"})
+}
 
 /// `CreateApplication`, returning the minted `applicationId`.
 async fn create(router: &MultiServiceRouter, body: &Value, case: &str) -> String {
@@ -105,10 +113,11 @@ async fn list_all_ids(router: &MultiServiceRouter, page_size: Option<i32>) -> Ve
 /// members the request carries, the form of each value, and the size of the tag map —
 /// the dimensions `CreateApplication`'s input generalises over
 /// (`smithy_query(query="operation",operation="CreateApplication")`: `idcInstanceArn`,
-/// `roleArn`, `defaultKmsKeyId`, `tags`, all optional and unconstrained).
+/// `roleArn`, `defaultKmsKeyId`, `tags`, all optional in the model, with `roleArn`
+/// enforced at runtime, so every row carries one).
 fn create_rows() -> Vec<(&'static str, Value)> {
     vec![
-        ("no optional members at all", json!({})),
+        ("no optional members beyond the required role", minimal_request()),
         (
             "every member, an Identity Center instance and one tag",
             json!({
@@ -127,31 +136,47 @@ fn create_rows() -> Vec<(&'static str, Value)> {
             // (source: the `DefaultKmsKeyId` doc from
             // `smithy_query(query="shape",shape="DefaultKmsKeyId")`), so the rows below
             // carry one of each form.
-            "a bare KMS key id only",
-            json!({"defaultKmsKeyId": "12345678-1234-1234-1234-123456789012"}),
-        ),
-        (
-            "a KMS key ARN only",
+            "a bare KMS key id beside the role",
             json!({
-                "defaultKmsKeyId":
-                    "arn:aws:kms:us-east-1:000000000000:key/12345678-1234-1234-1234-123456789012"
+                "roleArn": "arn:aws:iam::000000000000:role/BareKey",
+                "defaultKmsKeyId": "12345678-1234-1234-1234-123456789012",
             }),
         ),
         (
-            "a KMS alias ARN only",
-            json!({"defaultKmsKeyId": "arn:aws:kms:us-east-1:000000000000:alias/sec"}),
+            "a KMS key ARN beside the role",
+            json!({
+                "roleArn": "arn:aws:iam::000000000000:role/KeyArn",
+                "defaultKmsKeyId":
+                    "arn:aws:kms:us-east-1:000000000000:key/12345678-1234-1234-1234-123456789012",
+            }),
         ),
         (
-            "an Identity Center instance only",
-            json!({"idcInstanceArn": "arn:aws:sso:::instance/ssoins-abc0123456789def"}),
+            "a KMS alias ARN beside the role",
+            json!({
+                "roleArn": "arn:aws:iam::000000000000:role/AliasArn",
+                "defaultKmsKeyId": "arn:aws:kms:us-east-1:000000000000:alias/sec",
+            }),
         ),
         (
-            "tags only, several of them",
-            json!({"tags": {"env": "prod", "team": "appsec", "cost-center": "4711"}}),
+            "an Identity Center instance beside the role",
+            json!({
+                "roleArn": "arn:aws:iam::000000000000:role/IdcOnly",
+                "idcInstanceArn": "arn:aws:sso:::instance/ssoins-abc0123456789def",
+            }),
         ),
         (
-            "an empty tag map",
-            json!({"tags": {}}),
+            "several tags beside the role",
+            json!({
+                "roleArn": "arn:aws:iam::000000000000:role/Tagged",
+                "tags": {"env": "prod", "team": "appsec", "cost-center": "4711"},
+            }),
+        ),
+        (
+            "an empty tag map beside the role",
+            json!({
+                "roleArn": "arn:aws:iam::000000000000:role/Untagged",
+                "tags": {},
+            }),
         ),
     ]
 }
@@ -164,7 +189,6 @@ fn create_rows() -> Vec<(&'static str, Value)> {
 async fn create_then_get_reads_back_the_stored_application() {
     let router = emulator();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    let mut seen_names: BTreeSet<String> = BTreeSet::new();
     let mut seen_domains: BTreeSet<String> = BTreeSet::new();
 
     for (case, request) in create_rows() {
@@ -202,27 +226,27 @@ async fn create_then_get_reads_back_the_stored_application() {
             member(&got, "defaultKmsKeyId")
         );
 
-        // `domain` and `applicationName` are the service's to mint, and are real stored
-        // values: non-empty, unique per application, and the same on every read.
+        // `domain` and `applicationName` are the service's to assign, and are real
+        // stored values read back off the record: the name is the one the service gives
+        // every application it holds, and the domain is that application's own global
+        // address — the same on every read.
         let name = member(&got, "applicationName").unwrap_or_else(|| {
             panic!("case {case:?}: GetApplication reported no applicationName: {got}")
         });
         let domain = member(&got, "domain").unwrap_or_else(|| {
             panic!("case {case:?}: GetApplication reported no domain: {got}")
         });
-        assert!(
-            !name.is_empty() && !domain.is_empty(),
-            "case {case:?}: expected a non-empty applicationName and domain, got \
-             {name:?} and {domain:?}"
+        assert_eq!(
+            name, APPLICATION_NAME,
+            "case {case:?}: expected the service-assigned applicationName \
+             {APPLICATION_NAME:?}, got {name:?}"
         );
-        assert!(
-            domain.contains(&id) && domain.contains("us-east-1"),
-            "case {case:?}: expected the domain to name the application and the signed \
-             region, got {domain:?}"
-        );
-        assert!(
-            seen_names.insert(name.clone()),
-            "case {case:?}: applicationName {name:?} was minted twice"
+        assert_eq!(
+            domain,
+            application_domain(&id),
+            "case {case:?}: expected the application's own global domain {:?}, got \
+             {domain:?}",
+            application_domain(&id)
         );
         assert!(
             seen_domains.insert(domain.clone()),
@@ -300,7 +324,9 @@ async fn identical_requests_create_distinct_applications() {
         ids.len()
     );
 
-    // Each one is its own record, and each answers with its own identity.
+    // Each one is its own record, and each answers with its own identity: the id and
+    // the domain derived from it are this record's, while the name is the one the
+    // service assigns every application.
     let mut identities = BTreeSet::new();
     for id in &ids {
         let got = ok(&router, "GetApplication", &json!({"applicationId": id}), id).await;
@@ -309,26 +335,31 @@ async fn identical_requests_create_distinct_applications() {
             Some(id.as_str()),
             "case {id:?}: GetApplication answered another application: {got}"
         );
+        assert_eq!(
+            member(&got, "applicationName").as_deref(),
+            Some(APPLICATION_NAME),
+            "case {id:?}: expected the service-assigned applicationName \
+             {APPLICATION_NAME:?}, got {got}"
+        );
         identities.insert((
-            member(&got, "applicationName"),
             member(&got, "domain"),
-            member(&got, "idcConfiguration").or_else(|| {
-                got.get("idcConfiguration")
-                    .and_then(|idc| member(idc, "idcApplicationArn"))
-            }),
+            got.get("idcConfiguration")
+                .and_then(|idc| member(idc, "idcApplicationArn")),
         ));
     }
     assert_eq!(
         identities.len(),
         ids.len(),
-        "case identical requests: expected a distinct name, domain and Identity Center \
+        "case identical requests: expected a distinct domain and Identity Center \
          application ARN per record, got {identities:?}"
     );
 }
 
-/// RULE: the region a derived value names is the region the request was signed for.
+/// RULE: the application's domain is its own global address — the application's id,
+/// then the service's fixed global suffix — so it names no Region and the same record
+/// reports the same domain whichever Region a call is signed for.
 #[tokio::test]
-async fn the_domain_names_the_region_the_request_was_signed_for() {
+async fn the_domain_is_the_applications_own_global_address() {
     let router = emulator();
     // Rows differ along the signed region. The last row carries no credential scope at
     // all, which falls back to the service's default region.
@@ -342,7 +373,8 @@ async fn the_domain_names_the_region_the_request_was_signed_for() {
     for case in cases {
         let id = match case {
             Some(region) => {
-                let created = call_in(&router, region, "CreateApplication", &json!({})).await;
+                let created =
+                    call_in(&router, region, "CreateApplication", &minimal_request()).await;
                 assert_eq!(
                     created.status, 200,
                     "case region {region:?}: expected 200, got {} with {}",
@@ -360,7 +392,9 @@ async fn the_domain_names_the_region_the_request_was_signed_for() {
                     .uri("https://securityagent.us-east-1.amazonaws.com/CreateApplication")
                     .header("host", "securityagent.us-east-1.amazonaws.com")
                     .header("content-type", "application/json")
-                    .body(bytes::Bytes::from("{}"))
+                    .body(bytes::Bytes::from(
+                        serde_json::to_vec(&minimal_request()).expect("the body serializes"),
+                    ))
                     .expect("a well-formed request");
                 let response = router.dispatch(request).await;
                 if response.status().as_u16() != 200 {
@@ -384,39 +418,69 @@ async fn the_domain_names_the_region_the_request_was_signed_for() {
         .await;
         let domain = member(&got, "domain")
             .unwrap_or_else(|| panic!("case region {case:?}: no domain: {got}"));
-        let expected_region = case.unwrap_or("us-east-1");
-        assert!(
-            domain.contains(expected_region),
-            "case region {case:?}: expected the domain to name {expected_region}, got \
-             {domain:?}"
+        assert_eq!(
+            domain,
+            application_domain(&id),
+            "case region {case:?}: expected the application's own global domain {:?}, \
+             got {domain:?}",
+            application_domain(&id)
+        );
+        // The Region the call was signed for reaches neither the domain the create
+        // stored nor the one a read in another Region reports.
+        for region in ["us-east-1", "eu-west-1", "ap-southeast-2"] {
+            assert!(
+                !domain.contains(region),
+                "case region {case:?}: the domain {domain:?} must name no Region, and it \
+                 names {region}"
+            );
+        }
+        let elsewhere = call_in(&router, "eu-west-1", "GetApplication", &json!({"applicationId": &id}))
+            .await;
+        assert_eq!(
+            member(&elsewhere.body, "domain").as_deref(),
+            Some(domain.as_str()),
+            "case region {case:?}: a read signed for another Region must report the same \
+             domain, got {}",
+            elsewhere.body
         );
     }
 }
 
-/// RULE: an `applicationId` the store does not hold is HTTP 404
-/// `ResourceNotFoundException` — never a hollow 200 and never an echo of the request.
+/// RULE: a well-formed `applicationId` the store does not hold is HTTP 404
+/// `ResourceNotFoundException`, carrying the service's own not-found sentence for the id
+/// that was asked for — never a hollow 200 and never an echo of the rest of the request.
 #[tokio::test]
 async fn an_unknown_application_id_is_a_not_found() {
     let router = emulator();
     // One real application exists, so a miss is a miss on a populated store.
-    let live = create(&router, &json!({}), "the live application").await;
+    let live = create(&router, &minimal_request(), "the live application").await;
 
-    // Rows differ along the shape of the unknown id: free text, an id-shaped value, a
-    // near miss on the live id, and one that differs only in case.
+    // Rows differ along WHICH well-formed id is absent: one under each prefix the
+    // service's grammar admits, a near miss on the live id (its body's last digit
+    // changed), and the id of an application that was deleted.
+    let deleted = create(&router, &minimal_request(), "the deleted application").await;
+    ok(
+        &router,
+        "DeleteApplication",
+        &json!({"applicationId": &deleted}),
+        "the deleted application",
+    )
+    .await;
+    let near_miss = {
+        let (head, last) = live.split_at(live.len() - 1);
+        format!("{head}{}", if last == "0" { "1" } else { "0" })
+    };
     let unknown = [
-        "does-not-exist",
-        "00000000000000000000000000000000",
-        "ffffffffffffffffffffffffffffffff",
-        &format!("{live}0"),
-        &live.to_uppercase(),
+        "app-00000000-0000-4000-8000-000000000000".to_string(),
+        "papp-11111111-1111-4111-8111-111111111111".to_string(),
+        near_miss,
+        deleted,
     ];
 
     for id in unknown {
-        if id == live {
-            continue;
-        }
+        assert_ne!(id, live, "the rows must name ids the store does not hold");
         for operation in ["GetApplication", "UpdateApplication"] {
-            let answer = call(&router, operation, &json!({"applicationId": id})).await;
+            let answer = call(&router, operation, &json!({"applicationId": &id})).await;
             assert_eq!(
                 answer.status, 404,
                 "case {operation} {id:?}: expected HTTP 404, got {} with {}",
@@ -427,6 +491,13 @@ async fn an_unknown_application_id_is_a_not_found() {
                 "case {operation} {id:?}: expected ResourceNotFoundException, got {:?} \
                  with {}",
                 answer.error_code, answer.body
+            );
+            assert_eq!(
+                member(&answer.body, "message").as_deref(),
+                Some(application_not_found(&id).as_str()),
+                "case {operation} {id:?}: expected the message {:?}, got {}",
+                application_not_found(&id),
+                answer.body
             );
         }
     }
@@ -461,7 +532,7 @@ async fn list_applications_pages_over_the_stored_applications() {
         } else {
             None
         };
-        let mut request = json!({});
+        let mut request = minimal_request();
         if let Some(kms) = &kms {
             request["defaultKmsKeyId"] = json!(kms);
         }
@@ -534,7 +605,7 @@ async fn list_applications_pages_over_the_stored_applications() {
 #[tokio::test]
 async fn list_applications_refuses_a_page_request_it_cannot_act_on() {
     let router = emulator();
-    create(&router, &json!({}), "a stored application").await;
+    create(&router, &minimal_request(), "a stored application").await;
 
     // Rows differ along the form of the bad token: free text, a hex string without the
     // cursor prefix, the prefix with a body that is not hex, and JSON.
@@ -712,7 +783,10 @@ async fn delete_application_removes_only_that_record() {
         ids.push(
             create(
                 &router,
-                &json!({"defaultKmsKeyId": format!("alias/key-{index}")}),
+                &json!({
+                    "roleArn": "arn:aws:iam::000000000000:role/Listed",
+                    "defaultKmsKeyId": format!("alias/key-{index}"),
+                }),
                 &format!("application {index}"),
             )
             .await,
@@ -792,7 +866,7 @@ async fn a_page_size_above_the_ceiling_is_clamped() {
     // More applications than one page can hold, so the clamp is observable.
     let total = MAX_PAGE_SIZE as usize + 5;
     for index in 0..total {
-        create(&router, &json!({}), &format!("application {index}")).await;
+        create(&router, &minimal_request(), &format!("application {index}")).await;
     }
 
     // Rows differ along how far above the ceiling the request reaches.
@@ -840,14 +914,14 @@ async fn create_application_stops_at_the_application_quota() {
     let router = emulator();
     let mut first = None;
     for index in 0..MAX_APPLICATIONS {
-        let id = create(&router, &json!({}), &format!("application {index}")).await;
+        let id = create(&router, &minimal_request(), &format!("application {index}")).await;
         if index == 0 {
             first = Some(id);
         }
     }
     let first = first.expect("the first application's id");
 
-    let refused = call(&router, "CreateApplication", &json!({})).await;
+    let refused = call(&router, "CreateApplication", &minimal_request()).await;
     assert_eq!(
         refused.status, 402,
         "case at the quota: CreateApplication must refuse past {MAX_APPLICATIONS} \
@@ -875,8 +949,8 @@ async fn create_application_stops_at_the_application_quota() {
         "freeing one slot",
     )
     .await;
-    create(&router, &json!({}), "the application that fits again").await;
-    let refused_again = call(&router, "CreateApplication", &json!({})).await;
+    create(&router, &minimal_request(), "the application that fits again").await;
+    let refused_again = call(&router, "CreateApplication", &minimal_request()).await;
     assert_eq!(
         refused_again.status, 402,
         "case back at the quota: expected 402 again, got {} with {}",

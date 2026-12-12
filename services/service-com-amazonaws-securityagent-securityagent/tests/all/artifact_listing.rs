@@ -335,7 +335,10 @@ async fn foreign_cursors(router: &MultiServiceRouter) -> Vec<(&'static str, Stri
         ok(
             router,
             "CreateApplication",
-            &json!({}),
+            // `CreateApplication` refuses a request with no `roleArn`
+            // (`crate::application_identity`), so each application behind a foreign
+            // cursor carries one.
+            &json!({"roleArn": "arn:aws:iam::000000000000:role/Cursor"}),
             &format!("the application {index} behind a foreign cursor"),
         )
         .await;

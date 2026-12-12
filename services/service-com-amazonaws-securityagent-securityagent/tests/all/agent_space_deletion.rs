@@ -202,7 +202,16 @@ async fn a_delete_removes_the_named_space_and_only_what_it_held() {
         for index in 0..domains {
             domain_ids.push(register_domain(&router, &format!("d{index}.example.com"), case).await);
         }
-        let application = ok(&router, "CreateApplication", &json!({}), case).await;
+        let application = ok(
+            &router,
+            "CreateApplication",
+            // `CreateApplication` refuses a request with no `roleArn`
+            // (`crate::application_identity`), so the application this case needs
+            // alongside the agent spaces carries one.
+            &json!({"roleArn": "arn:aws:iam::000000000000:role/Bystander"}),
+            case,
+        )
+        .await;
         let application_id = member(&application, "applicationId").unwrap_or_else(|| {
             panic!("case {case:?}: CreateApplication minted no applicationId: {application}")
         });

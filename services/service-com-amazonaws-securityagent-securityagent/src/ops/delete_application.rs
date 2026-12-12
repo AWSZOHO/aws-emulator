@@ -94,16 +94,18 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteApplicationOutput 
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `DeleteApplication` lists no errors of its own, so `InternalServerException` — the
-// service-wide HTTP 500 shape — is widened in with `extra_errors` for the one failure
-// this handler can meet: the shared store being unreachable.
+// `DeleteApplication` lists no errors of its own, so two service-wide shapes are widened
+// in with `extra_errors`: `InternalServerException` (HTTP 500) for the shared store being
+// unreachable, and `ValidationException` (HTTP 400) for an `applicationId` outside the
+// grammar the service publishes.
 #[smithy_macros::operation_error(
     "com.amazonaws.securityagent#DeleteApplication",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["InternalServerException", "ValidationException"]
 )]
 #[derive(Debug)]
 pub enum DeleteApplicationErrorModeled {
     InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -158,6 +160,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The id's FORM first: a value outside the `applicationId` grammar the service
+        // publishes names no application under any state of the store, so it is a bad
+        // request rather than a delete of nothing — the same split every operation that
+        // takes an `applicationId` applies (`crate::state::application_id_violation`).
+        // `@idempotent` is about an id that COULD name a record and does not; it does not
+        // make a value that could never be an identifier a request this service can act
+        // on.
+        if let Some(violation) = crate::state::application_id_violation(&input.application_id) {
+            return Err(DeleteApplicationErrorModeled::ValidationException(
+                ValidationException {
+                    message: violation,
+                    // The recorded refusal of a malformed `applicationId` carries the
+                    // sentence that publishes the pattern and nothing beside it, so no
+                    // field list is invented for it.
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteApplicationErrorModeled::InternalServerException(InternalServerException {
                 message: "the application store is unavailable".to_string(),

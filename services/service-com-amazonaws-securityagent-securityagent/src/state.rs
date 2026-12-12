@@ -133,6 +133,61 @@ pub const MAX_PAGE_SIZE: i32 = 100;
 /// it, while the store a caller can grow stays bounded.
 pub const MAX_APPLICATIONS: usize = 1_000;
 
+/// The `applicationName` this service assigns every application it creates.
+///
+/// RECORDED, not modelled: `CreateApplication` takes no name member at all
+/// (`smithy_query(query="operation",operation="CreateApplication")` — `idcInstanceArn`,
+/// `roleArn`, `defaultKmsKeyId`, `tags`), so the name is the SERVICE's to choose and not
+/// the caller's, and the recorded reads of two applications created independently, under
+/// different ids, both report this one name: the name of the IAM Identity Center
+/// application this service registers for an application. So the name is a fixed
+/// service-assigned one rather than a value that varies per record — which is what a
+/// client that displays or keys on it relies on.
+pub const APPLICATION_NAME: &str = "SecurityAgent";
+
+/// The suffix every application `domain` carries, after the label that names the
+/// application itself.
+///
+/// RECORDED, not modelled: `ApplicationDomain` is "Domain where the application is
+/// available." and carries no `@pattern`
+/// (`smithy_query(query="shape",shape="ApplicationDomain")`), and the recorded domain of
+/// an application is its `applicationId` followed by this suffix. The suffix names no
+/// Region: an application is reached under ONE global name, so the same record reports
+/// the same domain whichever Region a call that reads it was signed for.
+pub const APPLICATION_DOMAIN_SUFFIX: &str = "securityagent.global.app.aws";
+
+/// The `domain` of the application `application_id` names: that application's own label,
+/// then the service's fixed global suffix ([`APPLICATION_DOMAIN_SUFFIX`]).
+///
+/// Stated here once, so the create that stores a domain on the record and every read that
+/// projects it cannot disagree about the form.
+pub fn application_domain(application_id: &str) -> String {
+    format!("{application_id}.{APPLICATION_DOMAIN_SUFFIX}")
+}
+
+/// The sentence a refusal of an application the account does not hold states, for the
+/// `applicationId` the request named.
+///
+/// RECORDED, not modelled: no error is declared on the application operations in the
+/// model, and the recorded 404 for an `applicationId` that resolves to nothing carries
+/// this sentence — fixed text naming the resource class, then the caller's own identifier
+/// echoed back in the refusal of it, which is the sentence's only variable part. Stated
+/// here once, so every operation that fails to resolve an application answers the same
+/// sentence.
+pub fn application_not_found(application_id: &str) -> String {
+    format!("Application not found: {application_id}")
+}
+
+/// The sentence `CreateApplication` states when the request carries no `roleArn` to
+/// create the application with.
+///
+/// RECORDED, not modelled: `CreateApplicationRequest$roleArn` is not `@required` in the
+/// model (`smithy_query(query="operation",operation="CreateApplication")`), but the
+/// recorded 400 for a request that carries none states this sentence — wholly fixed, with
+/// no variable part — so the service enforces the member at runtime. Stated here once,
+/// beside the other sentences this service words its refusals with.
+pub const ROLE_ARN_REQUIRED: &str = "roleArn is required and cannot be empty.";
+
 /// The most target domains this emulator stores for the account before
 /// `CreateTargetDomain` answers the service's `ServiceQuotaExceededException`.
 ///
@@ -1670,10 +1725,88 @@ pub const TARGET_DOMAIN_ID_PREFIX: &str = "td-";
 /// the id of the space that holds it.
 pub const ARTIFACT_ID_PREFIX: &str = "a-";
 
+/// The prefix every `applicationId` this service hands out carries.
+///
+/// RECORDED, not modelled: `ApplicationId` is "Application identifier." and carries
+/// neither a `@pattern` nor a `@length`
+/// (`smithy_query(query="shape",shape="ApplicationId")`), but the SERVICE publishes the
+/// grammar itself in the refusal of a malformed one ([`APPLICATION_ID_PATTERN`]) — this
+/// prefix, then a hyphenated lowercase uuid — and the recorded id a create answered with
+/// is of exactly that form.
+pub const APPLICATION_ID_PREFIX: &str = "app-";
+
+/// The second `applicationId` prefix the service's own grammar admits, beside
+/// [`APPLICATION_ID_PREFIX`] ([`APPLICATION_ID_PATTERN`]).
+///
+/// This API mints ids under the first prefix, so nothing here hands one out; it is
+/// admitted on LOOKUP, so an id of the other half of the published grammar is resolved
+/// (and answered as a resource the account does not hold) rather than refused as a value
+/// that could never be an identifier.
+pub const PROVISIONED_APPLICATION_ID_PREFIX: &str = "papp-";
+
+/// The `applicationId` grammar as the SERVICE's own refusal publishes it, quoted verbatim
+/// in the message that reports it ([`application_id_violation`]).
+///
+/// RECORDED, not modelled: the recorded 400 for an `applicationId` outside the grammar
+/// states the two alternatives in these words, so a client told which pattern to use
+/// reads the one the service publishes rather than a re-wording of it.
+pub const APPLICATION_ID_PATTERN: &str = "'app-<UUID>' or 'papp-<UUID>'";
+
+/// Whether `value` is of the form the `applicationId` grammar admits: one of the two
+/// class prefixes the service publishes, then the uuid body of that one application.
+pub fn is_application_id(value: &str) -> bool {
+    [APPLICATION_ID_PREFIX, PROVISIONED_APPLICATION_ID_PREFIX]
+        .iter()
+        .filter_map(|prefix| value.strip_prefix(prefix))
+        .any(uuid_body)
+}
+
+/// Why `value` is not an `applicationId` at all, as the refusal of it states it, or `None`
+/// when it is one.
+///
+/// This is a SYNTACTIC check, decided from the value alone: it says nothing about whether
+/// the account holds the application, which is the store's question. A value outside the
+/// grammar names no application under any state of the store, so the operations that take
+/// an `applicationId` run this BEFORE the lookup — a bad request is a bad request whatever
+/// the store holds, and the refusal is the one that tells the caller which pattern to use.
+pub fn application_id_violation(value: &str) -> Option<String> {
+    (!is_application_id(value)).then(|| {
+        format!("Application ID must follow pattern {APPLICATION_ID_PATTERN}, got: {value}")
+    })
+}
+
 /// What the body after one of those prefixes is drawn over, so the uuid body of an
 /// identifier cannot collide with the digest of a verification token drawn from the same
 /// mint.
 const IDENTIFIER_BODY_CONTEXT: &str = "securityagent-resource-identifier:";
+
+/// Where the hyphens of a hyphenated uuid fall — the `8-4-4-4-12` groups — as offsets into
+/// its text.
+const UUID_HYPHENS: [usize; 4] = [8, 13, 18, 23];
+
+/// How many characters a hyphenated uuid carries: the four hyphens and the 32 hexadecimal
+/// digits of the 16 bytes behind it.
+const UUID_TEXT_LEN: usize = UUID_HYPHENS.len() + 2 * UUID_BYTES;
+
+/// Whether `value` is the hyphenated lowercase uuid that is the BODY of one of this
+/// service's prefixed identifiers — the layout
+/// [`::service_common::uuid_from_random_bytes`] writes, which is where every body this
+/// service mints comes from.
+///
+/// Written out rather than run through a regex engine, as the other form checks of this
+/// module are ([`lattice_id`]): the layout is a fixed length, four fixed hyphen positions
+/// and lowercase hex everywhere else, so there is nothing to parse and no dependency this
+/// one check has to pull into the workspace.
+fn uuid_body(value: &str) -> bool {
+    value.len() == UUID_TEXT_LEN
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if UUID_HYPHENS.contains(&index) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+            }
+        })
+}
 
 /// How many bytes a uuid carries, which is how much of the digest behind an identifier's
 /// body is laid out as one.
@@ -1722,24 +1855,6 @@ impl IdentifierMint {
     fn next_sequence(&mut self) -> u64 {
         self.minted = self.minted.wrapping_add(1);
         self.minted
-    }
-
-    /// A fresh identifier of this mint, with the sequence number behind it for a
-    /// resource that also names a second value derived from the same identity.
-    ///
-    /// 32 lowercase hex characters: the mint's namespace, then this resource's own
-    /// number. This is the form for a resource class the service is not known to hand a
-    /// prefixed identifier out for: no identifier shape of this service carries a
-    /// `@pattern` or a `@length` in the model, so nothing pins a form there, and what is
-    /// promised — "unique identifier" — is the uniqueness above. A class whose form the
-    /// recording does show draws [`Self::next_uuid`] and renders it behind that class's
-    /// prefix instead.
-    pub fn next_identifier(&mut self) -> MintedIdentifier {
-        let sequence = self.next_sequence();
-        MintedIdentifier {
-            id: format!("{:016x}{sequence:016x}", self.namespace),
-            sequence,
-        }
     }
 
     /// A fresh draw of this mint as the hyphenated lowercase uuid that is the BODY of a
@@ -1818,7 +1933,7 @@ impl IdentifierMint {
     }
 }
 
-/// One identifier [`IdentifierMint::next_identifier`] handed out.
+/// One identifier [`IdentifierMint::next_uuid_draw`] handed out.
 #[derive(Debug, Clone)]
 pub struct MintedIdentifier {
     /// The identifier itself, as every response and every store key carries it.
@@ -1965,17 +2080,21 @@ impl ComAmazonawsSecurityagentSecurityagentState {
 
     /// Mint the identity of a new application.
     ///
-    /// The id is a fresh identifier of the account's one mint ([`IdentifierMint`]), so
-    /// it is unique across every resource this account holds and `ListApplications`'
-    /// ordering is the creation order. The name and the domain are derived from that
-    /// same identity, so a later read returns a real stored value rather than a
-    /// placeholder, and the domain names the region the request was signed for.
-    pub fn mint_application_identity(&mut self, region: &str) -> ApplicationIdentity {
-        let minted = self.identifiers.next_identifier();
+    /// The id is a fresh draw of the account's one mint ([`IdentifierMint`]) rendered in
+    /// the application class's own id form ([`APPLICATION_ID_PREFIX`], then that one
+    /// application's uuid body), so it is unique across every resource this account holds
+    /// and `ListApplications`' ordering is a stable one. The name is the fixed one the
+    /// SERVICE assigns every application ([`APPLICATION_NAME`]) and the domain is derived
+    /// from the minted id ([`application_domain`]), so a later read returns a real stored
+    /// value rather than a placeholder, and neither depends on the Region the create was
+    /// signed for or on how many applications came before.
+    pub fn mint_application_identity(&mut self) -> ApplicationIdentity {
+        let minted = self.identifiers.next_uuid_draw();
+        let application_id = format!("{APPLICATION_ID_PREFIX}{}", minted.id);
         ApplicationIdentity {
-            application_name: format!("application-{}", minted.sequence),
-            domain: format!("{}.securityagent.{region}.on.aws", minted.id),
-            application_id: minted.id,
+            application_name: APPLICATION_NAME.to_string(),
+            domain: application_domain(&application_id),
+            application_id,
             sequence: minted.sequence,
         }
     }

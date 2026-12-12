@@ -28,10 +28,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::{
-    agent_space_arn, default_vpc_id, region_subnets, AGENT_SPACE_ID_PREFIX, ARTIFACT_ID_PREFIX,
-    LATTICE_ID_SUFFIX_LEN, RESOURCE_CONFIGURATION_ID_PREFIX, RESOURCE_GATEWAY_ID_PREFIX,
-    SECURITY_REQUIREMENT_PACK_ID_PREFIX, TARGET_DOMAIN_ID_PREFIX, VERIFICATION_METHOD_DNS_TXT,
-    VERIFICATION_METHOD_HTTP_ROUTE, VERIFICATION_METHOD_PRIVATE_VPC,
+    agent_space_arn, default_vpc_id, region_subnets, AGENT_SPACE_ID_PREFIX, APPLICATION_ID_PREFIX,
+    ARTIFACT_ID_PREFIX, LATTICE_ID_SUFFIX_LEN, RESOURCE_CONFIGURATION_ID_PREFIX,
+    RESOURCE_GATEWAY_ID_PREFIX, SECURITY_REQUIREMENT_PACK_ID_PREFIX, TARGET_DOMAIN_ID_PREFIX,
+    VERIFICATION_METHOD_DNS_TXT, VERIFICATION_METHOD_HTTP_ROUTE, VERIFICATION_METHOD_PRIVATE_VPC,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -40,14 +40,6 @@ use crate::support::{assert_uuid_body, call, emulator, member, ok};
 /// The region every case signs for, and so the region the ARNs and the account's
 /// network below are read in.
 const REGION: &str = "us-east-1";
-
-/// How many characters one of this service's own OPAQUE identifiers carries — the form
-/// a resource class the service is not known to hand a prefixed identifier out for is
-/// minted in. The form is the emulator's to choose there (no identifier shape of this
-/// service carries a `@pattern` or a `@length` in the model), so what a case may assert
-/// about it is the form the service does hand out, and above all that it is hex, which
-/// is what makes it impossible for the value to echo the names the requests below carry.
-const MINTED_ID_LEN: usize = 32;
 
 /// How many characters a domain-ownership token carries.
 const VERIFICATION_TOKEN_LEN: usize = 64;
@@ -59,9 +51,6 @@ enum Form {
     /// An identifier of one of this service's resource CLASSES, in that class's own
     /// form: its prefix, then the uuid body minted for this one resource.
     ClassId(&'static str),
-    /// An identifier of a class the service is not known to prefix: [`MINTED_ID_LEN`]
-    /// lowercase hex.
-    OpaqueId,
     /// A domain-ownership token: [`VERIFICATION_TOKEN_LEN`] lowercase hex.
     Token,
     /// An identifier of a resource this service creates in VPC Lattice, in that
@@ -306,10 +295,16 @@ async fn mint_every_resource(router: &MultiServiceRouter) -> Vec<Minted> {
         }
     }
 
-    // Applications, whose request carries nothing at all: the whole identity is the
-    // service's to mint.
+    // Applications, whose request carries only the role the application runs as: the
+    // whole identity is the service's to mint.
     for case in ["an application", "a second application"] {
-        let created = ok(router, "CreateApplication", &json!({}), case).await;
+        let created = ok(
+            router,
+            "CreateApplication",
+            &json!({"roleArn": "arn:aws:iam::000000000000:role/Minted"}),
+            case,
+        )
+        .await;
         let id = required(&created, "applicationId", case);
         let read = ok(
             router,
@@ -328,7 +323,7 @@ async fn mint_every_resource(router: &MultiServiceRouter) -> Vec<Minted> {
             case: case.to_string(),
             member: "applicationId",
             value: id,
-            form: Form::OpaqueId,
+            form: Form::ClassId(APPLICATION_ID_PREFIX),
         });
     }
 
@@ -466,16 +461,12 @@ fn assert_well_formed(minted: &Minted) {
             });
             assert_uuid_body(body, case, member);
         }
-        Form::OpaqueId | Form::Token => {
-            let expected = if *form == Form::Token {
-                VERIFICATION_TOKEN_LEN
-            } else {
-                MINTED_ID_LEN
-            };
+        Form::Token => {
             assert_eq!(
                 value.len(),
-                expected,
-                "case {case:?}: expected a {expected}-character {member}, got {value:?}"
+                VERIFICATION_TOKEN_LEN,
+                "case {case:?}: expected a {VERIFICATION_TOKEN_LEN}-character {member}, \
+                 got {value:?}"
             );
             assert!(
                 value

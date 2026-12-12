@@ -78,18 +78,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
 //
-// `GetApplication` lists no errors of its own, so the two service-wide shapes this
+// `GetApplication` lists no errors of its own, so the three service-wide shapes this
 // handler needs are widened in with `extra_errors`: `ResourceNotFoundException`
 // (HTTP 404, the shape every other read in this model answers an unknown id with,
-// e.g. `AddArtifact`) and `InternalServerException` (HTTP 500).
+// e.g. `AddArtifact`), `ValidationException` (HTTP 400, the shape this model answers a
+// request it cannot act on with) and `InternalServerException` (HTTP 500).
 #[smithy_macros::operation_error(
     "com.amazonaws.securityagent#GetApplication",
-    extra_errors = ["InternalServerException", "ResourceNotFoundException"]
+    extra_errors = ["InternalServerException", "ResourceNotFoundException", "ValidationException"]
 )]
 #[derive(Debug)]
 pub enum GetApplicationErrorModeled {
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -144,6 +146,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The id's FORM first: a value outside the `applicationId` grammar the service
+        // publishes names no application under any state of the store, so it is a bad
+        // request (400) rather than a resource the account is missing (404) — the same
+        // split every operation that takes an `applicationId` applies
+        // (`crate::state::application_id_violation`).
+        if let Some(violation) = crate::state::application_id_violation(&input.application_id) {
+            return Err(GetApplicationErrorModeled::ValidationException(
+                ValidationException {
+                    message: violation,
+                    // The recorded refusal of a malformed `applicationId` carries the
+                    // sentence that publishes the pattern and nothing beside it, so no
+                    // field list is invented for it.
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetApplicationErrorModeled::InternalServerException(InternalServerException {
                 message: "the application store is unavailable".to_string(),
@@ -154,7 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = state.lock();
         let application = state.applications.get(&input.application_id).ok_or_else(|| {
             GetApplicationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: format!("No application found with id {}", input.application_id),
+                // The service's own sentence for an application it cannot resolve
+                // (`crate::state::application_not_found`), the one every operation of the
+                // resource answers.
+                message: crate::state::application_not_found(&input.application_id),
             })
         })?;
 

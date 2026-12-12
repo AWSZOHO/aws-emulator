@@ -120,9 +120,14 @@ impl Scheduled {
                 }),
             )
             .await;
+        // 200, the status this service answers a create that minted a job with: the
+        // on-disk model's `@http` code for `CreateJob` is stale and the recorded wire
+        // answers 200, which is what the handler serves
+        // (`crate::ops::create_job`'s `SUCCESS_STATUS`) and what every other suite of
+        // this crate expects of a create.
         assert_eq!(
-            status, 201,
-            "CreateJob {name}: expected 201, got {status} with {created}"
+            status, 200,
+            "CreateJob {name}: expected 200, got {status} with {created}"
         );
         string_at(&created, "jobId")
     }

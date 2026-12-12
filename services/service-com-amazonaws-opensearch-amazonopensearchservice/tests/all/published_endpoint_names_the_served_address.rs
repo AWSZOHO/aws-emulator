@@ -19,11 +19,14 @@
 //! Its sibling [`super::published_endpoint_is_reachable`] pins the FORM of the published value
 //! and that requests sent to it are answered, on a router that is served nowhere. This suite is
 //! about the other half of the same rule — WHOSE address the value carries — which only an
-//! emulator with an address of its own can show: the published authority has to be that
-//! address, by the one reading of "an address a client of this emulator can route to"
-//! (`service_common::data_plane_addressing::authority_names_a_bound_socket`), and the two names
-//! the record ALSO holds for the same endpoint are read out of the store as the contrast, each
-//! being a name this process answers on for nobody who has to resolve it.
+//! emulator with an address of its own can show: the published authority has to be an address
+//! THIS process answers the domain at, by the one reading of "an address a client of this
+//! emulator can route to"
+//! (`service_common::data_plane_addressing::authority_names_a_bound_socket`) — the listener this
+//! emulator opened for that one domain where one could be opened, and the address the emulator
+//! itself is served at, with the domain named in the path, where none could. The two names the
+//! record ALSO holds for the same endpoint are read out of the store as the contrast, each being
+//! a name this process answers on for nobody who has to resolve it.
 //!
 //! The rows span what the rule generalises over: the address this emulator is served at (a
 //! loopback address with a port, and the loopback NAME with another port — so the published
@@ -136,6 +139,22 @@ fn held_names(emulator: &Emulator, domain: &str) -> (String, String) {
     (record.endpoint.clone(), record.announced_host())
 }
 
+/// The authority of the data-plane listener this emulator opened for `domain`, or `None` when
+/// no socket could be opened for it.
+///
+/// Read out of the store the way a handler reads it, so the case below compares the published
+/// value against the address a socket this process really holds answers on rather than against
+/// a shape spelled out here.
+fn opened_plane_authority(emulator: &Emulator, domain: &str) -> Option<String> {
+    let store = emulator.store();
+    let held = store.lock();
+    held.domains
+        .get(domain)
+        .unwrap_or_else(|| panic!("expected the store to hold the domain {domain:?}"))
+        .plane_authority
+        .clone()
+}
+
 /// RULE: the published endpoint carries the address this emulator is served at — an address a
 /// client routes to — and neither of the names the record holds for the same endpoint; and a
 /// document written through that value reads back and is found by `_search` through it.
@@ -163,12 +182,18 @@ async fn the_published_endpoint_carries_the_address_this_emulator_is_served_at()
             let address = published_endpoint(&emulator, row.domain, &case).await;
             let (authority, prefix) = split_address(&address);
 
-            // WHOSE address it is: the one this process is served at, which is the only
-            // authority a client of this emulator can route to.
+            // WHOSE address it is: the address THIS process answers this domain at — the
+            // listener it opened for that one domain where one could be opened, and the
+            // address it is itself served at where none could. Both are addresses a client of
+            // this emulator routes to; neither is a name that leads away from this process.
+            let opened = opened_plane_authority(&emulator, row.domain);
+            let answers_at = opened
+                .clone()
+                .unwrap_or_else(|| served.authority.to_string());
             assert_eq!(
-                authority, served.authority,
+                authority, answers_at,
                 "case {case:?}: expected the published address to carry the authority this \
-                 emulator is served at, got {address:?}"
+                 emulator answers this domain at, got {address:?}"
             );
             assert!(
                 addressing::authority_names_a_bound_socket(authority),
@@ -180,11 +205,21 @@ async fn the_published_endpoint_carries_the_address_this_emulator_is_served_at()
                 "case {case:?}: a zone Amazon Web Services serves is never published, got \
                  {address:?}"
             );
-            assert!(
-                !prefix.is_empty(),
-                "case {case:?}: expected the published address to name the domain behind that \
-                 authority, got {address:?}"
-            );
+            // WHICH domain the address names: a listener opened for one domain answers that
+            // domain's whole surface at its root, so the published value is that authority
+            // alone; the front-door fallback names the domain in the path instead.
+            match &opened {
+                Some(_) => assert!(
+                    prefix.is_empty(),
+                    "case {case:?}: the listener opened for this one domain answers it at its \
+                     root, so the published value is that authority alone, got {address:?}"
+                ),
+                None => assert!(
+                    !prefix.is_empty(),
+                    "case {case:?}: expected the published address to name the domain behind \
+                     that authority, got {address:?}"
+                ),
+            }
 
             // And it is NEITHER name the record holds for the same endpoint: each of those is a
             // name whoever was handed it would have to resolve, and this process answers on
