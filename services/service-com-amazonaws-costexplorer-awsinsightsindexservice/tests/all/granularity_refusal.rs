@@ -717,6 +717,96 @@ async fn a_page_size_outside_the_published_range_states_the_whole_range() {
     }
 }
 
+/// RULE: the whole-range page-size sentence belongs to the requests that GET a page of
+/// recommendations; a request that LISTS, whose `PageSize` targets the SAME modelled shape at
+/// the same member path, states its page size in the generic constraint report — so the
+/// sentence follows the operation and not the member or its shape.
+///
+/// The table spans each operation that states the sentence (three of them) and, on the
+/// listing request, each bound of the same range and a value far outside it.
+#[tokio::test]
+async fn the_page_size_sentence_follows_the_operation_that_states_it() {
+    let stated = "PageSize should be between 0 and 6000 inclusive";
+    let emulator = Emulator::start();
+
+    for (operation, body) in [
+        (
+            "GetReservationPurchaseRecommendation",
+            json!({"Service": "Amazon Elastic Compute Cloud - Compute", "PageSize": 6001}),
+        ),
+        (
+            "GetSavingsPlansPurchaseRecommendation",
+            json!({"SavingsPlansType": "COMPUTE_SP", "TermInYears": "ONE_YEAR",
+                   "PaymentOption": "NO_UPFRONT", "LookbackPeriodInDays": "SEVEN_DAYS",
+                   "PageSize": 6001}),
+        ),
+        (
+            "GetRightsizingRecommendation",
+            json!({"Service": "AmazonEC2", "PageSize": 6001}),
+        ),
+    ] {
+        let (status, answered) = emulator.call(operation, &body).await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (400, "ValidationException", stated),
+            "case {operation:?}: got {status}: {answered}"
+        );
+    }
+
+    for (label, page_size, requirement) in [
+        (
+            "one above the upper bound",
+            6001,
+            "Member must have value less than or equal to 6000",
+        ),
+        (
+            "far above the upper bound",
+            1_000_000,
+            "Member must have value less than or equal to 6000",
+        ),
+        (
+            "one below the lower bound",
+            -1,
+            "Member must have value greater than or equal to 0",
+        ),
+    ] {
+        let (status, answered) = emulator
+            .call(
+                "ListSavingsPlansPurchaseRecommendationGeneration",
+                &json!({"PageSize": page_size}),
+            )
+            .await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (
+                400,
+                "ValidationException",
+                one_violation_report(&page_size.to_string(), "pageSize", requirement).as_str()
+            ),
+            "case {label:?} (PageSize={page_size}): got {status}: {answered}"
+        );
+    }
+
+    // Each published bound is admitted on the listing request too, so the clauses above are
+    // about the bound and not about the member.
+    for (label, page_size) in [("the lower bound", 0), ("the upper bound", 6000)] {
+        let (status, answered) = emulator
+            .call(
+                "ListSavingsPlansPurchaseRecommendationGeneration",
+                &json!({"PageSize": page_size}),
+            )
+            .await;
+        let message = error_message(&answered);
+        assert!(
+            !message.contains("at 'pageSize'") && message != stated,
+            "case {label:?} (PageSize={page_size}): a published bound must be admitted, got \
+             {status}: {answered}"
+        );
+    }
+}
+
 /// RULE: a `BillingViewArn` that is not an ARN of the billing view kind is refused 400
 /// `ValidationException` with the service's own fixed sentence, which states what kind of
 /// ARN the member takes and carries neither the rejected ARN nor the pattern it failed.
@@ -770,4 +860,273 @@ async fn a_billing_view_arn_of_the_wrong_kind_takes_the_services_own_sentence() 
         message, BILLING_VIEW_ARN_REFUSAL,
         "case \"an ARN of the billing view kind\": it must be admitted, got {status}: {answered}"
     );
+}
+
+/// The constraint set the `AnalysisId` element shape declares, in the order a clause states
+/// them (`smithy_query(query="shape", shape="AnalysisIds")`: the member targets `AnalysisId`,
+/// `@length(36, 36)` and that `@pattern`).
+const ANALYSIS_ID_ELEMENT_SET: &str = "Member must have length less than or equal to 36, \
+     Member must have length greater than or equal to 36, Member must satisfy regular \
+     expression pattern: ^[\\S\\s]{8}-[\\S\\s]{4}-[\\S\\s]{4}-[\\S\\s]{4}-[\\S\\s]{12}$";
+
+/// The constraint set the `RecommendationId` element shape declares (`smithy_query(
+/// query="shape", shape="RecommendationIdList")`) — the same bounds and expression on another
+/// list, which is why the sets read alike.
+const RECOMMENDATION_ID_ELEMENT_SET: &str = ANALYSIS_ID_ELEMENT_SET;
+
+/// The constraint set the `ResourceTagKey` element shape declares (`smithy_query(
+/// query="shape", shape="ResourceTagKeyList")`: `@length(1, 128)` and the tagging
+/// `@pattern`) — a member the report did not cite, with bounds of its own.
+const RESOURCE_TAG_KEY_ELEMENT_SET: &str = "Member must have length less than or equal to 128, \
+     Member must have length greater than or equal to 1, Member must satisfy regular \
+     expression pattern: ^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$";
+
+/// An id of the modelled 36-character form, so a list may hold an element that satisfies
+/// every constraint beside one that does not.
+const WELL_FORMED_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// The same id one character short: 35 characters, so it fails the element shape's `@length`
+/// floor and its `@pattern` at once.
+const TOO_SHORT_ID: &str = "11111111-2222-3333-4444-55555555555";
+
+/// An ARN of the right shape for the tagging surface. No resource is created: every refusal
+/// below happens before any handler resolves one.
+const TAGGING_ARN: &str =
+    "arn:aws:ce::000000000000:anomalymonitor/11111111-2222-3333-4444-555555555555";
+
+/// The clause a constraint broken by a list's ELEMENTS earns: one error, stated at the list
+/// MEMBER, quoting the list the request carried and nesting the element shape's whole set.
+fn element_set_report(elements: &[String], member: &str, element_set: &str) -> String {
+    format!(
+        "1 validation error detected: Value '[{}]' at '{member}' failed to satisfy constraint: \
+         Member must satisfy constraint: [{element_set}]",
+        elements.join(", ")
+    )
+}
+
+/// RULE: a constraint broken by an ELEMENT of a list member is refused 400
+/// `ValidationException` with ONE validation error stated at the LIST MEMBER — no element
+/// position and no `member` step — whose requirement is the whole constraint set the element
+/// shape declares nested inside the aggregate wrapper, and whose value is the list the
+/// request carried, rendered as a list.
+///
+/// The table spans the list member (three of them, over three operations, two element shapes
+/// and one member the report did not cite), how many elements break a constraint (one, two),
+/// how many constraints one element breaks (a length floor and a pattern at once, a ceiling
+/// alone), and where the offending element sits among valid ones (alone, after one, before
+/// one).
+#[tokio::test]
+async fn an_element_constraint_is_stated_once_at_the_list_member() {
+    /// One row: the request, the list member the clause is stated at, the elements that
+    /// member carried and the constraint set its element shape declares.
+    struct Case {
+        label: &'static str,
+        operation: &'static str,
+        body: Value,
+        member: &'static str,
+        elements: Vec<String>,
+        element_set: &'static str,
+    }
+
+    let over_long_key = "k".repeat(129);
+    let cases = [
+        Case {
+            label: "one id short of the modelled length",
+            operation: "ListCommitmentPurchaseAnalyses",
+            body: json!({"PageSize": 10, "AnalysisIds": [TOO_SHORT_ID]}),
+            member: "analysisIds",
+            elements: vec![TOO_SHORT_ID.to_string()],
+            element_set: ANALYSIS_ID_ELEMENT_SET,
+        },
+        Case {
+            label: "two ids short of the modelled length",
+            operation: "ListCommitmentPurchaseAnalyses",
+            body: json!({"PageSize": 10, "AnalysisIds": [TOO_SHORT_ID, TOO_SHORT_ID]}),
+            member: "analysisIds",
+            elements: vec![TOO_SHORT_ID.to_string(), TOO_SHORT_ID.to_string()],
+            element_set: ANALYSIS_ID_ELEMENT_SET,
+        },
+        Case {
+            label: "a well-formed id followed by a short one",
+            operation: "ListCommitmentPurchaseAnalyses",
+            body: json!({"PageSize": 10, "AnalysisIds": [WELL_FORMED_ID, TOO_SHORT_ID]}),
+            member: "analysisIds",
+            elements: vec![WELL_FORMED_ID.to_string(), TOO_SHORT_ID.to_string()],
+            element_set: ANALYSIS_ID_ELEMENT_SET,
+        },
+        Case {
+            label: "a short id followed by a well-formed one",
+            operation: "ListCommitmentPurchaseAnalyses",
+            body: json!({"PageSize": 10, "AnalysisIds": [TOO_SHORT_ID, WELL_FORMED_ID]}),
+            member: "analysisIds",
+            elements: vec![TOO_SHORT_ID.to_string(), WELL_FORMED_ID.to_string()],
+            element_set: ANALYSIS_ID_ELEMENT_SET,
+        },
+        Case {
+            label: "a recommendation id short of the modelled length",
+            operation: "ListSavingsPlansPurchaseRecommendationGeneration",
+            body: json!({"RecommendationIds": [TOO_SHORT_ID]}),
+            member: "recommendationIds",
+            elements: vec![TOO_SHORT_ID.to_string()],
+            element_set: RECOMMENDATION_ID_ELEMENT_SET,
+        },
+        Case {
+            label: "a recommendation id beside a well-formed one",
+            operation: "ListSavingsPlansPurchaseRecommendationGeneration",
+            body: json!({"RecommendationIds": [WELL_FORMED_ID, TOO_SHORT_ID]}),
+            member: "recommendationIds",
+            elements: vec![WELL_FORMED_ID.to_string(), TOO_SHORT_ID.to_string()],
+            element_set: RECOMMENDATION_ID_ELEMENT_SET,
+        },
+        Case {
+            label: "a tag key past the element ceiling",
+            operation: "UntagResource",
+            body: json!({"ResourceArn": TAGGING_ARN, "ResourceTagKeys": ["Team", over_long_key]}),
+            member: "resourceTagKeys",
+            elements: vec!["Team".to_string(), "k".repeat(129)],
+            element_set: RESOURCE_TAG_KEY_ELEMENT_SET,
+        },
+    ];
+
+    let emulator = Emulator::start();
+    for case in &cases {
+        let (status, answered) = emulator.call(case.operation, &case.body).await;
+        let message = error_message(&answered);
+        let label = case.label;
+        let operation = case.operation;
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (
+                400,
+                "ValidationException",
+                element_set_report(&case.elements, case.member, case.element_set).as_str()
+            ),
+            "case {label:?} ({operation}): got {status}: {answered}"
+        );
+    }
+
+    // The other direction: a list whose every element satisfies the element shape is not
+    // refused for its elements at all.
+    for (operation, body) in [
+        (
+            "ListCommitmentPurchaseAnalyses",
+            json!({"PageSize": 10, "AnalysisIds": [WELL_FORMED_ID, WELL_FORMED_ID]}),
+        ),
+        (
+            "ListSavingsPlansPurchaseRecommendationGeneration",
+            json!({"RecommendationIds": [WELL_FORMED_ID]}),
+        ),
+    ] {
+        let (status, answered) = emulator.call(operation, &body).await;
+        let message = error_message(&answered);
+        assert!(
+            !message.contains("failed to satisfy constraint"),
+            "case \"a list of well-formed ids\" ({operation}): it must be admitted, got \
+             {status}: {answered}"
+        );
+    }
+}
+
+/// RULE: a clause about a LIST member itself — its own `@length` — states the list the
+/// request carried, rendered as a list, rather than a count of the elements it held.
+///
+/// The table spans the bound broken (the floor, by the empty list the report cites; the
+/// ceiling, by a list one element past it) and the list's size, with each published bound
+/// itself admitted.
+#[tokio::test]
+async fn a_list_members_own_length_clause_quotes_the_list() {
+    /// `CostAllocationTagKeyList`'s modelled bounds (`smithy_query(query="shape",
+    /// shape="CostAllocationTagKeyList")`: `@length(1, 100)`).
+    const TAG_KEYS_FLOOR: usize = 1;
+    const TAG_KEYS_CEILING: usize = 100;
+
+    let keys: Vec<String> = (0..=TAG_KEYS_CEILING)
+        .map(|position| format!("key-{position}"))
+        .collect();
+    let past_the_ceiling: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let cases = [
+        (
+            "the empty list",
+            Vec::new(),
+            format!("Member must have length greater than or equal to {TAG_KEYS_FLOOR}"),
+        ),
+        (
+            "one element past the ceiling",
+            past_the_ceiling.clone(),
+            format!("Member must have length less than or equal to {TAG_KEYS_CEILING}"),
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (label, submitted, requirement) in cases {
+        let (status, answered) = emulator
+            .call("ListCostAllocationTags", &json!({"TagKeys": submitted}))
+            .await;
+        let message = error_message(&answered);
+        let expected = format!(
+            "1 validation error detected: Value '[{}]' at 'tagKeys' failed to satisfy \
+             constraint: {requirement}",
+            submitted.join(", ")
+        );
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (400, "ValidationException", expected.as_str()),
+            "case {label:?}: got {status}: {answered}"
+        );
+        assert!(
+            !message.contains(" items"),
+            "case {label:?}: a clause states the list, never the walk's count of it, got \
+             {message:?}"
+        );
+    }
+
+    // Each published bound itself is admitted, so the clauses above are about the bound and
+    // not about the member.
+    for (label, size) in [("the floor", TAG_KEYS_FLOOR), ("the ceiling", TAG_KEYS_CEILING)] {
+        let submitted: Vec<&str> = past_the_ceiling[..size].to_vec();
+        let (status, answered) = emulator
+            .call("ListCostAllocationTags", &json!({"TagKeys": submitted}))
+            .await;
+        let message = error_message(&answered);
+        assert!(
+            !message.contains("at 'tagKeys'"),
+            "case {label:?}: a list of {size} keys is within the published bounds and must \
+             be admitted, got {status}: {answered}"
+        );
+    }
+}
+
+/// RULE: a constraint broken INSIDE a structure element of a list keeps its own full member
+/// path and its own clause — the aggregate clause above is about a list of SCALARS, whose
+/// elements are what the element shape's constraint set describes.
+#[tokio::test]
+async fn a_member_inside_a_structure_element_keeps_its_own_path() {
+    let cases = [
+        (
+            "a tag pair's key below its floor",
+            json!({"ResourceArn": TAGGING_ARN, "ResourceTags": [{"Key": "", "Value": "finance"}]}),
+            "1 validation error detected: Value '' at 'resourceTags.1.member.key' failed to \
+             satisfy constraint: Member must have length greater than or equal to 1",
+        ),
+        (
+            "the key of the second tag pair",
+            json!({"ResourceArn": TAGGING_ARN, "ResourceTags": [
+                {"Key": "Team", "Value": "finance"},
+                {"Key": "", "Value": "spend"},
+            ]}),
+            "1 validation error detected: Value '' at 'resourceTags.2.member.key' failed to \
+             satisfy constraint: Member must have length greater than or equal to 1",
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (label, body, expected) in cases {
+        let (status, answered) = emulator.call("TagResource", &body).await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (400, "ValidationException", expected),
+            "case {label:?}: got {status}: {answered}"
+        );
+    }
 }

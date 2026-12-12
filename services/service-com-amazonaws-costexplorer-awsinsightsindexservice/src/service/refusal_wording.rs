@@ -20,9 +20,27 @@
 //! answered in the service's own words is one row of [`service_sentence`] and every other
 //! member keeps the framework's report. Both halves live in this one module so a row cannot
 //! be added for a member without seeing what the rest of the surface answers.
+//!
+//! The GENERIC report differs from the framework's rendering of it in two ways, both about a
+//! member whose type is a COLLECTION, and both needing the REQUEST rather than the
+//! violations alone: a constraint broken by one of a list's ELEMENTS is stated once at the
+//! list member over the whole set that list's element shape declares, and the value such a
+//! clause quotes — like the value a clause about the list's own `@length` quotes — is the
+//! list itself rather than the boundary walk's count of its elements. [`request_refusal`] is
+//! that path, reached for every modelled operation through `crate::service`'s own wrapper,
+//! and the grouping and the aggregate wrapper are the TREE's
+//! (`service_common::validation_message`) rather than this crate's. [`service_refusal`] is
+//! the same wording for a refusal that reaches the centralized walk with the violations
+//! alone, which can state neither of those two.
 
+use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{envelope, Violation, ViolationKind};
-use smithy_server_runtime::Refused;
+use service_common::validation::SubmittedEcho;
+use service_common::validation_message::{
+    aws_validation_refusal_over_elements_quoting, quoting_the_submitted_collection,
+};
+use smithy_server_runtime::{Refusal, Refused};
+use std::collections::HashMap;
 
 use crate::ops::get_dimension_values::{ADMISSIBLE_CONTEXTS, CONTEXT_REJECTION_MESSAGE};
 use crate::ops::types::{
@@ -73,6 +91,22 @@ const RECOMMENDATIONS_PAGE_SIZE_RANGE: (&str, &str) = ("0", "6000");
 
 /// The validation path of the recommendation requests' `PageSize` member.
 const PAGE_SIZE_PATH: &str = "pageSize";
+
+/// The operations whose own sentence states the whole page-size range: the requests that GET
+/// a page of recommendations (`smithy_query(query="digest")` — each declares a `PageSize`
+/// targeting `RecommendationsPageSize`).
+///
+/// This is the one row of [`service_sentence`] that is keyed on the OPERATION rather than on
+/// the member or the shape, because neither tells the two apart: the request that LISTS
+/// recommendation generations declares a `PageSize` targeting the SAME shape at the same
+/// member path, and its page size outside the same range is reported in the framework's
+/// generic constraint report rather than in this sentence. So an operation reaching this
+/// table is asked by name, and one whose page size is not stated here keeps that report.
+const PAGE_SIZE_STATED_BY: &[&str] = &[
+    "GetReservationPurchaseRecommendation",
+    "GetSavingsPlansPurchaseRecommendation",
+    "GetRightsizingRecommendation",
+];
 
 /// What Cost Explorer answers a group definition whose `Type` is outside the modelled
 /// `GroupDefinitionType` enum.
@@ -219,11 +253,12 @@ fn service_sentence(violation: &Violation) -> Option<String> {
             time_period_role(path).map(missing_time_period_end_refusal)
         }
         // A recommendation request's page size: the service states the whole range it
-        // accepts, whichever of the two bounds the value fell outside.
-        ViolationKind::MinValue(bound) | ViolationKind::MaxValue(bound)
-            if path == PAGE_SIZE_PATH
-                && (bound == RECOMMENDATIONS_PAGE_SIZE_RANGE.0
-                    || bound == RECOMMENDATIONS_PAGE_SIZE_RANGE.1) =>
+        // accepts, whichever of the two bounds the value fell outside. WHICH operations
+        // state it is [`PAGE_SIZE_STATED_BY`]'s, asked by whoever knows the operation
+        // ([`request_refusal`]); a caller that does not know it keeps this sentence, which
+        // is what the member alone can say.
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+            if recommendations_page_size(violation) =>
         {
             Some(format!(
                 "{} should be between {} and {} inclusive",
@@ -253,6 +288,21 @@ fn service_sentence(violation: &Violation) -> Option<String> {
 
 /// The validation path of `GetDimensionValuesRequest$Context`.
 const CONTEXT_PATH: &str = "context";
+
+/// Whether `violation` is a `PageSize` outside the range `RecommendationsPageSize` declares
+/// — the one refusal whose sentence follows the OPERATION the request named rather than the
+/// member it is about (see [`PAGE_SIZE_STATED_BY`]).
+fn recommendations_page_size(violation: &Violation) -> bool {
+    if violation.path != PAGE_SIZE_PATH {
+        return false;
+    }
+    match &violation.kind {
+        ViolationKind::MinValue(bound) | ViolationKind::MaxValue(bound) => {
+            bound == RECOMMENDATIONS_PAGE_SIZE_RANGE.0 || bound == RECOMMENDATIONS_PAGE_SIZE_RANGE.1
+        }
+        _ => false,
+    }
+}
 
 /// `violation` with each value set stated in the order the SERVICE reports it, for an enum
 /// shape whose order the service does not take from the model; unchanged for every other
@@ -332,6 +382,74 @@ fn same_values(expected: &[&str], checked: &[String]) -> bool {
         && expected
             .iter()
             .all(|value| checked.iter().any(|checked| checked == value))
+}
+
+/// How this service words the refusal of a request whose OWN VALUES are in hand: the
+/// sentence [`service_refusal`] states, plus the two parts of the report that no violation
+/// carries and only the request can answer.
+///
+/// `echoed` is each violation paired with how a clause can state the value it is about, and
+/// `lists` is every list of scalars the request carried, keyed by the member path the
+/// boundary walk reports that list at; both come from the one shared collecting walk
+/// (`service_common::validation`), which owns every bound on what a clause may quote.
+/// `input_schema` is the operation's own input shape, which the element constraint sets are
+/// read off — the refusal carries only the constraints that FAILED, so a set read off the
+/// violations would be missing the ones the value satisfied.
+///
+/// Two differences from the report the framework renders, both about a member whose type is
+/// a COLLECTION:
+///
+/// * a constraint broken by one of a list's ELEMENTS is stated ONCE at the list member —
+///   no element position and no `member` step — with the whole set the element shape
+///   declares nested inside the aggregate wrapper, so two broken constraints of one
+///   element, and two offending elements, are one validation error about one member;
+/// * the value such a clause states, and the value a clause about the list's OWN `@length`
+///   states, is the list the caller submitted, rendered the way a list renders — the
+///   boundary walk has no rendering for a collection and summarises it as its element
+///   count, which is not a value any caller sent.
+///
+/// `operation` is the operation the request named, which this path knows and
+/// [`service_refusal`] does not: it decides the one sentence that follows the operation
+/// rather than the member ([`PAGE_SIZE_STATED_BY`]).
+///
+/// Every other clause, the member paths, the requirements and the envelope stay the
+/// framework's, and a member this service words itself still answers that sentence alone.
+/// `None` when the request breaks no modelled constraint.
+pub fn request_refusal(
+    echoed: Vec<(Violation, SubmittedEcho)>,
+    lists: &HashMap<String, String>,
+    input_schema: &'static Schema,
+    operation: &str,
+) -> Option<Refused> {
+    if echoed.is_empty() {
+        return None;
+    }
+    let stated: Vec<Violation> = echoed
+        .into_iter()
+        .map(|(violation, echo)| {
+            quoting_the_submitted_collection(service_value_set(&violation), echo)
+        })
+        .collect();
+    let sentence = stated.iter().find_map(|violation| {
+        // The page-size sentence belongs to the operations that state it; for every other
+        // operation that member's refusal is the framework's own report.
+        if recommendations_page_size(violation) && !PAGE_SIZE_STATED_BY.contains(&operation) {
+            return None;
+        }
+        service_sentence(violation)
+    });
+    if let Some(message) = sentence {
+        return Some(refused(message));
+    }
+    aws_validation_refusal_over_elements_quoting(
+        &Refusal::Invalid(stated),
+        &[input_schema],
+        // Cost Explorer quotes a `@pattern` requirement as the MODEL writes it, anchors
+        // included: the expression its recorded refusals advertise is the whole-value match
+        // the model declares.
+        |pattern| pattern.to_string(),
+        |collection| lists.get(collection).cloned(),
+    )
 }
 
 #[cfg(test)]
