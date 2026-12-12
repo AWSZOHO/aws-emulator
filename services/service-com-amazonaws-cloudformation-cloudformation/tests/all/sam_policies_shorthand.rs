@@ -144,10 +144,19 @@ fn function_with_events(logical_id: &str, policies: &str, events: &str) -> Strin
 
 /// One event-source-mapping event of `kind`, reading `source` under the member that kind
 /// spells its source ARN with.
+///
+/// `StartingPosition` is stated only for the event types SAM defines it on — the sources whose
+/// records sit in a stream the poller holds a place in — because it is no property of an `SQS`
+/// or `MQ` event: the mapping those become reads a queue, which hands its consumer the messages
+/// it holds rather than a place to start from, and AWS Lambda refuses a mapping on one that
+/// states a position.
 fn pull_event(name: &str, kind: &str, member: &str, source: &str) -> String {
+    let position = match kind {
+        "SQS" | "MQ" => String::new(),
+        _ => r#","StartingPosition":"LATEST""#.to_string(),
+    };
     format!(
-        r#""{name}":{{"Type":"{kind}","Properties":{{"{member}":"{source}",
-             "StartingPosition":"LATEST"}}}}"#
+        r#""{name}":{{"Type":"{kind}","Properties":{{"{member}":"{source}"{position}}}}}"#
     )
 }
 

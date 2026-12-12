@@ -20,7 +20,10 @@
 //!    shape="CreateEventSourceMappingRequest", member="StartingPosition")`) — and a pairing
 //!    of a source and a position outside that support is refused with the modelled
 //!    `InvalidParameterValueException`, whose message is keyed on the ARN the request sent
-//!    rather than on the position asked for. The rows pair each source the `EventSourceArn`
+//!    rather than on the position asked for. A source that is read from NO position at all is
+//!    refused the MEMBER instead, with the sentence naming it and the service the source
+//!    belongs to ([`crate::event_source_mapping_stream_only_parameters`] owns that sentence).
+//!    The rows pair each source the `EventSourceArn`
 //!    member enumerates with positions it does and does not support, including sources the
 //!    issue this suite was written for never cited.
 //!
@@ -66,6 +69,17 @@ fn unsupported_position_refusal(event_source: &str) -> String {
     format!("Unsupported starting position for arn type: {event_source}")
 }
 
+/// The whole message a `StartingPosition` stated for a source that is read from NO position is
+/// refused with: the member to drop and the service the source belongs to, as AWS names it.
+fn position_member_refusal(service: &str) -> String {
+    format!("StartingPosition is not valid for {service} event sources.")
+}
+
+/// How AWS names, in that sentence, the two services whose sources are read from no position.
+const QUEUE_SERVICE: &str = "SQS";
+/// See [`QUEUE_SERVICE`].
+const BROKER_SERVICE: &str = "MQ";
+
 /// One event source of a row, as the `EventSourceArn` member enumerates them: each row gets
 /// its OWN resource of that kind, because two mappings of the same function over the same
 /// records conflict.
@@ -108,6 +122,9 @@ enum Outcome {
     Accepted,
     /// The source cannot be read from that position: the modelled 400, naming the ARN.
     Refused,
+    /// The source is read from no position at all: the modelled 400 naming the member and the
+    /// service named here.
+    NoPosition(&'static str),
 }
 
 /// One position row: the source, the position stated beside it, and what must happen.
@@ -212,7 +229,7 @@ fn position_rows() -> Vec<PositionRow> {
             event_source: Some(queue("pos-queue-instant")),
             position: AT_TIMESTAMP,
             extras: json!({ "StartingPositionTimestamp": PAST_INSTANT }),
-            outcome: Outcome::Refused,
+            outcome: Outcome::NoPosition(QUEUE_SERVICE),
         },
         PositionRow {
             case: "an mq broker read from a stated instant",
@@ -222,7 +239,7 @@ fn position_rows() -> Vec<PositionRow> {
                 "StartingPositionTimestamp": PAST_INSTANT,
                 "Queues": ["order-jobs"],
             }),
-            outcome: Outcome::Refused,
+            outcome: Outcome::NoPosition(BROKER_SERVICE),
         },
     ]
 }
@@ -299,6 +316,28 @@ async fn a_stated_starting_position_is_held_to_the_event_source_it_names() {
                     Some(unsupported_position_refusal(event_source)),
                     "case {case:?}: expected the refusal to name the ARN the request sent, \
                      got {}",
+                    answered.text()
+                );
+            }
+            Outcome::NoPosition(service) => {
+                assert_eq!(
+                    answered.status,
+                    400,
+                    "case {case:?}: the source is read from no position at all, so the create \
+                     is refused, got {} {}",
+                    answered.status,
+                    answered.text()
+                );
+                assert!(
+                    answered.error_code().contains(INVALID_PARAMETER),
+                    "case {case:?}: expected {INVALID_PARAMETER}, got {}",
+                    answered.error_code()
+                );
+                assert_eq!(
+                    answered.string("message"),
+                    Some(position_member_refusal(service)),
+                    "case {case:?}: expected the refusal to name the member and the service \
+                     the source belongs to, got {}",
                     answered.text()
                 );
             }

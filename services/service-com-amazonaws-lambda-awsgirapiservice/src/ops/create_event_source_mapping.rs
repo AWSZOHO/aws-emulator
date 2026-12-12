@@ -126,6 +126,24 @@
 //! a `SchemaRegistryConfig` stated outside provisioned mode is refused with that same
 //! modelled 400 (see [`crate::state::schema_registry_config_refusal`]).
 //!
+//! Every OTHER option the model scopes to a set of sources is held to that scope the same way,
+//! and the mapping's own source is what decides it: the three ERROR-HANDLING options —
+//! `MaximumRecordAgeInSeconds`, `BisectBatchOnFunctionError` and `MaximumRetryAttempts`, each
+//! "(Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka)" — are the handling
+//! of a batch of a stream the poller holds a place in, so one stated for a mapping on a source
+//! that redelivers what its consumer did not take is refused with that same modelled 400 naming
+//! the parameter (see [`crate::state::stream_source_only_refusal`]); `TumblingWindowInSeconds`
+//! and `ParallelizationFactor` are each "(Kinesis and DynamoDB Streams only)", properties of
+//! reading ONE SHARD, so one stated for a source that delivers no shards is refused the same way
+//! (see [`crate::state::shard_source_only_refusal`]); and `StartingPosition` is "The position in
+//! a stream from which to start reading", so a mapping on a source that is read from no place at
+//! all is refused that member — and `StartingPositionTimestamp`, the instant that position reads
+//! from — with the sentence naming the member and the service the source belongs to (see
+//! [`crate::state::takes_starting_position`],
+//! [`crate::state::starting_position_unsupported_for_source_message`] and
+//! [`crate::state::starting_position_timestamp_refusal`]). In each case no mapping is created,
+//! rather than one reporting a setting no poller of its source could ever apply.
+//!
 //! A mapping on a QUEUE is also held to the queue's own configuration: a queue hands a
 //! message to one consumer for the length of its `VisibilityTimeout` and makes it visible
 //! again once that lapses, so a queue whose timeout is below the invoked function's
@@ -758,16 +776,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
+        // And the three ERROR-HANDLING options are each "(Kinesis, DynamoDB Streams, Amazon
+        // MSK, and self-managed Apache Kafka)" — the handling of a batch of a stream the
+        // poller holds a place in — so a mapping on any other source has none of them, and a
+        // request stating one for such a source is refused rather than stored as retry, bisect
+        // or age semantics no poller of it could apply (see
+        // [`crate::state::stream_source_only_refusal`]).
+        if let Some(message) = crate::state::stream_source_only_refusal(
+            vendor,
+            self_managed,
+            input.maximum_record_age_in_seconds,
+            input.bisect_batch_on_function_error,
+            input.maximum_retry_attempts,
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
         // `StartingPosition` is "Required for Amazon Kinesis and Amazon DynamoDB Stream
         // event sources".
         if shard_source && input.starting_position.is_none() {
             return Err(invalid_parameter(absent_required_member(
-                STARTING_POSITION_MEMBER,
+                crate::state::STARTING_POSITION_MEMBER,
             )));
         }
         if let Some(position) = input.starting_position.as_deref() {
+            if !crate::state::takes_starting_position(vendor, self_managed) {
+                return Err(invalid_parameter(
+                    crate::state::starting_position_unsupported_for_source_message(vendor),
+                ));
+            }
             // The position has to be one the event source can be READ from — the
-            // restriction the member's own documentation states, over every source (see
+            // restrictions the member's own documentation states, over every source: a source
+            // that is read from no place at all has no position, and only some of the sources
+            // that do are read from a stated instant (see
             // [`crate::state::supports_starting_position`]). A pairing no poller could open
             // is refused with the modelled 400 keyed on the kind of resource the ARN names
             // (see [`crate::state::unsupported_starting_position_message`]) rather than
@@ -784,7 +825,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // reading. StartingPositionTimestamp cannot be in the future."
                 let Some(timestamp) = input.starting_position_timestamp else {
                     return Err(invalid_parameter(absent_required_member(
-                        STARTING_POSITION_TIMESTAMP_MEMBER,
+                        crate::state::STARTING_POSITION_TIMESTAMP_MEMBER,
                     )));
                 };
                 if timestamp.as_secs_f64() > ::aws_smithy_types::DateTime::from(now).as_secs_f64() {
@@ -793,6 +834,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 }
             }
+        }
+
+        // And the INSTANT a position reads from belongs to the same sources the position does:
+        // a source read from no place at all has no instant to start at either, whether or not
+        // the request stated a position beside it (see
+        // [`crate::state::starting_position_timestamp_refusal`]).
+        if let Some(message) = crate::state::starting_position_timestamp_refusal(
+            vendor,
+            self_managed,
+            input.starting_position_timestamp.is_some(),
+        ) {
+            return Err(invalid_parameter(message));
         }
 
         // An Amazon DocumentDB change stream is consumed INSIDE one database of the
@@ -1242,14 +1295,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// to whose request stated none: "A value of 0 seconds indicates no tumbling window", and
 /// a mapping asked for without one HAS no tumbling window.
 const NO_TUMBLING_WINDOW: i32 = 0;
-
-/// The Smithy member names of the two settings this operation requires for the source and
-/// the position the request names, which the model leaves optional on the input: naming a
-/// member by the model's own name is what keeps the path a refusal states tied to the
-/// model.
-const STARTING_POSITION_MEMBER: &str = "StartingPosition";
-/// See [`STARTING_POSITION_MEMBER`].
-const STARTING_POSITION_TIMESTAMP_MEMBER: &str = "StartingPositionTimestamp";
 
 /// How this operation refuses a request that left out a member it requires for the event
 /// source or the starting position that request names.

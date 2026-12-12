@@ -53,6 +53,16 @@
 //! against the registry by those same pollers (see
 //! [`crate::state::schema_registry_config_refusal`]).
 //!
+//! Every other option the model scopes to a set of sources is held to the SOURCE the mapping
+//! polls too, which no update changes: the three ERROR-HANDLING options —
+//! `MaximumRecordAgeInSeconds`, `BisectBatchOnFunctionError` and `MaximumRetryAttempts`, each
+//! "(Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka)" — are refused with
+//! that same modelled 400, naming the parameter, for a mapping on any other source (see
+//! [`crate::state::stream_source_only_refusal`]), exactly as the shard-only
+//! `TumblingWindowInSeconds` and `ParallelizationFactor` are (see
+//! [`crate::state::shard_source_only_refusal`]). In each case the mapping is left exactly as it
+//! was, rather than reporting a setting no poller of its source could ever apply.
+//!
 //! So are the two settings a request about WHAT the mapping polls states: `FilterCriteria`
 //! carrying text that is not a filter pattern decide nothing, so they are refused with that
 //! same modelled 400 and the criteria the mapping already carries stand, as are criteria
@@ -556,6 +566,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(crate::state::event_source_vendor),
             input.tumbling_window_in_seconds,
             input.parallelization_factor,
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
+        // And so are the three ERROR-HANDLING options: each is "(Kinesis, DynamoDB Streams,
+        // Amazon MSK, and self-managed Apache Kafka)", so one stated for a mapping on any
+        // other source changes nothing and is refused exactly as the create's is (see
+        // [`crate::state::stream_source_only_refusal`]).
+        if let Some(message) = crate::state::stream_source_only_refusal(
+            mapped_source
+                .as_deref()
+                .and_then(crate::state::event_source_vendor),
+            self_managed,
+            input.maximum_record_age_in_seconds,
+            input.bisect_batch_on_function_error,
+            input.maximum_retry_attempts,
         ) {
             return Err(invalid_parameter(message));
         }

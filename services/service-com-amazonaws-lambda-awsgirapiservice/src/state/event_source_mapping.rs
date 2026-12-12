@@ -481,6 +481,70 @@ pub fn is_stream_source(vendor: Option<&str>, self_managed: bool) -> bool {
     self_managed || is_shard_source(vendor) || vendor == Some(EVENT_SOURCE_VENDOR_KAFKA)
 }
 
+/// The Smithy member name of the age a record is DISCARDED past: "(Kinesis, DynamoDB Streams,
+/// Amazon MSK, and self-managed Apache Kafka) Discard records older than the specified age"
+/// (`MaximumRecordAgeInSeconds`).
+pub const MAXIMUM_RECORD_AGE_MEMBER: &str = "MaximumRecordAgeInSeconds";
+
+/// The Smithy member name of the SPLIT a failed batch is retried in, scoped the same way:
+/// "(Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka) If the function
+/// returns an error, split the batch in two and retry" (`BisectBatchOnFunctionError`).
+pub const BISECT_BATCH_ON_FUNCTION_ERROR_MEMBER: &str = "BisectBatchOnFunctionError";
+
+/// The Smithy member name of the RETRY ceiling, scoped the same way: "(Kinesis, DynamoDB
+/// Streams, Amazon MSK, and self-managed Apache Kafka) Discard records after the specified
+/// number of retries" (`MaximumRetryAttempts`).
+pub const MAXIMUM_RETRY_ATTEMPTS_MEMBER: &str = "MaximumRetryAttempts";
+
+/// The refusal a request owes for a STREAM-ONLY error-handling option it stated for a mapping
+/// whose event source is not one of the stream sources, and `None` for a mapping on one of them
+/// or a request that states none of the three.
+///
+/// `MaximumRecordAgeInSeconds`, `BisectBatchOnFunctionError` and `MaximumRetryAttempts` are each
+/// "(Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka)" — the error handling
+/// of a BATCH of a stream the poller holds a place in, which is retried, split and aged out
+/// without the source taking the records back — so a mapping on any other source (an Amazon SQS
+/// queue, an Amazon MQ broker, an Amazon DocumentDB cluster) has none of them: such a source
+/// redelivers what its consumer did not take, on its own terms. A mapping storing one would
+/// report retry, bisect or age semantics no poller of it could ever apply, so both calls that
+/// state a mapping's options refuse it instead, before anything is stored or changed — exactly
+/// as the `DestinationConfig` of that same scope is refused
+/// ([`super::destination_unsupported_for_source`]) and as the
+/// shard-only pair is ([`shard_source_only_refusal`]).
+///
+/// The options are read in the order the model declares them, so a request stating more than one
+/// is told about the first of them and a fix for one does not change which sentence the next
+/// gets.
+///
+/// `self_managed` says whether the request named a self-managed Apache Kafka cluster instead of
+/// an event source ARN, which is a stream source with no ARN to read a vendor from.
+///
+/// A READ of the request: it decides, and changes nothing.
+#[must_use]
+pub fn stream_source_only_refusal(
+    vendor: Option<&str>,
+    self_managed: bool,
+    maximum_record_age_in_seconds: Option<i32>,
+    bisect_batch_on_function_error: Option<bool>,
+    maximum_retry_attempts: Option<i32>,
+) -> Option<String> {
+    if is_stream_source(vendor, self_managed) {
+        return None;
+    }
+    if maximum_record_age_in_seconds.is_some() {
+        return Some(unsupported_parameter_for_source_message(
+            MAXIMUM_RECORD_AGE_MEMBER,
+        ));
+    }
+    if bisect_batch_on_function_error.is_some() {
+        return Some(unsupported_parameter_for_source_message(
+            BISECT_BATCH_ON_FUNCTION_ERROR_MEMBER,
+        ));
+    }
+    maximum_retry_attempts
+        .map(|_| unsupported_parameter_for_source_message(MAXIMUM_RETRY_ATTEMPTS_MEMBER))
+}
+
 /// Whether the event source is one of the two KAFKA ones the model names together wherever
 /// it scopes a member to them — "(Amazon MSK and self-managed Apache Kafka)": an Amazon MSK
 /// cluster or VPC connection named by `EventSourceArn`, or the `SelfManagedEventSource` of a
@@ -557,17 +621,98 @@ pub fn supports_at_timestamp(vendor: Option<&str>, self_managed: bool) -> bool {
         )
 }
 
+/// The Smithy member name of the POSITION a mapping reads its source from: "The position in a
+/// stream from which to start reading" (`StartingPosition`).
+pub const STARTING_POSITION_MEMBER: &str = "StartingPosition";
+
+/// The Smithy member name of the INSTANT that position reads from: "With `StartingPosition` set
+/// to `AT_TIMESTAMP`, the time from which to start reading"
+/// (`StartingPositionTimestamp`).
+pub const STARTING_POSITION_TIMESTAMP_MEMBER: &str = "StartingPositionTimestamp";
+
+/// How a refusal of one of the two POSITION members names the member and the source it was
+/// stated for: the fixed sentence AWS words that refusal in, over the member the caller has to
+/// drop and the service the mapping's source belongs to, as AWS names that service
+/// ([`super::event_source_label`], the same naming its duplicate-mapping refusal uses).
+///
+/// The model states no text for `InvalidParameterValueException`, so the wording is recorded
+/// behavior: AWS's own answer to a `CreateEventSourceMapping` naming an Amazon SQS queue and a
+/// starting position.
+#[must_use]
+pub fn position_member_unsupported_for_source_message(member: &str, vendor: Option<&str>) -> String {
+    format!(
+        "{member} is not valid for {} event sources.",
+        super::event_source_label(vendor)
+    )
+}
+
+/// The refusal a request owes for a `StartingPosition` stated for a mapping whose event source
+/// is not read from a position at all ([`takes_starting_position`]).
+///
+/// This is the refusal of the MEMBER, which is why it names the member and the source's service
+/// rather than the position asked for: no value of `EventSourcePosition` would do for such a
+/// source. A source that IS read from a position and cannot be read from the particular position
+/// asked for is refused with [`unsupported_starting_position_message`] instead, which is worded
+/// about the ARN type.
+#[must_use]
+pub fn starting_position_unsupported_for_source_message(vendor: Option<&str>) -> String {
+    position_member_unsupported_for_source_message(STARTING_POSITION_MEMBER, vendor)
+}
+
+/// Whether a mapping on this event source is read from a POSITION at all.
+///
+/// `StartingPosition` is "The position in a stream from which to start reading", so it belongs
+/// to the sources whose records sit in a stream a poller holds a place in: the stream sources
+/// ([`is_stream_source`]) and the Amazon DocumentDB change stream, which the member's own
+/// restriction on reading from an instant names beside them ("AT_TIMESTAMP is supported only for
+/// Amazon Kinesis streams, Amazon DocumentDB, Amazon MSK, and self-managed Apache Kafka"). Every
+/// other source hands its consumer the messages it holds and redelivers what was not taken, so
+/// there is no place in it to start from: a mapping on one has neither a position nor an
+/// instant.
+#[must_use]
+pub fn takes_starting_position(vendor: Option<&str>, self_managed: bool) -> bool {
+    is_stream_source(vendor, self_managed) || vendor == Some(EVENT_SOURCE_VENDOR_DOCUMENT_DB)
+}
+
 /// Whether a mapping on this event source can be read from `position`.
 ///
-/// `StartingPosition` is "the position in a stream from which to start reading", and the one
-/// restriction its documentation states is on reading from a stated INSTANT: "AT_TIMESTAMP is
-/// supported only for Amazon Kinesis streams, Amazon DocumentDB, Amazon MSK, and self-managed
-/// Apache Kafka" ([`supports_at_timestamp`]). A source outside that set paired with that
-/// position is a pairing no poller could open, and is refused with
+/// A source that is not read from a position at all cannot be read from any of them
+/// ([`takes_starting_position`]), and the one restriction the member's documentation states over
+/// the sources that ARE is on reading from a stated INSTANT: "AT_TIMESTAMP is supported only for
+/// Amazon Kinesis streams, Amazon DocumentDB, Amazon MSK, and self-managed Apache Kafka"
+/// ([`supports_at_timestamp`]). Either pairing is one no poller could open, and is refused with
 /// [`unsupported_starting_position_message`].
 #[must_use]
 pub fn supports_starting_position(vendor: Option<&str>, self_managed: bool, position: &str) -> bool {
-    position != STARTING_POSITION_AT_TIMESTAMP || supports_at_timestamp(vendor, self_managed)
+    takes_starting_position(vendor, self_managed)
+        && (position != STARTING_POSITION_AT_TIMESTAMP
+            || supports_at_timestamp(vendor, self_managed))
+}
+
+/// The refusal a request owes for a `StartingPositionTimestamp` stated for a mapping whose event
+/// source is not read from a position at all, and `None` otherwise.
+///
+/// The instant is what the position `AT_TIMESTAMP` reads from — "With `StartingPosition` set to
+/// `AT_TIMESTAMP`, the time from which to start reading" — so a source with no place to start
+/// from has no instant to start at either ([`takes_starting_position`]), whether or not the
+/// request stated the position beside it. A mapping storing one would report an instant no
+/// poller of it could ever read from, so it is refused with the same sentence the POSITION
+/// member is ([`position_member_unsupported_for_source_message`]), over this member's own name;
+/// a request that states the position too is answered about that first, since the position is
+/// what the instant qualifies.
+///
+/// `stated` says whether the request carried the member at all.
+///
+/// A READ of the request: it decides, and changes nothing.
+#[must_use]
+pub fn starting_position_timestamp_refusal(
+    vendor: Option<&str>,
+    self_managed: bool,
+    stated: bool,
+) -> Option<String> {
+    (stated && !takes_starting_position(vendor, self_managed)).then(|| {
+        position_member_unsupported_for_source_message(STARTING_POSITION_TIMESTAMP_MEMBER, vendor)
+    })
 }
 
 /// What a `CreateEventSourceMapping` asking for a position the event source it names cannot

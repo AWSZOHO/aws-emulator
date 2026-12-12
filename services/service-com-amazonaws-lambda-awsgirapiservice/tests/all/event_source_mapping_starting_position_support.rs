@@ -16,6 +16,12 @@
 //! stored for such a create. A position the named type DOES support is accepted and stored,
 //! which is what makes the sentence the answer to the position rather than to the operation.
 //!
+//! A source that is read from NO position at all — one whose records are not a stream a poller
+//! holds a place in — is a different refusal, worded about the MEMBER and the service the source
+//! belongs to, because no value of the enum would do for it:
+//! [`crate::event_source_mapping_stream_only_parameters`] owns that sentence, and the two rows
+//! here on such a source assert it so the two wordings cannot be confused.
+//!
 //! [`crate::event_source_mapping_starting_position_rules`] pins the same support rule over the
 //! ACCEPTED half (each source's position read back through `GetEventSourceMapping`); what this
 //! suite adds is the other half of a REFUSED create — that the sentence is the request's own
@@ -83,6 +89,29 @@ fn unsupported_position_refusal(event_source: &str) -> String {
     format!("Unsupported starting position for arn type: {event_source}")
 }
 
+/// The whole refusal a `StartingPosition` stated for a source read from NO position is answered
+/// with: the member to drop and the service the source belongs to, as AWS names it.
+fn position_member_refusal(service: &str) -> String {
+    format!("StartingPosition is not valid for {service} event sources.")
+}
+
+/// How AWS names, in that sentence, the two services whose sources are read from no position.
+const QUEUE_SERVICE: &str = "SQS";
+/// See [`QUEUE_SERVICE`].
+const BROKER_SERVICE: &str = "MQ";
+
+/// What one row expects of its create.
+enum Expected {
+    /// The source supports the position asked for: the mapping is created and stored.
+    Accepted,
+    /// The source is read from a position, but not from the one asked for: the sentence over the
+    /// request's own ARN.
+    UnsupportedPosition,
+    /// The source is read from no position at all: the sentence over the member and the service
+    /// named here.
+    NoPosition(&'static str),
+}
+
 /// One row: the source the mapping would poll, the position it asks for, the members that
 /// source needs beside them, and whether the type supports that position.
 struct PositionRow {
@@ -92,9 +121,8 @@ struct PositionRow {
     event_source: Option<&'static str>,
     starting_position: &'static str,
     extras: Value,
-    /// Whether the create is accepted; a refused row answers the sentence above over its own
-    /// `EventSourceArn`.
-    accepted: bool,
+    /// What the create must answer; a refused row answers the sentence its own variant names.
+    expected: Expected,
 }
 
 /// The rows.
@@ -105,21 +133,21 @@ fn position_rows() -> Vec<PositionRow> {
             event_source: Some(DYNAMODB_SOURCE),
             starting_position: AT_TIMESTAMP,
             extras: json!({ "StartingPositionTimestamp": PAST_INSTANT }),
-            accepted: false,
+            expected: Expected::UnsupportedPosition,
         },
         PositionRow {
             case: "another table's stream read from an instant, so the ARN is the request's",
             event_source: Some(OTHER_DYNAMODB_SOURCE),
             starting_position: AT_TIMESTAMP,
             extras: json!({ "StartingPositionTimestamp": PAST_INSTANT }),
-            accepted: false,
+            expected: Expected::UnsupportedPosition,
         },
         PositionRow {
             case: "a queue read from an instant, a source with no stream to position in",
             event_source: Some(QUEUE_SOURCE),
             starting_position: AT_TIMESTAMP,
             extras: json!({ "StartingPositionTimestamp": PAST_INSTANT }),
-            accepted: false,
+            expected: Expected::NoPosition(QUEUE_SERVICE),
         },
         PositionRow {
             case: "a broker read from an instant",
@@ -129,28 +157,28 @@ fn position_rows() -> Vec<PositionRow> {
                 "Queues": ["order-jobs"],
                 "StartingPositionTimestamp": PAST_INSTANT,
             }),
-            accepted: false,
+            expected: Expected::NoPosition(BROKER_SERVICE),
         },
         PositionRow {
             case: "a table stream read from the oldest retained records, which it supports",
             event_source: Some(DYNAMODB_SOURCE),
             starting_position: TRIM_HORIZON,
             extras: json!({}),
-            accepted: true,
+            expected: Expected::Accepted,
         },
         PositionRow {
             case: "a table stream read from the newest records, which it supports",
             event_source: Some(DYNAMODB_SOURCE),
             starting_position: LATEST,
             extras: json!({}),
-            accepted: true,
+            expected: Expected::Accepted,
         },
         PositionRow {
             case: "a data stream read from an instant, one of the sources that supports it",
             event_source: Some(KINESIS_SOURCE),
             starting_position: AT_TIMESTAMP,
             extras: json!({ "StartingPositionTimestamp": PAST_INSTANT }),
-            accepted: true,
+            expected: Expected::Accepted,
         },
         PositionRow {
             case: "a kafka cluster read from an instant",
@@ -160,7 +188,7 @@ fn position_rows() -> Vec<PositionRow> {
                 "Topics": ["order-events"],
                 "StartingPositionTimestamp": PAST_INSTANT,
             }),
-            accepted: true,
+            expected: Expected::Accepted,
         },
         PositionRow {
             case: "a change stream read from an instant",
@@ -170,7 +198,7 @@ fn position_rows() -> Vec<PositionRow> {
                 "DocumentDBEventSourceConfig": { "DatabaseName": "orders" },
                 "StartingPositionTimestamp": PAST_INSTANT,
             }),
-            accepted: true,
+            expected: Expected::Accepted,
         },
         PositionRow {
             case: "a self-managed kafka cluster read from an instant, named by no ARN at all",
@@ -183,7 +211,7 @@ fn position_rows() -> Vec<PositionRow> {
                 "Topics": ["order-events"],
                 "StartingPositionTimestamp": PAST_INSTANT,
             }),
-            accepted: true,
+            expected: Expected::Accepted,
         },
     ]
 }
@@ -223,24 +251,30 @@ async fn a_position_the_sources_arn_type_does_not_support_is_refused_over_that_a
         let listed = list_mappings(&router, &format!("FunctionName={function}")).await;
         let held = listed.mappings().len();
 
-        if row.accepted {
-            assert_eq!(
-                answer.status,
-                202,
-                "case {case:?}: this source supports the position asked for, so the create \
-                 must be accepted, got {} {}",
-                answer.status,
-                answer.text()
-            );
-            assert_eq!(
-                held,
-                1,
-                "case {case:?}: an accepted create stores its mapping, got {} in {}",
-                held,
-                listed.text()
-            );
-            continue;
-        }
+        let expected = match row.expected {
+            Expected::Accepted => {
+                assert_eq!(
+                    answer.status,
+                    202,
+                    "case {case:?}: this source supports the position asked for, so the create \
+                     must be accepted, got {} {}",
+                    answer.status,
+                    answer.text()
+                );
+                assert_eq!(
+                    held,
+                    1,
+                    "case {case:?}: an accepted create stores its mapping, got {} in {}",
+                    held,
+                    listed.text()
+                );
+                continue;
+            }
+            Expected::UnsupportedPosition => {
+                unsupported_position_refusal(row.event_source.unwrap_or_default())
+            }
+            Expected::NoPosition(service) => position_member_refusal(service),
+        };
 
         assert_eq!(
             answer.status,
@@ -255,7 +289,6 @@ async fn a_position_the_sources_arn_type_does_not_support_is_refused_over_that_a
             code.contains(INVALID_PARAMETER),
             "case {case:?}: the refusal must be {INVALID_PARAMETER}, got {code:?}"
         );
-        let expected = unsupported_position_refusal(row.event_source.unwrap_or_default());
         let message = answer.string("message").unwrap_or_default();
         assert_eq!(
             message, expected,
@@ -263,8 +296,8 @@ async fn a_position_the_sources_arn_type_does_not_support_is_refused_over_that_a
         );
         assert!(
             !message.contains(row.starting_position) && !message.contains('\''),
-            "case {case:?}: the refusal is worded about the arn type, so it names no position \
-             and quotes nothing, got {message:?}"
+            "case {case:?}: neither refusal names the position asked for or quotes anything, \
+             got {message:?}"
         );
         assert_eq!(
             held,

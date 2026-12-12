@@ -2716,9 +2716,13 @@ pub use event_source_mapping::{
     event_source_mapping_transition_reason, event_source_vendor, is_kafka_source, is_shard_source,
     is_stream_source, metrics_config_refusal, mint_event_source_mapping_uuid, names_event_source,
     queue_visibility_refusal, queue_visibility_timeout_seconds, reported_date,
-    scaling_config_sets_no_limit, shard_source_only_refusal, supports_at_timestamp,
-    supports_starting_position, unsupported_parameter_for_source_message,
-    unsupported_starting_position_message,
+    scaling_config_sets_no_limit, shard_source_only_refusal,
+    position_member_unsupported_for_source_message,
+    starting_position_timestamp_refusal, starting_position_unsupported_for_source_message,
+    stream_source_only_refusal, supports_at_timestamp,
+    supports_starting_position, takes_starting_position,
+    unsupported_parameter_for_source_message, unsupported_starting_position_message,
+    BISECT_BATCH_ON_FUNCTION_ERROR_MEMBER,
     DEFAULT_BATCHING_WINDOW_SECONDS,
     DEFAULT_BATCH_SIZE_QUEUE, DEFAULT_BATCH_SIZE_STREAM, DEFAULT_PARALLELIZATION_FACTOR,
     DYNAMODB_STREAM_SEGMENT, EVENT_SOURCE_MAPPING_DELETE_DELAY,
@@ -2736,8 +2740,10 @@ pub use event_source_mapping::{
     LAST_PROCESSING_RESULT_CONNECTION_ERROR,
     LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED,
     LAST_PROCESSING_RESULT_NO_RECORDS, LAST_PROCESSING_RESULT_OK,
+    MAXIMUM_RECORD_AGE_MEMBER, MAXIMUM_RETRY_ATTEMPTS_MEMBER,
     MAX_EVENT_SOURCE_MAPPINGS, MAX_EVENT_SOURCE_MAPPING_PAGE_SIZE,
-    STARTING_POSITION_AT_TIMESTAMP, STARTING_POSITION_LATEST, STARTING_POSITION_TRIM_HORIZON,
+    STARTING_POSITION_AT_TIMESTAMP, STARTING_POSITION_LATEST, STARTING_POSITION_MEMBER,
+    STARTING_POSITION_TIMESTAMP_MEMBER, STARTING_POSITION_TRIM_HORIZON,
 };
 pub use event_source_mapping::{EventSourceMappingRecord, ShardCursor, ShardSource};
 
