@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Creates an ML project, mints the `ProjectId` and the ARN that address it, and sets the
+//! infrastructure it needs up through the service that OWNS each piece: a CloudFormation
+//! stack per template provider ([`crate::state::project_template`]), a Service Catalog
+//! provisioned product for the product the request names
+//! ([`crate::state::project_product`]), and the CodeCommit repository of a `STANDARD`
+//! project ([`crate::state::project_repository`]). This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A name the account already holds a project under is refused rather than overwritten, and
+//! a request past the store's bound with the modelled `ResourceLimitExceeded`.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +155,236 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let arn = crate::state::resource_arn(
+            &region,
+            crate::state::PROJECT_ARN_KIND,
+            &input.project_name,
+        );
+        // Read from STS's and IAM's own records — other services' stores on the same engine
+        // — BEFORE this service's store is reached.
+        let created_by = crate::state::caller_user_context(&*self.engine, ctx);
+
+        // The template providers the request names, as this service records one. An entry
+        // carrying no `CfnTemplateProvider` names no provider at all: the structure holds
+        // one member and "only one type of template provider can be specified", so there is
+        // nothing to configure or provision for it, and a request that names none of the
+        // types is refused rather than accepted as a provider that does nothing.
+        let mut providers: Vec<crate::state::ProjectTemplateProvider> = Vec::new();
+        for requested in input.template_providers.iter().flatten() {
+            let Some(requested) = requested.cfn_template_provider.as_ref() else {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    "Each entry of TemplateProviders must specify one type of template \
+                     provider configuration.",
+                ));
+            };
+            providers.push(crate::state::ProjectTemplateProvider::requested(requested));
+        }
+        let now = ::std::time::SystemTime::now();
+        let id = crate::state::mint_project_id();
+        // "The provisioning artifact ID will default to the latest provisioning artifact ID
+        // of the product, if you don't provide the provisioning artifact ID": resolved ONCE
+        // here, out of the product's own versions, so the record carries the version the
+        // launch really used and every reader reports it. Read with no guard held, before
+        // the store is reached.
+        let mut provisioning_details = input.service_catalog_provisioning_details;
+        if let Some(details) = provisioning_details.as_mut() {
+            if details.provisioning_artifact_id.is_none() {
+                details.provisioning_artifact_id = crate::state::latest_provisioning_artifact(
+                    ctx,
+                    &region,
+                    &details.product_id,
+                )
+                .await;
+            }
+        }
+        let project_type = crate::state::Project::requested_type(
+            provisioning_details.as_ref(),
+            &providers,
+        );
+        {
+            let mut store = state.lock();
+            // The name identifies the project for every later call, so a second create
+            // under a name already in use is refused rather than silently replacing the
+            // stored project. The refusal names the STORED project's ARN, so the same
+            // conflict reads the same however the second caller signed. This operation's
+            // model declares only `ResourceLimitExceeded` — no conflict error — so the
+            // refusal goes out as the framework's 400 `ValidationException`.
+            //
+            // Checked BEFORE the store's bound, so what a duplicate name is answered with
+            // does not depend on how full the store happens to be: the request names a
+            // project that already exists, which adds nothing to the store and so cannot
+            // exceed any limit.
+            if let Some(stored) = store.projects.get(&input.project_name) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::project_already_exists(&stored.arn),
+                ));
+            }
+            // The store is bounded, so a caller varying `ProjectName` cannot grow it
+            // without end. `ResourceLimitExceeded` is the limit failure this operation
+            // models.
+            if !store.projects_below_quota() {
+                return Err(CreateProjectErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(format!(
+                            "The account-level service limit for projects is {}, with current \
+                             utilization of {} and a request delta of 1.",
+                            crate::state::PROJECT_QUOTA,
+                            store.projects.len()
+                        )),
+                    },
+                )
+                .into());
+            }
+            // Recorded BEFORE the provisioning is submitted, so the name is taken for this
+            // project while its stacks are being stood up and a second create racing this
+            // one is refused rather than minting a second project under one name.
+            store.projects.insert(
+                input.project_name.clone(),
+                crate::state::Project {
+                    name: input.project_name.clone(),
+                    arn: arn.clone(),
+                    id: id.clone(),
+                    description: input.project_description,
+                    service_catalog_provisioning_details: provisioning_details.clone(),
+                    // Nothing has been provisioned yet: what the launches below answer is
+                    // recorded once they have been made.
+                    provisioned_product: None,
+                    template_providers: providers.clone(),
+                    project_config: input.project_config.clone(),
+                    // Nothing has been set up yet: what the services that own the project's
+                    // infrastructure answer is recorded once they have been asked.
+                    repository: None,
+                    creation_failure_reason: None,
+                    project_type: project_type.to_string(),
+                    // Nothing has been provisioned yet: the status the clock and the
+                    // project's stacks owe it is settled below and by its readers.
+                    status: crate::state::PROJECT_STATUS_PENDING.to_string(),
+                    // The identity the request signed with, recorded once at creation so
+                    // every later read reports the one that actually created it. The
+                    // creation IS the last modification until an update records its own
+                    // caller, so both identities start out as this one.
+                    created_by: created_by.clone(),
+                    last_modified_by: created_by,
+                    tags: input.tags.unwrap_or_default(),
+                    creation_time: now,
+                    // Nothing has modified it yet, so the two instants coincide until an
+                    // update moves this one.
+                    last_modified_time: now,
+                    created_due_at: now + crate::state::PROJECT_CREATED_AFTER,
+                },
+            );
+        }
+
+        // The infrastructure the project provisions, stood up by the services that own it,
+        // with NO state guard held. A provider's stack is CloudFormation's resource, the
+        // product is Service Catalog's and the repository is CodeCommit's, so the handle
+        // recorded for each is the one that service minted.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProject"))
+        // Every reason is collected, not the last one: a project whose stack AND whose
+        // product were refused did not get either, and its status message names both.
+        let mut provisioned: Vec<Option<crate::state::ProvisionedStack>> = Vec::new();
+        let mut unprovisioned: Vec<String> = Vec::new();
+        for provider in &providers {
+            match crate::state::create_template_provider_stack(ctx, &region, &id, provider).await {
+                Ok(stack) => provisioned.push(Some(stack)),
+                Err(reason) => {
+                    unprovisioned.push(reason);
+                    provisioned.push(None);
+                }
+            }
+        }
+        let mut product: Option<crate::state::ProvisionedProduct> = None;
+        if let Some(details) = &provisioning_details {
+            match crate::state::provision_project_product(
+                ctx,
+                &region,
+                &input.project_name,
+                &id,
+                details,
+                details.provisioning_artifact_id.as_deref(),
+            )
+            .await
+            {
+                Ok(launched) => product = Some(launched),
+                Err(reason) => unprovisioned.push(reason),
+            }
+        }
+        // A `STANDARD` project — one that provisions from no product and no template
+        // provider — is "a project that SageMaker sets up with an Amazon Web Services
+        // CodeCommit repository and a leaderboard", so its repository is set up through the
+        // service that owns it: the existing one its configuration names, or one created for
+        // it. (Its leaderboard is `CreateLeaderboard`'s own resource, which is still a
+        // scaffold in this crate, so a project reports the `LeaderboardArn` its create named
+        // and none otherwise.)
+        let mut repository: Option<crate::state::ProjectRepository> = None;
+        if project_type == crate::state::PROJECT_TYPE_STANDARD {
+            match crate::state::set_up_project_repository(
+                ctx,
+                &region,
+                &id,
+                input
+                    .project_config
+                    .as_ref()
+                    .and_then(|config| config.repository_config.as_ref()),
+            )
+            .await
+            {
+                Ok(set_up) => repository = Some(set_up),
+                Err(reason) => unprovisioned.push(reason),
+            }
+        }
+
+        // What the project's creation failed for, as its own record keeps it: every reason,
+        // in the order the pieces were asked for, within what the reporting member takes.
+        let failure_reason = (!unprovisioned.is_empty())
+            .then(|| crate::state::recorded_failure_reason(unprovisioned.join(" ")));
+
+        let mut store = state.lock();
+        if let Some(project) = store.projects.get_mut(&input.project_name) {
+            for (provider, stack) in project.template_providers.iter_mut().zip(provisioned) {
+                provider.stack = stack;
+            }
+            project.provisioned_product = product;
+            project.repository = repository;
+            project.creation_failure_reason = failure_reason.clone();
+            // A reader that has already settled this project decided its terminal status
+            // from what the owning services answered, and that decision stands: this call
+            // records what it provisioned without moving a status that is already final.
+            if !project.creation_settled() {
+                project.status = match &failure_reason {
+                    // Infrastructure this project was created to provision and has not got:
+                    // its creation did not succeed, reported as the terminal `CreateFailed`
+                    // rather than as a creation still in flight.
+                    Some(_) => crate::state::PROJECT_STATUS_CREATE_FAILED.to_string(),
+                    // The provisioning IS in flight: what the project provisions has been
+                    // submitted and is coming up. The project settles once each of those has
+                    // itself come up.
+                    None => crate::state::PROJECT_STATUS_CREATE_IN_PROGRESS.to_string(),
+                };
+            }
+        }
+        drop(store);
+
+        if let Some(reason) = failure_reason {
+            // At `warn`: a deployment where this hop fails is one where the project's
+            // infrastructure does not exist, and this is why its creation failed.
+            ::tracing::warn!(
+                %region,
+                project = %input.project_name,
+                reason = %reason,
+                "the infrastructure of this project was not provisioned, so the project's \
+                 creation failed"
+            );
+        }
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(CreateProjectOutput {
+            project_arn: arn,
+            project_id: id,
+        })
     }
 }

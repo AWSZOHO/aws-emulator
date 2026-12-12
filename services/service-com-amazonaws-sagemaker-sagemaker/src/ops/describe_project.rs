@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the project `CreateProject` stored, with the `StackDetail` of each of its
+//! template providers read from the CloudFormation stack that provider stands up and the
+//! `ServiceCatalogProvisionedProductDetails` read from the Service Catalog product it
+//! launched, and materialises the terminal `ProjectStatus` the clock and those resources
+//! already owe it. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A `ProjectName` the account holds no project under is refused with a 400
+//! `ValidationException`: this operation models no error of its own.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +154,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeProject"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let missing = || {
+            crate::scaffolded::Scaffolded::validation(crate::state::project_not_found(
+                &region,
+                &input.project_name,
+            ))
+        };
+
+        // Which stacks this project's template providers stand up, and which product it
+        // launched, read off the record with the guard held and only for as long as that
+        // takes.
+        let (stacks, product) = {
+            let store = state.lock();
+            let Some(project) = store.projects.get(&input.project_name) else {
+                return Err(missing());
+            };
+            (project.provisioned_stacks(), project.provisioned_product.clone())
+        };
+        // What the owning services answer about each of them, with NO guard held: a template
+        // provider's stack is CloudFormation's resource and the provisioned product is
+        // Service Catalog's, so their statuses and the values a reader reports for them are
+        // read THERE rather than kept here.
+        let reports = crate::state::stack_reports(ctx, &region, &stacks).await;
+        let product_report = crate::state::product_report(ctx, &region, product.as_ref()).await;
+        let progress = crate::state::stacks_progress(&reports).and(match &product {
+            // A project that launched no product waits on none; one that launched a product
+            // waits on what Service Catalog says about it.
+            None => crate::state::ProvisioningProgress::Ready,
+            Some(_) => crate::state::product_progress(product_report.as_ref()),
+        });
+
+        let mut store = state.lock();
+        let Some(project) = store.projects.get_mut(&input.project_name) else {
+            return Err(missing());
+        };
+        // The only write a reporting call makes: the transition the clock and the project's
+        // own stacks already owed. It was due whether or not anybody described the project,
+        // so a waiter terminates and no caller's read changes the outcome.
+        let settled = project.settle_status(::std::time::SystemTime::now(), progress);
+
+        let output = DescribeProjectOutput {
+            project_arn: project.arn.clone(),
+            project_name: project.name.clone(),
+            project_id: project.id.clone(),
+            project_description: project.description.clone(),
+            service_catalog_provisioning_details: project
+                .service_catalog_provisioning_details
+                .clone(),
+            // The product Service Catalog launched for this project, as that service
+            // answers about it: absent for a project that launched none, and for one Service
+            // Catalog answered nothing about.
+            service_catalog_provisioned_product_details: project
+                .provisioned_product_details(product_report.as_ref()),
+            project_status: project.status.clone(),
+            template_provider_details: project.template_provider_details(&reports),
+            created_by: Some(project.created_by.clone()),
+            creation_time: crate::state::timestamp(project.creation_time),
+            last_modified_time: Some(crate::state::timestamp(project.last_modified_time)),
+            last_modified_by: Some(project.last_modified_by.clone()),
+            project_type: Some(project.project_type.clone()),
+            project_config_details: project.project_config_details(),
+        };
+        let arn = project.arn.clone();
+        drop(store);
+
+        if settled {
+            // The transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(output)
     }
 }

@@ -292,6 +292,31 @@ pub use training_capacity::*;
 pub mod resource_policy;
 pub use resource_policy::*;
 
+/// The ML PROJECT slice: the [`Project`] record `CreateProject` writes and
+/// `DescribeProject` replays, with its bound, its statuses, its clock-owed span and the
+/// id SageMaker mints for it. Re-exported below, so a handler names them as
+/// `crate::state::…` like every other slice.
+pub mod project;
+pub use project::*;
+
+/// The PROJECT TEMPLATE slice: the CloudFormation stack one template provider of a project
+/// stands up, created and read through that service's own API. Re-exported below for the
+/// same reason as the slice above.
+pub mod project_template;
+pub use project_template::*;
+
+/// The PROJECT PRODUCT slice: the Service Catalog provisioned product a project launches,
+/// provisioned and read through that service's own API. Re-exported below for the same
+/// reason as the slice above.
+pub mod project_product;
+pub use project_product::*;
+
+/// The PROJECT REPOSITORY slice: the CodeCommit repository a `STANDARD` project's code
+/// lives in, set up and read through that service's own API. Re-exported below for the same
+/// reason as the slice above.
+pub mod project_repository;
+pub use project_repository::*;
+
 /// The ARN service namespace (`arnNamespace` in the model's `aws.api#service` trait,
 /// also SageMaker's sigv4 signing name).
 pub const ARN_SERVICE: &str = "sagemaker";
@@ -1690,6 +1715,7 @@ tag_accessors!(
     partner_apps,
     pipelines,
     processing_jobs,
+    projects,
     spaces,
     training_jobs,
     training_sessions,
@@ -3121,6 +3147,10 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub contexts: BTreeMap<String, Context>,
     /// Keyed by `PipelineName`.
     pub pipelines: BTreeMap<String, Pipeline>,
+    /// ML projects, keyed by `ProjectName` — the one identifier every project operation
+    /// addresses one by (`DescribeProject`, `UpdateProject` and `DeleteProject` each take
+    /// that member alone). See [`Project`], whose slice lives in [`project`].
+    pub projects: BTreeMap<String, Project>,
     /// Pipeline executions, keyed by `PipelineExecutionArn` — the one identifier
     /// `DescribePipelineExecution` resolves an execution by, and the one
     /// `StartPipelineExecution` mints.

@@ -54,6 +54,20 @@ aws-sdk-ec2 = { version = "1", default-features = false, features = ["behavior-v
 # `state::home_efs` creates and deletes it THERE and stores the id it assigned, which is what
 # makes `HomeEfsFileSystemId` a handle a client can resolve.
 aws-sdk-efs = { version = "1", default-features = false, features = ["behavior-version-latest"] }
+# The AWS SDK for CloudFormation, driven over the same in-process callback: the infrastructure
+# resources one template provider of a project stands up are a CloudFormation stack, so
+# `state::project_template` creates it THERE and reports the name, the id and the status
+# CloudFormation answers for it rather than values composed here.
+aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS SDK for Service Catalog, driven over the same in-process callback: the product a
+# project is created from is provisioned by that service, so `state::project_product` launches it
+# THERE and reports the provisioned product's id and status from that service's own read.
+aws-sdk-servicecatalog = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS SDK for CodeCommit, driven over the same in-process callback: the source code
+# repository of a STANDARD project is that service's resource, so `state::project_repository`
+# sets it up THERE and reports the HTTPS clone URL CodeCommit announced for it — an address a
+# git client can really reach.
+aws-sdk-codecommit = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # `base64`: the codec the hook script's `Content` is carried in ("a base64-encoded string
 # that contains a shell script", `NotebookInstanceLifecycleHook$Content`), decoded with the
 # maintained codec rather than by hand.
@@ -153,6 +167,18 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # volume a domain's create provisions is a file system of that service, so the suite reads it
 # back through `DescribeFileSystems` under the id `DescribeDomain` reports.
 service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
+# CloudFormation, mounted beside SageMaker on one engine by the project suite: the stack a
+# project's template provider stands up is that service's resource, so the suite reads it back
+# through `DescribeStacks` under the id `DescribeProject` reports.
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
+# Service Catalog, mounted beside SageMaker on one engine by the same suite: the product a
+# project launches is that service's resource, so the suite stocks the catalogue through its own
+# API and reads the provisioned product back through `DescribeProvisionedProduct`.
+service-com-amazonaws-servicecatalog-aws242servicecatalogservice = { workspace = true }
+# CodeCommit, mounted beside SageMaker on one engine by the same suite: the repository of a
+# STANDARD project is that service's resource, so the suite holds an existing repository through
+# its own API and reads the created one back through `GetRepository`.
+service-com-amazonaws-codecommit-codecommit-20150413 = { workspace = true }
 
 [lints]
 workspace = true
