@@ -355,6 +355,11 @@ async fn a_lineage_read_is_refused_to_a_principal_iam_does_not_allow() {
             resource: "*".to_string(),
         },
         Read {
+            operation: "ListContexts",
+            body: json!({}),
+            resource: "*".to_string(),
+        },
+        Read {
             operation: "ListLineageGroups",
             body: json!({}),
             resource: "*".to_string(),
