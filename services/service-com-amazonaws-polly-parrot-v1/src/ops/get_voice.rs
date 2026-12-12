@@ -182,6 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetVoiceErrorModeled::ResourceNotFoundException(
                     crate::service::errors::resource_not_found(
                         &input.voice_id,
+                        &input.voice_id,
                         crate::state::RESOURCE_TYPE_VOICE,
                     ),
                 )

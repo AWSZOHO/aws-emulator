@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTagsForResource
-//! Reports the tags of the lexicon or custom voice the ARN addresses.
+//! Reports the tags of the resource the ARN addresses.
 //!
 //! A pure read of the tag set that lives ON the resource, so what it reports is exactly
-//! what `PutLexicon`, `CreateVoice`, `TagResource` and `UntagResource` left there. The
-//! ARN is read, and the two refusals drawn, by the rules every tagging operation of this
-//! service answers by ([`crate::state::resource_tags`]): an ARN that addresses no
-//! resource of this service is `InvalidTagParameterException`, and one that addresses a
-//! resource this account and Region does not hold is `ResourceNotFoundException`.
+//! what `PutLexicon`, `TagResource` and `UntagResource` left there. The ARN is read, and
+//! the three refusals drawn, by the rules every tagging operation of this service
+//! answers by ([`crate::state::resource_tags`]): a value whose FORM is not that of an ARN
+//! of a resource these operations address is a request-shape failure
+//! (`ValidationException`), an ARN of another account or Region is
+//! `InvalidTagParameterException`, and one addressing a resource this account and Region
+//! does not hold is `ResourceNotFoundException`.
 //!
 //! A resource with no tags reports NO `Tags` member rather than an empty object: the
 //! model declares `TagMap` with a minimum of one entry, so the empty tag set is an
@@ -157,11 +159,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
-        let Some(resource) = crate::state::addressed_resource(&input.resource_arn, &region) else {
-            return Err(ListTagsForResourceErrorModeled::InvalidTagParameterException(
-                crate::service::errors::invalid_tag_parameter(),
-            )
-            .into());
+        // The ARN is read for its FORM before any state is: a value that names no
+        // resource these operations address is a bad REQUEST, and one of another account
+        // or Region is not a resource this request can address.
+        let resource = match crate::state::addressed_resource(&input.resource_arn, &region) {
+            Ok(resource) => resource,
+            Err(crate::state::UnaddressableResourceArn::Malformed) => {
+                return Err(ListTagsForResourceErrorModeled::ValidationException(
+                    crate::state::malformed_resource_arn(),
+                )
+                .into())
+            }
+            Err(crate::state::UnaddressableResourceArn::OtherAccountOrRegion) => {
+                return Err(ListTagsForResourceErrorModeled::InvalidTagParameterException(
+                    crate::service::errors::invalid_tag_parameter(),
+                )
+                .into())
+            }
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -177,6 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| {
                 ListTagsForResourceErrorModeled::ResourceNotFoundException(
                     crate::service::errors::resource_not_found(
+                        &input.resource_arn,
                         &resource.id,
                         resource.resource_type,
                     ),

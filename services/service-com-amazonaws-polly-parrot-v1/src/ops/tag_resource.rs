@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! Adds the request's tags to the lexicon or custom voice its ARN addresses.
+//! Adds the request's tags to the resource its ARN addresses.
 //!
 //! The tags are written ON the resource — a stored lexicon
-//! ([`crate::state::StoredLexicon`]) or a stored custom voice
-//! ([`crate::state::StoredCustomVoice`]) — so one read answers both what the resource is
+//! ([`crate::state::StoredLexicon`]) — so one read answers both what the resource is
 //! and how it is tagged, and a resource that is deleted takes its tags with it. WHICH
 //! resource an ARN addresses, and what a tag set has to satisfy, are the rules every
 //! tagging operation of this service answers by ([`crate::state::resource_tags`]).
@@ -15,11 +14,12 @@
 //! in the request replaces the existing value" — so the write is a MERGE, and what the
 //! tag limit counts is the union of the stored and the requested keys.
 //!
-//! THREE refusals, each the model's own: an ARN that addresses no resource of this
-//! service, or a tag key in the prefix AWS reserves, is
-//! `InvalidTagParameterException`; an ARN that addresses one that does not exist in this
-//! account and Region is `ResourceNotFoundException`; and a request that would leave the
-//! resource holding more tags than one may carry is `TooManyTagsException`.
+//! FOUR refusals: a `ResourceArn` whose FORM is not that of an ARN of a resource these
+//! operations address is a request-shape failure (`ValidationException`); an ARN of
+//! another account or Region, or a tag key in the prefix AWS reserves, is
+//! `InvalidTagParameterException`; an ARN addressing a resource that does not exist in
+//! this account and Region is `ResourceNotFoundException`; and a request that would
+//! leave the resource holding more tags than one may carry is `TooManyTagsException`.
 //!
 //! ## Shape of an operation
 //!
@@ -170,14 +170,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
-        // The ARN and the tags are read before any state is: an ARN that addresses no
-        // resource of this service, and a key a caller may not set, are bad REQUESTS
-        // rather than resources that happen to be missing.
-        let Some(resource) = crate::state::addressed_resource(&input.resource_arn, &region) else {
-            return Err(TagResourceErrorModeled::InvalidTagParameterException(
-                crate::service::errors::invalid_tag_parameter(),
-            )
-            .into());
+        // The ARN and the tags are read before any state is: an ARN whose FORM names no
+        // resource these operations address, an ARN of another account or Region, and a
+        // key a caller may not set are all bad REQUESTS rather than resources that
+        // happen to be missing.
+        let resource = match crate::state::addressed_resource(&input.resource_arn, &region) {
+            Ok(resource) => resource,
+            Err(crate::state::UnaddressableResourceArn::Malformed) => {
+                return Err(TagResourceErrorModeled::ValidationException(
+                    crate::state::malformed_resource_arn(),
+                )
+                .into())
+            }
+            Err(crate::state::UnaddressableResourceArn::OtherAccountOrRegion) => {
+                return Err(TagResourceErrorModeled::InvalidTagParameterException(
+                    crate::service::errors::invalid_tag_parameter(),
+                )
+                .into())
+            }
         };
         if !crate::state::tag_keys_are_settable(input.tags.keys()) {
             return Err(TagResourceErrorModeled::InvalidTagParameterException(
@@ -197,7 +207,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot both pass the limit and neither can lose the other's tags.
         let Some(stored) = guard.tags_of_mut(&resource, &region) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
-                crate::service::errors::resource_not_found(&resource.id, resource.resource_type),
+                crate::service::errors::resource_not_found(
+                    &input.resource_arn,
+                    &resource.id,
+                    resource.resource_type,
+                ),
             )
             .into());
         };

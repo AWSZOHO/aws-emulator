@@ -40,7 +40,9 @@
 use service_common::validation_message::{in_stated_enum_order, StatedEnumValueSets};
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
-use crate::ops::types::{LANGUAGE_CODE_VALUES, TASK_STATUS_VALUES};
+use crate::ops::types::{
+    ValidationException, ValidationExceptionField, LANGUAGE_CODE_VALUES, TASK_STATUS_VALUES,
+};
 
 /// The error code this service answers a request-shape refusal with.
 ///
@@ -164,6 +166,38 @@ pub fn one_unechoed_member_refusal(name: &str, constraint: &str) -> String {
         "1 validation error detected: Value at '{name}' failed to satisfy constraint: \
          {constraint}"
     )
+}
+
+/// The `ValidationExceptionReason` a refusal of one FIELD of a request carries — the
+/// model's own value for "a member of the input failed validation".
+pub const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
+
+/// The refusal of a member whose VALUE this service could not read at all.
+///
+/// Distinct from [`one_member_refusal`], which states a CONSTRAINT a readable value
+/// failed: there the value is echoed and the sentence names the constraint, while here
+/// the value could not be read as the thing the member names, so there is nothing of it
+/// to echo and what the caller has to fix is the member itself. AWS words that envelope
+/// around the MEMBER: the count of failures and the member's own name, then a blank line
+/// and one line per failing field, `<Member>: <what is wrong with it>`. One member fails
+/// here, so the count is one.
+///
+/// The member is named as the MODEL spells it rather than in the dotted-path convention
+/// [`one_member_refusal`] uses, in the sentence and in the modelled `fields` list alike —
+/// `fields` is where a client reads WHICH member to correct, so the two always carry the
+/// same name and the same text.
+#[must_use]
+pub fn unreadable_member_refusal(member: &str, field_message: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "1 validation error detected: Invalid {member} parameter\n\n{member}: {field_message}"
+        ),
+        reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
+        fields: Some(vec![ValidationExceptionField {
+            name: member.to_string(),
+            message: field_message.to_string(),
+        }]),
+    }
 }
 
 /// How the boundary walk names the `LanguageCode` member of a request, in the lowerCamel

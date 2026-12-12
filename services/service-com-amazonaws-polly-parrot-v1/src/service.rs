@@ -244,15 +244,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// requirement on the voice, so no synthesis request reaches a language the service
 /// cannot speak at all. So there is nothing here to construct them with.
 ///
-/// THREE more are absent for a reason of their own, and none of them is a fixed
-/// sentence this module could hold:
+/// FOUR more are absent from the table for a reason of their own, and none of them is a
+/// fixed sentence this module could hold:
 ///
 /// * `AccessDeniedException` — this emulator evaluates no permission and holds no
 ///   Amazon Web Services KMS key, so no call of its is denied one;
 /// * `ThrottlingException` — it rate-limits nobody, so no request of its is throttled;
 /// * `ValidationException` — its message is built FROM THE REQUEST, naming the member
 ///   and the value that failed, so it is worded where the refusal is made
-///   ([`crate::service::validation`]) rather than fixed per code here.
+///   ([`crate::service::validation`]) rather than fixed per code here;
+/// * `ResourceNotFoundException` — its message NAMES the resource that was looked for,
+///   as the request named it ([`errors::resource_not_found_message`]), so it too is a
+///   function of the request rather than of the code alone.
 pub mod errors {
     #[allow(unused_imports)]
     use crate::ops::types::*;
@@ -298,10 +301,6 @@ pub mod errors {
          Region of the request. Tag keys can have a maximum length of 128 characters, and tag \
          values can have a maximum length of 256 characters. Correct the ARN or the tags, and \
          then try again.";
-    /// The model's own sentence for `ResourceNotFoundException`.
-    pub const RESOURCE_NOT_FOUND: &str = "Amazon Polly can't find the specified resource. \
-         Verify that the resource exists in the Amazon Web Services account and Region of the \
-         request and that its ARN or ID is spelled correctly, and then try again.";
     /// The model's own sentence for `ServiceQuotaExceededException`.
     pub const SERVICE_QUOTA_EXCEEDED: &str = "The request would cause a service quota to be \
          exceeded.";
@@ -317,11 +316,13 @@ pub mod errors {
     /// Region, which `CreateVoice` answers with when another voice would pass it.
     pub const CUSTOM_VOICE_MAX_COUNT_QUOTA: &str = "custom-voice-max-count";
 
-    /// Every error code this service answers with, paired with the message it carries
-    /// — `None` where Amazon Polly sends the error with no message at all.
+    /// Every error code this service words with ONE FIXED SENTENCE, paired with that
+    /// sentence — `None` where Amazon Polly sends the error with no message at all.
     ///
     /// This is the table, and the constructors below are its only users, so a test can
-    /// walk it and a reader can see the whole error vocabulary in one place.
+    /// walk it and a reader can see the whole fixed-message vocabulary in one place. A
+    /// code whose message is built FROM THE REQUEST is not in it (see the module
+    /// documentation): there is no one sentence to record.
     pub const CANONICAL_MESSAGES: &[(&str, Option<&str>)] = &[
         ("ConflictException", Some(CONFLICT)),
         ("InvalidLexiconException", Some(INVALID_LEXICON)),
@@ -344,7 +345,6 @@ pub mod errors {
             Some(MAX_LEXICONS_NUMBER_EXCEEDED),
         ),
         ("ServiceFailureException", Some(SERVICE_FAILURE)),
-        ("ResourceNotFoundException", Some(RESOURCE_NOT_FOUND)),
         (
             "ServiceQuotaExceededException",
             Some(SERVICE_QUOTA_EXCEEDED),
@@ -480,12 +480,33 @@ pub mod errors {
         }
     }
 
+    /// How a lookup miss is worded: the fixed text, with the identifier the REQUEST named
+    /// the resource by in the middle of it.
+    ///
+    /// OBSERVED: a tagging call naming a resource this account and Region does not hold is
+    /// answered "Resource <the identifier the request carried> does not exist". The
+    /// identifier is the one the caller sent — the ARN where the operation takes an ARN,
+    /// the resource's own id where it takes an id — so the sentence names what the caller
+    /// asked for rather than restating the exception's documentation.
+    #[must_use]
+    pub fn resource_not_found_message(requested: &str) -> String {
+        format!("Resource {requested} does not exist")
+    }
+
     /// No resource of this account and Region answers to the identifier the request
     /// named. The two required members name what was looked for, as for
     /// [`conflict`].
-    pub fn resource_not_found(resource_id: &str, resource_type: &str) -> ResourceNotFoundException {
+    ///
+    /// `requested` is the identifier the REQUEST carried, which is what the message names
+    /// ([`resource_not_found_message`]); `resource_id` is the resource's own id, which the
+    /// shape reports beside its type.
+    pub fn resource_not_found(
+        requested: &str,
+        resource_id: &str,
+        resource_type: &str,
+    ) -> ResourceNotFoundException {
         ResourceNotFoundException {
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: resource_not_found_message(requested),
             resource_id: resource_id.to_string(),
             resource_type: resource_type.to_string(),
         }
@@ -544,10 +565,6 @@ pub mod errors {
                     max_lexicons_number_exceeded().message,
                 ),
                 ("ServiceFailureException", service_failure().message),
-                (
-                    "ResourceNotFoundException",
-                    Some(resource_not_found("Colors", "lexicon").message),
-                ),
                 (
                     "ServiceQuotaExceededException",
                     Some(service_quota_exceeded(CUSTOM_VOICE_MAX_COUNT_QUOTA).message),

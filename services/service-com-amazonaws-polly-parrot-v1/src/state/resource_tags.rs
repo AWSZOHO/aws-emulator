@@ -8,13 +8,19 @@
 //! once rather than in five handlers:
 //!
 //! * an `AmazonResourceName` the model constrains by LENGTH alone has to be read as an
-//!   ARN by the service. It addresses something here only when it is a well-formed ARN
-//!   ([`service_common::arn`]) of THIS vendor, in the account and Region of the request,
-//!   naming one of the two resource types the model's `ResourceType` enum declares. The
-//!   model's own words for anything else are `InvalidTagParameterException`: "Specify
-//!   the ARN of a supported resource in the Amazon Web Services account and Region of
-//!   the request." A well-formed ARN of a resource that does not exist is a different
-//!   answer — `ResourceNotFoundException` — and that is the distinction
+//!   ARN by the service, and reading it has TWO stages, which answer differently:
+//!   * its FORM is a fact of the value alone, so it is judged as INPUT. A value that is
+//!     not a well-formed ARN ([`service_common::arn`]) of this vendor naming a resource
+//!     type these operations address ([`TAGGED_RESOURCE_TYPES`]) with an id could address
+//!     nothing in any account, and is refused as a request-shape failure — the modelled
+//!     `ValidationException`, worded [`malformed_resource_arn`];
+//!   * one that IS such an ARN still has to name the account and Region of the request,
+//!     and the model's own words for one that does not are
+//!     `InvalidTagParameterException`: "Specify the ARN of a supported resource in the
+//!     Amazon Web Services account and Region of the request."
+//!
+//!   Only an ARN that passes both reaches the store, where a resource that does not
+//!   exist is `ResourceNotFoundException` — the third answer, and the distinction
 //!   [`addressed_resource`] draws;
 //! * a tag key may not sit in the prefix AWS reserves for its own tags
 //!   ([`RESERVED_TAG_KEY_PREFIX`]); the model states the same rule for the one other
@@ -51,46 +57,102 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// The tag-key prefix AWS reserves for its own tags.
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 
-/// Which resource of this service an ARN addresses.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AddressedResource {
-    /// The `ResourceType` the ARN names: [`RESOURCE_TYPE_LEXICON`] or
-    /// [`RESOURCE_TYPE_VOICE`].
-    pub resource_type: &'static str,
-    /// The resource's own identifier — a lexicon's name, a custom voice's id.
-    pub id: String,
+/// The resource types the three tagging operations ADDRESS: the pronunciation lexicon.
+///
+/// OBSERVED: a well-formed custom-voice ARN — the `voice/<id>` form `Voice$Arn`'s own
+/// pattern states — is not looked up by these operations at all but refused as a
+/// malformed tagging ARN (recorded trace `polly-unknown-voice-arn-tagging-refused`,
+/// which earns the request-shape refusal [`malformed_resource_arn`] states), while a
+/// lexicon ARN of the same account and Region naming no stored lexicon IS looked up and
+/// comes back as a lookup miss. So the lexicon is the resource whose ARN these
+/// operations read, whatever `TagResource$ResourceArn`'s documentation says about custom
+/// voices: a custom voice's tags are the ones its `CreateVoice` call set, and they live
+/// on the voice ([`crate::state::StoredCustomVoice`]) as a lexicon's live on the
+/// lexicon.
+pub const TAGGED_RESOURCE_TYPES: [&str; 1] = [RESOURCE_TYPE_LEXICON];
+
+/// How the model spells the member every tagging operation carries the ARN in, which is
+/// the name its refusal states and the name the modelled `fields` list carries.
+pub const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
+
+/// What is wrong with a `ResourceArn` that is not an ARN of a resource these operations
+/// address: one fixed sentence with no variable part.
+///
+/// The value could not be READ, so there is nothing of it to report back — what the
+/// caller has to correct is the form of the input rather than which resource it named.
+pub const MALFORMED_RESOURCE_ARN: &str = "Invalid ARN format.";
+
+/// Why a tagging operation cannot address the resource a `ResourceArn` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaddressableResourceArn {
+    /// The value is not an ARN of a resource these operations address: not a well-formed
+    /// ARN, not this service's namespace, or naming no resource type they tag. A fact of
+    /// the VALUE, so it holds in every account — a request-shape failure
+    /// ([`malformed_resource_arn`]).
+    Malformed,
+    /// Such an ARN, naming another account or another Region than the request's. The
+    /// form is right and the resource is simply not one this request can address, which
+    /// is what `InvalidTagParameterException` states.
+    OtherAccountOrRegion,
 }
 
-/// The resource `arn` addresses in `region`, or `None` for an ARN that addresses no
-/// resource of this service at all.
+/// The resource `arn` addresses in `region`, or why it addresses none.
 ///
-/// `None` is the `InvalidTagParameterException` case and says nothing about whether a
-/// resource EXISTS: an ARN that passes here still has to be looked up, and a lookup that
-/// finds nothing is `ResourceNotFoundException`. The Region and the account are part of
-/// the reading because a resource of another Region or another account is not one this
-/// request can address — the ARN has to name "a supported resource in the Amazon Web
-/// Services account and Region of the request".
-pub fn addressed_resource(arn: &str, region: &str) -> Option<AddressedResource> {
-    let parsed = ::service_common::arn::parse(arn)?;
-    if parsed.vendor != ARN_VENDOR
-        || parsed.region != region
-        || parsed.account != ::engine::emulator_account_id()
-    {
-        return None;
+/// The two refusals are deliberately different answers, and neither says anything about
+/// whether a resource EXISTS: an ARN that passes here still has to be looked up, and a
+/// lookup that finds nothing is `ResourceNotFoundException`.
+pub fn addressed_resource(
+    arn: &str,
+    region: &str,
+) -> Result<AddressedResource, UnaddressableResourceArn> {
+    let parsed = ::service_common::arn::parse(arn).ok_or(UnaddressableResourceArn::Malformed)?;
+    if parsed.vendor != ARN_VENDOR {
+        return Err(UnaddressableResourceArn::Malformed);
     }
-    let resource_type = match parsed.resource_type() {
-        RESOURCE_TYPE_LEXICON => RESOURCE_TYPE_LEXICON,
-        RESOURCE_TYPE_VOICE => RESOURCE_TYPE_VOICE,
-        _ => return None,
-    };
+    let resource_type = TAGGED_RESOURCE_TYPES
+        .into_iter()
+        .find(|tagged| *tagged == parsed.resource_type())
+        .ok_or(UnaddressableResourceArn::Malformed)?;
     // Every ARN this service mints writes the resource as `<type>/<id>`, so the id is
     // what follows the one separator; an ARN carrying the type alone addresses no
     // single resource.
-    let id = parsed.resource.strip_prefix(resource_type)?.strip_prefix('/')?;
-    (!id.is_empty()).then(|| AddressedResource {
+    let id = parsed
+        .resource
+        .strip_prefix(resource_type)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|id| !id.is_empty())
+        .ok_or(UnaddressableResourceArn::Malformed)?;
+    if parsed.region != region || parsed.account != ::engine::emulator_account_id() {
+        return Err(UnaddressableResourceArn::OtherAccountOrRegion);
+    }
+    Ok(AddressedResource {
         resource_type,
         id: id.to_string(),
     })
+}
+
+/// How a tagging operation refuses a `ResourceArn` whose FORM it could not read: the
+/// modelled `ValidationException`, in the envelope this service words a refusal of one
+/// unreadable member with ([`crate::service::validation::unreadable_member_refusal`]).
+///
+/// Stated before the account's resources are consulted, because it rests on the value
+/// alone. All three tagging operations state it, so a reader and the two writers refuse
+/// one value identically.
+#[must_use]
+pub fn malformed_resource_arn() -> crate::ops::types::ValidationException {
+    crate::service::validation::unreadable_member_refusal(
+        RESOURCE_ARN_MEMBER,
+        MALFORMED_RESOURCE_ARN,
+    )
+}
+
+/// Which resource of this service an ARN addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressedResource {
+    /// The `ResourceType` the ARN names, one of [`TAGGED_RESOURCE_TYPES`].
+    pub resource_type: &'static str,
+    /// The resource's own identifier — a lexicon's name, a custom voice's id.
+    pub id: String,
 }
 
 /// Whether every key of `tags` is one a caller may set.
@@ -135,65 +197,79 @@ pub fn reported_tags(
 mod tests {
     use super::*;
 
-    /// RULE: an ARN addresses a resource of this service only when it is a well-formed
-    /// ARN of this vendor, in the account and Region of the request, naming one of the
-    /// two modelled resource types with an id.
+    /// RULE: an ARN that is not one of a resource these operations address — not a
+    /// well-formed ARN, not this vendor's, or naming a resource type they do not tag — is
+    /// refused on its FORM; one whose form is right and whose account or Region is not
+    /// the request's is refused as a resource this request cannot address; and only an
+    /// ARN that passes both addresses a resource.
+    ///
+    /// The rows span the forms a value can be wrong in and the two refusals: the ARN
+    /// grammar, the vendor, the resource type, the id, the Region and the account.
     #[test]
-    fn only_a_polly_resource_arn_of_this_account_and_region_addresses_anything() {
+    fn only_a_tagged_resource_arn_of_this_account_and_region_addresses_anything() {
         let region = "eu-west-1";
         let account = ::engine::emulator_account_id();
-        let rows: &[(&str, String, Option<AddressedResource>)] = &[
+        let rows: &[(&str, String, Result<AddressedResource, UnaddressableResourceArn>)] = &[
             (
                 "a lexicon of this account and Region",
                 format!("arn:aws:polly:{region}:{account}:lexicon/Colors"),
-                Some(AddressedResource {
+                Ok(AddressedResource {
                     resource_type: RESOURCE_TYPE_LEXICON,
                     id: "Colors".to_string(),
                 }),
             ),
             (
-                "a custom voice of this account and Region",
-                format!("arn:aws:polly:{region}:{account}:voice/vc-9a8fa85dd3"),
-                Some(AddressedResource {
-                    resource_type: RESOURCE_TYPE_VOICE,
-                    id: "vc-9a8fa85dd3".to_string(),
+                "the id is everything after the one separator",
+                format!("arn:aws:polly:{region}:{account}:lexicon/Colors/Nested"),
+                Ok(AddressedResource {
+                    resource_type: RESOURCE_TYPE_LEXICON,
+                    id: "Colors/Nested".to_string(),
                 }),
+            ),
+            (
+                "a custom voice, whose ARN these operations do not read",
+                format!("arn:aws:polly:{region}:{account}:voice/vc-9a8fa85dd3"),
+                Err(UnaddressableResourceArn::Malformed),
             ),
             (
                 "another Region's lexicon",
                 format!("arn:aws:polly:us-east-1:{account}:lexicon/Colors"),
-                None,
+                Err(UnaddressableResourceArn::OtherAccountOrRegion),
             ),
             (
                 "another account's lexicon",
                 format!("arn:aws:polly:{region}:111122223333:lexicon/Colors"),
-                None,
+                Err(UnaddressableResourceArn::OtherAccountOrRegion),
             ),
             (
                 "another vendor's resource",
                 format!("arn:aws:s3:{region}:{account}:lexicon/Colors"),
-                None,
+                Err(UnaddressableResourceArn::Malformed),
             ),
             (
                 "a resource type this service does not tag",
                 format!("arn:aws:polly:{region}:{account}:synthesisTask/abc"),
-                None,
+                Err(UnaddressableResourceArn::Malformed),
             ),
             (
                 "the resource type with no id",
                 format!("arn:aws:polly:{region}:{account}:lexicon"),
-                None,
+                Err(UnaddressableResourceArn::Malformed),
             ),
             (
                 "the resource type with an empty id",
                 format!("arn:aws:polly:{region}:{account}:lexicon/"),
-                None,
+                Err(UnaddressableResourceArn::Malformed),
             ),
-            ("not an ARN at all", "Colors".to_string(), None),
+            (
+                "not an ARN at all",
+                "Colors".to_string(),
+                Err(UnaddressableResourceArn::Malformed),
+            ),
             (
                 "an ARN missing its fields",
                 "arn:aws:polly:lexicon/Colors".to_string(),
-                None,
+                Err(UnaddressableResourceArn::Malformed),
             ),
         ];
 
@@ -204,6 +280,36 @@ mod tests {
                 "case {case:?}: ARN {arn:?} addressed {actual:?}"
             );
         }
+    }
+
+    /// RULE: the refusal a value whose form could not be read earns names the member the
+    /// model declares, the same name in the sentence and in the modelled `fields` list,
+    /// and carries the reason for a field failure.
+    #[test]
+    fn a_malformed_arn_refusal_names_the_member_and_the_form() {
+        let refusal = malformed_resource_arn();
+        assert_eq!(
+            refusal.message,
+            format!(
+                "1 validation error detected: Invalid {RESOURCE_ARN_MEMBER} parameter\n\n\
+                 {RESOURCE_ARN_MEMBER}: {MALFORMED_RESOURCE_ARN}"
+            ),
+            "the refusal must state the member and what is wrong with it"
+        );
+        assert_eq!(
+            refusal.reason,
+            crate::service::validation::REASON_FIELD_VALIDATION_FAILED,
+            "a member that failed validation carries the model's field reason"
+        );
+        let fields = refusal.fields.expect("the failing field is reported");
+        assert_eq!(
+            fields
+                .iter()
+                .map(|field| (field.name.as_str(), field.message.as_str()))
+                .collect::<Vec<(&str, &str)>>(),
+            vec![(RESOURCE_ARN_MEMBER, MALFORMED_RESOURCE_ARN)],
+            "exactly the one failing member is named, got {fields:?}"
+        );
     }
 
     /// RULE: the limit counts the union of the stored and the requested keys, so

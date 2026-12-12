@@ -62,8 +62,10 @@ pub use custom_voices::{
     VOICE_ORIGIN_CUSTOMER, VOICE_STATUS_ACTIVE, VOICE_STATUS_FAILED, VOICE_STATUS_PENDING,
 };
 pub use resource_tags::{
-    addressed_resource, reported_tags, tag_keys_are_settable, tags_after_adding, AddressedResource,
-    MAX_TAGS_PER_RESOURCE, RESERVED_TAG_KEY_PREFIX, RESOURCE_TYPE_LEXICON, RESOURCE_TYPE_VOICE,
+    addressed_resource, malformed_resource_arn, reported_tags, tag_keys_are_settable,
+    tags_after_adding, AddressedResource, UnaddressableResourceArn, MALFORMED_RESOURCE_ARN,
+    MAX_TAGS_PER_RESOURCE, RESERVED_TAG_KEY_PREFIX, RESOURCE_ARN_MEMBER, RESOURCE_TYPE_LEXICON,
+    RESOURCE_TYPE_VOICE, TAGGED_RESOURCE_TYPES,
 };
 
 /// WHERE a task's output is announced: the address this emulator serves that object at.
@@ -550,10 +552,12 @@ impl ComAmazonawsPollyParrotV1State {
     /// Region holds no such resource.
     ///
     /// The ONE place a resource type an ARN names is mapped onto the resource it
-    /// addresses, so the three tagging operations cannot disagree about which resources
-    /// this service tags or about where a resource's tags live — they live ON the
-    /// resource, so a resource that does not exist has no tags to report and a deleted
-    /// one takes its tags with it.
+    /// addresses, so the three tagging operations cannot disagree about where a
+    /// resource's tags live — they live ON the resource, so a resource that does not
+    /// exist has no tags to report and a deleted one takes its tags with it. Which types
+    /// an ARN can name at all is the ARN reading's own question
+    /// ([`crate::state::TAGGED_RESOURCE_TYPES`]); a custom voice's tags are the ones its
+    /// create set, and they sit on the voice the same way.
     pub fn tags_of(
         &self,
         resource: &AddressedResource,

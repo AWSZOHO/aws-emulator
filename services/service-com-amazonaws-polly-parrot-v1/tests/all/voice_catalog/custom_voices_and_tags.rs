@@ -903,78 +903,62 @@ async fn one_client_token_creates_one_voice() {
     );
 }
 
-/// RULE: a tag set lives on the resource its ARN addresses, for every resource type this
-/// service tags: the creating call's tags are what the listing reports, `TagResource`
-/// merges into them and replaces a key it already carries, `UntagResource` removes the
-/// keys it names, and a resource with no tags reports no `Tags` member at all.
+/// RULE: a tag set lives ON the resource its ARN addresses: the creating call's tags are
+/// what the listing reports, `TagResource` merges into them and replaces a key it already
+/// carries, `UntagResource` removes the keys it names, and a resource with no tags reports
+/// no `Tags` member at all.
 ///
-/// The rows differ along the resource TYPE, which is what the rule generalises over: a
-/// lexicon tagged by `PutLexicon` and a custom voice tagged by `CreateVoice`.
+/// The rows differ along the REGION the resource lives in, which the rule generalises
+/// over: the tags belong to the resource, and the resource belongs to the Region its
+/// creating call was signed for. Which ARNs these operations address at all is a
+/// different rule, checked by
+/// [`a_tagging_arn_is_refused_on_its_form_before_any_lookup`] — a custom voice's ARN is
+/// not one of them, so the `Tags` a `CreateVoice` carries are the voice's own and are
+/// not reached from here.
 #[tokio::test]
-async fn tags_round_trip_for_every_resource_this_service_tags() {
+async fn tags_round_trip_on_every_resource_the_tagging_operations_address() {
     let polly = Polly::new();
     let document = pls("ipa", "en-US", 1);
+    // The second Region of the span: a lexicon of its own lives there under the same
+    // name, so a case cannot pass by reading the other Region's resource.
+    let other_region = "eu-west-1";
 
-    // A lexicon created with tags.
-    let lexicon_body = json!({
-        "Content": document,
-        "Tags": { "Project": "Parrot", "Tier": "test" },
-    });
-    let put = polly
-        .call_in_region(REGION, "PUT", "/v1/lexicons/Tagged", &lexicon_body.to_string())
-        .await;
-    assert_eq!(
-        put.status(),
-        200,
-        "PutLexicon with tags must answer, body {:?}",
-        body_of(&put)
-    );
-
-    // A custom voice created with tags.
-    let mut voice_request = create_request(
-        "Tagged",
-        "en-US",
-        json!([s3_recording("wav", "s3://recordings/tagged.wav")]),
-    );
-    voice_request["Tags"] = json!({ "Project": "Parrot", "Tier": "test" });
-    let voice = created_voice("voice", &create_voice(&polly, REGION, &voice_request).await);
-    let voice_id = voice["Id"].as_str().expect("a created voice has an id").to_string();
-
-    // An untagged resource of each type, for the absent-member half of the rule.
-    let bare = polly
-        .call_in_region(
-            REGION,
-            "PUT",
-            "/v1/lexicons/Bare",
-            &json!({ "Content": document }).to_string(),
-        )
-        .await;
-    assert_eq!(bare.status(), 200, "PutLexicon: body {:?}", body_of(&bare));
-    let bare_voice = created_voice(
-        "bare voice",
-        &create_voice(
-            &polly,
-            REGION,
-            &create_request(
-                "Bare",
-                "en-US",
-                json!([s3_recording("wav", "s3://recordings/bare.wav")]),
+    for region in [REGION, other_region] {
+        // One lexicon created WITH tags and one created without, for the two halves of
+        // the rule.
+        for (name, body) in [
+            (
+                "Tagged",
+                json!({ "Content": document, "Tags": { "Project": "Parrot", "Tier": "test" } }),
             ),
-        )
-        .await,
-    );
-    let bare_voice_id = bare_voice["Id"].as_str().expect("an id").to_string();
+            ("Bare", json!({ "Content": document })),
+        ] {
+            let put = polly
+                .call_in_region(region, "PUT", &format!("/v1/lexicons/{name}"), &body.to_string())
+                .await;
+            assert_eq!(
+                put.status(),
+                200,
+                "PutLexicon {name:?} in {region:?} must answer, body {:?}",
+                body_of(&put)
+            );
+        }
+    }
 
-    let rows: Vec<(&str, String, String)> = vec![
-        ("lexicon", lexicon_arn(REGION, "Tagged"), lexicon_arn(REGION, "Bare")),
-        (
-            "voice",
-            format!("arn:aws:polly:{REGION}:{ACCOUNT}:voice/{voice_id}"),
-            format!("arn:aws:polly:{REGION}:{ACCOUNT}:voice/{bare_voice_id}"),
-        ),
-    ];
+    let rows: Vec<(String, &str, String, String)> = [REGION, other_region]
+        .into_iter()
+        .map(|region| {
+            (
+                format!("a lexicon of {region}"),
+                region,
+                lexicon_arn(region, "Tagged"),
+                lexicon_arn(region, "Bare"),
+            )
+        })
+        .collect();
 
-    for (case, arn, untagged) in rows {
+    for (case, region, arn, untagged) in rows {
+        let case = case.as_str();
         let created_with: BTreeMap<String, String> = [
             ("Project".to_string(), "Parrot".to_string()),
             ("Tier".to_string(), "test".to_string()),
@@ -982,7 +966,7 @@ async fn tags_round_trip_for_every_resource_this_service_tags() {
         .into_iter()
         .collect();
         assert_eq!(
-            reported_tags(case, &list_tags(&polly, REGION, &arn).await),
+            reported_tags(case, &list_tags(&polly, region, &arn).await),
             Some(created_with),
             "case {case:?}: the creating call's tags must be what the listing reports"
         );
@@ -990,7 +974,7 @@ async fn tags_round_trip_for_every_resource_this_service_tags() {
         // A merge: one new key, one key the resource already carries.
         let tagged = tag_resource(
             &polly,
-            REGION,
+            region,
             &arn,
             &json!({ "Tier": "staging", "Owner": "voices" }),
         )
@@ -1009,13 +993,13 @@ async fn tags_round_trip_for_every_resource_this_service_tags() {
         .into_iter()
         .collect();
         assert_eq!(
-            reported_tags(case, &list_tags(&polly, REGION, &arn).await),
+            reported_tags(case, &list_tags(&polly, region, &arn).await),
             Some(expected),
             "case {case:?}: a tag call must merge and replace, not replace the whole set"
         );
 
         // An untag of one stored key and one the resource does not carry.
-        let untagged_response = untag_resource(&polly, REGION, &arn, &["Tier", "Absent"]).await;
+        let untagged_response = untag_resource(&polly, region, &arn, &["Tier", "Absent"]).await;
         assert_eq!(
             untagged_response.status(),
             200,
@@ -1029,14 +1013,14 @@ async fn tags_round_trip_for_every_resource_this_service_tags() {
         .into_iter()
         .collect();
         assert_eq!(
-            reported_tags(case, &list_tags(&polly, REGION, &arn).await),
+            reported_tags(case, &list_tags(&polly, region, &arn).await),
             Some(expected),
             "case {case:?}: an untag must remove the keys it names and nothing else"
         );
 
         // And a resource nobody tagged reports no map at all.
         assert_eq!(
-            reported_tags(case, &list_tags(&polly, REGION, &untagged).await),
+            reported_tags(case, &list_tags(&polly, region, &untagged).await),
             None,
             "case {case:?}: a resource with no tags reports no Tags member"
         );
@@ -1071,16 +1055,89 @@ async fn tags_round_trip_for_every_resource_this_service_tags() {
     );
 }
 
-/// RULE: an ARN that addresses no resource of this service is a bad REQUEST
-/// (`InvalidTagParameterException`), and one that addresses a resource this account and
-/// Region does not hold is `ResourceNotFoundException` — the same two answers from every
-/// tagging operation.
+/// The refusal a `ResourceArn` whose form these operations cannot read earns, as the
+/// service puts it on the wire: the count of failures and the member the model declares,
+/// then the one thing wrong with it.
 ///
-/// The rows span the forms an ARN can be wrong in: not an ARN, too few fields, another
-/// vendor, another account, another Region, a resource type this service does not tag,
-/// and the type with no identifier.
+/// Written out here rather than read back from the crate, so a change of wording fails
+/// this suite: it is the sentence AWS answers a malformed tagging ARN with.
+const MALFORMED_ARN_MESSAGE: &str = "1 validation error detected: Invalid ResourceArn \
+                                     parameter\n\nResourceArn: Invalid ARN format.";
+
+/// What the modelled `fields` list carries for that refusal.
+fn malformed_arn_fields() -> Value {
+    json!([{ "name": "ResourceArn", "message": "Invalid ARN format." }])
+}
+
+/// Each tagging operation's answer for `arn`, signed for `region`.
+async fn tagging_answers(
+    polly: &Polly,
+    region: &str,
+    arn: &str,
+) -> Vec<(&'static str, http::Response<Bytes>)> {
+    vec![
+        ("ListTagsForResource", list_tags(polly, region, arn).await),
+        (
+            "TagResource",
+            tag_resource(polly, region, arn, &json!({ "Project": "Parrot" })).await,
+        ),
+        (
+            "UntagResource",
+            untag_resource(polly, region, arn, &["Project"]).await,
+        ),
+    ]
+}
+
+/// Assert one refusal of a `ResourceArn` whose FORM could not be read: the status, the
+/// code, the sentence, the reason and the field the client reads to find the member.
+fn assert_malformed_arn_refusal(case: &str, response: &http::Response<Bytes>) {
+    assert_eq!(
+        response.status(),
+        400,
+        "case {case:?}: a value whose form names no resource is a request defect, body {:?}",
+        body_of(response)
+    );
+    assert_eq!(
+        error_code(response),
+        "ValidationException",
+        "case {case:?}: wrong error code, body {:?}",
+        body_of(response)
+    );
+    assert_eq!(
+        message(response),
+        MALFORMED_ARN_MESSAGE,
+        "case {case:?}: wrong message, body {:?}",
+        body_of(response)
+    );
+    let document = body_of(response);
+    assert_eq!(
+        document["reason"].as_str(),
+        Some("fieldValidationFailed"),
+        "case {case:?}: a member that failed validation carries that reason, got {document}"
+    );
+    assert_eq!(
+        document["fields"],
+        malformed_arn_fields(),
+        "case {case:?}: the refusal must name the failing member, got {document}"
+    );
+}
+
+/// RULE: the three tagging operations read `ResourceArn` for its FORM before they read
+/// any state: a value that is not a well-formed ARN of this service naming a resource
+/// type they address, with an identifier, could name nothing in any account, so it is
+/// refused as a request-shape failure — HTTP 400 `ValidationException`, reason
+/// `fieldValidationFailed`, one `fields` entry naming the member. An ARN whose form IS
+/// that but whose account or Region is not the request's is the modelled
+/// `InvalidTagParameterException`, and one naming a resource this account and Region does
+/// not hold is `ResourceNotFoundException`.
+///
+/// The rows span the forms a value can be wrong in — not an ARN at all, too few fields,
+/// another vendor, a resource type these operations do not address (a synthesis task, and
+/// a custom voice both PRESENT and absent, so the refusal rests on the value rather than
+/// on what the account holds), the resource type with no identifier and with an empty one
+/// — and both addressing failures, another account and another Region.
 #[tokio::test]
-async fn an_arn_that_addresses_nothing_is_refused_by_every_tagging_operation() {
+async fn a_tagging_arn_is_refused_on_its_form_before_any_lookup() {
     let polly = Polly::new();
     let document = pls("ipa", "en-US", 1);
     let put = polly
@@ -1093,51 +1150,83 @@ async fn an_arn_that_addresses_nothing_is_refused_by_every_tagging_operation() {
         .await;
     assert_eq!(put.status(), 200, "PutLexicon: body {:?}", body_of(&put));
 
-    let invalid: Vec<(&str, String)> = vec![
-        ("not an ARN at all", "Addressed".to_string()),
+    // A custom voice this Region DOES hold: the ARN of a voice is not one these
+    // operations read, whether or not the voice exists.
+    let created = created_voice(
+        "voice",
+        &create_voice(
+            &polly,
+            REGION,
+            &create_request(
+                "Addressed",
+                "en-US",
+                json!([s3_recording("wav", "s3://recordings/addressed.wav")]),
+            ),
+        )
+        .await,
+    );
+    let voice_id = created["Id"]
+        .as_str()
+        .expect("a created voice has an id")
+        .to_string();
+
+    let malformed: Vec<(String, String)> = vec![
+        ("not an ARN at all".to_string(), "Addressed".to_string()),
         (
-            "an ARN missing its fields",
+            "an ARN missing its fields".to_string(),
             "arn:aws:polly:lexicon/Addressed".to_string(),
         ),
         (
-            "another vendor's resource",
+            "another vendor's resource".to_string(),
             format!("arn:aws:s3:{REGION}:{ACCOUNT}:lexicon/Addressed"),
         ),
         (
-            "another account's resource",
-            format!("arn:aws:polly:{REGION}:111122223333:lexicon/Addressed"),
-        ),
-        (
-            "another Region's resource",
-            lexicon_arn("eu-west-1", "Addressed"),
-        ),
-        (
-            "a resource type this service does not tag",
+            "a resource type these operations do not address".to_string(),
             format!("arn:aws:polly:{REGION}:{ACCOUNT}:synthesisTask/abc"),
         ),
         (
-            "the resource type with no identifier",
+            "a custom voice this Region holds".to_string(),
+            format!("arn:aws:polly:{REGION}:{ACCOUNT}:voice/{voice_id}"),
+        ),
+        (
+            "a custom voice no Region holds".to_string(),
+            format!("arn:aws:polly:{REGION}:{ACCOUNT}:voice/vc-0123456789ab"),
+        ),
+        (
+            "the resource type with no identifier".to_string(),
             format!("arn:aws:polly:{REGION}:{ACCOUNT}:lexicon"),
+        ),
+        (
+            "the resource type with an empty identifier".to_string(),
+            format!("arn:aws:polly:{REGION}:{ACCOUNT}:lexicon/"),
         ),
     ];
 
-    for (case, arn) in invalid {
-        for (operation, response) in [
-            ("ListTagsForResource", list_tags(&polly, REGION, &arn).await),
-            (
-                "TagResource",
-                tag_resource(&polly, REGION, &arn, &json!({ "Project": "Parrot" })).await,
-            ),
-            (
-                "UntagResource",
-                untag_resource(&polly, REGION, &arn, &["Project"]).await,
-            ),
-        ] {
-            let case = format!("{operation}: {case}");
+    for (case, arn) in malformed {
+        for (operation, response) in tagging_answers(&polly, REGION, &arn).await {
+            assert_malformed_arn_refusal(&format!("{operation}: {case} ({arn})"), &response);
+        }
+    }
+
+    // The form is right and the resource is not one this request can address.
+    let unaddressable: Vec<(&str, String)> = vec![
+        (
+            "another account's lexicon",
+            format!("arn:aws:polly:{REGION}:111122223333:lexicon/Addressed"),
+        ),
+        (
+            "another Region's lexicon",
+            lexicon_arn("eu-west-1", "Addressed"),
+        ),
+    ];
+    for (case, arn) in unaddressable {
+        for (operation, response) in tagging_answers(&polly, REGION, &arn).await {
+            let case = format!("{operation}: {case} ({arn})");
             assert_eq!(
                 response.status(),
                 400,
-                "case {case:?}: ARN {arn:?} must be refused, body {:?}",
+                "case {case:?}: a resource of another account or Region must be refused, \
+                 body {:?}",
                 body_of(&response)
             );
             assert_eq!(
@@ -1149,27 +1238,9 @@ async fn an_arn_that_addresses_nothing_is_refused_by_every_tagging_operation() {
         }
     }
 
-    // Well formed, and naming a resource this Region does not hold.
-    for (operation, response) in [
-        (
-            "ListTagsForResource",
-            list_tags(&polly, REGION, &lexicon_arn(REGION, "Absent")).await,
-        ),
-        (
-            "TagResource",
-            tag_resource(
-                &polly,
-                REGION,
-                &lexicon_arn(REGION, "Absent"),
-                &json!({ "Project": "Parrot" }),
-            )
-            .await,
-        ),
-        (
-            "UntagResource",
-            untag_resource(&polly, REGION, &lexicon_arn(REGION, "Absent"), &["Project"]).await,
-        ),
-    ] {
+    // Well formed, addressable, and naming a resource this Region does not hold.
+    let absent = lexicon_arn(REGION, "Absent");
+    for (operation, response) in tagging_answers(&polly, REGION, &absent).await {
         let case = format!("{operation}: a resource this Region does not hold");
         assert_eq!(
             response.status(),
@@ -1191,6 +1262,70 @@ async fn an_arn_that_addresses_nothing_is_refused_by_every_tagging_operation() {
             ),
             (Some("Absent"), Some("lexicon")),
             "case {case:?}: the refusal must name what was looked for, got {document}"
+        );
+    }
+}
+
+/// RULE: `ResourceNotFoundException`'s message names the resource the request asked for,
+/// as the request named it — "Resource <identifier> does not exist" — rather than
+/// restating the exception's documentation. The identifier is the one the caller sent:
+/// the ARN where the operation takes an ARN, the voice id where it takes an id.
+///
+/// The rows span the operations that answer the code and the identifier forms they take,
+/// and the identifiers differ in form, length and type so no one spelling can satisfy
+/// them.
+#[tokio::test]
+async fn a_lookup_miss_names_the_resource_the_request_asked_for() {
+    let polly = Polly::new();
+
+    let mut cases: Vec<(String, String, http::Response<Bytes>)> = Vec::new();
+    // The ARN-taking operations, each with a lexicon name of its own form.
+    for (operation, name) in [
+        ("ListTagsForResource", "Absent"),
+        ("TagResource", "AlsoAbsent"),
+        ("UntagResource", "N"),
+    ] {
+        let arn = lexicon_arn(REGION, name);
+        let response = tagging_answers(&polly, REGION, &arn)
+            .await
+            .into_iter()
+            .find(|(named, _)| *named == operation)
+            .map(|(_, response)| response)
+            .expect("every tagging operation answers");
+        cases.push((operation.to_string(), arn, response));
+    }
+    // And the two operations that take the voice's own id.
+    for (operation, voice_id) in [
+        ("GetVoice", "vc-0123456789ab"),
+        ("DeleteVoice", "vc-ffffffffffff"),
+    ] {
+        let response = match operation {
+            "GetVoice" => get_voice(&polly, REGION, voice_id).await,
+            _ => delete_voice(&polly, REGION, voice_id).await,
+        };
+        cases.push((operation.to_string(), voice_id.to_string(), response));
+    }
+
+    for (operation, identifier, response) in cases {
+        let case = format!("{operation}: {identifier}");
+        assert_eq!(
+            response.status(),
+            404,
+            "case {case:?}: a resource that does not exist is not found, body {:?}",
+            body_of(&response)
+        );
+        assert_eq!(
+            error_code(&response),
+            "ResourceNotFoundException",
+            "case {case:?}: wrong error code, body {:?}",
+            body_of(&response)
+        );
+        assert_eq!(
+            message(&response),
+            format!("Resource {identifier} does not exist"),
+            "case {case:?}: the message must name the resource the request asked for, \
+             body {:?}",
+            body_of(&response)
         );
     }
 }
