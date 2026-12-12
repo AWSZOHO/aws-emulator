@@ -2000,3 +2000,228 @@ async fn a_put_property_is_exported_under_the_schema_field_its_key_names() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// What an export leaves in the destination, and emptying the destination again
+// ---------------------------------------------------------------------------
+
+/// The name of the object a submitted export job leaves under the destination path to
+/// establish it can write there, read off the crate rather than spelled again here.
+const CHECK_OBJECT: &str =
+    service_com_amazonaws_personalize_amazonpersonalize::state::export::OUTPUT_WRITE_CHECK_OBJECT;
+
+/// One row of the destination table: the folder an export writes into, and whether the
+/// dataset holds the BULK data the submission asks to export (so whether the submission is
+/// accepted or refused for holding none).
+struct DestinationCase {
+    case: &'static str,
+    /// The folder below `s3://<bucket>/`, exactly as the request spells it — with and
+    /// without the trailing delimiter, deep, and the bucket root.
+    folder: &'static str,
+    /// The bulk CSV imported before the export, or `None` for a dataset that holds
+    /// nothing of the requested kind.
+    bulk: Option<&'static str>,
+}
+
+/// Every `(key, size)` a prefix-less `ListObjectsV2` of the suite's bucket reports, in the
+/// order the listing reports them.
+///
+/// Parsed off the XML the wire carries rather than through an SDK, so what is asserted is
+/// what a client reads: one `(Key, Size)` pair per `Contents` element.
+async fn listed_objects(emulator: &Exporter, case: &str) -> Vec<(String, usize)> {
+    let (status, body) = emulator
+        .s3("GET", &format!("/{BUCKET}?list-type=2"), &[])
+        .await;
+    let body = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the listing to answer 200, got {status} {body}"
+    );
+    body.split("<Contents>")
+        .skip(1)
+        .map(|entry| {
+            let element = |name: &str| {
+                let open = format!("<{name}>");
+                let close = format!("</{name}>");
+                let from = entry
+                    .find(&open)
+                    .unwrap_or_else(|| panic!("case {case:?}: a listed object carries {open}"))
+                    + open.len();
+                let to = entry[from..]
+                    .find(&close)
+                    .unwrap_or_else(|| panic!("case {case:?}: {open} is closed"))
+                    + from;
+                entry[from..to].to_string()
+            };
+            let size = element("Size");
+            (
+                element("Key"),
+                size.parse().unwrap_or_else(|_| {
+                    panic!("case {case:?}: the listed size {size:?} is a number")
+                }),
+            )
+        })
+        .collect()
+}
+
+/// RULE: every object a dataset export job leaves in its destination is an ordinary object
+/// of that bucket — the check object that establishes the destination can be written
+/// included — so it is enumerated by `ListObjectsV2` and deleted like any other; and a
+/// bucket whose every enumerated key has been deleted is deleted itself (HTTP 204), while
+/// one still holding any of them is refused `BucketNotEmpty` (HTTP 409).
+///
+/// That is what makes the documented teardown — list the bucket, delete every key it
+/// reports, delete the bucket — terminate against a bucket an export job wrote into: a
+/// blocker a listing never names is a bucket no client can release.
+///
+/// The rows differ along the destination's form (a folder with and without the trailing
+/// delimiter, a deep folder, the bucket root) and along whether the dataset held the data
+/// the submission asked for — because the write that establishes the destination is made
+/// for every submission whose dataset and job name this service accepted, before what the
+/// dataset holds decides it, so a submission refused for holding no such data has still
+/// reached the destination.
+#[tokio::test]
+async fn an_export_destination_is_emptied_by_deleting_every_key_its_listing_reports() {
+    let rows: &[DestinationCase] = &[
+        DestinationCase {
+            case: "a folder written with the delimiter, the dataset holding bulk data",
+            folder: "export/",
+            bulk: Some(BULK_USERS_UPPER),
+        },
+        DestinationCase {
+            case: "a folder written without the delimiter, the dataset holding bulk data",
+            folder: "export",
+            bulk: Some(BULK_USERS_UPPER),
+        },
+        DestinationCase {
+            case: "a deep folder, the dataset holding bulk data",
+            folder: "runs/2026/export/",
+            bulk: Some(BULK_USERS_UPPER),
+        },
+        DestinationCase {
+            case: "the bucket root, the dataset holding bulk data",
+            folder: "",
+            bulk: Some(BULK_USERS_UPPER),
+        },
+        DestinationCase {
+            case: "a folder of a dataset holding none of the requested data",
+            folder: "export/",
+            bulk: None,
+        },
+    ];
+
+    for case in rows {
+        let emulator = Exporter::new();
+        emulator.create_bucket().await;
+        let suffix = short(case.case);
+        let group = emulator.active_group(case.case, &suffix).await;
+        let dataset = emulator
+            .dataset(case.case, &suffix, &group, "Users", &["USER_ID", "AGE"])
+            .await;
+        if let Some(bulk) = case.bulk {
+            emulator.import(case.case, &suffix, &dataset, bulk).await;
+        }
+
+        let job_name = format!("export-{suffix}");
+        let path = format!("s3://{BUCKET}/{}", case.folder);
+        let (status, body) = emulator
+            .export(&job_name, &dataset, &path, Some("BULK"))
+            .await;
+        let expected_status = if case.bulk.is_some() { 200 } else { 400 };
+        assert_eq!(
+            status, expected_status,
+            "case {:?}: expected CreateDatasetExportJob to answer {expected_status}, got \
+             {status} {body}",
+            case.case
+        );
+        if case.bulk.is_some() {
+            let arn = body["datasetExportJobArn"]
+                .as_str()
+                .expect("a datasetExportJobArn")
+                .to_string();
+            let job = emulator.await_terminal(case.case, &arn).await;
+            assert_eq!(
+                job["status"].as_str().unwrap_or(""),
+                "ACTIVE",
+                "case {:?}: expected the export job to reach ACTIVE, got {job}",
+                case.case
+            );
+        }
+
+        // The check object stands under the path the request named, whatever that path's
+        // form, and the listing reports it as the zero-byte object it is.
+        let folder = case.folder.trim_end_matches('/');
+        let under = |name: &str| match folder.is_empty() {
+            true => name.to_string(),
+            false => format!("{folder}/{name}"),
+        };
+        let check_key = under(CHECK_OBJECT);
+        let listed = listed_objects(&emulator, case.case).await;
+        assert_eq!(
+            listed
+                .iter()
+                .find(|(key, _)| key == &check_key)
+                .map(|(_, size)| *size),
+            Some(0),
+            "case {:?}: expected the listing to report {check_key:?} as a zero-byte object, \
+             got {listed:?}",
+            case.case
+        );
+        if case.bulk.is_some() {
+            let exported = under(&format!("{job_name}.csv"));
+            assert!(
+                listed
+                    .iter()
+                    .any(|(key, size)| key == &exported && *size > 0),
+                "case {:?}: expected the listing to report the exported file {exported:?}, \
+                 got {listed:?}",
+                case.case
+            );
+        }
+
+        // While the bucket holds any of them the delete is refused, and the refusal is
+        // S3's own: code `BucketNotEmpty` with HTTP 409.
+        let (refused, refusal) = emulator.s3("DELETE", &format!("/{BUCKET}"), &[]).await;
+        let refusal = String::from_utf8_lossy(&refusal).to_string();
+        assert_eq!(
+            refused,
+            409,
+            "case {:?}: expected a bucket holding {} object(s) to refuse the delete with 409, \
+             got {refused} {refusal}",
+            case.case,
+            listed.len()
+        );
+        assert!(
+            refusal.contains("BucketNotEmpty"),
+            "case {:?}: expected the refusal to carry BucketNotEmpty, got {refusal}",
+            case.case
+        );
+
+        // The documented teardown: delete every key the listing reported, then the bucket.
+        for (key, _) in &listed {
+            let (deleted, body) = emulator
+                .s3("DELETE", &format!("/{BUCKET}/{key}"), &[])
+                .await;
+            let body = String::from_utf8_lossy(&body).to_string();
+            assert_eq!(
+                deleted, 204,
+                "case {:?}: expected the delete of {key:?} to answer 204, got {deleted} {body}",
+                case.case
+            );
+        }
+        let drained = listed_objects(&emulator, case.case).await;
+        assert!(
+            drained.is_empty(),
+            "case {:?}: expected the drained bucket to enumerate nothing, got {drained:?}",
+            case.case
+        );
+        let (deleted, body) = emulator.s3("DELETE", &format!("/{BUCKET}"), &[]).await;
+        let body = String::from_utf8_lossy(&body).to_string();
+        assert_eq!(
+            deleted, 204,
+            "case {:?}: expected the emptied bucket to be deleted with 204, got {deleted} \
+             {body}",
+            case.case
+        );
+    }
+}

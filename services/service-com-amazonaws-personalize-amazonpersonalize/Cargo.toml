@@ -45,6 +45,10 @@ aws-sdk-s3 = { version = "1", default-features = false, features = [
 # CSV reader for the import files `CreateDatasetImportJob`'s `dataSource` names, with
 # the RFC 4180 quoting a Personalize import file may use.
 csv = "1.3"
+# The workspace's one WRITE into an Amazon S3 destination a service has been pointed at —
+# the zero-byte check object a dataset export job stores under its output path
+# (`service_common::s3_access_check`).
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

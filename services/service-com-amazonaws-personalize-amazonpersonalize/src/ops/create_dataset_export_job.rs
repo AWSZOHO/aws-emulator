@@ -246,7 +246,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (arn, dataset.active_at, prepared)
         };
 
-        // 3. The write itself, awaited with NO store lock held.
+        // 3. The write that establishes the destination can be stored into, awaited with NO
+        //    store lock held: "you must specify an service-linked IAM role that gives Amazon
+        //    Personalize `PutObject` permissions for your Amazon S3 bucket" (this
+        //    operation's own documentation), and Amazon Personalize establishes that by
+        //    PERFORMING that write — one zero-byte check object directly under the path the
+        //    request named ([`crate::state::export::write_output_access_check`]). It is made
+        //    for every submission whose dataset and job name this service accepted, before
+        //    what the DATASET holds decides the submission, so the destination of a
+        //    submission this service goes on to refuse has still been reached. What it
+        //    established is reported and acted on nowhere: a destination this emulator holds
+        //    no bucket under is still a destination a job is accepted for and then FAILS
+        //    against, carrying the reason the write answered (below).
+        let _checked =
+            crate::state::export::write_output_access_check(ctx, &region, &location).await;
+
+        // 4. The export's own write, awaited with NO store lock held.
         let failure_reason = match prepared {
             // A dataset holding none of the data the requested mode names has nothing to
             // export: Amazon Personalize answers that as an input fault, and no job runs.

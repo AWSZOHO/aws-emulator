@@ -362,6 +362,69 @@ pub fn export_object_key(location: &S3Location, job_name: &str) -> String {
     }
 }
 
+/// The name of the object a dataset export job stores directly under the destination path
+/// to establish that it can write there.
+///
+/// "To allow Amazon Personalize to export the training data, you must specify an
+/// service-linked IAM role that gives Amazon Personalize `PutObject` permissions for your
+/// Amazon S3 bucket" (`CreateDatasetExportJob`'s own documentation), and Amazon Personalize
+/// does not take a submission's word for that: it performs the write itself, with an empty
+/// body, under this one name. The object it leaves behind is an ordinary object of the
+/// destination bucket — enumerated by a listing of it and deleted like any other — which is
+/// how an account sees that the export reached the location at all, and what makes a client
+/// that empties the destination by listing it remove this object with the export's own file.
+pub const OUTPUT_WRITE_CHECK_OBJECT: &str = "_CHECK";
+
+/// The checksum algorithm the check write ASKS for, and so the one every later read of the
+/// check object reports for it: the full-object CRC32 of the (empty) bytes the write
+/// carries, which the client this service writes through computes and declares. A write
+/// that declared no algorithm at all would leave the object store to apply its own default
+/// and report THAT as the object's algorithm, which is not the one this service's write
+/// asked for.
+const CHECK_WRITE_CHECKSUM: ::aws_sdk_s3::types::ChecksumAlgorithm =
+    ::aws_sdk_s3::types::ChecksumAlgorithm::Crc32;
+
+/// Perform the write that establishes `location` can be stored into: one zero-byte check
+/// object ([`OUTPUT_WRITE_CHECK_OBJECT`]) directly under the path the destination names.
+///
+/// Both halves are the workspace's own — where a check object stands under a destination's
+/// path, and the write itself with what a store that would not take it answers
+/// ([`::service_common::s3_access_check`]) — made over the same in-process hop this service
+/// reads its import data through ([`import::s3_client`]), so nothing here opens a socket or
+/// resolves a name. What this service states is the object's NAME and the checksum its write
+/// asks for.
+///
+/// What the write established is REPORTED, never acted on here: whether a destination this
+/// emulator's object store would not take refuses the submission is the caller's question,
+/// and a store that answered nothing about the location establishes nothing about it.
+///
+/// Call it with NO store guard held — it awaits.
+pub async fn write_output_access_check(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    location: &S3Location,
+) -> ::service_common::s3_access_check::CheckedLocation {
+    let client = import::s3_client(ctx, region);
+    ::service_common::s3_access_check::store_check_object(
+        &client,
+        &location.bucket,
+        &check_object_key(location),
+        Some(CHECK_WRITE_CHECKSUM),
+    )
+    .await
+}
+
+/// The key the check object of `location` stands at: [`OUTPUT_WRITE_CHECK_OBJECT`] directly
+/// under the path the destination names, composed the way every such write of this workspace
+/// composes it ([`::service_common::s3_access_check::check_object_key`]), with the leading
+/// delimiter an `s3://` path may carry trimmed the way [`export_object_key`] trims it.
+fn check_object_key(location: &S3Location) -> String {
+    ::service_common::s3_access_check::check_object_key(
+        location.key.trim_start_matches('/'),
+        OUTPUT_WRITE_CHECK_OBJECT,
+    )
+}
+
 /// The content type the exported object is stored with: it is CSV text.
 const EXPORT_CONTENT_TYPE: &str = "text/csv";
 
@@ -396,4 +459,94 @@ pub async fn write_export(
             )
         })?;
     Ok(format!("s3://{}/{key}", location.bucket))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: every object one dataset export job leaves in its destination — the check
+    /// object that establishes the destination can be written, and the file the export
+    /// writes — stands under the PATH the request named, so a client that lists that path
+    /// enumerates all of them and a client that deletes what it listed leaves nothing
+    /// behind.
+    ///
+    /// The rows span the forms `DatasetExportJobOutput$s3DataDestination` admits for a
+    /// place ("The path to the Amazon S3 bucket where the job's output is stored. For
+    /// example: `s3://bucket-name/folder-name/`"): a folder written with the delimiter and
+    /// one written without it, a deep folder either way, a last component spelled like a
+    /// file name, a path carrying a leading delimiter, and the bucket root. The keys are
+    /// composed the way the writes compose them, so the names are this service's and the
+    /// join is the workspace's.
+    #[test]
+    fn every_object_an_export_leaves_stands_under_the_path_the_request_named() {
+        for (path, job_name, expected_check, expected_file) in [
+            (
+                "s3://exports/folder-name/",
+                "nightly",
+                "folder-name/_CHECK",
+                "folder-name/nightly.csv",
+            ),
+            (
+                "s3://exports/folder-name",
+                "nightly",
+                "folder-name/_CHECK",
+                "folder-name/nightly.csv",
+            ),
+            (
+                "s3://exports/deep/path/under/it/",
+                "nightly",
+                "deep/path/under/it/_CHECK",
+                "deep/path/under/it/nightly.csv",
+            ),
+            (
+                "s3://exports/deep/path/under/it",
+                "nightly",
+                "deep/path/under/it/_CHECK",
+                "deep/path/under/it/nightly.csv",
+            ),
+            (
+                "s3://exports/out.d",
+                "weekly-run",
+                "out.d/_CHECK",
+                "out.d/weekly-run.csv",
+            ),
+            (
+                "s3://exports//leading/",
+                "weekly-run",
+                "leading/_CHECK",
+                "leading/weekly-run.csv",
+            ),
+            ("s3://exports/", "weekly-run", "_CHECK", "weekly-run.csv"),
+            ("s3://exports", "weekly-run", "_CHECK", "weekly-run.csv"),
+        ] {
+            let location = import::parse_data_location(path)
+                .unwrap_or_else(|| panic!("case {path:?}: the path names an Amazon S3 bucket"));
+            let check = check_object_key(&location);
+            assert_eq!(
+                check, expected_check,
+                "case {path:?}: expected the check object at {expected_check:?}, got {check:?}"
+            );
+            let file = export_object_key(&location, job_name);
+            assert_eq!(
+                file, expected_file,
+                "case {path:?}: expected the exported file at {expected_file:?}, got {file:?}"
+            );
+            // Both stand under the one place the request named, which is what makes a
+            // listing of that place the way a client finds — and removes — them.
+            let place = location.key.trim_start_matches('/').trim_end_matches('/');
+            for key in [&check, &file] {
+                assert!(
+                    key.starts_with(place),
+                    "case {path:?}: {key:?} must stand under {place:?}"
+                );
+            }
+            // And they are two different objects: the check object never displaces the
+            // file the export wrote.
+            assert_ne!(
+                check, file,
+                "case {path:?}: the check object and the exported file are two objects"
+            );
+        }
+    }
 }
