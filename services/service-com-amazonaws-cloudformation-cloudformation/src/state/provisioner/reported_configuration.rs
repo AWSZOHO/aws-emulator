@@ -1393,6 +1393,16 @@ impl Provisioner {
             Self::NetworkSecurityManagerEntity(entity) => {
                 describe_entity(ctx, region, entity, physical_resource_id).await
             }
+            // AWS Network Manager's own read of the object, narrowed to it by the identity the
+            // stack published — that service publishes a LISTING of each collection rather than
+            // a read of one object, so the one the identity names is picked out of it.
+            // Boxed for the reason the create arm is.
+            Self::NetworkManagerResource(kind) => {
+                Box::pin(describe_network_manager_resource(
+                    ctx, region, kind, resource,
+                ))
+                .await
+            }
             // Neptune Analytics' own reads of the graph and of the snapshot, each by the id it
             // minted for the resource.
             Self::NeptuneGraphGraph => {

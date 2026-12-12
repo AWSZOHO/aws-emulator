@@ -436,6 +436,37 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         NETWORK_SECURITY_MANAGER_SCOPE => Some(Provisioner::NetworkSecurityManagerEntity(
             network_security_manager::Entity::Scope,
         )),
+        // Every `AWS::NetworkManager::*` type this catalogue provisions names which of the
+        // eight it is, so one set of arms serves them all; the catalogue still lists every
+        // provisioned type here.
+        network_manager::NETWORKMANAGER_GLOBAL_NETWORK => Some(
+            Provisioner::NetworkManagerResource(network_manager::Resource::GlobalNetwork),
+        ),
+        network_manager::NETWORKMANAGER_SITE => Some(Provisioner::NetworkManagerResource(
+            network_manager::Resource::Site,
+        )),
+        network_manager::NETWORKMANAGER_DEVICE => Some(Provisioner::NetworkManagerResource(
+            network_manager::Resource::Device,
+        )),
+        network_manager::NETWORKMANAGER_LINK => Some(Provisioner::NetworkManagerResource(
+            network_manager::Resource::Link,
+        )),
+        network_manager::NETWORKMANAGER_CONNECTION => Some(Provisioner::NetworkManagerResource(
+            network_manager::Resource::Connection,
+        )),
+        network_manager::NETWORKMANAGER_LINK_ASSOCIATION => Some(
+            Provisioner::NetworkManagerResource(network_manager::Resource::LinkAssociation),
+        ),
+        network_manager::NETWORKMANAGER_TRANSIT_GATEWAY_REGISTRATION => {
+            Some(Provisioner::NetworkManagerResource(
+                network_manager::Resource::TransitGatewayRegistration,
+            ))
+        }
+        network_manager::NETWORKMANAGER_CUSTOMER_GATEWAY_ASSOCIATION => {
+            Some(Provisioner::NetworkManagerResource(
+                network_manager::Resource::CustomerGatewayAssociation,
+            ))
+        }
         BACKUP_GATEWAY_HYPERVISOR => Some(Provisioner::BackupGatewayHypervisor),
         access_analyzer::ACCESSANALYZER_ANALYZER | access_analyzer::ACCESSANALYZER_ARCHIVE_RULE => {
             access_analyzer_provisioner_for(resource_type).map(Provisioner::AccessAnalyzerResource)

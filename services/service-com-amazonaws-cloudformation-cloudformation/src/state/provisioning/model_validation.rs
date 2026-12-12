@@ -128,6 +128,63 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: super::appsync_domain_names::APPSYNC_DOMAIN_NAME_API_ASSOCIATION,
         required: &["ApiId", "DomainName"],
     },
+    // The `AWS::NetworkManager::*` types, whose required properties are the members their own
+    // create declares required — every one of them the `GlobalNetworkId` of the global network
+    // the object lives in, which that call binds as its URI label
+    // (`smithy_query(query="operation",operation="CreateSite,CreateDevice,CreateLink,\
+    // CreateConnection,AssociateLink,RegisterTransitGateway,AssociateCustomerGateway")`), plus
+    // the references and the configuration each of them cannot be made without. (An
+    // `AWS::NetworkManager::GlobalNetwork` has none: `CreateGlobalNetwork` declares no member
+    // required at all.)
+    RequiredProperties {
+        resource_type: crate::state::provisioner::network_manager::NETWORKMANAGER_SITE,
+        required: &[crate::state::provisioner::network_manager::GLOBAL_NETWORK_ID],
+    },
+    RequiredProperties {
+        resource_type: crate::state::provisioner::network_manager::NETWORKMANAGER_DEVICE,
+        required: &[crate::state::provisioner::network_manager::GLOBAL_NETWORK_ID],
+    },
+    RequiredProperties {
+        resource_type: crate::state::provisioner::network_manager::NETWORKMANAGER_LINK,
+        required: &[
+            "Bandwidth",
+            crate::state::provisioner::network_manager::GLOBAL_NETWORK_ID,
+            crate::state::provisioner::network_manager::SITE_ID,
+        ],
+    },
+    RequiredProperties {
+        resource_type: crate::state::provisioner::network_manager::NETWORKMANAGER_CONNECTION,
+        required: &[
+            "ConnectedDeviceId",
+            crate::state::provisioner::network_manager::DEVICE_ID,
+            crate::state::provisioner::network_manager::GLOBAL_NETWORK_ID,
+        ],
+    },
+    RequiredProperties {
+        resource_type: crate::state::provisioner::network_manager::NETWORKMANAGER_LINK_ASSOCIATION,
+        required: &[
+            crate::state::provisioner::network_manager::DEVICE_ID,
+            crate::state::provisioner::network_manager::GLOBAL_NETWORK_ID,
+            crate::state::provisioner::network_manager::LINK_ID,
+        ],
+    },
+    RequiredProperties {
+        resource_type:
+            crate::state::provisioner::network_manager::NETWORKMANAGER_TRANSIT_GATEWAY_REGISTRATION,
+        required: &[
+            crate::state::provisioner::network_manager::GLOBAL_NETWORK_ID,
+            crate::state::provisioner::network_manager::TRANSIT_GATEWAY_ARN,
+        ],
+    },
+    RequiredProperties {
+        resource_type:
+            crate::state::provisioner::network_manager::NETWORKMANAGER_CUSTOMER_GATEWAY_ASSOCIATION,
+        required: &[
+            crate::state::provisioner::network_manager::CUSTOMER_GATEWAY_ARN,
+            crate::state::provisioner::network_manager::DEVICE_ID,
+            crate::state::provisioner::network_manager::GLOBAL_NETWORK_ID,
+        ],
+    },
     // `AWS::Athena::PreparedStatement` IS a statement prepared for the queries of ONE workgroup:
     // the statement's own name, the workgroup it belongs to and the SQL it is prepared from are
     // each published "Required: Yes" and are the members `CreatePreparedStatement` declares

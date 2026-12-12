@@ -100,6 +100,35 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &["Pattern", "DomainName", "DomainOwner"]
         }
         IAM_ACCESS_KEY => &["Serial", "UserName"],
+        // The `AWS::NetworkManager::*` objects keep what their own `Update…` takes no member
+        // for. A link keeps the SITE it sits at (`UpdateLink` takes a link's description, type,
+        // bandwidth and provider and nothing else) and a connection keeps the two DEVICES it
+        // joins (`UpdateConnection` takes the links and the description alone), so a declaration
+        // re-pointing one asks for a DIFFERENT object, which CloudFormation replaces. Every one
+        // of the five keeps its TAG SET for the same reason: that service changes a live
+        // object's tags through its own `TagResource`/`UntagResource`, which no arm of this
+        // catalogue calls yet, so a changed tag set replaces the object rather than being
+        // reported as applied where nothing applied it. (Each type's identity parts are
+        // create-only by construction, as the note above says, and the three BINDINGS have no
+        // update at all — a customer gateway association's device and link are its whole
+        // remaining content.)
+        crate::state::provisioner::network_manager::NETWORKMANAGER_GLOBAL_NETWORK
+        | crate::state::provisioner::network_manager::NETWORKMANAGER_SITE
+        | crate::state::provisioner::network_manager::NETWORKMANAGER_DEVICE => &["Tags"],
+        crate::state::provisioner::network_manager::NETWORKMANAGER_LINK => {
+            &[crate::state::provisioner::network_manager::SITE_ID, "Tags"]
+        }
+        crate::state::provisioner::network_manager::NETWORKMANAGER_CONNECTION => &[
+            "ConnectedDeviceId",
+            crate::state::provisioner::network_manager::DEVICE_ID,
+            "Tags",
+        ],
+        crate::state::provisioner::network_manager::NETWORKMANAGER_CUSTOMER_GATEWAY_ASSOCIATION => {
+            &[
+                crate::state::provisioner::network_manager::DEVICE_ID,
+                crate::state::provisioner::network_manager::LINK_ID,
+            ]
+        }
         // An `AWS::Budgets::Budget` keeps the NOTIFICATIONS it was created with: AWS Budgets
         // attaches them with the budget (`CreateBudget$NotificationsWithSubscribers`) and
         // `UpdateBudget` carries no member for them at all — a notification that exists is

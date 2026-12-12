@@ -89,6 +89,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         return Some(attribute);
     }
     let identifier = match resource_type {
+        // The AWS Network Manager GLOBAL NETWORK, identified by the `Id` that service MINTS:
+        // `CreateGlobalNetwork` takes no identifier at all, "Ref returns the global network
+        // id", and that id is the `GlobalNetworkId` every operation of that service about
+        // anything inside the network takes. (The four objects inside one and the three
+        // bindings over them have COMPOSITE primary identifiers, which `recorded_identity`
+        // answers above.)
+        crate::state::provisioner::network_manager::NETWORKMANAGER_GLOBAL_NETWORK => "Id",
         // "Ref returns the topic ARN"; the queue URL; the activity ARN.
         SNS_TOPIC => "TopicArn",
         SQS_QUEUE => "QueueUrl",

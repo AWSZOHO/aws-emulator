@@ -1177,11 +1177,19 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::NetworkFirewall::FirewallPolicy",
     "AWS::NetworkFirewall::LoggingConfiguration",
     "AWS::NetworkFirewall::RuleGroup",
-    // AWS Network Manager
-    "AWS::NetworkManager::Device",
-    "AWS::NetworkManager::GlobalNetwork",
-    "AWS::NetworkManager::Link",
-    "AWS::NetworkManager::Site",
+    // AWS Network Manager. The global network, the site, the device and the link are created in
+    // the owning service (`super::provisioner::network_manager`) — `CreateGlobalNetwork` POST
+    // /global-networks and its matching `Create…` under that global network — as are the
+    // device-to-device CONNECTION and the three bindings a template declares over them:
+    // `AssociateLink`, `RegisterTransitGateway` and `AssociateCustomerGateway`.
+    crate::state::provisioner::network_manager::NETWORKMANAGER_DEVICE,
+    crate::state::provisioner::network_manager::NETWORKMANAGER_GLOBAL_NETWORK,
+    crate::state::provisioner::network_manager::NETWORKMANAGER_LINK,
+    crate::state::provisioner::network_manager::NETWORKMANAGER_SITE,
+    crate::state::provisioner::network_manager::NETWORKMANAGER_CONNECTION,
+    crate::state::provisioner::network_manager::NETWORKMANAGER_CUSTOMER_GATEWAY_ASSOCIATION,
+    crate::state::provisioner::network_manager::NETWORKMANAGER_LINK_ASSOCIATION,
+    crate::state::provisioner::network_manager::NETWORKMANAGER_TRANSIT_GATEWAY_REGISTRATION,
     // AWS Network Security Manager. All four entities are created in the owning service
     // (`super::provisioner`): `CreateRule` POST /rules, `CreateTemplate` POST /templates,
     // `CreatePolicy` POST /policies and `CreateScope` POST /scopes.

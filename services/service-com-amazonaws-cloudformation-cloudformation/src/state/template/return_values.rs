@@ -1468,6 +1468,21 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // declaration states, which is what every Athena call on one takes.)
         || resource_type == crate::state::provisioning::athena_resources::ATHENA_NAMED_QUERY
         || resource_type == FIS_EXPERIMENT_TEMPLATE
+        // The five `AWS::NetworkManager::*` types that are OBJECTS of AWS Network Manager are
+        // five more: `CreateGlobalNetwork` takes no identifier at all and answers the
+        // `GlobalNetworkId` that service minted ("Ref returns the global network id"), and
+        // `CreateSite`, `CreateDevice`, `CreateLink` and `CreateConnection` each take the global
+        // network and no identifier of their own and answer the `…Id` it minted — which,
+        // together with the global network, is the type's primary identifier and what its `Ref`
+        // returns, so no declaration could carry it and no naming rule could recompute it
+        // ([`crate::state::provisioner::network_manager`]). (The three BINDINGS of that service
+        // are NOT: each is identified by exactly what its own declaration states
+        // ([`composite_identity_properties`]).)
+        || resource_type == crate::state::provisioner::network_manager::NETWORKMANAGER_GLOBAL_NETWORK
+        || resource_type == crate::state::provisioner::network_manager::NETWORKMANAGER_SITE
+        || resource_type == crate::state::provisioner::network_manager::NETWORKMANAGER_DEVICE
+        || resource_type == crate::state::provisioner::network_manager::NETWORKMANAGER_LINK
+        || resource_type == crate::state::provisioner::network_manager::NETWORKMANAGER_CONNECTION
         || resource_type == WAF_REGIONAL_IP_SET
         || resource_type == WAFV2_WEB_ACL
         || resource_type == WAFV2_RULE_GROUP
@@ -2844,6 +2859,38 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         }
         crate::state::provisioner::service_catalog_service_actions::SERVICECATALOG_SERVICE_ACTION_ASSOCIATION => {
             crate::state::provisioner::service_catalog_service_actions::SERVICE_ACTION_ASSOCIATION_IDENTITY
+        }
+        // The `AWS::NetworkManager::*` types, every one of which AWS Network Manager addresses
+        // through the GLOBAL NETWORK the object lives in: every operation of that service about
+        // one binds the `GlobalNetworkId` as its URI label, so no object's own id names it on
+        // its own. The three BINDINGS are the plain case — a device wired to a link, a transit
+        // gateway registered with the network and a customer gateway associated with a device
+        // are no objects of that service's own, it mints no identifier for one, and each
+        // declaration states every part of what identifies it. The four OBJECTS inside a global
+        // network are the AmplifyUIBuilder case above: that service mints their `…Id`, which the
+        // declaration cannot carry, so the row says what a client names one by while the
+        // identity in force is built from what the create answered
+        // ([`crate::state::provisioner::network_manager`]).
+        crate::state::provisioner::network_manager::NETWORKMANAGER_SITE => {
+            crate::state::provisioner::network_manager::SITE_IDENTITY
+        }
+        crate::state::provisioner::network_manager::NETWORKMANAGER_DEVICE => {
+            crate::state::provisioner::network_manager::DEVICE_IDENTITY
+        }
+        crate::state::provisioner::network_manager::NETWORKMANAGER_LINK => {
+            crate::state::provisioner::network_manager::LINK_IDENTITY
+        }
+        crate::state::provisioner::network_manager::NETWORKMANAGER_CONNECTION => {
+            crate::state::provisioner::network_manager::CONNECTION_IDENTITY
+        }
+        crate::state::provisioner::network_manager::NETWORKMANAGER_LINK_ASSOCIATION => {
+            crate::state::provisioner::network_manager::LINK_ASSOCIATION_IDENTITY
+        }
+        crate::state::provisioner::network_manager::NETWORKMANAGER_TRANSIT_GATEWAY_REGISTRATION => {
+            crate::state::provisioner::network_manager::TRANSIT_GATEWAY_REGISTRATION_IDENTITY
+        }
+        crate::state::provisioner::network_manager::NETWORKMANAGER_CUSTOMER_GATEWAY_ASSOCIATION => {
+            crate::state::provisioner::network_manager::CUSTOMER_GATEWAY_ASSOCIATION_IDENTITY
         }
         _ => &[],
     }

@@ -1754,6 +1754,19 @@ impl Provisioner {
             Self::NetworkSecurityManagerEntity(entity) => {
                 create_entity(ctx, region, entity, resource, propagated).await
             }
+            // The five `AWS::NetworkManager::*` types that are OBJECTS of that service each
+            // publish `Tags`, and each of their creates takes a `TagList` of its own, so an
+            // object a stack creates carries the tags CloudFormation gives it beside the ones
+            // its declaration asks for; the three BINDINGS take none, which that arm decides
+            // from the type it carries. BOXED, as the arms that reach a service through another
+            // of this emulator's own are, so this arm's future does not widen the one every
+            // create is polled through.
+            Self::NetworkManagerResource(kind) => {
+                Box::pin(create_network_manager_resource(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
             // Both `AWS::NeptuneGraph::*` types publish `Tags`, and each of their creates
             // takes a `TagMap` of its own, so a graph and a snapshot a stack creates each
             // carry the tags CloudFormation gives them beside the ones their declaration asks
@@ -2161,6 +2174,11 @@ impl Provisioner {
                 // ("Cannot use `aws:` as a prefix for a key") — so each of those resources
                 // carries the stack's own tags without the three.
                 | Self::LocationResource(_)
+                // AWS Network Manager refuses a tag key in the reserved namespace on every call
+                // that takes tags — the `Tags` list of each of its creates, `TagResource` and
+                // `UntagResource` alike, in the one check its own crate's tag validation makes
+                // — so each of those objects carries the stack's own tags without the three.
+                | Self::NetworkManagerResource(_)
         );
         // ...and a type whose registry SCHEMA states that it does not take CloudFormation's own
         // system tags is in the same position for a different reason: a resource type's schema

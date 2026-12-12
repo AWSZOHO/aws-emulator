@@ -1229,6 +1229,20 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // Each `AWS::NetworkManager::*` OBJECT's own `Update…` reconfigures the one the
+            // stack created, addressed by the identity the stack published, taking the members
+            // that call declares — so a changed declaration of one of them is applied to that
+            // object rather than replacing it. The three BINDINGS have no such call at all, so
+            // that arm reports nothing applied for one and a changed declaration replaces it
+            // ([`template::replacement_properties`]); so does a changed tag set, which that
+            // service writes through its own `TagResource`/`UntagResource` and no arm here
+            // calls yet.
+            Self::NetworkManagerResource(kind) => {
+                Box::pin(update_network_manager_resource(
+                    ctx, region, kind, resource, declared,
+                ))
+                .await
+            }
             // `UpdateHypervisor` reconfigures the hypervisor the stack imported, by the ARN
             // Backup Gateway minted for it, taking the host, the credentials, the name and the
             // log group — so a changed declaration of one of those is applied to that
