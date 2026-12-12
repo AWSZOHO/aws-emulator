@@ -301,10 +301,9 @@ impl Emulator {
         )
     }
 
-    /// The CNAME PREFIX the environment `environment_id` RESERVES — the one its
-    /// own launch took, which `CheckDNSAvailability` reports as unavailable.
-    /// `None` for an environment that reserves none (one a swap exchanged away
-    /// from), and for one this store never launched.
+    /// The CNAME PREFIX the environment `environment_id` RESERVES — the one whose
+    /// name it carries, which `CheckDNSAvailability` reports as unavailable.
+    /// `None` for a record this store never launched a name for.
     pub(crate) fn reserved_prefix(&self, environment_id: &str) -> Option<String> {
         self.store()
             .lock()

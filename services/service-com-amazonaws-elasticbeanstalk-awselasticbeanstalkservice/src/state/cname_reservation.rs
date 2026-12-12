@@ -8,14 +8,14 @@
 //! the name it forms is served at, and what every later launch asking for the same
 //! prefix is refused for and `CheckDNSAvailability` reports it as unavailable for.
 //!
-//! A reservation is RELEASED by the termination of the environment holding it, and
-//! by a `SwapEnvironmentCNAMEs`: the swap exchanges the two environments' NAMES
-//! without transferring either prefix's reservation, so afterwards both prefixes
-//! are available again while each name goes on being served by the environment
-//! that now carries it. WHICH environment answers at a name is therefore a
-//! different question from who reserves its prefix
-//! ([`environment_serving_cname_prefix`] against this one), and the two are kept
-//! apart. A prefix that cannot be a host name label reserves nothing at all.
+//! A reservation is RELEASED by the termination of the environment holding it,
+//! and by nothing else: a `SwapEnvironmentCNAMEs` exchanges the two environments'
+//! NAMES and carries each name's reservation across with it, so afterwards both
+//! prefixes are still held — each by the environment that now carries the name it
+//! forms — and neither is free for a later launch. What a swap does separate is
+//! the environment a NAME reaches from the one the environment's OWN address
+//! reaches ([`environment_at_own_address`]). A prefix that cannot be a host name
+//! label reserves nothing at all.
 //!
 //! All of it lives here, together, because `CheckDNSAvailability` reports on
 //! exactly the claim `CreateEnvironment` enforces, and the two must not disagree.
@@ -87,17 +87,17 @@ pub fn launch_cname_prefix(
 }
 
 /// The live environment in `store` that RESERVES the CNAME prefix `cname_prefix`
-/// in `region` — the one whose own launch took it, which is both what a later
+/// in `region` — the one carrying the name that prefix forms, whether its own
+/// launch took it or a swap handed it over, which is both what a later
 /// launch asking for that prefix is refused for and what `CheckDNSAvailability`
 /// reports the prefix as unavailable for: two environments cannot reserve one
 /// prefix.
 ///
-/// The reservation is the environment's OWN prefix and not the name it happens to
-/// be serving: a `SwapEnvironmentCNAMEs` exchanges two environments' names without
-/// transferring either reservation, so after one neither prefix is reserved by
-/// anybody — WHICH environment a name reaches is
-/// [`environment_serving_cname_prefix`]. A terminated environment reserves
-/// nothing either, so a prefix it held is free again.
+/// The reservation travels with the NAME it belongs to: a `SwapEnvironmentCNAMEs`
+/// exchanges two environments' names and carries each name's reservation across
+/// with it, so after one both prefixes are still reserved — each by the
+/// environment that now carries the name it forms. A terminated environment
+/// reserves nothing, so a prefix it held is free again.
 ///
 /// The CNAME that environment PUBLISHES is the one to name in a refusal
 /// ([`Environment::published_cname`]): the value every read of it reports, so
@@ -159,10 +159,9 @@ pub fn environment_serving_cname<'store>(
 /// The PREFIX inside its Region is what identifies the name
 /// ([`fully_qualified_cname`]): it is the first label and the Region is the
 /// second, so this is the same question [`environment_serving_cname`] answers,
-/// asked by a request rather than by a whole name. DELIBERATELY not the question
-/// [`environment_holding_cname_prefix`] answers: a `SwapEnvironmentCNAMEs` moves
-/// the name to the other environment and releases both reservations, so after one
-/// the name is served by an environment that reserves nothing.
+/// asked by a request rather than by a whole name — and the same hold
+/// [`environment_holding_cname_prefix`] reports on, read off the name an
+/// environment carries rather than off the reservation it holds.
 pub fn environment_serving_cname_prefix<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,
@@ -178,10 +177,11 @@ pub fn environment_serving_cname_prefix<'store>(
 /// `EnvironmentId`.
 ///
 /// DELIBERATELY not the question [`environment_serving_cname_prefix`] answers: a
-/// `SwapEnvironmentCNAMEs` moves the NAMES between two environments and moves
-/// neither environment, so after a swap the name is answered by the environment
-/// that received it while each environment's own address goes on reaching its own
-/// application. Keep the two predicates apart.
+/// `SwapEnvironmentCNAMEs` moves the NAMES between two environments, and each
+/// name's reservation with it, and moves neither environment, so after a swap the
+/// name is answered by the environment that received it while each environment's
+/// own address goes on reaching its own application. Keep the two predicates
+/// apart.
 pub fn environment_at_own_address<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,

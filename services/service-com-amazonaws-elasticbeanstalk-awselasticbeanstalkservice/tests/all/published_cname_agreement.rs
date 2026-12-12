@@ -22,7 +22,7 @@
 //! one the launch derives for itself, a prefix read back before the environment
 //! exists and after it is gone, the Region the prefix is asked about in, and a
 //! prefix that passes between two environments through `SwapEnvironmentCNAMEs` —
-//! which exchanges the names and RELEASES both reservations.
+//! which exchanges the names and carries each name's reservation with it.
 //!
 //! What each value's own FORM is holds in `fully_qualified_cname_form.rs` and
 //! `published_environment_name.rs`; this suite is about the two reads AGREEING.
@@ -328,10 +328,10 @@ async fn wait_for_status_in(emulator: &Emulator, row: &Row, expected: &str) {
     }
 }
 
-/// RULE: the name follows the NAME and not the environment, so after a
+/// RULE: the published value follows the NAME and not the environment, so after a
 /// `SwapEnvironmentCNAMEs` each environment publishes the name the other was
-/// reached at — and neither prefix's reservation travels with the name, so both
-/// prefixes report available while each name goes on being served by whichever
+/// reached at — and each prefix's reservation travels with its name, so both
+/// prefixes go on reporting unavailable while each name is served by whichever
 /// environment carries it now.
 #[tokio::test]
 async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
@@ -392,18 +392,18 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
             now_held, was_the_others,
             "case {case:?}: the swap gives {environment} the name the other was reached at"
         );
-        // Neither prefix's RESERVATION travelled with the name: the swap released
-        // both, so both report available while the names go on being served.
+        // Each prefix's RESERVATION travelled with its name: both are still
+        // held, by the environment carrying that name now, so the report names no
+        // CNAME for either while the names go on being served.
         let (available, named) = checked(&emulator, case, TEST_REGION, prefix).await;
         assert_eq!(
-            available, "true",
-            "case {case:?}: the swap released {prefix}, got {available}"
+            available, "false",
+            "case {case:?}: the swap left {prefix} held by the other environment, got {available}"
         );
         let name = name_of(case, TEST_REGION, prefix);
         assert_eq!(
-            named.as_deref(),
-            Some(name.as_str()),
-            "case {case:?}: a released prefix reserves the bare name that prefix forms, got \
+            named, None,
+            "case {case:?}: a prefix that is not available reserves no name for this caller, got \
              {named:?}"
         );
         assert_eq!(

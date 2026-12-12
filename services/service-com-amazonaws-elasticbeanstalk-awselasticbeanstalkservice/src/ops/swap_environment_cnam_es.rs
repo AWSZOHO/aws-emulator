@@ -3,8 +3,10 @@
 //! @op SwapEnvironmentCNAMEs
 //! Implemented: exchanges the NAME the two environments the request names carry,
 //! and with it the address this emulator answers that name's traffic at, so the
-//! other environment's application answers at the address a client holds; neither
-//! prefix RESERVATION travels, so the swap releases both. Answers with this
+//! other environment's application answers at the address a client holds; each
+//! name's prefix RESERVATION travels with the name it belongs to, so both
+//! prefixes stay held — each by the environment that now carries its name.
+//! Answers with this
 //! operation's empty result. This is
 //! the ONLY file to touch for this operation.
 //!
@@ -243,14 +245,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // holding either address goes on reaching the name it dialled, which
             // is now served by the other environment's application — the whole
             // point of the operation.
-            environment.cname = hold;
-            // The names move WITHOUT either prefix's RESERVATION: neither
-            // environment carries the prefix its own launch took any more, so
-            // both prefixes are available to a later launch and
-            // `CheckDNSAvailability` reports both as available
+            environment.cname = hold.cname;
+            // The prefix's RESERVATION travels WITH the name: exchanging the two
+            // names leaves each prefix held, by the environment that now carries
+            // the name it forms, so neither prefix is free for a later launch and
+            // `CheckDNSAvailability` reports both as unavailable
             // ([`crate::state::environment_holding_cname_prefix`]). A prefix no
             // swap moved stays reserved by the environment that took it.
-            environment.reserved_cname_prefix = None;
+            environment.reserved_cname_prefix = hold.reserved_cname_prefix;
             environment.date_updated = at;
         }
 
@@ -310,14 +312,27 @@ fn resolve(
         })
 }
 
+/// Everything one side of a swap hands the other: the NAME it carries, and the
+/// CNAME prefix RESERVATION that name belongs to.
+///
+/// The two travel together, because they are two readings of ONE hold: the name
+/// an environment answers at is the name its reserved prefix forms, so handing
+/// the name over without the reservation would leave a name served by an
+/// environment while `CheckDNSAvailability` reported its prefix free for the next
+/// launch to take.
+struct Hold {
+    /// [`crate::state::Environment::cname`] — the name the environment carries.
+    cname: String,
+    /// [`crate::state::Environment::reserved_cname_prefix`] — the prefix that
+    /// name's leftmost label is, as the launch that took it stated it.
+    reserved_cname_prefix: Option<String>,
+}
+
 /// What the stored environment `environment_id` hands over — the NAME it carries
 /// ([`crate::state::Environment::cname`]), and with it the address this emulator
 /// answers that name's traffic at, which is composed over the name
-/// ([`crate::state::Environment::published_cname`]) — if that environment can take
-/// part in a swap.
-///
-/// What does NOT travel with it is the prefix RESERVATION, which the swap releases
-/// on both sides.
+/// ([`crate::state::Environment::published_cname`]), and the RESERVATION of the
+/// prefix that name is formed from — if that environment can take part in a swap.
 ///
 /// "Ready: Environment is available to have an action performed on it, such as
 /// update or terminate" — an environment still launching, shutting down or
@@ -329,7 +344,7 @@ fn swappable_hold(
     store: &crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     selector: &Selector<'_>,
     environment_id: &str,
-) -> Result<String, SwapEnvironmentCNAMEsError> {
+) -> Result<Hold, SwapEnvironmentCNAMEsError> {
     // Defensive: `resolve` took this id from the store under the same lock, so
     // the record is there. The branch keeps the lookup honest rather than
     // asserting, and reports the side whose selector produced the id.
@@ -350,5 +365,8 @@ fn swappable_hold(
             ),
         ));
     }
-    Ok(environment.cname.clone())
+    Ok(Hold {
+        cname: environment.cname.clone(),
+        reserved_cname_prefix: environment.reserved_cname_prefix.clone(),
+    })
 }

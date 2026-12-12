@@ -22,8 +22,8 @@
 //! environments") moves each name between the two
 //! environments — so the application answering at a name a client holds
 //! changes, while each environment's own address goes on reaching its own — and it
-//! transfers neither prefix's RESERVATION, so afterwards `CheckDNSAvailability`
-//! reports both prefixes available.
+//! carries each prefix's RESERVATION across with the name it belongs to, so
+//! afterwards `CheckDNSAvailability` reports both prefixes unavailable.
 //!
 //! The rows span what the rule generalises over: which member published the
 //! address, whether the launch supplied the CNAME prefix or left it to be
@@ -347,10 +347,10 @@ async fn the_name_a_prefix_reserves_is_the_prefix_then_the_region() {
 
 /// RULE: a swap moves each NAME between the two environments — so the application
 /// answering at a name a client holds is the other environment's, while each
-/// environment's own address still reaches its own — and it transfers neither
-/// prefix's reservation, so both prefixes report available afterwards.
+/// environment's own address still reaches its own — and each prefix's reservation
+/// travels with its name, so both prefixes report unavailable afterwards.
 #[tokio::test]
-async fn a_swap_moves_each_address_and_releases_both_prefixes() {
+async fn a_swap_moves_each_name_and_keeps_both_prefixes_held() {
     let case = "a blue/green cut-over";
     let emulator = Emulator::with_object_storage();
     published(&emulator, case, "v-blue", &[]).await;
@@ -432,8 +432,9 @@ async fn a_swap_moves_each_address_and_releases_both_prefixes() {
         "case {case:?}: blue's own address still reaches blue's application"
     );
 
-    // And neither prefix's RESERVATION travelled with the name: both report
-    // available, each naming the name it forms.
+    // And each prefix's RESERVATION travelled with its name: both are still held
+    // — each by the other environment now — so neither reserves a name for this
+    // caller.
     for prefix in ["cutover-blue", "cutover-green"] {
         let answer = emulator
             .call("CheckDNSAvailability", &[("CNAMEPrefix", prefix)])
@@ -445,15 +446,14 @@ async fn a_swap_moves_each_address_and_releases_both_prefixes() {
         );
         assert_eq!(
             answer.expect("Available", case),
-            "true",
-            "case {case:?}: the swap released {prefix:?}, got {}",
+            "false",
+            "case {case:?}: the swap left {prefix:?} held by the other environment, got {}",
             answer.body
         );
-        assert_reserved_cname(
-            case,
-            answer.expect("FullyQualifiedCNAME", case),
-            TEST_REGION,
-            prefix,
+        assert!(
+            answer.value("FullyQualifiedCNAME").is_none(),
+            "case {case:?}: a prefix that is not available reserves no name ({prefix:?}), got {}",
+            answer.body
         );
     }
 }

@@ -2459,11 +2459,11 @@ pub struct Environment {
     /// `CheckDNSAvailability` reports as unavailable and what a launch asking for
     /// the same prefix is refused for ([`environment_holding_cname_prefix`]).
     ///
-    /// The prefix its own launch took. `None` for an environment that reserves
-    /// none: a `SwapEnvironmentCNAMEs` exchanges the two environments' NAMES
-    /// without transferring either prefix's reservation, so after one neither side
-    /// reserves a prefix and both prefixes are available again, while each goes on
-    /// serving the name it now carries.
+    /// The prefix the name it carries is formed from: the one its own launch took,
+    /// or the one a `SwapEnvironmentCNAMEs` handed it with the name it moved — the
+    /// reservation travels with the name, so after a swap each side reserves the
+    /// prefix of the name it now carries and neither prefix is free. `None` only
+    /// for a record no launch resolved a name for.
     pub reserved_cname_prefix: Option<String>,
     pub tier: Option<EnvironmentTier>,
     /// "A list of links to other environments in the same group", which an
