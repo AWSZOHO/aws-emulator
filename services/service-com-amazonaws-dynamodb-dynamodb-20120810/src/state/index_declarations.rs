@@ -18,10 +18,10 @@
 //!   ([`no_index_action_message`], [`one_index_action_message`]).
 //!
 //! Beside them, the two facts about an index COUNT and an index's leading key that every
-//! surface declaring a table's indexes states the same way: more indexes of one kind than
-//! a table may carry, named by that KIND rather than by the member that carried them
-//! ([`index_count_exceeds_limit_message`]), and a key schema that does not begin with the
-//! table's own partition key ([`index_leading_hash_key_message`]).
+//! surface declaring a table's indexes states the same way: more indexes of one KIND than a
+//! table may carry, in the sentence AWS words for that kind of index
+//! ([`IndexKind::count_exceeds_limit_message`]), and a key schema that does not begin with
+//! the table's own partition key ([`index_leading_hash_key_message`]).
 //!
 //! Both sentences open with the clause every refusal of a parameter value in this service
 //! carries ([`super::INVALID_PARAMETER_CLAUSE`]). `super` re-exports this module, so every
@@ -45,35 +45,68 @@ pub fn duplicate_index_name(name: &str) -> RequestError {
     RequestError::Validation(duplicate_index_name_message(name))
 }
 
-/// AWS's text for a request declaring more indexes of one kind than a table may carry.
-///
-/// Fixed but for the KIND of index whose count was broken and the limit that kind has: the
-/// defect is the COUNT, so the sentence states neither how many the request sent nor which
-/// index was the one too many — a caller learns which quota it broke and what the quota is.
-/// `index` is the kind of index in the SINGULAR, as the model names the element shape of
-/// the list that carried the declarations (`GlobalSecondaryIndex`, `LocalSecondaryIndex`,
-/// `VectorIndex`): the limit is on the indexes a table carries rather than on the length of
-/// one request member, so every member a kind of index is declared in — a create's own list
-/// and a restore's override of it — states the quota in those same words.
-pub fn index_count_exceeds_limit_message(index: &str, limit: usize) -> String {
-    format!("{INVALID_PARAMETER_CLAUSE}: {index} count exceeds the per-table limit of {limit}")
+/// The kinds of index a table carries, each of which states its per-table quota in the
+/// sentence AWS words for THAT kind: the quota is enforced the same way for all of them,
+/// but the refusal is not one shared sentence, so a kind never borrows another's wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexKind {
+    /// `CreateTable$GlobalSecondaryIndexes`, and the `GlobalSecondaryIndexOverride` of a
+    /// restore.
+    GlobalSecondary,
+    /// `CreateTable$LocalSecondaryIndexes`, and the `LocalSecondaryIndexOverride` of a
+    /// restore.
+    LocalSecondary,
+    /// `CreateTable$VectorIndexes`, and the `Create` action of `UpdateTable$VectorIndexUpdates`.
+    Vector,
 }
 
-/// Refuse a declaration of `count` indexes of the kind `index` names when a table carries
-/// at most `limit` of them — and admit every count up to it.
-pub fn check_index_count(index: &str, count: usize, limit: usize) -> Result<(), RequestError> {
+impl IndexKind {
+    /// AWS's text for a request declaring more indexes of this kind than a table may carry.
+    ///
+    /// Fixed but for the limit in force: the defect is the COUNT, so the sentence states
+    /// neither how many the request sent nor which index was the one too many — a caller
+    /// learns which quota it broke and what the quota is. The limit is on the indexes a
+    /// table CARRIES rather than on the length of one request member, so every member one
+    /// kind of index is declared in — a create's own list, a restore's override of it, an
+    /// index added later — states that kind's quota in these same words.
+    ///
+    /// The subject is the one AWS words for each kind: the local secondary quota counts
+    /// the indexes (`Number of LocalSecondaryIndexes exceeds per-table limit of <n>`), and
+    /// the global secondary and vector quotas state the kind's own count (`<Kind> count
+    /// exceeds the per-table limit of <n>`).
+    #[must_use]
+    pub fn count_exceeds_limit_message(self, limit: usize) -> String {
+        match self {
+            Self::LocalSecondary => format!(
+                "{INVALID_PARAMETER_CLAUSE}: Number of LocalSecondaryIndexes exceeds per-table \
+                 limit of {limit}"
+            ),
+            Self::GlobalSecondary => format!(
+                "{INVALID_PARAMETER_CLAUSE}: GlobalSecondaryIndex count exceeds the per-table \
+                 limit of {limit}"
+            ),
+            Self::Vector => format!(
+                "{INVALID_PARAMETER_CLAUSE}: VectorIndex count exceeds the per-table limit of \
+                 {limit}"
+            ),
+        }
+    }
+}
+
+/// Refuse a declaration of `count` indexes of the kind `kind` when a table carries at most
+/// `limit` of them — and admit every count up to it.
+pub fn check_index_count(
+    kind: IndexKind,
+    count: usize,
+    limit: usize,
+) -> Result<(), RequestError> {
     if count > limit {
-        return Err(RequestError::Validation(index_count_exceeds_limit_message(
-            index, limit,
-        )));
+        return Err(RequestError::Validation(
+            kind.count_exceeds_limit_message(limit),
+        ));
     }
     Ok(())
 }
-
-/// The kinds of secondary index a table carries, as the model names the element shape of
-/// each list they are declared in — which is how the sentence above names the quota.
-pub const GLOBAL_SECONDARY_INDEX: &str = "GlobalSecondaryIndex";
-pub const LOCAL_SECONDARY_INDEX: &str = "LocalSecondaryIndex";
 
 /// AWS's text for an index whose key schema does not LEAD with the table's own partition
 /// key, which a local secondary index's must: "the key schema must begin with the same

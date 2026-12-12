@@ -71,8 +71,9 @@ async fn refusal(router: &MultiServiceRouter, case: &str, operation: &str, body:
 // 1. A per-table index quota names the kind of index
 // ===========================================================================
 
-/// RULE: the refusal of a list past a per-table index quota names the KIND of index and the
-/// quota, and nothing of the member the list arrived in.
+/// RULE: the refusal of a list past a per-table index quota states the sentence AWS words
+/// for THAT kind of index, with the quota in force, and nothing of the member the list
+/// arrived in.
 #[tokio::test]
 async fn an_index_quota_refusal_names_the_kind_of_index_and_the_quota() {
     let router = emulator();
@@ -125,15 +126,26 @@ async fn an_index_quota_refusal_names_the_kind_of_index_and_the_quota() {
         })
     }
 
-    /// One row of the quota table: the member the declarations arrive in, the KIND of index
-    /// that member carries, the published quota for that kind, and how the declarations are
-    /// built.
+    /// One row of the quota table: the member the declarations arrive in, the sentence the
+    /// KIND of index that member carries states its quota in, the published quota for that
+    /// kind, and how the declarations are built.
     struct QuotaCase {
         case: &'static str,
         member: &'static str,
-        kind: &'static str,
+        stated: fn(usize) -> String,
         limit: usize,
         declarations: fn(usize) -> Value,
+    }
+
+    /// The sentence each kind of index states its per-table quota in: AWS words the local
+    /// secondary quota as a count of the indexes and the global secondary quota as that
+    /// kind's own count.
+    fn local_stated(limit: usize) -> String {
+        format!("{INVALID}: Number of LocalSecondaryIndexes exceeds per-table limit of {limit}")
+    }
+
+    fn global_stated(limit: usize) -> String {
+        format!("{INVALID}: GlobalSecondaryIndex count exceeds the per-table limit of {limit}")
     }
 
     // The rows span the kind of index, the member (a create's own list and a restore's
@@ -142,28 +154,28 @@ async fn an_index_quota_refusal_names_the_kind_of_index_and_the_quota() {
         QuotaCase {
             case: "a create's global secondary indexes",
             member: "GlobalSecondaryIndexes",
-            kind: "GlobalSecondaryIndex",
+            stated: global_stated,
             limit: 20,
             declarations: global_indexes,
         },
         QuotaCase {
             case: "a create's local secondary indexes",
             member: "LocalSecondaryIndexes",
-            kind: "LocalSecondaryIndex",
+            stated: local_stated,
             limit: 5,
             declarations: local_indexes,
         },
         QuotaCase {
             case: "a restore's global secondary index override",
             member: "GlobalSecondaryIndexOverride",
-            kind: "GlobalSecondaryIndex",
+            stated: global_stated,
             limit: 20,
             declarations: global_indexes,
         },
         QuotaCase {
             case: "a restore's local secondary index override",
             member: "LocalSecondaryIndexOverride",
-            kind: "LocalSecondaryIndex",
+            stated: local_stated,
             limit: 5,
             declarations: local_indexes,
         },
@@ -173,7 +185,7 @@ async fn an_index_quota_refusal_names_the_kind_of_index_and_the_quota() {
         let QuotaCase {
             case,
             member,
-            kind,
+            stated: owed,
             limit,
             declarations,
         } = row;
@@ -194,9 +206,9 @@ async fn an_index_quota_refusal_names_the_kind_of_index_and_the_quota() {
             let stated = refusal(&router, case, operation, request).await;
             assert_eq!(
                 stated,
-                format!("{INVALID}: {kind} count exceeds the per-table limit of {limit}"),
-                "case {case:?} with {count} indexes: expected the quota's own sentence naming \
-                 {kind}, got {stated:?}"
+                owed(limit),
+                "case {case:?} with {count} indexes: expected the quota's own sentence for that \
+                 kind of index, got {stated:?}"
             );
         }
     }

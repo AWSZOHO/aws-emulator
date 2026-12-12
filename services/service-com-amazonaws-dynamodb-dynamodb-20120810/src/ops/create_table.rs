@@ -876,7 +876,7 @@ impl<'d> DeclaredTable<'d> {
             )));
         }
         crate::state::check_index_count(
-            crate::state::GLOBAL_SECONDARY_INDEX,
+            crate::state::IndexKind::GlobalSecondary,
             self.global_secondary_indexes.len(),
             crate::state::MAX_GLOBAL_SECONDARY_INDEXES,
         )?;
@@ -892,7 +892,7 @@ impl<'d> DeclaredTable<'d> {
             }
         }
         crate::state::check_index_count(
-            crate::state::LOCAL_SECONDARY_INDEX,
+            crate::state::IndexKind::LocalSecondary,
             self.local_secondary_indexes.len(),
             crate::state::MAX_LOCAL_SECONDARY_INDEXES,
         )?;

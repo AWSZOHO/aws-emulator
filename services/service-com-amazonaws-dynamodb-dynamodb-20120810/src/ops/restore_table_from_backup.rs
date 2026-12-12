@@ -640,7 +640,7 @@ fn clamped_overrides(
     input: &RestoreTableFromBackupInput,
 ) -> Result<(), crate::state::RequestError> {
     crate::state::check_index_count(
-        crate::state::GLOBAL_SECONDARY_INDEX,
+        crate::state::IndexKind::GlobalSecondary,
         input
             .global_secondary_index_override
             .as_ref()
@@ -648,7 +648,7 @@ fn clamped_overrides(
         crate::state::MAX_GLOBAL_SECONDARY_INDEXES,
     )?;
     crate::state::check_index_count(
-        crate::state::LOCAL_SECONDARY_INDEX,
+        crate::state::IndexKind::LocalSecondary,
         input
             .local_secondary_index_override
             .as_ref()
