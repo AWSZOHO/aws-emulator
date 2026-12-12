@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service names the exceptions it answers on the wire: it does not.
+//! How this service names the exceptions it answers on the wire: in ONE header, on the
+//! operations AWS serves through its shared tagging layer, and nowhere else.
 //!
-//! AmplifyUIBuilder answers a refused call with the status and a `message`, and with NO
-//! error-type discriminator — neither the `x-amzn-errortype` header restJson1 resolves an
-//! error shape from, nor a `__type` / `code` / `Code` member in the body:
+//! AmplifyUIBuilder answers a refused call on one of its app-environment resources with the
+//! status and a `message`, and with NO error-type discriminator — neither the
+//! `x-amzn-errortype` header restJson1 resolves an error shape from, nor a `__type` /
+//! `code` / `Code` member in the body:
 //!
 //! ```json
 //! HTTP/1.1 404 Not Found
@@ -13,17 +15,35 @@
 //! {"message":"The item specified was not found"}
 //! ```
 //!
-//! A client therefore classifies the failure by STATUS: botocore, finding no code in
+//! A client therefore classifies such a failure by STATUS: botocore, finding no code in
 //! either place, reports `Error.Code` as the bare status string (`"404"`, `"400"`,
 //! `"409"`) rather than a shape name, and the SDK's modelled-exception classes never
 //! match. The emulator's framework renderer, by contrast, writes the discriminator in both
 //! places for every modelled error, so the same refusal arrives typed — and a client
 //! written against either one mishandles the other.
 //!
-//! This module removes the discriminator from every failure this service answers.
-//! Everything else about the response is left exactly as the framework rendered it: the
-//! status, the `message`, every other member and every other header, and the whole success
-//! path.
+//! The ARN-addressed TAGGING operations ([`TAGGING_SURFACE`]) are not answered by that
+//! application layer but by the tagging layer AWS fronts every service's tag API with, and
+//! a refusal of one of those NAMES a shape in the `x-amzn-errortype` header — the shape THAT
+//! layer declares for the class ([`TAGGING_LAYER_SHAPES`]), beside the sentence that layer
+//! states — while the body carries the `message` alone:
+//!
+//! ```json
+//! HTTP/1.1 404 Not Found
+//! content-type: application/json; charset=utf-8
+//! x-amzn-errortype: NotFoundException
+//!
+//! {"message":"Resource was not found"}
+//! ```
+//!
+//! So an SDK's `catch ResourceNotFoundException` fires on a tagging call, which is what an
+//! idempotent-delete branch keys on, while an app-environment resource call stays untyped.
+//!
+//! This module therefore removes the discriminator the framework wrote from the BODY of
+//! every failure this service answers, and the `x-amzn-errortype` header from every failure
+//! except the tagging surface's. Everything else about the response is left exactly as the
+//! framework rendered it: the status, the `message`, every other member and every other
+//! header, and the whole success path.
 //!
 //! What it deliberately leaves typed is the one code that is NOT an AmplifyUIBuilder error
 //! at all (see [`EMULATOR_SIGNALS`]): the scaffold's `NotImplemented` (501) is the
@@ -84,6 +104,52 @@ const EMULATOR_SIGNALS: [&str; 1] = ["NotImplemented"];
 /// The response header restJson1 resolves an error shape from.
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 
+/// The operations AWS serves through the tagging layer it fronts every service's tag API
+/// with: the three this model binds to `/tags/{resourceArn}`, each addressing a resource by
+/// its ARN alone
+/// (`smithy_query(query="operation",operation="ListTagsForResource,TagResource,UntagResource",model_path="services/service-com-amazonaws-amplifyuibuilder-amplifyuibuilder/smithy-model/com-amazonaws-amplifyuibuilder-amplifyuibuilder.json")`).
+///
+/// Recorded behaviour: a refusal of one of these carries the `x-amzn-errortype` header,
+/// naming the shape THAT layer declares ([`TAGGING_LAYER_SHAPES`]), while a refusal of one of
+/// this service's own app-environment resource calls carries no code in either place. The
+/// names are the modelled operation names, which is what the protocol resolves as a routing
+/// key, so this list is keyed by the same spelling the routing table is.
+const TAGGING_SURFACE: [&str; 3] = ["ListTagsForResource", "TagResource", "UntagResource"];
+
+/// What the tagging layer calls a refusal class this service's model declares under another
+/// name: the modelled shape a handler raised, and the shape that layer answers it as.
+///
+/// Recorded behaviour: an ARN that names no live resource is answered `NotFoundException` —
+/// the not-found shape AWS's shared tagging layer declares, which this service's model does
+/// not (its own resource calls answer `ResourceNotFoundException`, which is what a handler of
+/// this crate raises to pick the status and the message of the class) — beside the sentence
+/// that layer states for an absent resource
+/// ([`crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE`]).
+///
+/// Every other class a tagging call can be refused with keeps the shape the model declares
+/// for it, which is what the framework rendered: nothing recorded shows that layer naming
+/// those differently, so restating them would be a guess.
+const TAGGING_LAYER_SHAPES: [(&str, &str); 1] =
+    [("ResourceNotFoundException", "NotFoundException")];
+
+/// Whether a refusal of the operation `routing_key` names its exception shape on the wire —
+/// that is, whether it is answered by the tagging layer ([`TAGGING_SURFACE`]) rather than by
+/// this service's own application layer.
+fn names_its_shape(routing_key: &str) -> bool {
+    TAGGING_SURFACE.contains(&routing_key)
+}
+
+/// `resp` naming the shape the TAGGING layer answers the rendered class as
+/// ([`TAGGING_LAYER_SHAPES`]), in the header and in the body alike, so the two never name two
+/// shapes; a class that layer answers under the modelled name is returned untouched.
+fn as_the_tagging_layer_names_it(resp: RtResponse) -> RtResponse {
+    TAGGING_LAYER_SHAPES
+        .iter()
+        .fold(resp, |resp, (modelled, named)| {
+            ::service_common::error_type_locator::with_restated_error_shape(resp, modelled, named)
+        })
+}
+
 /// The body members that carry an error-type discriminator on the JSON protocols, in the
 /// order botocore consults them: `__type` is what this emulator's restJson1 renderer
 /// writes, and `code` / `Code` are the spellings the same parser also accepts.
@@ -130,25 +196,37 @@ fn without_discriminator(body: &[u8], header_code: Option<&str>) -> Option<Vec<u
 }
 
 /// The response as AmplifyUIBuilder answers it: an error body with no error-type
-/// discriminator in it, and no `x-amzn-errortype` header beside it.
+/// discriminator in it, and no `x-amzn-errortype` header beside it — unless the answering
+/// operation is one the tagging layer serves (`shaped`, from [`names_its_shape`]), whose
+/// refusal names that layer's own shape in the header
+/// ([`as_the_tagging_layer_names_it`]).
 ///
 /// A response that is not a failure, or that reports one of the emulator's own signals
 /// rather than an answer of this service (see [`without_discriminator`]), is returned
 /// untouched — status, headers and every byte of the body exactly as the renderer wrote
 /// them.
-pub fn untyped(mut resp: RtResponse) -> RtResponse {
+pub fn untyped(mut resp: RtResponse, shaped: bool) -> RtResponse {
     if resp.status().as_u16() < 400 {
         return resp;
     }
     // The header and the body are two independent places a client reads the code from, so
-    // each is removed on its own: a failure whose body is absent, streamed or not JSON
-    // still loses the header when the header names an answer of this service.
+    // each is treated on its own: a failure whose body is absent, streamed or not JSON
+    // still loses the header when the header names an answer of this service, and a
+    // refusal that KEEPS the header still carries the `message` alone in its body.
     let header_code = resp.headers().get(ERROR_TYPE_HEADER).map(str::to_string);
     if header_code
         .as_deref()
         .is_some_and(|code| !is_emulator_signal(code))
     {
-        resp.headers_mut().remove(ERROR_TYPE_HEADER);
+        resp = if shaped {
+            // Restated BEFORE the body's discriminator is dropped below: the restatement
+            // reads the shape out of the BODY, so the header and the body can never end up
+            // naming two shapes.
+            as_the_tagging_layer_names_it(resp)
+        } else {
+            resp.headers_mut().remove(ERROR_TYPE_HEADER);
+            resp
+        };
     }
     let rewritten = {
         // An error body is built in memory by its renderer, so the bytes are readable
@@ -171,16 +249,19 @@ pub fn untyped(mut resp: RtResponse) -> RtResponse {
     resp
 }
 
-/// The operation this wrapper serves `req` with: the one its own routing key names, out of
-/// the table of operations served behind the layer that validates a request's BODY
-/// ([`crate::service::request_validation`]).
+/// The operation this wrapper serves `req` with and the key that named it: the operation its
+/// own routing key names, out of the table of operations served behind the layer that
+/// validates a request's BODY ([`crate::service::request_validation`]).
+///
+/// The KEY travels with it because which layer answers a refusal of that operation is read
+/// off it ([`names_its_shape`]).
 fn modeled_operation<'s>(
     behind: &'s OperationRoutingTable,
     svc: &'s dyn Service,
     req: &'s RtRequest,
-) -> Option<&'s dyn ErasedOperation> {
+) -> Option<(&'s str, &'s dyn ErasedOperation)> {
     let key = svc.definition().protocol().routing_key(req).ok()?;
-    behind.get(key)
+    behind.get(key).map(|operation| (key, operation))
 }
 
 /// Serves a modelled operation through the framework exactly as the routing table would —
@@ -226,7 +307,7 @@ impl ErasedOperation for UntypedErrorOperation {
             // receives, so it has to be computed over the final body rather than over one
             // a later step rewrites.
             let answered = match modeled_operation(&self.behind, svc, req) {
-                Some(op) => untyped(op.run(svc, req, ctx).await),
+                Some((key, op)) => untyped(op.run(svc, req, ctx).await, names_its_shape(key)),
                 // Unreachable through `Service::override_operation`, which claims a
                 // request only when this wrapper serves its key; answered as the
                 // framework answers an unroutable request rather than guessed at.
@@ -406,7 +487,7 @@ mod tests {
         );
         resp.headers_mut()
             .insert(ERROR_TYPE_HEADER, "ResourceNotFoundException");
-        let answered = untyped(resp);
+        let answered = untyped(resp, false);
         assert_eq!(
             answered.status().as_u16(),
             404,
@@ -427,10 +508,13 @@ mod tests {
         );
 
         let success = r#"{"id":"kept"}"#;
-        let answered = untyped(RtResponse::new(
-            aws_smithy_runtime_api::http::StatusCode::try_from(200u16).expect("200"),
-            SdkBody::from(success),
-        ));
+        let answered = untyped(
+            RtResponse::new(
+                aws_smithy_runtime_api::http::StatusCode::try_from(200u16).expect("200"),
+                SdkBody::from(success),
+            ),
+            false,
+        );
         assert_eq!(
             answered.body().bytes().expect("bytes"),
             success.as_bytes(),
@@ -453,7 +537,7 @@ mod tests {
                 SdkBody::from(body),
             );
             resp.headers_mut().insert(ERROR_TYPE_HEADER, code);
-            let answered = untyped(resp);
+            let answered = untyped(resp, false);
             assert_eq!(
                 answered.headers().get(ERROR_TYPE_HEADER).is_some(),
                 kept,
@@ -461,5 +545,96 @@ mod tests {
                 answered.headers().get(ERROR_TYPE_HEADER)
             );
         }
+    }
+
+    /// Which operations the tagging layer answers for, read off the operation name alone:
+    /// the three the model binds to `/tags/{resourceArn}` and no other, whichever surface an
+    /// operation of a similar name belongs to.
+    #[test]
+    fn only_the_arn_addressed_tagging_operations_name_their_shape() {
+        for (case, operation, shaped) in [
+            ("the tag reader", "ListTagsForResource", true),
+            ("the tag write", "TagResource", true),
+            ("the tag removal", "UntagResource", true),
+            ("a resource read", "GetForm", false),
+            ("a resource create", "CreateForm", false),
+            ("a resource delete", "DeleteComponent", false),
+            ("a collection read", "ListForms", false),
+            ("a token exchange", "ExchangeCodeForToken", false),
+            ("no operation at all", "", false),
+        ] {
+            let actual = names_its_shape(operation);
+            assert_eq!(
+                actual, shaped,
+                "case {case:?} ({operation:?}): expected names_its_shape == {shaped}, got \
+                 {actual}"
+            );
+        }
+    }
+
+    /// A refusal of an operation the tagging layer serves KEEPS the `x-amzn-errortype`
+    /// header, naming the shape THAT layer answers the class as, and still carries the
+    /// `message` alone in its body — one row per class such a call can be refused with, at
+    /// the status the model declares for it, with the one class the layer renames first.
+    #[test]
+    fn a_tagging_refusal_keeps_the_header_and_drops_the_body_discriminator() {
+        // (the shape the handler raised, the status, the shape the tagging layer answers)
+        for (code, status, named) in [
+            ("ResourceNotFoundException", 404u16, "NotFoundException"),
+            (
+                "InvalidParameterException",
+                400,
+                "InvalidParameterException",
+            ),
+            ("ThrottlingException", 429, "ThrottlingException"),
+            ("UnauthorizedException", 401, "UnauthorizedException"),
+            ("InternalServerException", 500, "InternalServerException"),
+        ] {
+            let body = format!(r#"{{"__type":"{code}","message":"Resource was not found"}}"#);
+            let mut resp = RtResponse::new(
+                aws_smithy_runtime_api::http::StatusCode::try_from(status).expect("a status"),
+                SdkBody::from(body),
+            );
+            resp.headers_mut().insert(ERROR_TYPE_HEADER, code);
+            let answered = untyped(resp, true);
+            assert_eq!(
+                answered.headers().get(ERROR_TYPE_HEADER),
+                Some(named),
+                "case {code:?} at {status}: the refusal must name {named:?}, got {:?}",
+                answered.headers().get(ERROR_TYPE_HEADER)
+            );
+            let document = decoded(answered.body().bytes().expect("bytes"));
+            assert!(
+                DISCRIMINATOR_MEMBERS
+                    .iter()
+                    .all(|member| document.get(*member).is_none()),
+                "case {code:?} at {status}: the body must carry no discriminator member, got \
+                 {document:?}"
+            );
+            assert_eq!(
+                document.get("message").and_then(Value::as_str),
+                Some("Resource was not found"),
+                "case {code:?} at {status}: the message must survive, got {document:?}"
+            );
+        }
+    }
+
+    /// A SUCCESS of an operation the tagging layer serves is untouched, like every other
+    /// success: the shape it names is about how a REFUSAL is answered.
+    #[test]
+    fn a_tagging_success_is_untouched() {
+        let success = r#"{"tags":{"owner":"platform"}}"#;
+        let answered = untyped(
+            RtResponse::new(
+                aws_smithy_runtime_api::http::StatusCode::try_from(200u16).expect("200"),
+                SdkBody::from(success),
+            ),
+            true,
+        );
+        assert_eq!(
+            answered.body().bytes().expect("bytes"),
+            success.as_bytes(),
+            "a success body must be byte-identical"
+        );
     }
 }

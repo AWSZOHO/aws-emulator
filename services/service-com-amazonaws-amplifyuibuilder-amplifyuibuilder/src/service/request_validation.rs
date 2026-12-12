@@ -27,6 +27,25 @@
 //! issue entry per offending member keyed by that member's full dotted path, the value it
 //! carried, and the values the member's target enum declares.
 //!
+//! A member of the BODY's OWN shape — one the request carries directly on the member the
+//! body is bound to, rather than inside a structure or a collection nested in it — is named
+//! by a field of its own as well, keyed by its full dotted member path and carrying that
+//! member's issue:
+//!
+//! ```json
+//! {"errors":{"message":"One or more request parameters were not valid",
+//!            "fields":{"<the input member the body is bound to>":{"message":"…","value":…},
+//!                      "<that member>.<the offending member>":{
+//!                          "message":"should be one of the following; ['<admitted>']",
+//!                          "value":"<what was sent>"}}}}
+//! ```
+//!
+//! which is the machine-readable half of the refusal: a client reads `errors.fields` to tell
+//! WHICH input member was rejected, and the prose of a message cannot say it. A member
+//! reached through a nested structure gets no such field — the recorded refusal of one
+//! carries the bound member's field alone, describing the offending member inside its issues
+//! text.
+//!
 //! The rule that PLACES a violation — which half of the request carried the refused value —
 //! the walk that finds the violations, and the per-operation seam that can tell the two
 //! halves apart are the shared ones ([`::service_common::front_door`]), which is also the
@@ -118,10 +137,11 @@ fn submitted(violation: &Violation, echo: &SubmittedEcho) -> Option<String> {
     }
 }
 
-/// The input member one violation sits under and the issue entry describing it, or `None`
-/// when the violation is not one this layer words: not an enum's value set, or a value it
-/// may not quote (a `@sensitive` member's, or one with no submitted value at all).
-fn issue<'v>(violation: &'v Violation, echo: &SubmittedEcho) -> Option<(&'v str, Value)> {
+/// What one issue states about the member it is about: the values that member admits, and
+/// the value the caller sent for it — or `None` when the violation is not one this layer
+/// words: not an enum's value set, or a value it may not quote (a `@sensitive` member's, or
+/// one with no submitted value at all).
+fn described(violation: &Violation, echo: &SubmittedEcho) -> Option<Value> {
     let ViolationKind::EnumValue(allowed) = &violation.kind else {
         return None;
     };
@@ -129,17 +149,24 @@ fn issue<'v>(violation: &'v Violation, echo: &SubmittedEcho) -> Option<(&'v str,
         return None;
     }
     let sent = submitted(violation, echo)?;
-    // A violation's dotted path starts at the top-level input member the whole subtree
-    // hangs off, which is the field the document names.
-    let member = violation.path.split('.').next()?;
     let mut described = Map::new();
     described.insert(
         MESSAGE_MEMBER.to_string(),
         Value::String(format!("{ONE_OF_PREFIX}{}", admitted(allowed))),
     );
     described.insert(VALUE_MEMBER.to_string(), Value::String(sent));
+    Some(Value::Object(described))
+}
+
+/// The input member one violation sits under and the issue entry describing it, or `None`
+/// when the violation is not one this layer words (see [`described`]).
+fn issue<'v>(violation: &'v Violation, echo: &SubmittedEcho) -> Option<(&'v str, Value)> {
+    let described = described(violation, echo)?;
+    // A violation's dotted path starts at the top-level input member the whole subtree
+    // hangs off, which is the field the document names.
+    let member = violation.path.split('.').next()?;
     let mut entry = Map::new();
-    entry.insert(violation.path.clone(), Value::Object(described));
+    entry.insert(violation.path.clone(), described);
     Some((member, Value::Object(entry)))
 }
 
@@ -164,6 +191,47 @@ fn member_as_sent(member: &str, req: &RtRequest, input_schema: &Schema) -> Optio
         return Some(body);
     }
     body.get(member).cloned()
+}
+
+/// The fields a refused body names for the offending members of the BODY's own shape: one
+/// entry per violated member the request carries directly on the member the body is bound
+/// to, keyed by that member's FULL dotted input member path and carrying the member's own
+/// issue ([`described`]) — what it admits, and the value the caller sent for it.
+///
+/// Recorded behaviour, and the machine-readable half of the refusal: a client (and the
+/// Amplify Studio console) reads `errors.fields` to tell WHICH input member was rejected,
+/// which the prose of a message cannot say. A member reached THROUGH a nested structure or a
+/// collection inside the body is not named here — the recorded refusal of such a member
+/// carries the field of the member the body is bound to and nothing else, and describes the
+/// offending member inside that field's issues text instead ([`document`]).
+fn offending_members(
+    refused: &[(Violation, SubmittedEcho)],
+    input_schema: &Schema,
+) -> Map<String, Value> {
+    let mut fields = Map::new();
+    for (violation, echo) in refused {
+        if !is_a_member_of_the_body(input_schema, &violation.path) {
+            continue;
+        }
+        if let Some(described) = described(violation, echo) {
+            fields.insert(violation.path.clone(), described);
+        }
+    }
+    fields
+}
+
+/// Whether `violation_path` names a member of the BODY's own shape rather than one reached
+/// through something inside it: the member the body is bound to, then one member name, and
+/// nothing further (`formToCreate.formActionType`, but not
+/// `codegenJobToCreate.renderConfig.react.module`).
+fn is_a_member_of_the_body(input_schema: &Schema, violation_path: &str) -> bool {
+    let mut segments = violation_path.split('.');
+    let Some(bound) = segments.next() else {
+        return false;
+    };
+    segments.next().is_some()
+        && segments.next().is_none()
+        && is_the_whole_body(input_schema, bound)
 }
 
 /// The document this layer answers for `refused`, or `None` when the refusal is not one it
@@ -206,6 +274,9 @@ fn document(
         }
         fields.insert(member.to_string(), Value::Object(field));
     }
+    // Beside the field of the member the body is bound to, each offending member of that
+    // member's OWN shape is named by its full dotted path ([`offending_members`]).
+    fields.extend(offending_members(refused, input_schema));
     let mut errors = Map::new();
     errors.insert(
         MESSAGE_MEMBER.to_string(),
@@ -695,6 +766,103 @@ mod tests {
                 is_the_whole_body(schema, member),
                 whole,
                 "case {case:?}: expected the whole body={whole}"
+            );
+        }
+    }
+
+    /// Which violated member gets a field of its OWN: one the request carries directly on
+    /// the member the body is bound to, and no other — the rows differ along the DEPTH of the
+    /// path, which half of the request carries it, and whether the first segment is the bound
+    /// member at all.
+    #[test]
+    fn only_a_member_of_the_bodys_own_shape_is_named_by_its_path() {
+        let schema = input_schema();
+        for (case, violated, named) in [
+            ("a member of the body's own shape", "codegenJobToCreate.renderConfig", true),
+            (
+                "a member of a nested structure",
+                "codegenJobToCreate.renderConfig.react.module",
+                false,
+            ),
+            (
+                "a member reached through a map entry",
+                "codegenJobToCreate.genericDataSchema.models.Note.member.fields",
+                false,
+            ),
+            ("the bound member itself", "codegenJobToCreate", false),
+            ("a path label", "appId", false),
+            ("a member of something the body is not bound to", "appId.nope", false),
+            ("nothing at all", "", false),
+        ] {
+            let actual = is_a_member_of_the_body(schema, violated);
+            assert_eq!(
+                actual, named,
+                "case {case:?} ({violated:?}): expected a field of its own = {named}, got \
+                 {actual}"
+            );
+        }
+    }
+
+    /// A member of the body's own shape is named by its full dotted path, carrying what it
+    /// admits and what was sent; a member reached through a nested structure is named only
+    /// inside the bound member's issues text, so the document keys stay the bound member's.
+    #[test]
+    fn a_member_of_the_bodys_own_shape_is_a_field_of_its_own() {
+        // (case, the violated path, the values it admits, what was sent, its own field)
+        let rows: [(&str, &str, &[&str], &str, bool); 3] = [
+            (
+                "a two-value enum on the body itself",
+                "codegenJobToCreate.autoGenerateForms",
+                &["create", "update"],
+                "destroy",
+                true,
+            ),
+            (
+                "a one-value enum of a nested structure",
+                "codegenJobToCreate.genericDataSchema.dataSourceType",
+                &["DataStore"],
+                "Relational",
+                false,
+            ),
+            (
+                "an enum reached through a map entry",
+                "codegenJobToCreate.genericDataSchema.models.Note.member.fields.id.member\
+                 .dataType",
+                &["ID", "String"],
+                "Decimal",
+                false,
+            ),
+        ];
+
+        for (case, violated, allowed, sent, own) in rows {
+            let refused = [out_of_enum(violated, allowed, sent)];
+            let document = document_for(&refused, "{}");
+            let fields = document["errors"][FIELDS_MEMBER]
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: expected the fields: {document:?}"));
+            assert_eq!(
+                fields.contains_key(violated),
+                own,
+                "case {case:?}: expected a field keyed {violated:?} = {own}, got {fields:?}"
+            );
+            if own {
+                let quoted: Vec<String> =
+                    allowed.iter().map(|value| format!("'{value}'")).collect();
+                assert_eq!(
+                    fields[violated],
+                    serde_json::json!({
+                        MESSAGE_MEMBER: format!("{ONE_OF_PREFIX}[{}]", quoted.join(", ")),
+                        VALUE_MEMBER: sent,
+                    }),
+                    "case {case:?}: the member's own field must state what it admits and what \
+                     was sent, got {:?}",
+                    fields[violated]
+                );
+            }
+            // The bound member's field is there either way, with the issue inside it.
+            assert!(
+                fields.contains_key("codegenJobToCreate"),
+                "case {case:?}: the bound member's field must stand, got {fields:?}"
             );
         }
     }

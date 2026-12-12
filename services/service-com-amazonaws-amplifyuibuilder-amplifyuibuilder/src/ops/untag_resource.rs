@@ -185,15 +185,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing was removed. An ARN carries the (appId, environmentName, id) triple
             // this store keys every resource by, so the miss is classified exactly as the
             // resource's own reader classifies it; what is this operation's own is the
-            // error enum the two classes are carried in and, since this removes tag keys
-            // rather than the resource, the reading not-found payload. An ARN naming no
-            // resource kind of this service at all names no record of any collection, so
-            // it is absent too.
+            // error enum the two classes are carried in and, since it is addressed by an
+            // ARN through the tagging layer, that layer's own not-found sentence
+            // ([`crate::state::tagged_resource_not_found`]). An ARN naming no resource
+            // kind of this service at all names no record of any collection, so it is
+            // absent too.
             return Err(miss
                 .refusal(
                     UntagResourceErrorModeled::InvalidParameterException,
                     UntagResourceErrorModeled::ResourceNotFoundException,
-                    crate::state::item_not_found,
+                    crate::state::tagged_resource_not_found,
                 )
                 .into());
         }

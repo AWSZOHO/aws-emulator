@@ -16,12 +16,12 @@
 //!    component anywhere (the modelled `ResourceNotFoundException`, HTTP 404). Every
 //!    operation addressed that way — `GetComponent`, `UpdateComponent`,
 //!    `DeleteComponent` — answers the same two, and neither refusal changes the store.
-//! 3. No error response of one of this service's own modelled exceptions names its shape
-//!    on the wire: no `x-amzn-errortype` header and no `__type` / `code` / `Code` member,
-//!    so a client classifies the failure by status alone. The emulator's own signals keep
-//!    their name, because they report something no AmplifyUIBuilder exception does — which
-//!    is pinned by the unit tests in `src/service/untyped_errors.rs`, no operation of this
-//!    service being left for one to answer for.
+//! 3. No error response of one of this service's own COMPONENT calls names its shape on the
+//!    wire: no `x-amzn-errortype` header and no `__type` / `code` / `Code` member, so a
+//!    client classifies the failure by status alone. The emulator's own signals keep their
+//!    name, because they report something no AmplifyUIBuilder exception does — which is
+//!    pinned by the unit tests in `src/service/untyped_errors.rs`, where the ARN-addressed
+//!    tagging surface's own naming lives too (`tagging_refusal_shape.rs` drives it).
 
 use std::sync::Arc;
 

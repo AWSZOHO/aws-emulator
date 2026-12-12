@@ -66,9 +66,12 @@ const ACCOUNT: &str = "000000000000";
 /// (`Component$tags`, `Form$tags`, `Theme$tags`, `CodegenJob$tags`).
 pub(crate) const COLLECTIONS: [&str; 4] = ["components", "forms", "themes", "codegen-jobs"];
 
-/// The message of a not-found refusal on a reporting call — this service's one literal for
-/// an identifier that names no resource, asserted in `resource_error_messages.rs` too.
-pub(crate) const NOT_FOUND_MESSAGE: &str = "The item specified was not found";
+/// The message of a not-found refusal on the ARN-addressed tagging surface — the one fixed
+/// sentence AWS's shared tagging layer answers an ARN naming no live resource with, which is
+/// a different literal from the one this service's own app-environment resource calls answer
+/// (`resource_error_messages.rs`). It is also what
+/// `crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE` holds.
+pub(crate) const NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
 /// The published bounds of a tag key and a tag value:
 /// `smithy_query(query="shape", shape="Tags")` gives `TagKey` `@length(min: 1, max: 128)`

@@ -439,12 +439,35 @@ async fn a_body_value_outside_its_enum_is_refused_in_the_front_ends_envelope() {
             .rejected_fields()
             .as_object()
             .unwrap_or_else(|| panic!("case {label:?}: expected an errors envelope, got {:?}", answer.body));
+        // The field of the member the body is bound to, and — when the offending member is a
+        // member of that member's OWN shape rather than one reached through something nested
+        // in it — a field of its own, keyed by its full dotted member path.
+        let on_the_body = row.path.split('.').count() == 2;
+        let mut expected_keys = vec![row.field.to_string()];
+        if on_the_body {
+            expected_keys.push(row.path.clone());
+        }
+        expected_keys.sort();
+        let mut actual_keys: Vec<String> = fields.keys().cloned().collect();
+        actual_keys.sort();
         assert_eq!(
-            fields.keys().collect::<Vec<&String>>(),
-            vec![row.field],
-            "case {label:?}: the envelope must name the input member the body is bound to, got \
-             {fields:?}"
+            actual_keys, expected_keys,
+            "case {label:?}: the envelope must name {expected_keys:?}, got {fields:?}"
         );
+        if on_the_body {
+            let admitted: Vec<String> =
+                row.admitted.iter().map(|value| format!("'{value}'")).collect();
+            assert_eq!(
+                fields[&row.path],
+                json!({
+                    "message": format!("{ONE_OF_PREFIX}[{}]", admitted.join(", ")),
+                    "value": row.sent,
+                }),
+                "case {label:?}: the member's own field must state what it admits and what \
+                 was sent, got {:?}",
+                fields[&row.path]
+            );
+        }
         let issues = answer.issues(row.field);
         let expected = expected_issue(&row);
         assert_eq!(

@@ -2,12 +2,13 @@
 
 //! What a refused resource call SAYS: the `message` of each failure class.
 //!
-//! This service names no error type on the wire (see
-//! `src/service/untyped_errors.rs`): a refusal carries no `x-amzn-errortype` header and
-//! no `__type` / `code` / `Code` member, so a client's `Error.Code` degrades to the bare
-//! status string and the `message` is the only machine-readable name the failure class
-//! has. The rule under test is therefore about the message: each class answers ONE FIXED
-//! literal that interpolates nothing from the request — no app id, no environment name,
+//! This service names no error type on a refused call on one of its app-environment
+//! resources (see `src/service/untyped_errors.rs`): such a refusal carries no
+//! `x-amzn-errortype` header and no `__type` / `code` / `Code` member, so a client's
+//! `Error.Code` degrades to the bare status string and the `message` is the only
+//! machine-readable name the failure class has. The rule under test is therefore about the
+//! message: each class answers ONE FIXED literal that interpolates nothing from the request
+//! — no app id, no environment name,
 //! no resource id and no resource name — and the literal is per CLASS, not per operation
 //! or resource kind:
 //!

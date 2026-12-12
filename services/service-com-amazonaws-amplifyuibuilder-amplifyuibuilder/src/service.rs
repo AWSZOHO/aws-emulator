@@ -25,10 +25,12 @@
 //!   generated routing table. Return `Some(op)` to route one yourself. THIS SERVICE
 //!   uses it to serve every routable request through
 //!   [`untyped_errors::UntypedErrorOperation`], which runs the operation the routing
-//!   table names and then removes the error-type discriminator from the response the
-//!   framework rendered, for the reason named in [`untyped_errors`]: AmplifyUIBuilder
-//!   names none of its exceptions on the wire, so a client classifies a refusal by
-//!   status. That same wrapper is the single response path this service's responses
+//!   table names and then removes from the response the framework rendered the parts of
+//!   the error-type discriminator this service does not answer, for the reason named in
+//!   [`untyped_errors`]: AmplifyUIBuilder names no exception of its app-environment
+//!   resource calls on the wire, so a client classifies such a refusal by status, while a
+//!   refusal of the ARN-addressed tagging operations does name its shape in one header.
+//!   That same wrapper is the single response path this service's responses
 //!   leave through, so it is also where [`front_door`] finishes each one with the two
 //!   headers AWS's fronting layer adds to every AmplifyUIBuilder response.
 //! - `override_refusal` — how this service words a request the framework refused
@@ -74,9 +76,9 @@ pub mod untyped_errors;
 ///
 /// It is what [`EmulatedService::override_refusal`] names for a refusal the framework
 /// found while reading or walking the request, so an out-of-bound value and a value a
-/// handler checks itself are reported as one class. Removing the discriminator from the
-/// rendered response is [`untyped_errors`]'s job, as for every other exception of this
-/// service.
+/// handler checks itself are reported as one class. Which parts of the discriminator the
+/// rendered response keeps is [`untyped_errors`]'s job, as for every other exception of
+/// this service.
 const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 
 /// The `com-amazonaws-amplifyuibuilder-amplifyuibuilder` emulated service: the generated [`ServiceDefinition`] plus

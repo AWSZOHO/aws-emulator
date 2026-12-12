@@ -1663,9 +1663,10 @@ impl IdMiss {
     /// The refusal this miss is answered with, in the calling operation's own
     /// modelled error: `wrong_scope` carries [`item_wrong_scope`], and
     /// `not_found` carries what `absent` builds. A reporting or updating path
-    /// passes [`item_not_found`] and a delete its own
-    /// [`item_to_delete_not_found`], which is the only part of the answer that
-    /// belongs to the path rather than to the classification.
+    /// passes [`item_not_found`], a delete its own
+    /// [`item_to_delete_not_found`], and an ARN-addressed tagging call the
+    /// tagging layer's [`tagged_resource_not_found`] — which is the only part of
+    /// the answer that belongs to the path rather than to the classification.
     ///
     /// Each operation of this service declares its errors as an enum of its own,
     /// so the two variants are arguments; which of them answers is decided here.
@@ -2568,16 +2569,21 @@ pub fn store_bound_reached(held: &str, bound: usize) -> InvalidParameterExceptio
 
 // The messages of this service's resource refusals.
 //
-// AmplifyUIBuilder answers a refused resource call with NO error-type
-// discriminator (see `crate::service::untyped_errors`): no `x-amzn-errortype`
-// header and no `__type` / `code` / `Code` member, so a client's `Error.Code`
-// degrades to the bare status string and the `message` is the ONLY
-// machine-readable name the failure class has. The service's own messages for
-// these classes are therefore part of its wire contract, and each is a FIXED
-// literal that interpolates nothing from the request — no app id, no
-// environment name, no resource id or name — and one literal per class, not per
-// resource kind. A message built out of the request would carry per-run text no
-// client can match, which is why the constants below take no arguments.
+// AmplifyUIBuilder answers a refused call on one of its app-environment
+// resources with NO error-type discriminator (see
+// `crate::service::untyped_errors`): no `x-amzn-errortype` header and no
+// `__type` / `code` / `Code` member, so a client's `Error.Code` degrades to the
+// bare status string and the `message` is the ONLY machine-readable name the
+// failure class has. The service's own messages for these classes are therefore
+// part of its wire contract, and each is a FIXED literal that interpolates
+// nothing from the request — no app id, no environment name, no resource id or
+// name — and one literal per class, not per resource kind. A message built out
+// of the request would carry per-run text no client can match, which is why the
+// constants below take no arguments.
+//
+// The ARN-addressed TAGGING surface is not worded here: it is answered by the
+// tagging layer AWS fronts every service's tag API with, which states its own
+// sentence ([`TAGGED_RESOURCE_NOT_FOUND_MESSAGE`]) and names its shape.
 
 /// The message of the not-found refusal of a REPORTING or UPDATING call — an id
 /// that names no resource the request could address.
@@ -2651,6 +2657,31 @@ pub fn duplicate_item_name() -> ResourceConflictException {
 // ---------------------------------------------------------------------------
 // The tagging surface: which resource a `resourceArn` names, and its tag set.
 // ---------------------------------------------------------------------------
+
+/// The message of the not-found refusal of an ARN-addressed TAGGING call — a
+/// `resourceArn` that names no resource this store holds.
+///
+/// Recorded behaviour, and a different sentence from the literals above: the
+/// `/tags/{resourceArn}` operations are served by the tagging layer AWS fronts
+/// every service's tag API with, which answers an ARN naming no live resource
+/// with this one fixed sentence — all fixed text, interpolating nothing from the
+/// request (no ARN, no app id, no resource id) — rather than with the wording
+/// this service's own app-environment resource calls answer. The model declares
+/// `message` on `ResourceNotFoundException` with no text for it
+/// (`smithy_query(query="shape", shape="ResourceNotFoundException")`), so the
+/// sentence is the observed one.
+pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
+/// The `ResourceNotFoundException` payload an ARN-addressed tagging call answers
+/// for an ARN whose id names no resource of its collection anywhere — the
+/// [`IdMiss::Absent`] class. An id some other app environment owns is the
+/// [`IdMiss::WrongScope`] class instead and carries [`item_wrong_scope`], as it
+/// does on the resource's own reader.
+pub fn tagged_resource_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(TAGGED_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
 
 /// The `service` element of an ARN naming a resource of this service.
 pub const ARN_SERVICE: &str = "amplifyuibuilder";
