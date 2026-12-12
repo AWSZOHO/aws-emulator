@@ -65,6 +65,11 @@ mod tag_ceiling;
 #[path = "refusal_wording/boundary_constraint_clauses.rs"]
 mod boundary_constraint_clauses;
 
+// The whole modelled BODY such a refusal is answered in — the sentence, the `@required`
+// reason and the field list — is its own suite, declared the same way.
+#[path = "refusal_wording/validation_exception_body.rs"]
+mod validation_exception_body;
+
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -185,14 +190,23 @@ async fn cluster_names(router: &MultiServiceRouter) -> Vec<String> {
 }
 
 /// One row of the constraint-violation table: the call, the member whose value it refuses,
-/// and the constraint that value failed.
+/// the constraint that value failed, and the count prefix the refusal is stated with.
 struct Violation {
     case: &'static str,
     operation: &'static str,
     request: Value,
     member: &'static str,
     constraint: String,
+    envelope: &'static str,
 }
+
+/// The count prefix a refusal of a resource NAME carries: the parenthesised plural, written
+/// whatever the count is, which is what this check's refusals are recorded with.
+const RESOURCE_NAME_ENVELOPE: &str = "1 validation error(s) detected: ";
+
+/// The count prefix a refusal of a value outside a bound the MODEL declares carries: the
+/// inflected count word, which is what AWS writes for that class.
+const MODEL_CONSTRAINT_ENVELOPE: &str = "1 validation error detected: ";
 
 #[tokio::test]
 async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
@@ -213,6 +227,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: create_cluster("pcs_reserved-name"),
             member: "clusterName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             case: "a cluster name starting with a digit",
@@ -220,6 +235,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: create_cluster("9-lives-cluster"),
             member: "clusterName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             case: "a cluster name carrying an underscore",
@@ -227,6 +243,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: create_cluster("has_underscore"),
             member: "clusterName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             case: "a cluster name starting with a hyphen",
@@ -234,6 +251,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: create_cluster("-leading-hyphen"),
             member: "clusterName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             case: "a cluster name carrying a space",
@@ -241,6 +259,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: create_cluster("two words"),
             member: "clusterName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             case: "a queue name carrying the reserved prefix",
@@ -248,6 +267,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: json!({"clusterIdentifier": cluster.clone(), "queueName": "pcs_work"}),
             member: "queueName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             case: "a compute node group name carrying the reserved prefix",
@@ -255,6 +275,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: create_compute_node_group(&cluster, "pcs_nodes"),
             member: "computeNodeGroupName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             case: "a compute node group name carrying an underscore",
@@ -262,6 +283,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request: create_compute_node_group(&cluster, "node_group"),
             member: "computeNodeGroupName",
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
+            envelope: RESOURCE_NAME_ENVELOPE,
         },
         Violation {
             // `NetworkingRequest$subnetIds` documents a maximum of 1 subnet, so the number
@@ -279,6 +301,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             constraint: format!(
                 "Member must have length less than or equal to {MAX_CONTROL_PLANE_SUBNET_IDS}"
             ),
+            envelope: MODEL_CONSTRAINT_ENVELOPE,
         },
         Violation {
             case: "a security group list past the ceiling a stored cluster admits",
@@ -296,6 +319,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             }),
             member: "networking.securityGroupIds",
             constraint: length_constraint,
+            envelope: MODEL_CONSTRAINT_ENVELOPE,
         },
     ];
 
@@ -306,6 +330,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             request,
             member,
             constraint,
+            envelope,
         } = row;
         let (status, refused) = call(&router, operation, &request).await;
         assert_eq!(
@@ -314,16 +339,15 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             "case {case:?}: expected {operation} to answer the client-error status with \
              ValidationException, got {status} with {refused}"
         );
-        let expected = format!(
-            "1 validation error(s) detected: Value at '{member}' failed to satisfy constraint: \
-             {constraint}"
-        );
+        let clause = format!("Value at '{member}' failed to satisfy constraint: {constraint}");
+        let expected = format!("{envelope}{clause}");
         assert_eq!(
             refused["message"].as_str(),
             Some(expected.as_str()),
             "case {case:?}: expected {expected:?}, got {refused}"
         );
-        // The same detail, structurally, for a client that does not parse the sentence.
+        // The same detail, structurally, for a client that does not parse the sentence: the
+        // entry states the clause the sentence states about that member.
         assert_eq!(
             refused["reason"].as_str(),
             Some("fieldValidationFailed"),
@@ -331,7 +355,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
         );
         assert_eq!(
             refused["fieldList"],
-            json!([{"name": member, "message": constraint}]),
+            json!([{"name": member, "message": clause}]),
             "case {case:?}: expected one fieldList entry naming {member:?}, got {refused}"
         );
     }

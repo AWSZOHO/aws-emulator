@@ -44,6 +44,14 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! # How this service refuses a request on its input constraints
+//!
+//! `override_refusal` words such a refusal ([`validation_refusal`]) but can return only an
+//! error code and a message, where this service's `ValidationException` declares a `reason`
+//! the model marks `@required` and a `fieldList` beside it. So `override_operation` serves
+//! every routable request through [`modelled_refusal::ModelledRefusal`], which answers that
+//! refusal with every member the model declares.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -62,6 +70,11 @@ pub mod wire;
 /// value it withholds.
 mod validation_refusal;
 
+/// How a refusal the framework rendered reaches the caller as the WHOLE modelled
+/// `ValidationException` — its `@required` reason and its field list beside the sentence
+/// `override_refusal` can return.
+mod modelled_refusal;
+
 /// The `com-amazonaws-pcs-awsparallelcomputingservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -72,6 +85,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because `override_protocol` hands
     /// out a borrow of it rather than a new one per request.
     protocol: wire::PcsJsonProtocol,
+    /// The wrapper every routable request is served through, so a refusal the framework
+    /// rendered carries the modelled members of this service's `ValidationException`. Held
+    /// in a field, built once, because `override_operation` hands back a reference to it.
+    modelled_refusal: ::service_common::restated_refusal::CompletedRefusalOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -82,6 +99,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             protocol: wire::PcsJsonProtocol::new(),
+            modelled_refusal: modelled_refusal::completing_the_refusal(),
         }
     }
 }
@@ -108,12 +126,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every request the generated routing table can serve is served through the
+        // framework exactly as that table would, and then answers a `ValidationException`
+        // the framework rendered for it as the whole modelled shape (see
+        // [`modelled_refusal`]). The routing stays the model's: a request the table cannot
+        // serve is declined here, so the router answers it as the unroutable request it is.
+        ::service_common::restated_refusal::routes(&self.entry, req)
+            .then_some(&self.modelled_refusal as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -125,6 +144,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // (`crate::state::constraint_violations`). Everything else — the member paths, every
         // requirement and the error code — stays the framework's, so the two cannot drift.
         // See [`validation_refusal`].
+        //
+        // That module states the WHOLE modelled shape, of which only the code and the
+        // message fit through this seam, so it records the refusal for the request being
+        // served and [`modelled_refusal::ModelledRefusal`] answers it with every member the
+        // model declares: `reason` is `@required`, so a body without it is not the error the
+        // model declares.
         validation_refusal::constraint_refusal(refusal)
     }
 

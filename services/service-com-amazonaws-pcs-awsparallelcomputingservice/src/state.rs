@@ -1562,10 +1562,10 @@ pub const RESOURCE_NAME_PATTERN: &str = "^(?!pcs_)^[A-Za-z][A-Za-z0-9-]+$";
 /// The modelled `ValidationException` the service refuses this resource name with, or
 /// `None` when it accepts it.
 ///
-/// The name has to match [`RESOURCE_NAME_PATTERN`], and the refusal is stated the way
-/// every other modelled-constraint violation of this service is
-/// ([`constraint_violations`]), because that is what failed: a member constraint the model
-/// declares.
+/// The name has to match [`RESOURCE_NAME_PATTERN`], and the refusal carries the members
+/// every other constraint violation of this service carries ([`constraint_exception`]) —
+/// the clause, the reason and the field list — in the envelope this check's own refusals
+/// are recorded with ([`resource_name_envelope`]).
 ///
 /// The rule is enforced HERE rather than at the boundary because that regex carries a
 /// negative lookahead, which the boundary validator's regex engine cannot compile, and
@@ -1586,9 +1586,12 @@ pub fn resource_name_violation(member: &str, value: &str) -> Option<ValidationEx
     if starts_with_letter && rest_is_allowed {
         return None;
     }
-    Some(field_validation(
-        member,
-        pattern_constraint(RESOURCE_NAME_PATTERN),
+    Some(constraint_exception(
+        &[(
+            member.to_string(),
+            member_clause(member, &pattern_constraint(RESOURCE_NAME_PATTERN)),
+        )],
+        resource_name_envelope,
     ))
 }
 
@@ -1655,59 +1658,117 @@ pub fn field_validation(member: &str, constraint: String) -> ValidationException
     constraint_violations(&[(member, constraint)])
 }
 
+/// The clause a refusal states about ONE member: the member path the request carried the
+/// value under, then the requirement that value failed.
+///
+/// NOTHING of the value itself: the requirement already states the bound or the expression
+/// it broke, and the clauses the BOUNDARY walk words drop the same half for the same classes
+/// (`crate::service::wire::withholds_the_submitted_value`), so one failure is not worded two
+/// ways by the two halves of the service.
+pub fn member_clause(member: &str, constraint: &str) -> String {
+    format!("Value at '{member}' failed to satisfy constraint: {constraint}")
+}
+
 /// The modelled `ValidationException` (HTTP 400) for the member constraints one request
 /// violated, each given as `(member path, the constraint that member's value failed)`.
 ///
 /// The message is built from the REQUEST and the model, in the framing a constraint
 /// violation is reported in: how many violations were detected, then one clause per
-/// violation naming the member path and the constraint it failed, joined by `; `, so a
+/// violation naming the member path and the constraint it failed ([`member_clause`]), so a
 /// client that parses the sentence can count the violations and extract the offending
-/// member. The modelled members carry the same detail structurally — reason
-/// `fieldValidationFailed` (a `ValidationExceptionReason` member) and one `fieldList`
-/// entry per violation — so a client can fix the request without parsing it at all.
+/// member. The modelled members carry the same detail structurally — see
+/// [`constraint_exception`] — so a client can fix the request without parsing it at all.
 pub fn constraint_violations(violations: &[(&str, String)]) -> ValidationException {
-    let clauses: Vec<String> = violations
+    let stated: Vec<(String, String)> = violations
         .iter()
-        .map(|(member, constraint)| {
-            format!("Value at '{member}' failed to satisfy constraint: {constraint}")
-        })
+        .map(|(member, constraint)| ((*member).to_string(), member_clause(member, constraint)))
         .collect();
+    stated_constraint_violations(&stated)
+}
+
+/// The modelled `ValidationException` (HTTP 400) for the clauses one refusal states, each
+/// given as `(member path, the clause stated about that member)`.
+///
+/// What the BOUNDARY walk reaches (`crate::service::validation_refusal`): its clauses are
+/// the framework's and the tree's rather than built from a requirement here, and the body
+/// they are answered in is the one [`constraint_violations`] answers, so a refusal this
+/// service's handlers word and one its boundary words carry the same members.
+pub fn stated_constraint_violations(stated: &[(String, String)]) -> ValidationException {
+    constraint_exception(stated, validation_envelope)
+}
+
+/// The modelled `ValidationException` for the clauses one refusal states, joined by
+/// `envelope`.
+///
+/// Every refusal about a member's value carries all three members the model declares, so a
+/// client reads the same failure from the sentence, from `reason` and from `fieldList`
+/// whichever check found it: `envelope` over the clauses in `message`, the `@required`
+/// `reason` [`REASON_FIELD_VALIDATION_FAILED`], and one `fieldList` entry per clause whose
+/// `name` is the member path and whose `message` is that clause. `message` is empty only for
+/// no clause at all, which no caller states.
+fn constraint_exception(
+    stated: &[(String, String)],
+    envelope: impl Fn(&[String]) -> Option<String>,
+) -> ValidationException {
+    let clauses: Vec<String> = stated.iter().map(|(_, clause)| clause.clone()).collect();
     ValidationException {
-        // The ENVELOPE is this service's own ([`validation_envelope`]): the count, the
-        // parenthesised plural PCS writes whatever that count is, and the clauses joined. It
-        // is stated in ONE place, so a refusal this handler words and one the boundary walk
-        // words (`crate::service::validation_refusal`) carry the same sentence. `None` only
-        // for no clause at all, which no caller of this function states.
-        message: validation_envelope(&clauses).unwrap_or_default(),
-        reason: "fieldValidationFailed".to_string(),
+        message: envelope(&clauses).unwrap_or_default(),
+        reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(
-            violations
+            stated
                 .iter()
-                .map(|(member, constraint)| ValidationExceptionField {
-                    name: (*member).to_string(),
-                    message: constraint.clone(),
+                .map(|(member, clause)| ValidationExceptionField {
+                    name: member.clone(),
+                    message: clause.clone(),
                 })
                 .collect(),
         ),
     }
 }
 
-/// The ENVELOPE this service states a constraint refusal in: how many violations it
+/// The `ValidationExceptionReason` a refusal about a MEMBER's value states: a field failed
+/// validation. One of the values the model declares for that member
+/// (`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`).
+pub const REASON_FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
+
+/// The `ValidationExceptionReason` a refusal of a request no member of the input explains
+/// states: the service could not read the body as the operation's input at all, so no member
+/// was ever reached. The value left for that case by the same model-declared set as
+/// [`REASON_FIELD_VALIDATION_FAILED`].
+pub const REASON_CANNOT_PARSE: &str = "cannotParse";
+
+/// The ENVELOPE this service states a refusal about a member's VALUE in: how many clauses it
 /// detected, the fixed text that count is followed by, and then the clauses themselves.
 ///
-/// Recorded behaviour: a refusal about ONE value reads
-/// `1 validation error(s) detected: <clause>` — the parenthesised `(s)` is fixed text this
-/// service writes whatever the count is, where the framework instead inflects the word
-/// (`1 validation error detected`, `2 validation errors detected`). Which of the two a
-/// service states is its own choice; the TEXT of each is the tree's, taken from its single
-/// spelling (`service_common::validation_message::envelope_over_with_fixed_plural`), and so
-/// are the clauses, so only the choice is made here.
+/// Recorded behaviour: a refusal of a value outside a constraint the model declares reads
+/// `1 validation error detected: <clause>`, and one about two values
+/// `2 validation errors detected: <clause>; <clause>` — the count word INFLECTED, which is
+/// what AWS writes for this class (the recorded refusals of
+/// `slurmConfiguration.scaleDownIdleTimeInSeconds`, `nodeLifecycleActions.stages.nodeBootstrapped`,
+/// `tags` and `maxResults` all carry it). The text is the tree's, taken from its single
+/// spelling (`service_common::validation_message::envelope_over`), and so are the clauses and
+/// the separator, so only the choice is made here.
 ///
 /// Made in ONE place for both halves of the service: the refusals its handlers word
 /// ([`constraint_violations`]) and the one its boundary walk words
 /// (`crate::service::validation_refusal`). `None` for no clause at all.
 #[must_use]
 pub fn validation_envelope(clauses: &[String]) -> Option<String> {
+    ::service_common::validation_message::envelope_over(clauses)
+}
+
+/// The ENVELOPE the refusal of a resource NAME is stated in: the count, then the
+/// parenthesised plural written whatever that count is.
+///
+/// Recorded behaviour: the refusal of a name outside [`RESOURCE_NAME_PATTERN`] reads
+/// `1 validation error(s) detected: <clause>`, where a refusal of a value outside a bound
+/// the model declares reads the inflected form ([`validation_envelope`]). The two are found
+/// by different checks of the service and the recordings show each with its own count
+/// prefix, so each keeps the one its own refusals carry; the TEXT of both is the tree's
+/// (`service_common::validation_message`), so only the choice is made here. `None` for no
+/// clause at all.
+#[must_use]
+fn resource_name_envelope(clauses: &[String]) -> Option<String> {
     ::service_common::validation_message::envelope_over_with_fixed_plural(clauses)
 }
 

@@ -32,9 +32,12 @@
 //! or must have the path /aws-pcs/" (`CreateComputeNodeGroup$iamInstanceProfileArn`), so a
 //! profile whose contained role satisfies neither half of that naming convention is one this
 //! service cannot take a role out of, and the create is refused with the service's own fixed
-//! sentence ([`ROLE_IS_NOT_ONE_PCS_MAY_ASSUME`]). The role comes from IAM's answer — the profile
-//! report carries the roles it contains — so the name and the path read are the ones the
-//! account holds now. [`violation`] is the ONE place both halves are asked, so every path
+//! sentence ([`ROLE_IS_NOT_ONE_PCS_MAY_ASSUME`]) — while a profile that contains NO ROLE AT
+//! ALL is refused with the sentence AWS states for that case
+//! ([`PROFILE_CONTAINS_NO_ROLE`]), because the two are different things to tell a caller:
+//! one has a role to fix, the other has none to read. The role comes from IAM's answer — the
+//! profile report carries the roles it contains — so the name and the path read are the ones
+//! the account holds now. [`violation`] is the ONE place both halves are asked, so every path
 //! that takes an `iamInstanceProfileArn` (the create today, `UpdateComputeNodeGroup` once it
 //! is implemented) decides them alike.
 //!
@@ -71,8 +74,7 @@ const ROLE_NAME_PREFIX: &str = "AWSPCS";
 const ROLE_PATH: &str = "/aws-pcs/";
 
 /// The sentence this service refuses an instance profile it can take no role out of with:
-/// the role the profile contains is on neither half of the naming convention, or the profile
-/// contains no role at all.
+/// the role the profile contains is on neither half of the naming convention.
 ///
 /// Every word of it is fixed — it names neither the profile, nor the role, nor the caller —
 /// so a client reads the convention out of the API reference it points at rather than out of
@@ -81,6 +83,14 @@ const ROLE_IS_NOT_ONE_PCS_MAY_ASSUME: &str =
     "AWS PCS can't access a role associated with the instance profile because the role ARN \
      is invalid. For more information, see CreateComputeNodeGroup or UpdateComputeNodeGroup \
      in the API reference.";
+
+/// The sentence this service refuses an instance profile that contains NO ROLE with.
+///
+/// A profile with no role is not a role outside the convention
+/// ([`ROLE_IS_NOT_ONE_PCS_MAY_ASSUME`]): there is nothing in it to name, and the sentence says
+/// so. Every word of it is fixed, so the caller is told what is missing and nothing it sent is
+/// echoed back.
+const PROFILE_CONTAINS_NO_ROLE: &str = "The provided instance-profile does not contain any role.";
 
 /// Whether a role IAM reports inside an instance profile is one this service may take out of
 /// it: its name carries [`ROLE_NAME_PREFIX`], or it is on [`ROLE_PATH`].
@@ -125,8 +135,9 @@ fn carried_through(message: &str, status: u16) -> String {
 /// `Some` where the reference resolves to no instance profile this account holds — the value
 /// names no instance profile of this account at all, or IAM answered that it holds no such
 /// entity under the name the ARN carries — and `Some` where IAM reported the profile but
-/// this service may take no role out of it, because the role it contains is on neither half
-/// of the naming convention ([`role_may_be_assumed`]) or it contains no role at all.
+/// this service may take no role out of it: it contains no role at all
+/// ([`PROFILE_CONTAINS_NO_ROLE`]), or the role it contains is on neither half of the naming
+/// convention ([`role_may_be_assumed`]).
 ///
 /// `None` — refuse nothing — for every answer that is NOT such a report: a hop that could
 /// not be made at all is this emulator failing to ask rather than IAM reporting an
@@ -156,8 +167,11 @@ pub async fn violation(
         // report about the reference.
         Ok(held) => {
             let profile = held.instance_profile()?;
-            let may_be_assumed = profile
-                .roles()
+            let roles = profile.roles();
+            if roles.is_empty() {
+                return Some(service_validation(PROFILE_CONTAINS_NO_ROLE.to_string()));
+            }
+            let may_be_assumed = roles
                 .iter()
                 .any(|role| role_may_be_assumed(role.role_name(), role.path()));
             return (!may_be_assumed)

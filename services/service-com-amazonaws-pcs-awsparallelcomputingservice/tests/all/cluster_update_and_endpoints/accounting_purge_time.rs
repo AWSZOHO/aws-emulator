@@ -92,10 +92,9 @@ async fn stored_purge_time(
 /// structural detail beside it.
 fn assert_excluded_value_refusal(case: &str, status: u16, refused: &Value) {
     let constraint = format!("Member must not have value equal to {EXCLUDED_PURGE_TIME_IN_DAYS}");
-    let expected = format!(
-        "1 validation error(s) detected: Value at '{PURGE_TIME_MEMBER}' failed to satisfy \
-         constraint: {constraint}"
-    );
+    let clause =
+        format!("Value at '{PURGE_TIME_MEMBER}' failed to satisfy constraint: {constraint}");
+    let expected = format!("1 validation error detected: {clause}");
     assert_eq!(
         (status, refused["__type"].as_str()),
         (CLIENT_ERROR_STATUS, Some("ValidationException")),
@@ -114,7 +113,7 @@ fn assert_excluded_value_refusal(case: &str, status: u16, refused: &Value) {
     );
     assert_eq!(
         refused["fieldList"],
-        json!([{"name": PURGE_TIME_MEMBER, "message": constraint}]),
+        json!([{"name": PURGE_TIME_MEMBER, "message": clause}]),
         "case {case:?}: expected one fieldList entry naming {PURGE_TIME_MEMBER:?}, got {refused}"
     );
 }

@@ -7,11 +7,12 @@
 //! enforces — "the role contained in your instance profile must have the
 //! pcs:RegisterComputeNodeGroupInstance permission and the role name must start with AWSPCS
 //! or must have the path /aws-pcs/" — so a create whose instance profile carries no role on
-//! either half of that convention, or carries no role at all, is refused with the modelled
-//! `ValidationException` (HTTP 400) and its fixed sentence, and nothing is created: no later
-//! `ListComputeNodeGroups` reports a group under the requested name. A profile whose role
-//! does satisfy it is accepted, and the group reads back through `GetComputeNodeGroup`
-//! carrying the profile it was created with.
+//! either half of that convention is refused with the modelled `ValidationException`
+//! (HTTP 400) and its fixed sentence, and a create whose profile carries NO ROLE AT ALL is
+//! refused with the fixed sentence AWS states for that case instead; either way nothing is
+//! created: no later `ListComputeNodeGroups` reports a group under the requested name. A
+//! profile whose role does satisfy it is accepted, and the group reads back through
+//! `GetComputeNodeGroup` carrying the profile it was created with.
 //!
 //! The convention is about the ROLE the profile contains, not about the profile: the name
 //! and the path read are the role's, taken from what IAM reports inside the profile, so a
@@ -73,12 +74,17 @@ const ACTIVE_DEADLINE: Duration = Duration::from_secs(60);
 /// on anything: the bound is [`ACTIVE_DEADLINE`].
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// The sentence PCS refuses an instance profile it can take no role out of with. Every word
-/// of it is fixed: it names neither the profile, nor the role, nor the caller.
+/// The sentence PCS refuses an instance profile whose ROLE it may take none out of with.
+/// Every word of it is fixed: it names neither the profile, nor the role, nor the caller.
 const ROLE_REFUSED: &str =
     "AWS PCS can't access a role associated with the instance profile because the role ARN \
      is invalid. For more information, see CreateComputeNodeGroup or UpdateComputeNodeGroup \
      in the API reference.";
+
+/// The sentence PCS refuses an instance profile that contains NO ROLE with — a different
+/// thing to tell a caller from a role outside the convention, and stated in its own fixed
+/// sentence.
+const NO_ROLE_REFUSED: &str = "The provided instance-profile does not contain any role.";
 
 /// PCS and IAM over ONE shared engine, as the production router mounts them. Amazon EC2 is
 /// deliberately absent: the subnets a create names are EC2's, and with no EC2 to ask that
@@ -467,7 +473,13 @@ async fn a_compute_node_group_is_created_only_for_a_role_pcs_may_take_out_of_the
             );
             assert_eq!(
                 error_message(&answered),
-                ROLE_REFUSED,
+                // Which sentence is the row's own fact: a profile holding no role is told so,
+                // and one holding a role outside the convention is told that instead.
+                if row.role.is_none() {
+                    NO_ROLE_REFUSED
+                } else {
+                    ROLE_REFUSED
+                },
                 "case {:?}: got {answered}",
                 row.case
             );
