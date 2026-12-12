@@ -169,7 +169,7 @@ impl StoredDataQualityResult<'_> {
 /// before the epoch or beyond what this clock can state, neither of which an instant this
 /// service orders by can be. The addition is CHECKED, because the instant comes from a
 /// request: a timestamp a caller can choose must not be able to overflow the clock.
-fn date_time_instant(at: &::aws_smithy_types::DateTime) -> Option<SystemTime> {
+pub(super) fn date_time_instant(at: &::aws_smithy_types::DateTime) -> Option<SystemTime> {
     let seconds = u64::try_from(at.secs()).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(seconds, at.subsec_nanos()))
 }

@@ -136,6 +136,51 @@ pub const DATA_QUALITY_MODEL_TRAINS_IN: Duration = JOB_RUN_SETTLES_AFTER;
 /// the modelled enum (`INCLUDE`, `EXCLUDE`), the excluding one.
 pub const INCLUSION_ANNOTATION_EXCLUDE: &str = "EXCLUDE";
 
+/// `StatisticSummary$EvaluationLevel` of a measurement taken over the WHOLE dataset — "the
+/// evaluation level of the statistic. Possible values: `Dataset`, `Column`, `Multicolumn`",
+/// the dataset one.
+pub const STATISTIC_EVALUATION_LEVEL_DATASET: &str = "Dataset";
+
+/// See [`STATISTIC_EVALUATION_LEVEL_DATASET`]: the level of a measurement taken over ONE
+/// column of the dataset. `Multicolumn` is the third level the member admits and no
+/// measurement this service takes sits at it, because every metric a rule of it measures is
+/// about either the dataset or one named column ([`super::data_quality_rules`]).
+pub const STATISTIC_EVALUATION_LEVEL_COLUMN: &str = "Column";
+
+/// The namespace a measurement of the WHOLE dataset is named under, whose column part is the
+/// `*` standing for no one column: `Dataset.*.RowCount`.
+///
+/// ONE spelling, written by the evaluation that names a metric
+/// ([`super::data_quality_rules`]) and read by the listing that reports the statistic that
+/// metric belongs to ([`read_metric_name`]), so the two cannot drift apart.
+pub(super) const DATASET_METRIC_PREFIX: &str = "Dataset.*.";
+
+/// The namespace a measurement of ONE column is named under, followed by that column's name
+/// as the table declares it and then the metric: `Column.status.Completeness`. See
+/// [`DATASET_METRIC_PREFIX`].
+pub(super) const COLUMN_METRIC_PREFIX: &str = "Column.";
+
+/// The three things a measurement's name states: the level it was measured at, the column it
+/// is about where that level is one column's, and the metric's own name.
+///
+/// The inverse of how the evaluation builds the name ([`DATASET_METRIC_PREFIX`],
+/// [`COLUMN_METRIC_PREFIX`]). A column's name is the one the table declares and may itself
+/// hold a `.`, so the metric is the LAST part of what follows the column namespace. A name
+/// under neither namespace is reported whole, at dataset level, rather than cut apart on a
+/// guess.
+fn read_metric_name(name: &str) -> (&'static str, Option<&str>, &str) {
+    if let Some(metric) = name.strip_prefix(DATASET_METRIC_PREFIX) {
+        return (STATISTIC_EVALUATION_LEVEL_DATASET, None, metric);
+    }
+    if let Some((column, metric)) = name
+        .strip_prefix(COLUMN_METRIC_PREFIX)
+        .and_then(|rest| rest.rsplit_once('.'))
+    {
+        return (STATISTIC_EVALUATION_LEVEL_COLUMN, Some(column), metric);
+    }
+    (STATISTIC_EVALUATION_LEVEL_DATASET, None, name)
+}
+
 /// One datapoint a profile holds: what one measurement of the dataset answered, under the
 /// statistic that measurement belongs to.
 #[derive(Debug, Clone)]
@@ -148,6 +193,30 @@ pub struct ProfileStatistic {
     pub name: String,
     /// The value this run measured.
     pub value: f64,
+}
+
+/// What the name a measurement was recorded under says about the STATISTIC it is a datapoint
+/// of, as a read of the statistics reports it ([`read_metric_name`] is the one reading).
+impl ProfileStatistic {
+    /// `StatisticSummary$StatisticName`: "the name of the statistic" — the metric alone,
+    /// without the namespace naming what it is a metric of, which is the part
+    /// `StatisticNameString` admits.
+    pub fn statistic_name(&self) -> &str {
+        read_metric_name(&self.name).2
+    }
+
+    /// `StatisticSummary$EvaluationLevel`: the level this measurement was taken at
+    /// ([`STATISTIC_EVALUATION_LEVEL_DATASET`], [`STATISTIC_EVALUATION_LEVEL_COLUMN`]).
+    pub fn evaluation_level(&self) -> &'static str {
+        read_metric_name(&self.name).0
+    }
+
+    /// The column this measurement is about, or `None` for one taken over the whole dataset —
+    /// which is what `StatisticSummary$ColumnsReferenced` ("the list of columns referenced by
+    /// the statistic") reports.
+    pub fn column_referenced(&self) -> Option<&str> {
+        read_metric_name(&self.name).1
+    }
 }
 
 /// One stored data quality profile: the measurements ONE finished evaluation run took of its
@@ -175,6 +244,11 @@ pub struct DataQualityProfileEntry {
     /// or `None` while none has: "annotate all datapoints for a Profile", which is what keeps
     /// them in or out of what a model is trained on ([`Self::is_trained_on`]).
     pub inclusion_annotation: Option<String>,
+    /// When that annotation was last written, which is
+    /// `TimestampedInclusionAnnotation$LastModifiedOn` — "the timestamp when the inclusion
+    /// annotation was last modified" — wherever a read reports the annotation of this
+    /// profile's datapoints. `None` while nothing has annotated them.
+    pub inclusion_annotation_modified_on: Option<SystemTime>,
     /// The datapoints this profile holds, in the order the run measured them.
     pub statistics: Vec<ProfileStatistic>,
 }
@@ -199,6 +273,7 @@ impl DataQualityProfileEntry {
             // Nothing has annotated these datapoints: a profile carries an annotation only
             // once a client has written one.
             inclusion_annotation: None,
+            inclusion_annotation_modified_on: None,
             statistics,
         }
     }
@@ -208,6 +283,31 @@ impl DataQualityProfileEntry {
     /// ([`INCLUSION_ANNOTATION_EXCLUDE`]).
     pub fn is_trained_on(&self) -> bool {
         self.inclusion_annotation.as_deref() != Some(INCLUSION_ANNOTATION_EXCLUDE)
+    }
+
+    /// Annotate every datapoint this profile holds with `inclusion_annotation`, written at
+    /// `now`.
+    ///
+    /// "Annotate all datapoints for a Profile": the annotation is the profile's, so it is
+    /// stored once with the instant it was written — which is what a read of the statistics
+    /// reports beside its value.
+    pub fn annotate(&mut self, inclusion_annotation: &str, now: SystemTime) {
+        self.inclusion_annotation = Some(inclusion_annotation.to_string());
+        self.inclusion_annotation_modified_on = Some(now);
+    }
+
+    /// The annotation written for this profile's datapoints and when it was written, or `None`
+    /// while nothing has annotated them.
+    ///
+    /// A profile annotated before the instant was kept still reports one, taken as the instant
+    /// the profile itself was recorded, so the pair is never half reported.
+    pub fn timestamped_inclusion_annotation(&self) -> Option<(&str, SystemTime)> {
+        let value = self.inclusion_annotation.as_deref()?;
+        Some((
+            value,
+            self.inclusion_annotation_modified_on
+                .unwrap_or(self.recorded_on),
+        ))
     }
 
     /// The datapoint this profile holds for the statistic `statistic_id`, if it holds one.

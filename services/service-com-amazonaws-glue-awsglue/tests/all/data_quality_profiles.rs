@@ -38,13 +38,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::wire::{call, emulator_on, error_code, error_message, ok};
 
 /// The IAM role a start names: "an IAM role supplied to encrypt the results of the run".
-const ROLE: &str = "arn:aws:iam::000000000000:role/glue-data-quality-role";
+pub const ROLE: &str = "arn:aws:iam::000000000000:role/glue-data-quality-role";
 
 /// The bucket every table of this suite points its data at.
 const DATA_BUCKET: &str = "dq-profile-data";
 
 /// The database every table of this suite lives in.
-const DATABASE: &str = "dq_profile_db";
+pub const DATABASE: &str = "dq_profile_db";
 
 /// How close two doubles have to be to count as the same: a mean and a bound are doubles, so
 /// they are compared with a tolerance rather than bit for bit.
@@ -53,7 +53,11 @@ const TOLERANCE: f64 = 1e-9;
 /// An emulator with Glue AND Amazon S3 mounted on one shared engine, plus the engine itself so
 /// a test can make the status the clock owes a run or a model training due instead of waiting
 /// for it.
-fn emulator_with_s3() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+///
+/// Shared with the suites that read the statistics such a run records
+/// (`crate::data_quality_statistics_listing`), so every suite over this surface stages a
+/// profile the same way.
+pub fn emulator_with_s3() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = emulator_on(engine.clone());
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
@@ -62,8 +66,8 @@ fn emulator_with_s3() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// Store the database and a table whose data is `rows`.
-async fn store_table(router: &MultiServiceRouter, table: &str, rows: &str) {
+/// Store the database and a table whose data is `rows`. See [`emulator_with_s3`].
+pub async fn store_table(router: &MultiServiceRouter, table: &str, rows: &str) {
     let (status, parsed) = call(
         router,
         "CreateDatabase",
@@ -105,7 +109,7 @@ async fn store_table(router: &MultiServiceRouter, table: &str, rows: &str) {
 
 /// Stage the data behind `table`: ONE object under its location, written at the same key
 /// every time, so a later staging REPLACES the rows a run reads rather than adding to them.
-async fn stage_rows(router: &MultiServiceRouter, table: &str, rows: &str) {
+pub async fn stage_rows(router: &MultiServiceRouter, table: &str, rows: &str) {
     let client = crate::wire::s3_client(router);
     // The bucket is shared by every table of this suite, so the create of an existing one is
     // no failure.
@@ -122,8 +126,8 @@ async fn stage_rows(router: &MultiServiceRouter, table: &str, rows: &str) {
         .unwrap_or_else(|error| panic!("the data of {table} must be staged, got {error:?}"));
 }
 
-/// Store a ruleset whose rules are `rules`, each entry one rule.
-async fn store_ruleset(router: &MultiServiceRouter, name: &str, rules: &[&str]) {
+/// Store a ruleset whose rules are `rules`, each entry one rule. See [`emulator_with_s3`].
+pub async fn store_ruleset(router: &MultiServiceRouter, name: &str, rules: &[&str]) {
     ok(
         router,
         "CreateDataQualityRuleset",
@@ -138,7 +142,7 @@ async fn store_ruleset(router: &MultiServiceRouter, name: &str, rules: &[&str]) 
 /// Make the terminal status the clock owes every unsettled run due, and the training of every
 /// model that is still under way. The transitions are owed by the clock, so moving their due
 /// instants is the same thing as the instants arriving.
-fn make_owed_transitions_due(engine: &Arc<engine::InMemoryEngine>) {
+pub fn make_owed_transitions_due(engine: &Arc<engine::InMemoryEngine>) {
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     let past = SystemTime::now() - Duration::from_secs(1);
@@ -171,7 +175,7 @@ fn set_model_training_due(
 
 /// Start an evaluation run of `rulesets` over `table`, settle it, and answer the `ProfileId`
 /// the results it produced name — the id a client reads a profile's model by.
-async fn given_profile(
+pub async fn given_profile(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     table: &str,

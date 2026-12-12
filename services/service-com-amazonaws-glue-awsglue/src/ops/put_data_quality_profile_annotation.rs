@@ -187,8 +187,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Annotate ALL datapoints for a Profile": the annotation is the profile's, so it is
-        // stored once and applies to every datapoint it holds.
-        profile.inclusion_annotation = Some(input.inclusion_annotation.clone());
+        // stored once — with the instant it was written, which is what a read of the
+        // profile's statistics reports beside it — and applies to every datapoint it holds.
+        profile.annotate(&input.inclusion_annotation, ::std::time::SystemTime::now());
         ::tracing::info!(
             operation = "PutDataQualityProfileAnnotation",
             profile = %input.profile_id,

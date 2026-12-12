@@ -64,9 +64,10 @@ const MAX_METRIC_NAME: usize = 255;
 
 /// The name a metric of the WHOLE dataset is reported by: the dataset namespace, whose
 /// column part is the `*` standing for no one column — `Dataset.*.RowCount`, for a count of
-/// its rows.
+/// its rows. ONE spelling, shared with the read that takes such a name apart again
+/// ([`DATASET_METRIC_PREFIX`]).
 fn dataset_metric(metric: &str, value: f64) -> Option<DqdlRuleMetric> {
-    metric_named(format!("Dataset.*.{metric}"), value)
+    metric_named(format!("{DATASET_METRIC_PREFIX}{metric}"), value)
 }
 
 /// The name a metric of ONE column is reported by: the column namespace, under the column's
@@ -80,7 +81,7 @@ fn column_metric(
 ) -> Option<DqdlRuleMetric> {
     let position = rows.column_position(column)?;
     let declared = rows.columns.get(position)?;
-    metric_named(format!("Column.{declared}.{metric}"), value)
+    metric_named(format!("{COLUMN_METRIC_PREFIX}{declared}.{metric}"), value)
 }
 
 /// A metric under `name`, or `None` where that name is not one the metric map can carry
