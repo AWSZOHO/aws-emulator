@@ -81,7 +81,8 @@ fn absent_group_named(name: &str) -> String {
 /// error stating it in the present tense (`DescribeNotificationConfigurations`,
 /// `DescribeScheduledActions`, `DescribeAutoScalingInstances`, `DescribeWarmPool`), that
 /// present-tense sentence terminated by a period (`DescribeInstanceRefreshes`), and the
-/// service-common `ValidationError` naming the member and the value submitted for it.
+/// service-common `ValidationError` naming the member and the value submitted for it
+/// (`DescribeTags`, `DescribeLoadBalancerTargetGroups`).
 #[derive(Debug, Clone, Copy)]
 enum TokenRefusal {
     PastTense,

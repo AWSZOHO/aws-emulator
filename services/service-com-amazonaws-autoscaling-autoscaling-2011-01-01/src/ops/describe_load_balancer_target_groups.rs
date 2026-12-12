@@ -237,11 +237,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // The page this read resumes at, from the token a previous one issued: a token this
-        // read did not issue is a bad VALUE for the member that carried it, which this read
-        // answers the service-common `ValidationError` for, naming the member and the value
-        // submitted for it. The token itself is kept so a later refusal names the one the
-        // caller actually submitted.
+        // The page this read resumes at, from the token a previous one issued. A value the
+        // member's modelled character class does not admit never reaches here — that is a
+        // fault in the REQUEST, refused by this service's validation layer. A token the class
+        // DOES admit but this read did not issue is a bad VALUE for the member that carried it,
+        // which THIS read answers the service-common `ValidationError` for, naming the member
+        // and the value submitted for it, as its own recorded refusal states it — where the
+        // sibling attachment reads answer the `InvalidNextToken` theirs show. The token itself
+        // is kept so a later refusal names the one the caller actually submitted.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
             Some(token) => match cursor.offset_of(&token) {

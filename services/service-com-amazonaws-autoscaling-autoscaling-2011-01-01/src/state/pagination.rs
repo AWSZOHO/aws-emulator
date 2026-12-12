@@ -33,8 +33,9 @@ pub fn invalid_next_token_message(token: &str) -> String {
 }
 
 /// The same sentence in the PRESENT tense, the form `DescribeNotificationConfigurations`,
-/// `DescribeScheduledActions`, `DescribeAutoScalingInstances` and `DescribeWarmPool`
-/// serve: the sentence is about the token the caller is holding now.
+/// `DescribeScheduledActions`, `DescribeAutoScalingInstances`, `DescribeWarmPool`,
+/// `DescribeLoadBalancers` and `DescribeTrafficSources` serve: the sentence is about the
+/// token the caller is holding now.
 ///
 /// Separate from [`invalid_next_token_message`] because the sentence is each read's own —
 /// the reads that answer the past-tense form state it as recorded for them, and
@@ -56,18 +57,22 @@ pub fn invalid_next_token_message_terminated(token: &str) -> String {
     format!("{}.", invalid_next_token_message_in_present_tense(token))
 }
 
-/// The refusal the reads that treat an unusable `NextToken` as a bad member VALUE answer:
-/// the member as the model names it, and the value the request submitted for it.
+/// The refusal the two reads that treat an unusable `NextToken` as a bad member VALUE
+/// answer: the member as the model names it, and the value the request submitted for it.
 ///
-/// Those reads answer the service-common `ValidationError` rather than the modelled
-/// `InvalidNextToken`, so this is the whole message and the token is its only variable
-/// part.
+/// `DescribeTags` and `DescribeLoadBalancerTargetGroups` answer the service-common
+/// `ValidationError` for a LEGAL token they did not issue rather than the modelled
+/// `InvalidNextToken` their sibling reads answer, as each one's own recorded refusal of such a
+/// token states it, so this is the whole message and the token is its only variable part. It
+/// is not the refusal of a token the member's own character class does not admit: that is a
+/// fault in the request's text, stated by the validation layer in this service's constraint
+/// envelope, whichever read was called.
 pub fn next_token_value_violation_message(token: &str) -> String {
     format!("NextToken: {token}")
 }
 
-/// The refusal those same reads answer a request that carries a `NextToken` WITHOUT a
-/// `MaxRecords` with.
+/// The refusal `DescribeLoadBalancers` and `DescribeTrafficSources` answer a request that
+/// carries a `NextToken` WITHOUT a `MaxRecords` with.
 ///
 /// `DescribeLoadBalancers` and `DescribeTrafficSources` page a group's attachments against the
 /// page size the request states, and their recorded refusal of a token sent with no page size
@@ -75,8 +80,9 @@ pub fn next_token_value_violation_message(token: &str) -> String {
 /// that sequence was produced under has to be stated beside it. Wholly fixed text — it names
 /// the two members the rule is about and nothing the request carried — and it is answered
 /// BEFORE the token itself is read, because a token without the page size is unusable whatever
-/// it says. `DescribeLoadBalancerTargetGroups` answers its own recorded refusal for that
-/// request ([`next_token_value_violation_message`]), so the precedence is each read's.
+/// it says. `DescribeLoadBalancerTargetGroups` states no such pair, so a token sent to it
+/// with no page size is read for the token it is and answered for its own value
+/// ([`next_token_value_violation_message`]) — the precedence is each read's.
 pub fn next_token_without_max_records_message() -> String {
     "Cannot specify NextToken without MaxRecords".to_string()
 }

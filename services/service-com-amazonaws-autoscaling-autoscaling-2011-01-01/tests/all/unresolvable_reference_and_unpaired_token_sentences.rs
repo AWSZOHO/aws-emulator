@@ -18,10 +18,13 @@
 //!   group, not the read — and answered before the token is examined; the same request without
 //!   the token is served.
 //!
-//! Both halves are refusals under HTTP 400 and the service-common `ValidationError`, which is
-//! this service's one code for a client error, so the message is the whole of what tells the
-//! caller which rule it broke: an id it must stop referencing versus a template it must
-//! re-create, and a page size it must state beside its token versus a token it must drop.
+//! Both halves are refusals under HTTP 400: the service-common `ValidationError`, which is
+//! this service's one code for a fault in the request's arguments, so the message is the whole
+//! of what tells the caller which rule it broke — an id it must stop referencing versus a
+//! template it must re-create, and a page size it must state beside its token. A LEGAL token
+//! the read never issued is a different verdict, and the reads above answer the
+//! `InvalidNextToken` they model for it once the page size is stated: a caller restarts its
+//! walk there rather than fixing its request.
 //!
 //! Auto Scaling and Amazon EC2 are mounted on ONE engine and driven over their own wire
 //! protocols, so every launch template and subnet here is written where a client writes it.
@@ -36,7 +39,8 @@ use crate::support::{
 /// The code this service answers every client error under.
 const VALIDATION_ERROR: &str = "ValidationError";
 
-/// The code the reads that treat an unusable token as a modelled fault answer instead.
+/// The code a read answers a legal `NextToken` it never issued under: the error every
+/// paginated read of this service models for exactly that.
 const INVALID_NEXT_TOKEN: &str = "InvalidNextToken";
 
 /// The `(code, message)` of a refusal, with the message unescaped as a client reads it.
@@ -295,7 +299,8 @@ async fn a_token_without_a_page_size_is_refused_with_a_sentence_carrying_none_of
                 }
 
                 // The same token BESIDE a page size is read for its own value instead, so the
-                // pairing refusal is the pair's and not the token's.
+                // pairing refusal is the pair's and not the token's — and a legal token this
+                // read never issued is the modelled fault, not a bad member value.
                 let paged = vec![
                     p("AutoScalingGroupName", group),
                     p("NextToken", *token),
@@ -311,10 +316,10 @@ async fn a_token_without_a_page_size_is_refused_with_a_sentence_carrying_none_of
                 assert_eq!(
                     answered,
                     (
-                        VALIDATION_ERROR.to_string(),
-                        format!("NextToken: {token}")
+                        INVALID_NEXT_TOKEN.to_string(),
+                        format!("The token '{token}' is invalid")
                     ),
-                    "case {case:?}: expected the token's own value verdict, got {answered:?}"
+                    "case {case:?}: expected the token's own verdict, got {answered:?}"
                 );
             }
 

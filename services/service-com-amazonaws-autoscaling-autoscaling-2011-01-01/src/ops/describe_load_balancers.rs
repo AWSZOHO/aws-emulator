@@ -249,19 +249,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::next_token_without_max_records_message(),
             ));
         }
-        // The page this read resumes at, from the token a previous one issued: a token this
-        // read did not issue is a bad VALUE for the member that carried it, which this read
-        // answers the service-common `ValidationError` for, naming the member and the value
-        // submitted for it. The token itself is kept so a later refusal names the one the
+        // The page this read resumes at, from the token a previous one issued. A value the
+        // member's modelled character class does not admit never reaches here — that is a
+        // fault in the REQUEST, refused by this service's validation layer — so a token
+        // arriving here is a legal value, and one this read did not issue is refused with the
+        // error the operation models for exactly that, stating the token in the sentence this
+        // read answers with. The token itself is kept so a later refusal names the one the
         // caller actually submitted.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
             Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
-                    return Err(crate::scaffolded::Scaffolded::validation_error(
-                        crate::state::next_token_value_violation_message(&token),
-                    ));
+                    return Err(DescribeLoadBalancersErrorModeled::InvalidNextToken(
+                        InvalidNextToken {
+                            message: Some(
+                                crate::state::invalid_next_token_message_in_present_tense(&token),
+                            ),
+                        },
+                    )
+                    .into());
                 }
             },
         };
@@ -279,9 +286,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that points past the end was not issued for this list. Only a decoded token reaches
         // a non-zero offset, so `token` is the one submitted.
         if offset > 0 && offset >= reported.len() {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::next_token_value_violation_message(&token),
-            ));
+            return Err(DescribeLoadBalancersErrorModeled::InvalidNextToken(
+                InvalidNextToken {
+                    message: Some(crate::state::invalid_next_token_message_in_present_tense(
+                        &token,
+                    )),
+                },
+            )
+            .into());
         }
         let (load_balancers, next_token) = cursor.page(&reported, offset);
 

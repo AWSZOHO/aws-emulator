@@ -816,8 +816,9 @@ async fn an_unusable_next_token_is_refused_in_the_present_tense() {
 
 /// `DescribeLoadBalancers` and `DescribeTrafficSources` page against the page size the
 /// request states, so a resumption token sent with no `MaxRecords` is refused for that PAIR
-/// — before the token itself is read — while a token sent beside a page size is refused for
-/// the token's own value, and the sibling target-group read answers the token's value either
+/// — before the token itself is read — while a token sent beside a page size is read for the
+/// token it is and refused with the `InvalidNextToken` those two reads model, and the sibling
+/// target-group read, which states no such pair, answers for the token's own value either
 /// way.
 ///
 /// The rows differ along the read, whether the request states the page size, and the token
@@ -825,55 +826,74 @@ async fn an_unusable_next_token_is_refused_in_the_present_tense() {
 #[tokio::test]
 async fn a_resumption_token_is_refused_for_the_members_the_read_pages_on() {
     // The sentence the attachment reads that page on the pair refuse a token sent with no
-    // page size with.
+    // page size with, under this service's code for a fault in the request's arguments.
     const WITHOUT_PAGE_SIZE: &str = "Cannot specify NextToken without MaxRecords";
+    const VALIDATION_ERROR: &str = "ValidationError";
+    // The code and the sentence a read answers a legal token it never issued with.
+    const INVALID_NEXT_TOKEN: &str = "InvalidNextToken";
+    fn unissued(token: &str) -> String {
+        format!("The token '{token}' is invalid")
+    }
 
     let (router, engine) = emulator();
     let subnets = seed_subnets(&engine, 1);
     let group = "asg-attachment-paging";
     create_group(&router, group, &subnets[0].zone, 0, 0, 0).await;
 
-    for (read, token, page_size, expected) in [
+    for (read, token, page_size, code, expected) in [
         (
             "DescribeLoadBalancers",
             "sim2real-not-a-real-next-token-xyz123",
             None,
+            VALIDATION_ERROR,
             WITHOUT_PAGE_SIZE.to_string(),
         ),
-        ("DescribeLoadBalancers", "not-a-token", None, WITHOUT_PAGE_SIZE.to_string()),
+        (
+            "DescribeLoadBalancers",
+            "not-a-token",
+            None,
+            VALIDATION_ERROR,
+            WITHOUT_PAGE_SIZE.to_string(),
+        ),
         (
             "DescribeLoadBalancers",
             "not-a-token",
             Some("1"),
-            "NextToken: not-a-token".to_string(),
+            INVALID_NEXT_TOKEN,
+            unissued("not-a-token"),
         ),
         (
             "DescribeLoadBalancers",
             "next-0",
             Some("100"),
-            "NextToken: next-0".to_string(),
+            INVALID_NEXT_TOKEN,
+            unissued("next-0"),
         ),
-        // The sibling target-group read answers the token's own value whether or not the page
-        // size is stated: that refusal is that read's own recorded fact.
+        // The sibling target-group read states no such pair, so it reads the token whether or
+        // not the page size is stated — and answers for the token's own value, which is that
+        // read's own recorded fact.
         (
             "DescribeLoadBalancerTargetGroups",
             "not-a-token",
             None,
+            VALIDATION_ERROR,
             "NextToken: not-a-token".to_string(),
         ),
         // `DescribeTrafficSources` pages on the pair the same way `DescribeLoadBalancers`
-        // does, and answers the token's own value once the page size is stated.
+        // does, and reads the token itself once the page size is stated.
         (
             "DescribeTrafficSources",
             "not-a-token",
             None,
+            VALIDATION_ERROR,
             WITHOUT_PAGE_SIZE.to_string(),
         ),
         (
             "DescribeTrafficSources",
             "not-a-token",
             Some("50"),
-            "NextToken: not-a-token".to_string(),
+            INVALID_NEXT_TOKEN,
+            unissued("not-a-token"),
         ),
     ] {
         let mut params = vec![
@@ -891,8 +911,8 @@ async fn a_resumption_token_is_refused_for_the_members_the_read_pages_on() {
         );
         assert_eq!(
             refusal(&body),
-            ("ValidationError".to_string(), expected.clone()),
-            "case {case:?}: expected {expected:?}, got {body}"
+            (code.to_string(), expected.clone()),
+            "case {case:?}: expected {code} {expected:?}, got {body}"
         );
     }
 }

@@ -187,10 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // The requested cursor: the offset it decodes to, and the token itself, kept so a
-        // later refusal can name the token the caller actually submitted. A token this
-        // read did not issue is a bad VALUE for the member that carried it, which this
-        // read answers the service-common `ValidationError` for, naming the member and
-        // the value submitted for it.
+        // later refusal can name the token the caller actually submitted. A value the member's
+        // modelled character class does not admit never reaches here — that is a fault in the
+        // REQUEST, refused by this service's validation layer. A token the class DOES admit but
+        // this read did not issue is a bad VALUE for the member that carried it, which THIS
+        // read answers the service-common `ValidationError` for, naming the member and the
+        // value submitted for it, as its own recorded refusal states it.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
             Some(token) => match cursor.offset_of(&token) {
