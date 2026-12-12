@@ -61,3 +61,43 @@ Actual (emulator): `1.0` in all three, which is the newest release present in th
 3. Step task#6: GET /2025-09-09/microvm-images/{imageIdentifier}/versions/{imageVersion} (GetMicrovmImageVersion) for the version just created. Observe `$.baseImageVersion` in the 200 body: same stale label.
 4. Step task#7: GET /2025-09-09/microvm-images/{imageIdentifier}/versions (ListMicrovmImageVersions) for that image. Observe `$.items[0].baseImageVersion` in the 200 body: same stale label.
 5. After the fix, re-replay all three steps (lambdamicrovms-customer-image-lifecycle#setup#2, #task#6, #task#7); all must report the same, current base-image release label.
+
+## Fix status
+
+The rule all three causes rest on — an unpinned `baseImageVersion` is the release the base image
+the request NAMED publishes at the instant the version record is written (for an AWS-managed base
+image, the release shipped by the newest generation its catalogue entry had published by then), in
+the dotted `major.minor` label form a base-image release is published in, resolved ONCE and
+projected unchanged by the create, both update paths, the single-version read and every listing row
+— is SERVED on this checkout: `ComAmazonawsLambdamicrovmsLambdamicrovmsState::resolve_base_image_version`
+(`src/state/regions.rs`) reads the one catalogue table (`MANAGED_BASE_IMAGE_VERSIONS` through
+`managed_base_image_release_as_of`, `src/state.rs`), and a pinned value is recorded verbatim. It is
+pinned by `tests/all/base_image_release_as_of.rs`, `tests/all/managed_base_image_release_label.rs`,
+`tests/all/image_version_pedigree.rs` and, for the rebuild round trip this issue's "Why" describes,
+by `tests/all/base_image_pedigree_rebuild_pin.rs`.
+
+All three causes are DECLINED on what is left of them, which is only the LABEL AWS's own catalogue
+published at recording time:
+
+- The issue's first hypothesis — the catalogue publishes a FURTHER generation of this base image,
+  shipping the cited label — is refuted by other recordings of the same corpus that pass today:
+  `ListManagedMicrovmImageVersions` for this base image publishes exactly the two generations this
+  table holds (`1` and `0`), and `ListManagedMicrovmImages` reports the entry's `updatedAt` as the
+  instant the newer of those two was published. A third generation would both add a row to the
+  version listing and move that `updatedAt`, so it would break two steps that match.
+- The issue's second hypothesis — the generation→release mapping is offset by one generation — is
+  refuted by the recording of the SAME unpinned create against the SAME managed base-image ARN in
+  fixture `lambdamicrovms-image-version-status-and-update`, which reports the newest generation's
+  release with no offset from the counter the catalogue addresses it by, on five steps (setup#2,
+  task#4, task#5, task#6, task#7). Applying the offset serves the three steps cited here and
+  re-breaks those five; that is the recorded history of this member (resolved
+  `20261117T040517Z`, then `20261125T223148Z` / `20261205T033518Z`, now this issue).
+- What remains is therefore external state at recording time, not anything either request carries:
+  the two recordings are the same unpinned call against the same base image ARN about a fortnight
+  apart (the version record of the other fixture is recorded at 1791829806.635, the build rows of
+  this one at 1793052797.597) and AWS answered a different release in each. The value this checkout
+  serves has the modelled type (`Version`, @length 1..2048, pattern `^[^\s]+$`), the published
+  dotted label form, is resolved from the base image the request names, is stable across every read
+  of the version, and moves only when a new version record is written — so it is a per-recording
+  value, and serving this fixture's literal would fit one recorded instance at the cost of the
+  other.

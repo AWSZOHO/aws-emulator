@@ -57,7 +57,7 @@ const PUBLISHED_RELEASES: &[(&str, &str, &str)] =
 
 /// The release the catalogue publishes for the generation `generation`: that generation's
 /// own counter in the `major.minor` label form, which is the rule under test stated once.
-fn release_of_generation(generation: &str) -> String {
+pub(crate) fn release_of_generation(generation: &str) -> String {
     format!("{generation}.0")
 }
 
@@ -70,7 +70,7 @@ fn epoch_millis(at: DateTime) -> i64 {
 /// The generations `ListManagedMicrovmImageVersions` serves for `image_id`, newest first —
 /// what a client DISCOVERS to pin, and what the release each generation ships is derived
 /// from here.
-async fn discovered_generations(
+pub(crate) async fn discovered_generations(
     router: &MultiServiceRouter,
     image_id: &str,
     case: &str,
@@ -98,7 +98,11 @@ async fn discovered_generations(
 }
 
 /// `POST /2025-09-09/microvm-images`, asserting the modelled 201.
-async fn create_image(router: &MultiServiceRouter, name: &str, extra: Value) -> Value {
+pub(crate) async fn create_image(
+    router: &MultiServiceRouter,
+    name: &str,
+    extra: Value,
+) -> Value {
     let (status, body) = call(
         router,
         "POST",
