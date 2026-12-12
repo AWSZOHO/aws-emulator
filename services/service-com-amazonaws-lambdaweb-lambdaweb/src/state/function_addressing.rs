@@ -13,6 +13,11 @@
 //! siblings): the Regions' views partition the store between them for the readers,
 //! the writers and the deletes alike, exactly as the listing and the account's usage
 //! count report them.
+//!
+//! The same reading of an identifier carries one member along, to the resources that live
+//! UNDER a function ([`addressed_sub_resource_id`]): an ARN naming one of them states the
+//! Region, the account and the function it belongs to, so a value in that form resolves
+//! only within the function the request addressed.
 
 use super::{ComAmazonawsLambdawebLambdawebState, WebFunction, ARN_NAMESPACE};
 
@@ -68,17 +73,75 @@ pub fn addressed_function_key(signed_for: &str, identifier: &str) -> Option<Func
         return Some(FunctionKey::new(signed_for, identifier));
     }
     let arn = ::service_common::arn::parse_of(identifier, ARN_NAMESPACE)?;
-    // An empty field names no Region and no account, which leaves the Region the call
-    // was signed for and the account it was signed by; a field that names one has to
-    // name THIS one.
-    if !arn.region.is_empty() && arn.region != signed_for {
-        return None;
-    }
-    if !arn.account.is_empty() && arn.account != ::engine::EMULATOR_ACCOUNT_ID {
+    if !names_this_region_and_account(&arn, signed_for) {
         return None;
     }
     let name = ::service_common::arn::resource_id_of_type(identifier, FUNCTION_RESOURCE_TYPE)?;
     Some(FunctionKey::new(signed_for, name))
+}
+
+/// Whether the Region and the account `arn` states are the ones a call signed for
+/// `signed_for` acts in.
+///
+/// An EMPTY field names no Region and no account, which leaves the Region the call was
+/// signed for and the account it was signed by; a field that names one has to name THIS
+/// one. The ONE reading of those two fields, so a function's own identifier and the
+/// identifier of a resource UNDER a function cannot disagree about which Region and
+/// which account an ARN addresses.
+fn names_this_region_and_account(
+    arn: &::service_common::arn::Arn<'_>,
+    signed_for: &str,
+) -> bool {
+    (arn.region.is_empty() || arn.region == signed_for)
+        && (arn.account.is_empty() || arn.account == ::engine::EMULATOR_ACCOUNT_ID)
+}
+
+/// The id of the sub-resource of the function `key` that `identifier` addresses, or
+/// `None` when `identifier` names no sub-resource of THAT function at all.
+///
+/// A web function's sub-resources — its endpoints, its revisions — live inside the
+/// function's own record, keyed by their id within it, and the members that address one
+/// take either form: the bare id, or the sub-resource's ARN. A bare id is already the key
+/// the addressed function holds it under.
+///
+/// An ARN states the Region, the account, the service and the FUNCTION of the resource it
+/// names, so all four are part of the identity it addresses: an ARN naming another
+/// Region, another account, another service or another function names nothing the
+/// addressed function holds, and the caller reports the sub-resource as absent. That is
+/// the same reading of an ARN's fields [`addressed_function_key`] applies one member
+/// along, and it is what keeps an id that is unique only WITHIN a function (an endpoint
+/// NAME is the caller's own) from reaching another function's record.
+///
+/// `resource_segment` is the segment a sub-resource's ARN layout puts between its
+/// function's ARN and its own id (`<functionArn>/<segment>/<id>`), as
+/// [`super::endpoint_arn`] and [`super::revision_arn`] mint it.
+#[must_use]
+pub fn addressed_sub_resource_id<'a>(
+    key: &FunctionKey,
+    resource_segment: &str,
+    identifier: &'a str,
+) -> Option<&'a str> {
+    if !super::is_arn_form(identifier) {
+        return Some(identifier);
+    }
+    let arn = ::service_common::arn::parse_of(identifier, ARN_NAMESPACE)?;
+    if !names_this_region_and_account(&arn, &key.region) {
+        return None;
+    }
+    // What the ARN names under `web-function/`: `<functionName>/<segment>/<id>`. A
+    // function name carries no `/`, so everything before the first one is the whole of
+    // the function the ARN names, and the rest has to be this sub-resource's segment and
+    // a non-empty id.
+    let under_function =
+        ::service_common::arn::resource_id_of_type(identifier, FUNCTION_RESOURCE_TYPE)?;
+    let (named_function, sub_resource) = under_function.split_once('/')?;
+    if named_function != key.name {
+        return None;
+    }
+    let id = sub_resource
+        .strip_prefix(resource_segment)?
+        .strip_prefix('/')?;
+    (!id.is_empty()).then_some(id)
 }
 
 impl ComAmazonawsLambdawebLambdawebState {

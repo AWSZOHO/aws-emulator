@@ -254,18 +254,22 @@ fn require_function<'store>(
 }
 
 /// The stored endpoint `endpoint_name` names on `function`, or the modelled 404 for an
-/// endpoint that function does not carry.
+/// endpoint that function does not carry — which `None` already says: the identifier the
+/// request addressed the endpoint by named no endpoint of this function at all
+/// ([`crate::state::resolve_endpoint_name`]).
 fn require_endpoint<'store>(
     function: &'store crate::state::WebFunction,
-    endpoint_name: &str,
+    endpoint_name: Option<&str>,
     identifier: &str,
 ) -> Result<&'store crate::state::Endpoint, UpdateWebFunctionEndpointError> {
-    function.endpoints.get(endpoint_name).ok_or_else(|| {
-        not_found(crate::state::endpoint_not_found_message(
-            identifier,
-            &function.function_name,
-        ))
-    })
+    endpoint_name
+        .and_then(|name| function.endpoints.get(name))
+        .ok_or_else(|| {
+            not_found(crate::state::endpoint_not_found_message(
+                identifier,
+                &function.function_name,
+            ))
+        })
 }
 
 /// Why the endpoint cannot serve the revisions `requested` names, or `None` when it can:
@@ -397,7 +401,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let key = crate::state::addressed_function_key(&region, &input.function_name)
             .ok_or_else(|| not_found(crate::state::function_not_found_message(&input.function_name)))?;
-        let endpoint_name = crate::state::resolve_endpoint_name(&input.endpoint_name).to_string();
+        // An `endpointName` in the ARN form names the Region, the account and the
+        // FUNCTION of the endpoint it addresses, so it resolves only to an endpoint of
+        // the function this request addresses: a value naming any other names no
+        // endpoint here, and this update changes no record
+        // (`crate::state::resolve_endpoint_name`).
+        let addressed_endpoint = crate::state::resolve_endpoint_name(&key, &input.endpoint_name);
 
         // ONE guard decides and writes, so nothing can move between the refusals below
         // and the change they clear.
@@ -405,9 +414,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         store.materialise_due_transitions(now);
 
-        {
+        let endpoint_name = {
             let function = require_function(&store, &key, &input.function_name)?;
-            let endpoint = require_endpoint(function, &endpoint_name, &input.endpoint_name)?;
+            let endpoint = require_endpoint(function, addressed_endpoint, &input.endpoint_name)?;
             refuse_requested_weights(function, input.revision_weights.as_deref())?;
             refuse_unservable_revisions(function, endpoint, &input)?;
             // Switching the endpoint onto the newest revision is only a change the
@@ -426,7 +435,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(conflict(message));
                 }
             }
-        }
+            // The name the STORE holds this endpoint under, which is what the write
+            // below and the read it reports from address it by.
+            endpoint.endpoint_name.clone()
+        };
 
         if !store.update_endpoint(
             &key,

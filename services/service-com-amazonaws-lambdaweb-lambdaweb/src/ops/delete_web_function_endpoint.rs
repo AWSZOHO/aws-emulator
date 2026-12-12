@@ -15,6 +15,12 @@
 //! addressed at a FUNCTION this store does not hold reports that function absent, the
 //! way every operation on a function's sub-resources does.
 //!
+//! An `endpointName` in the ARN form is read as the ARN it is: the Region, the account
+//! and the FUNCTION it names are part of the identity it addresses
+//! ([`crate::state::resolve_endpoint_name`]), so it resolves only to an endpoint of the
+//! function this request addresses, and one naming anything else carries this delete to
+//! no record at all.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -247,39 +253,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.function_name,
                 ))
             })?;
-        let endpoint_name = crate::state::resolve_endpoint_name(&input.endpoint_name).to_string();
 
-        {
-            // A sub-resource call addressed THROUGH a function this store does not hold
-            // reports the function: it cannot reach what it was asked to act on.
-            let function = state.functions.get(&key).ok_or_else(|| {
-                not_found(crate::state::function_not_found_message(
-                    &input.function_name,
-                ))
-            })?;
+        // A sub-resource call addressed THROUGH a function this store does not hold
+        // reports the function: it cannot reach what it was asked to act on.
+        let function = state.functions.get(&key).ok_or_else(|| {
+            not_found(crate::state::function_not_found_message(
+                &input.function_name,
+            ))
+        })?;
 
-            if !function.endpoints.contains_key(&endpoint_name) {
-                // The end state this call asks for already holds, so it settles as the
-                // modelled success: no record is touched, and no error shape is reported
-                // for work there was none of — which is what makes the modelled
-                // `@idempotent` trait safe to retry on.
-                //
-                // The audit record for a destructive call that removed nothing: who,
-                // what, outcome. No secret and no credential material — the access key
-                // id identifies the caller the way the real service's trail does. The
-                // endpoint is quoted and escaped, not interpolated raw: the value came
-                // straight from the request's URI label.
-                ::tracing::info!(
-                    operation = "DeleteWebFunctionEndpoint",
-                    akid = %akid,
-                    function_name = %function.function_name,
-                    endpoint_name = ?input.endpoint_name,
-                    outcome = "already_absent",
-                    "a web function endpoint delete named no stored endpoint"
-                );
-                return Ok(DeleteWebFunctionEndpointOutput);
-            }
-        }
+        // The endpoint this request names among the endpoints of THAT function: an
+        // `endpointName` in the ARN form names the Region, the account and the function
+        // its endpoint belongs to, so a value naming any other addresses no endpoint
+        // here (`crate::state::resolve_endpoint_name`) — which is what keeps this delete
+        // off a same-named endpoint of another function.
+        let stored_name = crate::state::resolve_endpoint_name(&key, &input.endpoint_name)
+            .filter(|name| function.endpoints.contains_key(*name))
+            .map(str::to_string);
+
+        let Some(endpoint_name) = stored_name else {
+            // The end state this call asks for already holds, so it settles as the
+            // modelled success: no record is touched, and no error shape is reported
+            // for work there was none of — which is what makes the modelled
+            // `@idempotent` trait safe to retry on.
+            //
+            // The audit record for a destructive call that removed nothing: who,
+            // what, outcome. No secret and no credential material — the access key
+            // id identifies the caller the way the real service's trail does. The
+            // endpoint is quoted and escaped, not interpolated raw: the value came
+            // straight from the request's URI label.
+            ::tracing::info!(
+                operation = "DeleteWebFunctionEndpoint",
+                akid = %akid,
+                function_name = %key.name,
+                endpoint_name = ?input.endpoint_name,
+                outcome = "already_absent",
+                "a web function endpoint delete named no stored endpoint"
+            );
+            return Ok(DeleteWebFunctionEndpointOutput);
+        };
 
         // Removing the record also releases the listener its published address answered
         // on, so a deleted endpoint stops answering there.

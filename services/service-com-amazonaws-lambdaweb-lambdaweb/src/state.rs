@@ -762,7 +762,7 @@ pub fn function_arn(region: &str, function_name: &str) -> String {
 /// bound only (1..2048) and no pattern, so this layout mirrors the operation's own
 /// URI (`/web-functions/{functionName}/revisions/{revisionId}`).
 pub fn revision_arn(function_arn: &str, revision_id: &str) -> String {
-    format!("{function_arn}/revision/{revision_id}")
+    format!("{function_arn}/{REVISION_RESOURCE_SEGMENT}/{revision_id}")
 }
 
 /// Whether `value` names a resource in the ARN form rather than by its bare name.

@@ -226,7 +226,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Either resource may be named by name or by ARN; both resolve to the one
         // stored record. A web function is a REGIONAL resource, so the function this
         // endpoint hangs off is resolved among the functions of the Region the call
-        // was signed for (`crate::state::addressed_function_key`).
+        // was signed for (`crate::state::addressed_function_key`), and an
+        // `endpointName` in the ARN form reports an endpoint only when the Region, the
+        // account and the function it names are the ones this read addressed
+        // (`crate::state::resolve_endpoint_name`).
         let region = crate::state::request_region(ctx.parts());
         let Some(function) = state.addressed_function(&region, &input.function_name) else {
             return Err(
@@ -241,8 +244,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let endpoint_name = crate::state::resolve_endpoint_name(&input.endpoint_name);
-        let Some(endpoint) = function.endpoints.get(endpoint_name) else {
+        let endpoint_name = crate::state::resolve_endpoint_name(
+            &crate::state::FunctionKey::new(&region, &function.function_name),
+            &input.endpoint_name,
+        );
+        let Some(endpoint) = endpoint_name.and_then(|name| function.endpoints.get(name)) else {
             return Err(
                 GetWebFunctionEndpointErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

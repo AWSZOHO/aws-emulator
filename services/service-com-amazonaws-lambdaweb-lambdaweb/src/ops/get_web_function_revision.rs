@@ -195,7 +195,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Either resource may be named by name or by ARN; both resolve to the one
         // stored record. A web function is a REGIONAL resource, so the function this
         // revision hangs off is resolved among the functions of the Region the call
-        // was signed for (`crate::state::addressed_function_key`).
+        // was signed for (`crate::state::addressed_function_key`), and a `revisionId`
+        // in the ARN form reports a revision only when the Region, the account and the
+        // function it names are the ones this read addressed
+        // (`crate::state::resolve_revision_id`).
         let region = crate::state::request_region(ctx.parts());
         let Some(function) = state.addressed_function(&region, &input.function_name) else {
             return Err(GetWebFunctionRevisionErrorModeled::ResourceNotFoundException(
@@ -207,8 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let revision_id = crate::state::resolve_revision_id(&input.revision_id);
-        let Some(revision) = function.revisions.get(revision_id) else {
+        let revision_id = crate::state::resolve_revision_id(
+            &crate::state::FunctionKey::new(&region, &function.function_name),
+            &input.revision_id,
+        );
+        let Some(revision) = revision_id.and_then(|id| function.revisions.get(id)) else {
             return Err(GetWebFunctionRevisionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     // The function is named by the name the STORE holds it under, not by

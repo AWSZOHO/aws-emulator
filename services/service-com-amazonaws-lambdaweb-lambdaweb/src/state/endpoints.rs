@@ -665,6 +665,10 @@ pub struct NewEndpoint {
     pub revision_weights: Vec<RevisionWeight>,
 }
 
+/// The segment an endpoint's ARN puts between its function's ARN and its own name:
+/// `<functionArn>/endpoint/<endpointName>`.
+pub const ENDPOINT_RESOURCE_SEGMENT: &str = "endpoint";
+
 /// The ARN of an endpoint, derived from its FUNCTION's stored ARN so the two always
 /// name the same function, Region and account:
 /// `<functionArn>/endpoint/<endpointName>`. `EndpointArn` is modelled with a length
@@ -672,23 +676,22 @@ pub struct NewEndpoint {
 /// URI (`/web-functions/{functionName}/endpoints/{endpointName}`), exactly as
 /// [`super::revision_arn`] mirrors the revision one.
 pub fn endpoint_arn(function_arn: &str, endpoint_name: &str) -> String {
-    format!("{function_arn}/endpoint/{endpoint_name}")
+    format!("{function_arn}/{ENDPOINT_RESOURCE_SEGMENT}/{endpoint_name}")
 }
 
-/// The `endpointName` a request names, resolved to the key the store holds.
+/// The `endpointName` a request names, resolved to the key the store holds it under in
+/// the function `key` addresses — or `None` when the value names no endpoint of that
+/// function at all.
 ///
-/// The member's documentation says the caller "can specify either of the
-/// following: The endpoint name, for example my-endpoint. The endpoint ARN."
-/// (source: `smithy_query(query="doc", shape="GetWebFunctionEndpointRequest",
-/// member="endpointName")`), so a value in the ARN form resolves to the name in its
-/// `/endpoint/<name>` segment. Anything else is already a name.
-pub fn resolve_endpoint_name(value: &str) -> &str {
-    if !super::is_arn_form(value) {
-        return value;
-    }
-    value
-        .split_once("/endpoint/")
-        .map_or(value, |(_, name)| name)
+/// The member's documentation says the caller "can specify either of the following: The
+/// endpoint name, for example my-endpoint. The endpoint ARN." (source:
+/// `smithy_query(query="doc", shape="GetWebFunctionEndpointRequest",
+/// member="endpointName")`), so a value in the ARN form is read as the ARN it is: the
+/// Region, the account and the FUNCTION it names are part of the identity it addresses
+/// ([`super::addressed_sub_resource_id`]), which matters here because an endpoint name is
+/// the caller's own and unique only within one function. Anything else is already a name.
+pub fn resolve_endpoint_name<'a>(key: &FunctionKey, value: &'a str) -> Option<&'a str> {
+    super::addressed_sub_resource_id(key, ENDPOINT_RESOURCE_SEGMENT, value)
 }
 
 /// Why the `endpointName` a request addresses a stored endpoint by is outside the

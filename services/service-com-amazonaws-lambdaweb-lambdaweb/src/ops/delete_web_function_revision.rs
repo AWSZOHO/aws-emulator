@@ -252,16 +252,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.function_name,
                 ))
             })?;
-        let revision_id = crate::state::resolve_revision_id(&input.revision_id).to_string();
 
-        {
-            let function = state.functions.get(&key).ok_or_else(|| {
-                not_found(crate::state::function_not_found_message(
-                    &input.function_name,
-                ))
-            })?;
+        let function = state.functions.get(&key).ok_or_else(|| {
+            not_found(crate::state::function_not_found_message(
+                &input.function_name,
+            ))
+        })?;
 
-            if !function.revisions.contains_key(&revision_id) {
+        // The revision this request names among the revisions of THAT function: a
+        // `revisionId` in the ARN form names the Region, the account and the function
+        // its revision belongs to, so a value naming any other addresses no revision
+        // here (`crate::state::resolve_revision_id`).
+        let stored_id = crate::state::resolve_revision_id(&key, &input.revision_id)
+            .filter(|id| function.revisions.contains_key(*id))
+            .map(str::to_string);
+
+        let revision_id = {
+            let Some(revision_id) = stored_id else {
                 // The end state this call asks for already holds, so it settles as the
                 // modelled success: no record is touched, and no error shape is reported
                 // for work there was none of — which is what makes the modelled
@@ -275,13 +282,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::tracing::info!(
                     operation = "DeleteWebFunctionRevision",
                     akid = %akid,
-                    function_name = %function.function_name,
+                    function_name = %key.name,
                     revision_id = ?input.revision_id,
                     outcome = "already_absent",
                     "a web function revision delete named no stored revision"
                 );
                 return Ok(DeleteWebFunctionRevisionOutput);
-            }
+            };
 
             // "You cannot delete a revision that is currently serving traffic on an
             // endpoint."
@@ -292,7 +299,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::revision_serving_traffic_message(&revision_id, endpoint_name);
                 return Err(conflict(message));
             }
-        }
+            revision_id
+        };
 
         let removed = state
             .remove_revision(&key, &revision_id, now)

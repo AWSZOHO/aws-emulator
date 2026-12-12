@@ -15,23 +15,25 @@ use std::time::SystemTime;
 
 use super::{ComAmazonawsLambdawebLambdawebState, FunctionKey, Revision, WebFunction};
 
-/// The `revisionId` a request names, resolved to the key the store holds.
+/// The segment a revision's ARN puts between its function's ARN and its own id:
+/// `<functionArn>/revision/<revisionId>`.
+pub const REVISION_RESOURCE_SEGMENT: &str = "revision";
+
+/// The `revisionId` a request names, resolved to the key the store holds it under in the
+/// function `key` addresses — or `None` when the value names no revision of that function
+/// at all.
 ///
 /// The member's documentation says the caller "can specify either of the following: The
 /// revision identifier. The revision ARN." (source: `smithy_query(query="doc",
 /// shape="DeleteWebFunctionRevisionRequest", member="revisionId")`, worded identically
-/// for `GetWebFunctionRevisionRequest`), so a value in the ARN form resolves to the id in
-/// its `revision/<revisionId>` resource segment — the layout [`super::revision_arn`]
+/// for `GetWebFunctionRevisionRequest`), so a value in the ARN form is read as the ARN it
+/// is: the Region, the account and the FUNCTION it names are part of the identity it
+/// addresses ([`super::addressed_sub_resource_id`]), the layout [`super::revision_arn`]
 /// mints. Anything else is already an id. Every operation that addresses a stored
 /// revision reads its `revisionId` through this, so the reader and the delete cannot
-/// disagree about which forms name the one record.
-pub fn resolve_revision_id(value: &str) -> &str {
-    if !super::is_arn_form(value) {
-        return value;
-    }
-    value
-        .split_once("/revision/")
-        .map_or(value, |(_, revision_id)| revision_id)
+/// disagree about which values name the one record.
+pub fn resolve_revision_id<'a>(key: &FunctionKey, value: &'a str) -> Option<&'a str> {
+    super::addressed_sub_resource_id(key, REVISION_RESOURCE_SEGMENT, value)
 }
 
 /// The `ResourceNotFoundException` message for a revision a function does not carry,
