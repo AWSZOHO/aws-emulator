@@ -398,9 +398,9 @@ async fn upgrading_an_official_lens_review_answers_without_moving_it() {
 }
 
 /// Rule 3. The upgrade resolves a lens review of a stored template: a template ARN nothing
-/// is stored under is the modelled 404, a lens the stored template does not apply is the
-/// modelled 400 naming `LensAlias`, and a `LensAlias` outside its published `@length(1,
-/// 128)` is refused as a label before any lookup. Either way nothing is written.
+/// is stored under is the modelled 404 naming the template, a lens the stored template does
+/// not apply is the modelled 404 naming the LENS, and a `LensAlias` outside its published
+/// `@length(1, 128)` is refused as a label before any lookup. Either way nothing is written.
 ///
 /// Rows differ along which label is at fault and why.
 #[tokio::test]
@@ -432,15 +432,15 @@ async fn an_upgrade_that_resolves_no_lens_review_is_refused_and_writes_nothing()
             "official-lens-not-applied",
             template_arn.as_str(),
             UNSHIPPED_LENS,
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "custom-lens-that-does-not-exist",
             template_arn.as_str(),
             ABSENT_LENS_ARN,
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "alias-one-past-the-published-maximum",

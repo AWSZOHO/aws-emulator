@@ -1857,16 +1857,27 @@ pub fn lens_draft_not_found(alias: &str) -> ResourceNotFoundException {
     )
 }
 
-/// [`resource_not_found`] for a `LensVersion` of a lens that has not been published under
-/// that name. A custom lens carries a version only once `CreateLensVersion` publishes it,
-/// and an Amazon Web Services official lens carries the versions this emulator ships
-/// content for — so the wording speaks about the lens rather than about how it is owned.
+/// The modelled `ResourceNotFoundException` (HTTP 404) for a `LensVersion` of a lens that
+/// has not been published under that name, as the surfaces that address a lens AT a version
+/// word it: the lens as the request named it, the version the request asked for, and the
+/// fixed text `Lens <lens> with version <version> does not exist`.
+///
+/// A custom lens carries a version only once `CreateLensVersion` publishes it, and an
+/// Amazon Web Services official lens carries the versions this emulator ships content for —
+/// so the wording speaks about the lens rather than about how it is owned. It is its own
+/// form rather than [`resource_not_found`]'s or [`resource_not_found_by_id`]'s, because this
+/// class of refusal states the two things the request addressed — the lens and the version —
+/// and nothing else: no resource-type token and no account clause. The `ResourceId` is the
+/// alias AS SENT and the `ResourceType` the lens's, as the other lens lookups report them.
 pub fn lens_version_not_found(alias: &str, version: &str) -> ResourceNotFoundException {
-    resource_not_found(
-        LENS_RESOURCE_TYPE,
-        alias.to_string(),
-        &format!("version {version} of the lens with alias {alias}"),
-    )
+    ResourceNotFoundException {
+        message: tagged_message(
+            RESOURCE_NOT_FOUND_TAG,
+            &format!("Lens {alias} with version {version} does not exist"),
+        ),
+        resource_id: alias.to_string(),
+        resource_type: LENS_RESOURCE_TYPE.to_string(),
+    }
 }
 
 /// The modelled `ResourceNotFoundException` (HTTP 404) for a custom lens that has been
@@ -1889,6 +1900,36 @@ pub fn lens_not_published(lens_id: &str) -> ResourceNotFoundException {
 /// The precondition sentence [`lens_not_published`] states after the lens it could not
 /// serve: what has to happen before that lens is reachable by id.
 const LENS_NOT_PUBLISHED_PRECONDITION: &str = "Lens is not published.";
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) for an UPGRADE of the lens review
+/// of a resource that is not reviewed against that lens at all.
+///
+/// An upgrade moves the lens review it addresses onto the lens's latest published version,
+/// and a lens review exists only while the lens is applied to the resource that holds it
+/// ([`crate::state::ReviewTemplateRecord::applies_lens`],
+/// [`crate::state::WorkloadRecord::reviews_lens`]) — so a lens the resource does not carry
+/// names no review to move: the LENS is the resource the upgrade could not resolve, stated
+/// by its own identity ([`resource_not_found_by_id_because`]) with the precondition that
+/// has to hold before it can be upgraded. `alias` is the lens AS SENT, which is how the
+/// request named it, and `reviewed` is the noun for the resource the review belongs to, so
+/// both planes that hold lens reviews word one rule.
+fn lens_not_associated(alias: &str, reviewed: &str) -> ResourceNotFoundException {
+    resource_not_found_by_id_because(
+        LENS_RESOURCE_TYPE,
+        alias.to_string(),
+        &format!("Lens {alias} is not associated with this {reviewed}"),
+    )
+}
+
+/// [`lens_not_associated`] for the lens review of a REVIEW TEMPLATE.
+pub fn review_template_lens_not_associated(alias: &str) -> ResourceNotFoundException {
+    lens_not_associated(alias, "review template")
+}
+
+/// [`lens_not_associated`] for the lens review of a WORKLOAD.
+pub fn workload_lens_not_associated(alias: &str) -> ResourceNotFoundException {
+    lens_not_associated(alias, "workload")
+}
 
 /// [`resource_not_found`] for a lens no version has been published from, which therefore
 /// has no version a caller could read or compare: "The lens cannot be applied to

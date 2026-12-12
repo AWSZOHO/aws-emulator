@@ -13,6 +13,11 @@
 //! keep answering `404 ResourceNotFoundException`, which is what lets a client tell "fix
 //! the request" from "fix the state".
 //!
+//! The UPGRADE of a lens review is the one operation of this family that is NOT pinned
+//! here: it moves the review it addresses, so the review is the resource it resolves and a
+//! lens the reviewed resource does not carry is the 404 naming that lens
+//! (`super::lens_review_upgrade_not_found`).
+//!
 //! Each table spans the class the rule generalises over rather than the one instance an
 //! issue cited: every operation that resolves such a value, and for each the spellings and
 //! forms the value can take (a bare word, an alias in another case, an official lens ARN, a
@@ -132,9 +137,14 @@ fn lens_review_path(workload_id: &str, lens: &str) -> String {
     )
 }
 
-/// Every operation that addresses one lens review OF A WORKLOAD, each asked for the review
-/// of `lens`. The requests that WRITE are here too: the refusal is decided before anything
-/// is written, which the round-trip at the end of each test re-reads.
+/// Every operation that addresses one lens review OF A WORKLOAD and refuses the VALUE,
+/// each asked for the review of `lens`. The requests that WRITE are here too: the refusal
+/// is decided before anything is written, which the round-trip at the end of each test
+/// re-reads.
+///
+/// The UPGRADE of a lens review is not among them: it has to resolve the review as the
+/// resource it moves, so it answers the 404 naming the lens that `super::lens_review_upgrade_not_found`
+/// pins.
 async fn workload_lens_review_requests(
     client: &Client,
     workload_id: &str,
@@ -150,16 +160,6 @@ async fn workload_lens_review_requests(
             "UpdateLensReview",
             client
                 .send("PATCH", &review, Some(json!({ "LensNotes": "a note" })))
-                .await,
-        ),
-        (
-            "UpgradeLensReview",
-            client
-                .send(
-                    "PUT",
-                    &format!("{review}/upgrade"),
-                    Some(json!({ "MilestoneName": "a milestone of nothing" })),
-                )
                 .await,
         ),
         (
@@ -195,18 +195,14 @@ async fn workload_lens_review_requests(
     ]
 }
 
-/// Every operation that addresses one lens review OF A REVIEW TEMPLATE, each asked for the
-/// review of `lens`.
+/// Every operation that addresses one lens review OF A REVIEW TEMPLATE and refuses the
+/// VALUE, each asked for the review of `lens` — the upgrade excluded for the reason
+/// [`workload_lens_review_requests`] states.
 async fn template_lens_review_requests(
     client: &Client,
     template_arn: &str,
     lens: &str,
 ) -> Vec<(&'static str, Answer)> {
-    let review = format!(
-        "/reviewTemplates/{}/lensReviews/{}",
-        encode_path_segment(template_arn),
-        encode_path_segment(lens)
-    );
     vec![
         (
             "GetReviewTemplateLensReview",
@@ -220,12 +216,6 @@ async fn template_lens_review_requests(
                     lens,
                     json!({ "LensNotes": "a note" }),
                 )
-                .await,
-        ),
-        (
-            "UpgradeReviewTemplateLensReview",
-            client
-                .send("PUT", &format!("{review}/upgrade"), Some(json!({})))
                 .await,
         ),
         (

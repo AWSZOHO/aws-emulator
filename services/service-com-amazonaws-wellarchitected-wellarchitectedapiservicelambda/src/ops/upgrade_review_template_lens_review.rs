@@ -11,8 +11,9 @@
 //! emulator holds no content for has no version to move a review to.
 //!
 //! A lens review exists exactly while the lens is applied to the template, so a lens the
-//! template does not apply resolves to the same modelled 404 as a template ARN nothing is
-//! stored under.
+//! template does not apply is a modelled 404 as much as a template ARN nothing is stored
+//! under is — naming the LENS the upgrade could not resolve, by the alias the request sent,
+//! and stating that it is not associated with the template.
 //!
 //! ## Shape of an operation
 //!
@@ -258,16 +259,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         // A lens review of a template exists only while that lens is applied to it, so a
-        // lens the template does not carry names no review to upgrade — a value of
-        // `LensAlias` this service refuses rather than a resource it could not find
-        // (`crate::service::lens_content_validation`).
+        // lens the template does not carry names no review to upgrade: the LENS is the
+        // resource this upgrade could not resolve, reported by the alias the request named
+        // it with and stating the precondition
+        // (`crate::state::review_template_lens_not_associated`).
         if !template.applies_lens(&input.lens_alias) {
             return Err(
-                UpgradeReviewTemplateLensReviewErrorModeled::ValidationException(
-                    crate::service::lens_content_validation::no_review_template_lens_review(
-                        &template.template_arn,
-                        &input.lens_alias,
-                    ),
+                UpgradeReviewTemplateLensReviewErrorModeled::ResourceNotFoundException(
+                    crate::state::review_template_lens_not_associated(&input.lens_alias),
                 )
                 .into(),
             );

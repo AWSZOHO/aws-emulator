@@ -59,8 +59,10 @@ const NO_SHARE_INVITATION: &str = "";
 
 /// `GET /lenses/{LensAlias}`, the wire form of `GetLens`, with the optional `LensVersion`
 /// bound to the query string. The alias is percent-encoded because a custom lens is named
-/// by its ARN, which carries `:` and `/` inside ONE path segment.
-async fn get_lens(client: &Client, alias: &str, version: Option<&str>) -> Answer {
+/// by its ARN, which carries `:` and `/` inside ONE path segment. `pub(crate)` because
+/// `super::lens_version_not_found_wording` reads a lens at a version through this one
+/// spelling of the request.
+pub(crate) async fn get_lens(client: &Client, alias: &str, version: Option<&str>) -> Answer {
     let path = format!("/lenses/{}", encode_path_segment(alias));
     let uri = match version {
         Some(version) => format!("{path}?LensVersion={}", encode_path_segment(version)),

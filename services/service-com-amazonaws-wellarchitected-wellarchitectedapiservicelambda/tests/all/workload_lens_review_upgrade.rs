@@ -561,9 +561,10 @@ async fn upgrading_an_official_lens_review_answers_without_moving_it() {
 }
 
 /// Rule 3. The upgrade resolves a lens review of a stored workload and records a milestone
-/// of it: a `WorkloadId` nothing is stored under, a lens the workload does not review, a
-/// `MilestoneName` that workload already holds a milestone under and a label outside its
-/// published length are each the modelled refusal. Either way nothing is written.
+/// of it: a `WorkloadId` nothing is stored under and a lens the workload does not review are
+/// each the modelled 404, a `MilestoneName` that workload already holds a milestone under is
+/// the modelled 409 and a label outside its published length is refused at the boundary.
+/// Either way nothing is written.
 ///
 /// Rows differ along which member is at fault and why.
 #[tokio::test]
@@ -603,16 +604,16 @@ async fn an_upgrade_that_resolves_no_lens_review_is_refused_and_writes_nothing()
             workload_id.as_str(),
             UNSHIPPED_LENS,
             "a milestone of an unreviewed lens",
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "custom-lens-that-does-not-exist",
             workload_id.as_str(),
             ABSENT_LENS_ARN,
             "a milestone of an absent lens",
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "milestone-name-already-taken",

@@ -17,8 +17,9 @@
 //! content for has no version to move a review to.
 //!
 //! A lens review exists exactly while the lens is associated with the workload, so a lens
-//! the workload does not review resolves to the same modelled 404 as a `WorkloadId`
-//! nothing is stored under.
+//! the workload does not review is a modelled 404 as much as a `WorkloadId` nothing is
+//! stored under is — naming the LENS the upgrade could not resolve, by the alias the
+//! request sent, and stating that it is not associated with the workload.
 //!
 //! ## Shape of an operation
 //!
@@ -264,15 +265,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         // A lens review exists only while that lens is associated with the workload, so a
-        // lens the workload does not carry names no review to upgrade — a value of
-        // `LensAlias` this service refuses rather than a resource it could not find
-        // (`crate::service::lens_content_validation`).
+        // lens the workload does not carry names no review to upgrade: the LENS is the
+        // resource this upgrade could not resolve, reported by the alias the request named
+        // it with and stating the precondition
+        // (`crate::state::workload_lens_not_associated`).
         if !workload.reviews_lens(&input.lens_alias) {
-            return Err(UpgradeLensReviewErrorModeled::ValidationException(
-                crate::service::lens_content_validation::no_lens_review(
-                    &input.workload_id,
-                    &input.lens_alias,
-                ),
+            return Err(UpgradeLensReviewErrorModeled::ResourceNotFoundException(
+                crate::state::workload_lens_not_associated(&input.lens_alias),
             )
             .into());
         }

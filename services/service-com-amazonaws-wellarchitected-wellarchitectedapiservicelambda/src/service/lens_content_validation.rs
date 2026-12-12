@@ -90,6 +90,11 @@ pub fn unapplicable_lenses(refusal: state::LensesRefusal) -> ValidationException
 /// ([`state::WorkloadRecord::reviews_lens`]), so the alias is judged against the lenses
 /// the workload carries; both the alias and the workload id are named as the request sent
 /// them.
+///
+/// The refusal of the operation that UPGRADES such a review is not worded here: an upgrade
+/// has to resolve the review as the resource it MOVES, so a lens the workload does not
+/// carry is the lens reported as the missing resource
+/// ([`state::workload_lens_not_associated`]) rather than a value of this request refused.
 pub fn no_lens_review(workload_id: &str, lens: &str) -> ValidationException {
     state::field_validation_exception(&[(
         LENS_ALIAS_MEMBER.to_string(),
@@ -102,7 +107,9 @@ pub fn no_lens_review(workload_id: &str, lens: &str) -> ValidationException {
 ///
 /// The same rule as [`no_lens_review`] on the resource that holds the other kind of lens
 /// review ([`state::ReviewTemplateRecord::applies_lens`]), so the finding names the same
-/// member and reads the same way, with the template as the request named it.
+/// member and reads the same way, with the template as the request named it — and, as
+/// there, the UPGRADE of such a review reports the lens as the missing resource instead
+/// ([`state::review_template_lens_not_associated`]).
 pub fn no_review_template_lens_review(template_arn: &str, lens: &str) -> ValidationException {
     state::field_validation_exception(&[(
         LENS_ALIAS_MEMBER.to_string(),
