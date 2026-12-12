@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeServiceActionExecutionParameters
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeServiceActionExecutionParameters`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeServiceActionExecutionParameters::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +135,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeServiceActionExecutionParameters` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeServiceActionExecutionParametersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeServiceActionExecutionParameters"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let now = std::time::SystemTime::now();
+
+        // A pure read: this operation reports the parameters the stored self-service
+        // action declares, resolved against the provisioned product the request names,
+        // and writes nothing — so a later caller sees exactly what this one saw. The
+        // store's lock is RELEASED before the provisioned product's resources are read,
+        // so no lock is held across an await.
+        let (declared, region, stack) = {
+            let state = state.lock();
+
+            // The provisioned product the parameters are resolved FOR, addressed by id
+            // alone. One that resolves to nothing — never stored, or terminated — leaves
+            // nothing to resolve against.
+            let Some(provisioned) = state.provisioned_product(&input.provisioned_product_id, now)
+            else {
+                return Err(not_found(crate::state::not_found_message(
+                    crate::state::KIND_PROVISIONED_PRODUCT,
+                    &input.provisioned_product_id,
+                )));
+            };
+
+            // The action whose parameters are reported, addressed by id alone, in the
+            // words every read of a self-service action reports a missing one with.
+            let Some(action) = state.service_actions.get(&input.service_action_id) else {
+                return Err(not_found(crate::state::service_action_not_found_message(
+                    &input.service_action_id,
+                )));
+            };
+
+            // These are the parameters of the action "on a specific provisioned product",
+            // and a self-service action is offered on a provisioned product through the
+            // product VERSION it was provisioned from: an action associated with none of
+            // them is not available there, so there is nothing of that name to report
+            // parameters for — the same reading `ExecuteProvisionedProductServiceAction`
+            // makes of the same pair (`crate::state::service_action_associated`).
+            if !state.service_action_associated(
+                &provisioned.product_id,
+                &provisioned.provisioning_artifact_id,
+                &input.service_action_id,
+            ) {
+                return Err(not_found(
+                    crate::state::service_action_not_associated_message(
+                        &input.service_action_id,
+                        &provisioned.id,
+                    ),
+                ));
+            }
+
+            (
+                // The parameters the action DECLARES, read from the JSON list its
+                // definition's `Parameters` key carries: the administrator's own document
+                // is what names them, their types and their defaults
+                // (`crate::state::declared_parameters`).
+                crate::state::declared_parameters(&action.definition),
+                provisioned.region.clone(),
+                provisioned.stack().map(str::to_string),
+            )
+        };
+
+        // "Finds the DEFAULT parameters for a specific self-service action on a specific
+        // provisioned product": the default of a parameter of the special `TARGET` type is
+        // the value Service Catalog generates for it — the provisioned product's own
+        // resources, which are CloudFormation's records and are read from it — and the
+        // default of every other parameter is what the definition declares. This is the
+        // one reading an execution of the action makes of the same pair, so what this read
+        // reports is what an execution that supplies nothing would run with
+        // (`crate::state::target_parameter_values`).
+        let target_values = crate::state::target_parameter_values(
+            ctx,
+            &region,
+            stack.as_deref(),
+            &declared,
+            &std::collections::BTreeMap::new(),
+        )
+        .await;
+
+        let service_action_parameters = declared
+            .iter()
+            .map(|parameter| ExecutionParameter {
+                name: Some(parameter.name.clone()),
+                r#type: parameter.r#type.clone(),
+                default_values: Some(if parameter.is_target() {
+                    target_values.clone()
+                } else {
+                    parameter.default_values.clone()
+                }),
+            })
+            .collect();
+
+        Ok(DescribeServiceActionExecutionParametersOutput {
+            service_action_parameters: Some(service_action_parameters),
+        })
     }
+}
+
+/// This operation's not-found error, carrying the sentence the resource that could not be
+/// resolved is reported missing with: the provisioned product, the self-service action and
+/// the pair that is not associated are each reported in their own words.
+///
+/// Both resources this read resolves take the MODELLED channel — "the specified resource was
+/// not found" — because nothing recorded says otherwise for this operation: the
+/// `ValidationException` `ExecuteProvisionedProductServiceAction` refuses an unresolved
+/// `ProvisionedProductId` with is recorded behaviour of THAT operation, which judges the
+/// provisioned product it CHANGES as an input of the change.
+fn not_found(message: String) -> DescribeServiceActionExecutionParametersError {
+    DescribeServiceActionExecutionParametersErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

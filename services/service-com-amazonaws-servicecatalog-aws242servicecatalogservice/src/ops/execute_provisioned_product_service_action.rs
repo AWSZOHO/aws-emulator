@@ -316,18 +316,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each parameter the action declares and the request did NOT supply carries the
         // value Service Catalog generates for it, and for a parameter of the special
-        // `TARGET` type that value is the provisioned product's own resources: a
-        // CloudFormation-backed provisioned product IS one stack, and those resources are
-        // CloudFormation's records, so they are read from it rather than derived here.
+        // `TARGET` type that value is the provisioned product's own resources — the one
+        // reading `DescribeServiceActionExecutionParameters` reports as that parameter's
+        // default (`crate::state::target_parameter_values`).
         let declared = crate::state::declared_parameters(&definition);
-        let fills_from_target = declared
-            .iter()
-            .any(|parameter| parameter.is_target() && !supplied.contains_key(&parameter.name));
-        let target_values = if fills_from_target {
-            crate::state::provisioned_product_resource_ids(ctx, &region, stack.as_deref()).await
-        } else {
-            Vec::new()
-        };
+        let target_values = crate::state::target_parameter_values(
+            ctx,
+            &region,
+            stack.as_deref(),
+            &declared,
+            &supplied,
+        )
+        .await;
         let automation = crate::state::ServiceActionAutomation::of_definition(
             &definition,
             supplied,
