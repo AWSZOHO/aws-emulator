@@ -40,6 +40,7 @@ use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Servic
 use std::sync::Arc;
 
 use super::authorization;
+use super::served_request;
 
 /// The header AWS reports a response's own request id in.
 const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
@@ -105,6 +106,11 @@ fn modeled_operation<'s>(svc: &'s dyn Service, req: &'s RtRequest) -> Option<&'s
 /// this wrapper carries a handle on it; a refused request never reaches the delegate, so it
 /// mints nothing and reports nothing — and its refusal is reported with the header this
 /// module owns, exactly as every other answer of this service is.
+///
+/// It also puts the request it is serving in scope for the delegate's whole run
+/// ([`served_request`]), because the seam that words a refusal the framework raised before
+/// any handler ran is handed no request and this service words some of those refusals from
+/// the operation and from the document the request carried.
 pub struct RequestIdHeaderOperation<Eng> {
     engine: Arc<Eng>,
 }
@@ -134,7 +140,19 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdHeaderOperation<En
                 return with_request_id_header(authorization::refusal_response(&denial));
             }
             match modeled_operation(svc, req) {
-                Some(op) => with_request_id_header(op.run(svc, req, ctx).await),
+                Some(op) => {
+                    // The request this walk is serving, in scope for the whole of it: the
+                    // framework refuses a bad value before any handler runs and words that
+                    // refusal through a seam it hands no request, while Batch words some of
+                    // those refusals from the operation and from the document the request
+                    // carried (see [`served_request`]).
+                    let request = served_request::ServedRequest {
+                        operation: routing_key(svc, req).unwrap_or_default().to_string(),
+                        body: req.body().bytes().unwrap_or_default().to_vec(),
+                    };
+                    let served = served_request::serving(request, op.run(svc, req, ctx)).await;
+                    with_request_id_header(served)
+                }
                 // Unreachable through `Service::override_operation`, which claims a
                 // request only when the routing table holds its key; answered as the
                 // framework answers an unroutable request rather than guessed at.

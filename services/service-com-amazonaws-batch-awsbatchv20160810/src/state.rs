@@ -195,6 +195,11 @@ pub mod limits;
 mod job_events;
 pub use job_events::*;
 
+/// How this service words the refusal of a value outside the closed set an enum member
+/// declares, per member ([`enum_value_refusals`]).
+mod enum_value_refusals;
+pub use enum_value_refusals::*;
+
 /// What AWS Batch answers a `DescribeJobs` naming more than
 /// [`limits::MAX_DESCRIBE_JOBS`] job ids with, inside its frontend envelope.
 ///
@@ -2087,16 +2092,20 @@ fn member_phrase(member: &str) -> String {
 }
 
 /// How AWS Batch words the refusal of a value outside the closed set an enum member
-/// declares: the member named as a noun phrase ([`member_phrase`]), then the set the
-/// service enforced.
+/// declares, for the members whose refusal it states this way: the member named as a noun
+/// phrase ([`member_phrase`]), then the set the service enforced.
 ///
 /// The rejected value is NOT echoed and the path the request nested the member at is not
-/// reported: Batch names the rule that fired and the set it holds the member to, which is
-/// what the caller has to satisfy. Recorded in exactly this form for a `quotaSharePolicy`
-/// whose `idleResourceAssignmentStrategy` is outside its one-member enum, and raised for
-/// every enum member of this service by the refusal seam (`crate::service`), since the
-/// model types each of them as a plain `String` whose membership the boundary validator
-/// checks before any handler runs.
+/// reported: this sentence names the rule that fired and the set it holds the member to, and
+/// is recorded in exactly this form for a `quotaSharePolicy` whose
+/// `idleResourceAssignmentStrategy` is outside its one-member enum.
+///
+/// It is not the only sentence this service answers such a refusal with: AWS words most of
+/// these members in the validator's own words, naming the member as its API spells it and
+/// echoing the value it rejected ([`enum_value_detail`], which words those and falls back to
+/// this one). Each is raised by the refusal seam (`crate::service`), since the model types
+/// every one of them as a plain `String` whose membership the boundary validator checks
+/// before any handler runs.
 pub fn enum_membership_detail<S: AsRef<str>>(member_path: &str, allowed: &[S]) -> String {
     let values: Vec<&str> = allowed.iter().map(AsRef::as_ref).collect();
     format!(

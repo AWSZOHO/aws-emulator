@@ -382,7 +382,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // What capacity the job asks for is derived HERE, once, so the scheduler never
             // re-reads the payload (`state::requested_capacity`).
             requested_capacity: requested,
-            retry_strategy: input.retry_strategy,
+            retry_strategy: input.retry_strategy.map(canonical_retry_strategy),
             timeout_config: input.timeout_config,
             preemption_configuration: input.preemption_configuration,
             tags: input.tags,
@@ -419,6 +419,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job_id,
         })
     }
+}
+
+/// The retry strategy a service job's record holds, which is the form every reader of that
+/// record reports: each `evaluateOnExit` action in the canonical LOWER CASE this API
+/// publishes for it.
+///
+/// `ServiceJobEvaluateOnExit$action` names an action Batch reads without regard to case —
+/// the job plane's spelling of the same structure documents that "the values aren't case
+/// sensitive" (`EvaluateOnExit$action`), and the refusal of an action outside the set lists
+/// that set lower-cased (`crate::state::enum_value_detail`) — and a service job submitted
+/// with a declared action is recorded reading back in that case. So the record holds the
+/// canonical form rather than the case one caller happened to send, and nothing downstream
+/// has to re-case it.
+fn canonical_retry_strategy(mut strategy: ServiceJobRetryStrategy) -> ServiceJobRetryStrategy {
+    for condition in strategy.evaluate_on_exit.iter_mut().flatten() {
+        if let Some(action) = condition.action.as_mut() {
+            *action = action.to_lowercase();
+        }
+    }
+    strategy
 }
 
 /// A digest of everything a `SubmitServiceJob` request asks for, so an identical repeat

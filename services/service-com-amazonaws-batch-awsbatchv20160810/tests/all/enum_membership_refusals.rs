@@ -7,12 +7,17 @@
 //! what is asserted is the response a `batch` client branches on.
 //!
 //! The rule under test, asserted over a TABLE rather than one request: a member whose
-//! value is outside the closed set its enum declares is refused with the modelled
-//! `ClientException` (HTTP 400) whose message is Batch's frontend envelope
+//! value is outside the closed set its enum declares, and whose refusal AWS publishes no
+//! wording of its own for, is refused with the modelled `ClientException` (HTTP 400) whose
+//! message is Batch's frontend envelope
 //! (`Error executing request, Exception : <detail>, RequestId: <the refused call's id>`)
-//! over the service's own sentence for that rule — the member named as a noun phrase, then
-//! the set the service enforced — carrying NOTHING of the rejected value and no dotted
+//! over the service's generic sentence for that rule — the member named as a noun phrase,
+//! then the set the service enforced — carrying NOTHING of the rejected value and no dotted
 //! member path, and the request is not applied.
+//!
+//! The members AWS words in the sentence of their OWN validator — naming the member as its
+//! API spells it and echoing the value it rejected — are the subject of
+//! `enum_value_refusal_wording`, so no row here is one of those.
 //!
 //! The rows vary what the rule generalises over: the operation, the member, the enum's
 //! size and the case of its values, whether the member is top-level, inside a nested
@@ -29,7 +34,7 @@ use crate::refusal_contract::enveloped;
 /// Every value the enums under test declare, in the order the MODEL lists them — which is
 /// the order the schema carries and therefore the order a refusal states them in. Source:
 /// `smithy_query(query="shape", shape="QuotaShareIdleResourceAssignmentStrategy,CEType,
-/// CEState,JQState,JobDefinitionType,PlatformCapability,ServiceEnvironmentType",
+/// CEState,JobDefinitionType,PlatformCapability",
 /// model_path="services/service-com-amazonaws-batch-awsbatchv20160810/smithy-model/com-amazonaws-batch-awsbatchv20160810.json")`.
 /// Each row below also checks its set against the generated `shared_types::*_VALUES`, so a
 /// hand-written order cannot drift into a hand-written MEMBERSHIP.
@@ -39,13 +44,9 @@ const COMPUTE_ENVIRONMENT_TYPES: &[&str] = &["MANAGED", "UNMANAGED"];
 /// See [`IDLE_RESOURCE_ASSIGNMENT_STRATEGIES`].
 const COMPUTE_ENVIRONMENT_STATES: &[&str] = &["ENABLED", "DISABLED"];
 /// See [`IDLE_RESOURCE_ASSIGNMENT_STRATEGIES`].
-const JOB_QUEUE_STATES: &[&str] = &["ENABLED", "DISABLED"];
-/// See [`IDLE_RESOURCE_ASSIGNMENT_STRATEGIES`].
 const JOB_DEFINITION_TYPES: &[&str] = &["container", "multinode"];
 /// See [`IDLE_RESOURCE_ASSIGNMENT_STRATEGIES`].
 const PLATFORM_CAPABILITIES: &[&str] = &["EC2", "FARGATE", "MANAGED_INSTANCES"];
-/// See [`IDLE_RESOURCE_ASSIGNMENT_STRATEGIES`].
-const SERVICE_ENVIRONMENT_TYPES: &[&str] = &["SAGEMAKER_TRAINING"];
 
 /// One enum member of this service: the call it arrives on, how a request carrying
 /// `value` on it is built, the noun phrase Batch names it with, and the value set the
@@ -69,8 +70,8 @@ struct EnumMember {
 
 /// Every operation and member class the rule covers that needs no stored resource to
 /// reach: a one-member enum nested in a structure (the recorded case), a two-member enum
-/// on a top-level member of two different calls, an enum whose values are LOWERCASE, an
-/// enum inside a LIST, and a one-member enum whose name is three words long.
+/// on each of two top-level members of one call, an enum whose values are LOWERCASE, and a
+/// three-member enum inside a LIST.
 fn enum_members() -> Vec<EnumMember> {
     vec![
         EnumMember {
@@ -115,23 +116,6 @@ fn enum_members() -> Vec<EnumMember> {
             declared: shared_types::C_E_STATE_VALUES,
         },
         EnumMember {
-            label: "CreateJobQueue state",
-            uri: "/v1/createjobqueue",
-            body: |value| {
-                json!({
-                    "jobQueueName": "jq-enum-refusal",
-                    "priority": 1,
-                    "state": value,
-                    "computeEnvironmentOrder": [
-                        {"order": 1, "computeEnvironment": "ce-enum-refusal"},
-                    ],
-                })
-            },
-            phrase: "State",
-            allowed: JOB_QUEUE_STATES,
-            declared: shared_types::J_Q_STATE_VALUES,
-        },
-        EnumMember {
             label: "RegisterJobDefinition type (an enum of lowercase values)",
             uri: "/v1/registerjobdefinition",
             body: |value| {
@@ -159,20 +143,6 @@ fn enum_members() -> Vec<EnumMember> {
             phrase: "Platform capabilities",
             allowed: PLATFORM_CAPABILITIES,
             declared: shared_types::PLATFORM_CAPABILITY_VALUES,
-        },
-        EnumMember {
-            label: "CreateServiceEnvironment serviceEnvironmentType",
-            uri: "/v1/createserviceenvironment",
-            body: |value| {
-                json!({
-                    "serviceEnvironmentName": "se-enum-refusal",
-                    "serviceEnvironmentType": value,
-                    "capacityLimits": [{"maxCapacity": 1, "capacityUnit": "NUM_INSTANCES"}],
-                })
-            },
-            phrase: "Service environment type",
-            allowed: SERVICE_ENVIRONMENT_TYPES,
-            declared: shared_types::SERVICE_ENVIRONMENT_TYPE_VALUES,
         },
     ]
 }

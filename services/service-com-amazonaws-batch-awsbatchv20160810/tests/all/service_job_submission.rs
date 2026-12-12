@@ -429,9 +429,12 @@ async fn submitting_a_service_job_persists_it_and_describe_reads_it_back() {
             "case {case}: expected the submitted retryStrategy, got {detail}"
         );
         if row.retry_attempts.is_some() {
+            // The ACTION is reported in the canonical lower case this API publishes for it,
+            // whatever case the submit sent (`ops::submit_service_job`); the condition
+            // beside it is read back exactly as the row carried it.
             assert_eq!(
                 detail["retryStrategy"]["evaluateOnExit"],
-                json!([{"action": "RETRY", "onStatusReason": "Internal*"}]),
+                json!([{"action": "retry", "onStatusReason": "Internal*"}]),
                 "case {case}: expected the submitted evaluateOnExit, got {detail}"
             );
         }

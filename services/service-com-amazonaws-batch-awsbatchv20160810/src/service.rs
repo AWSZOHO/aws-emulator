@@ -71,6 +71,7 @@ use std::sync::Arc;
 pub mod authorization;
 pub mod no_content;
 pub mod request_id_header;
+pub mod served_request;
 
 use request_id_header::RequestIdHeaderOperation;
 
@@ -114,18 +115,34 @@ fn is_tag_count_violation(violation: &Violation) -> bool {
 /// of any other class.
 ///
 /// A value outside the closed set a member's enum declares is a rule AWS Batch states
-/// ITSELF: the frontend envelope over the service's own sentence for that rule
-/// ([`crate::state::enum_membership_detail`]), naming the member and the set it enforced
-/// and nothing of the value it rejected. Every enum member of this service is a plain
-/// `String` in the generated input types, so the boundary validator is what finds the
-/// value — but the words are the service's, which is why they are chosen here instead of
+/// ITSELF: the frontend envelope over the sentence the validator of THAT member words it
+/// with ([`crate::state::enum_value_detail`]) — which names the member as the API spells it
+/// and, for most of them, echoes the value it rejected. Every enum member of this service is
+/// a plain `String` in the generated input types, so the boundary validator is what finds
+/// the value — but the words are the service's, which is why they are chosen here instead of
 /// left to the framework's generic constraint rendering.
+///
+/// Two of those sentences are facts about the CALL rather than about the constraint: the
+/// `state` member is worded differently per resource, and a device permission is named
+/// beside the device that carried it, which is a sibling member of the refused one. The
+/// framework hands this seam neither the operation nor the request, so both are read out of
+/// the scope the operation wrapper opens ([`served_request`]); outside a served request the
+/// wording that needs neither is the one that can be stated.
 fn enum_membership_message(violation: &Violation) -> Option<String> {
     let ViolationKind::EnumValue(allowed) = &violation.kind else {
         return None;
     };
+    let refused = crate::state::RefusedEnumValue::new(
+        &violation.path,
+        violation.value.as_deref(),
+        allowed,
+    );
+    let detail = served_request::with_served_request(|served| {
+        crate::state::enum_value_detail(&refused.in_request(&served.operation, &served.body))
+    })
+    .unwrap_or_else(|| crate::state::enum_value_detail(&refused));
     Some(crate::state::client_exception_message(
-        &crate::state::enum_membership_detail(&violation.path, allowed),
+        &detail,
         &crate::state::new_request_id(),
     ))
 }
@@ -219,10 +236,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The MESSAGE is the service's own wherever Batch states the rule itself: a
         // member outside the closed set its enum declares is answered with Batch's
-        // frontend envelope over that rule's sentence ([`enum_membership_message`]),
-        // because the framework's generic constraint rendering is not what this API
-        // emits — it names a dotted member path and echoes the rejected value, neither of
-        // which appears in a Batch refusal. Every other class keeps the message the
+        // frontend envelope over that member's own refusal sentence
+        // ([`enum_membership_message`]), because the framework's generic constraint
+        // rendering is not what this API emits — it names a dotted member path and states
+        // one clause for every member, where Batch names the member as its API spells it
+        // and answers one sentence. Every other class keeps the message the
         // framework built from the request: it names the member and the constraint it
         // failed, which is what the caller has to fix. Authentication refusals keep the
         // framework's wording (403 is not a Batch error shape at all).
