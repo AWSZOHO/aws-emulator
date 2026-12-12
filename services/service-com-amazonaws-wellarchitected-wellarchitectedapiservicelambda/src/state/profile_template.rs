@@ -402,7 +402,7 @@ pub fn profile_template_published_at() -> SystemTime {
 /// and `CreatedAt` equals `UpdatedAt` because nothing has revised what the service
 /// published.
 pub fn profile_template() -> ProfileTemplate {
-    let published_at = ::aws_smithy_types::DateTime::from(profile_template_published_at());
+    let published_at = super::whole_second_timestamp(profile_template_published_at());
     ProfileTemplate {
         template_name: Some(PROFILE_TEMPLATE_NAME.to_string()),
         template_questions: Some(

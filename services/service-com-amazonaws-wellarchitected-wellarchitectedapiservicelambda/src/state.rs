@@ -151,6 +151,9 @@ mod refusals;
 /// every cursor in [`refusals`] is minted and read through.
 mod cursor_token;
 mod prose_patterns;
+/// The granularity every `Timestamp` member of this service is reported at — the one
+/// place a stored instant becomes a modelled timestamp.
+mod timestamps;
 mod resource_policies;
 mod shares;
 mod agents;
@@ -161,6 +164,7 @@ mod workload;
 /// name.
 mod lens_json;
 pub use lens_json::*;
+pub use timestamps::*;
 pub use workload::*;
 pub use profiles::*;
 pub use agents::*;
@@ -301,6 +305,19 @@ pub const DEFAULT_TRUSTED_ADVISOR_INTEGRATION_STATUS: &str = "DISABLED";
 /// under which that workload's Trusted Advisor checks are fetched
 /// ([`WorkloadRecord::trusted_advisor_integration_enabled`]).
 pub const TRUSTED_ADVISOR_INTEGRATION_ENABLED: &str = "ENABLED";
+
+/// `DefinitionType$WORKLOAD_METADATA`: the mode a workload's discovery configuration
+/// identifies the resources associated with the workload by when the caller that
+/// configured discovery named none.
+///
+/// A discovery configuration identifies resources by some mode — "the mode to use for
+/// identifying resources associated with the workload. You can specify
+/// `WORKLOAD_METADATA`, `APP_REGISTRY`, or both" (`smithy_query(query="shape",
+/// shape="WorkloadDiscoveryConfig", member="WorkloadResourceDefinition")`) — and the
+/// workload's own metadata is the mode that needs nothing else to be set up: every
+/// workload carries the account ids and Regions it names, while `APP_REGISTRY` discovers
+/// through applications the workload has to be associated with.
+pub const DEFAULT_WORKLOAD_RESOURCE_DEFINITION: &str = "WORKLOAD_METADATA";
 
 /// The `DISABLED` member every account-level opt-in status of this service publishes:
 /// `OrganizationSharingStatus`, `DiscoveryIntegrationStatus` and
@@ -2507,7 +2524,7 @@ impl MilestoneRecord {
         Milestone {
             milestone_number: Some(self.milestone_number),
             milestone_name: Some(self.milestone_name.clone()),
-            recorded_at: Some(::aws_smithy_types::DateTime::from(self.recorded_at)),
+            recorded_at: Some(whole_second_timestamp(self.recorded_at)),
             workload: Some(self.workload.to_workload(content)),
         }
     }
@@ -2519,7 +2536,7 @@ impl MilestoneRecord {
         MilestoneSummary {
             milestone_number: Some(self.milestone_number),
             milestone_name: Some(self.milestone_name.clone()),
-            recorded_at: Some(::aws_smithy_types::DateTime::from(self.recorded_at)),
+            recorded_at: Some(whole_second_timestamp(self.recorded_at)),
             workload_summary: Some(self.workload.to_summary(content)),
         }
     }
@@ -2896,7 +2913,7 @@ impl ReviewTemplateRecord {
             // "The date and time when the review template lens review was last updated":
             // the review's own record carries that instant, and one the store holds no
             // record for was last changed when the template carrying it was.
-            updated_at: Some(::aws_smithy_types::DateTime::from(
+            updated_at: Some(whole_second_timestamp(
                 written.map_or(self.updated_at, |written| written.updated_at),
             )),
             notes: written.and_then(|written| written.notes.clone()),
@@ -2929,7 +2946,7 @@ impl ReviewTemplateRecord {
             description: Some(self.description.clone()),
             lenses: Some(self.lenses.clone()),
             owner: Some(self.owner.clone()),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            updated_at: Some(whole_second_timestamp(self.updated_at)),
             template_arn: Some(self.template_arn.clone()),
             template_name: Some(self.template_name.clone()),
             update_status: Some(update_status.to_string()),
@@ -2956,7 +2973,7 @@ impl ReviewTemplateRecord {
                     .collect::<HashMap<String, i32>>(),
             ),
             owner: Some(self.owner.clone()),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            updated_at: Some(whole_second_timestamp(self.updated_at)),
             template_arn: Some(self.template_arn.clone()),
             template_name: Some(self.template_name.clone()),
             // The tag map the template carries, empty when it carries none: the
@@ -3508,10 +3525,10 @@ impl LensRecord {
             lens_name: Some(content.definition.name.clone()),
             lens_type: Some(self.lens_type().to_string()),
             description: content.definition.description.clone(),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            created_at: Some(whole_second_timestamp(self.created_at)),
             // "when the lens was last updated": the instant the content it is described
             // by was imported.
-            updated_at: Some(::aws_smithy_types::DateTime::from(content.imported_at)),
+            updated_at: Some(whole_second_timestamp(content.imported_at)),
             // "The version of the lens": the version its content was published as, and
             // [`LENS_VERSION_DRAFT`] while that content is a draft.
             lens_version: Some(

@@ -48,7 +48,7 @@ pub(crate) fn body(text: &str) -> Vec<String> {
 /// modelled timestamp, so a report and the response it is a report of agree about when the
 /// resource last changed.
 pub(crate) fn at(instant: SystemTime) -> String {
-    ::aws_smithy_types::DateTime::from(instant)
+    super::whole_second_timestamp(instant)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .unwrap_or_else(|_| UNRECORDED.to_string())
 }

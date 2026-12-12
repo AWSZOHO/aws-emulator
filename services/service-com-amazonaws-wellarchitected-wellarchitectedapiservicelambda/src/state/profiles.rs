@@ -125,28 +125,6 @@ pub fn unanswered_questions_exception() -> crate::ops::types::ValidationExceptio
     ))
 }
 
-/// `instant` as the epoch SECOND it falls in — the granularity this service reports an
-/// instant at, so a reported timestamp never carries a fraction of a second.
-///
-/// An instant before the epoch has no epoch second to report, and this service records
-/// none: every instant it holds is either read off the clock or seeded from a whole second.
-pub fn epoch_seconds(instant: SystemTime) -> i64 {
-    instant
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since_epoch| {
-            i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX)
-        })
-}
-
-/// `instant` as the timestamp a response carries it in: the whole epoch second it falls in.
-///
-/// The ONE place a profile's instants are rendered ([`ProfileRecord::to_profile`],
-/// [`ProfileRecord::to_summary`]), so a read of a profile and a listing of it cannot report
-/// the same stored instant differently.
-pub fn whole_second_timestamp(instant: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from_secs(epoch_seconds(instant))
-}
-
 /// `instant` as the number of nanoseconds since the epoch, which is how a stored instant
 /// travels inside a cursor ([`encode_profile_next_token`]): the enumeration order a cursor
 /// resumes is by the instant a profile was created, and the whole second a response reports

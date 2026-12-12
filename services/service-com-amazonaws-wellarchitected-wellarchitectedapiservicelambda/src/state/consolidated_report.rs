@@ -100,7 +100,7 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
             workload_id: Some(workload.workload_id.clone()),
             workload_name: Some(workload.workload_name.clone()),
             workload_arn: Some(workload.workload_arn.clone()),
-            updated_at: Some(::aws_smithy_types::DateTime::from(workload.updated_at)),
+            updated_at: Some(whole_second_timestamp(workload.updated_at)),
             // "The total number of lenses applied to the workload": the lens reviews the
             // metric reports, so the count and the list cannot disagree.
             lenses_applied_count: Some(i32::try_from(lenses.len()).unwrap_or(i32::MAX)),

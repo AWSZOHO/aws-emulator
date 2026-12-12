@@ -444,8 +444,8 @@ impl OfficialLens {
             lens_name: Some(self.name.to_string()),
             lens_type: Some(LENS_TYPE_AWS_OFFICIAL.to_string()),
             description: Some(self.description.to_string()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at())),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at())),
+            created_at: Some(super::whole_second_timestamp(self.created_at())),
+            updated_at: Some(super::whole_second_timestamp(self.updated_at())),
             lens_version: Some(self.version.to_string()),
             owner: Some(AWS_OFFICIAL_LENS_OWNER.to_string()),
             // AWS's own lenses are published content: their content IS the version they

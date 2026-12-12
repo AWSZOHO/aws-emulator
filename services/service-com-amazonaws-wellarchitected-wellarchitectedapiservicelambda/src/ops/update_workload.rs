@@ -3,7 +3,10 @@
 //! @op UpdateWorkload
 //! IMPLEMENTED: merges the members the request carries into the stored record — an
 //! absent member is left untouched, never nulled — refreshes `UpdatedAt`, and returns
-//! the full updated `Workload`. The path `WorkloadId` is resolved by lookup, so an id
+//! the full updated `Workload`. A nested configuration structure (`DiscoveryConfig`,
+//! `JiraConfiguration`) is merged the same way, member by member, so a request that names
+//! one setting of it does not withdraw the others. The path `WorkloadId` is resolved by
+//! lookup, so an id
 //! no workload carries — whatever its syntax — is `ResourceNotFoundException` (404).
 //! Every invariant of the resource is judged on the record the merge WOULD leave
 //! behind, so an update cannot reach a workload a create would have refused: a
@@ -410,13 +413,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.improvement_status = improvement_status;
         }
         if let Some(discovery_config) = input.discovery_config {
-            record.discovery_config = Some(discovery_config);
+            // The configuration is merged into the one the workload holds rather than
+            // replacing it: a member the request's configuration omits keeps the value
+            // the workload carries, exactly as an omitted top-level member does
+            // ([`crate::state::WorkloadRecord::apply_discovery_config`]).
+            record.apply_discovery_config(discovery_config);
         }
         if let Some(applications) = input.applications {
             record.applications = applications;
         }
         if let Some(jira_configuration) = input.jira_configuration {
-            record.jira_configuration = Some(jira_configuration);
+            // Merged member by member, for the reason the discovery configuration above
+            // is.
+            record.apply_jira_configuration(jira_configuration);
         }
         // A write to any member is what the workload reports as the instant it was last
         // updated, so a request that wrote none leaves that instant where it was.

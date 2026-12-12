@@ -290,7 +290,7 @@ fn lens_review_summary(
         // the workload last changed is the instant its reviews last changed. A milestone
         // read reports the instant the RECORDED workload carried, which is what that
         // milestone froze.
-        updated_at: Some(::aws_smithy_types::DateTime::from(workload.updated_at)),
+        updated_at: Some(crate::state::whole_second_timestamp(workload.updated_at)),
         // The roll-up over THIS lens's questions alone, derived from the stored answers on
         // every read: it moves when an answer does.
         risk_counts: Some(crate::state::risk_counts_to_map(

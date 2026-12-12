@@ -371,7 +371,7 @@ impl WorkloadRecord {
             .get(question_id)?;
         Some(JiraConfiguration {
             jira_issue_url: None,
-            last_synced_time: Some(::aws_smithy_types::DateTime::from(synced_at)),
+            last_synced_time: Some(whole_second_timestamp(synced_at)),
         })
     }
 
@@ -453,7 +453,7 @@ impl WorkloadRecord {
             // workload record, so the instant the workload last changed is the instant its
             // reviews last changed. A milestone read reports the instant the RECORDED
             // workload carried, which is what that milestone froze.
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            updated_at: Some(whole_second_timestamp(self.updated_at)),
             notes: written.and_then(|written| written.notes.clone()),
             // The roll-up over THIS lens's questions alone, derived from the stored
             // answers on every read: it moves when an answer does.
@@ -474,16 +474,25 @@ impl WorkloadRecord {
     /// This workload's discovery configuration, with the members the service defaults
     /// filled in: a workload always has one, and its Trusted Advisor integration is
     /// [`DEFAULT_TRUSTED_ADVISOR_INTEGRATION_STATUS`] until a caller enables it.
+    ///
+    /// A workload that HAS a discovery configuration — one a caller supplied, through
+    /// `CreateWorkload`'s or `UpdateWorkload`'s `DiscoveryConfig` — identifies the
+    /// resources associated with it by some mode, so the configuration always reports one:
+    /// the modes the caller named, or [`DEFAULT_WORKLOAD_RESOURCE_DEFINITION`] where it
+    /// named none, which is why the mode is the service's to fill rather than only a
+    /// caller's to set. A workload nobody configured discovery for discovers nothing, so it
+    /// reports no mode to discover by.
     fn effective_discovery_config(&self) -> WorkloadDiscoveryConfig {
         let stored = self.discovery_config.as_ref();
         WorkloadDiscoveryConfig {
             trusted_advisor_integration_status: stored
                 .and_then(|config| config.trusted_advisor_integration_status.clone())
                 .or_else(|| Some(DEFAULT_TRUSTED_ADVISOR_INTEGRATION_STATUS.to_string())),
-            // The resource definition is what the caller chose to discover resources
-            // by; the service defaults nothing for it.
-            workload_resource_definition: stored
-                .and_then(|config| config.workload_resource_definition.clone()),
+            workload_resource_definition: stored.map(|config| {
+                config.workload_resource_definition.clone().unwrap_or_else(|| {
+                    vec![DEFAULT_WORKLOAD_RESOURCE_DEFINITION.to_string()]
+                })
+            }),
         }
     }
 
@@ -546,7 +555,7 @@ impl WorkloadRecord {
             workload_name: Some(self.workload_name.clone()),
             description: Some(self.description.clone()),
             environment: Some(self.environment.clone()),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            updated_at: Some(whole_second_timestamp(self.updated_at)),
             account_ids: Some(self.account_ids.clone()),
             aws_regions: Some(self.aws_regions.clone()),
             non_aws_regions: Some(self.non_aws_regions.clone()),
@@ -604,7 +613,7 @@ impl WorkloadRecord {
             workload_arn: Some(self.workload_arn.clone()),
             workload_name: Some(self.workload_name.clone()),
             owner: Some(self.owner.clone()),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            updated_at: Some(whole_second_timestamp(self.updated_at)),
             lenses: Some(self.lenses.clone()),
             risk_counts: Some(risk_counts_to_map(&self.risk_counts(content))),
             improvement_status: Some(self.improvement_status.clone()),
@@ -612,6 +621,40 @@ impl WorkloadRecord {
             // record, the prioritised roll-up has nothing to compute it from.
             profiles: self.profiles_projection(),
             prioritized_risk_counts: None,
+        }
+    }
+
+    /// Apply the discovery configuration an update supplied to this record, MEMBER BY
+    /// MEMBER: a member the supplied configuration carries replaces the one the workload
+    /// held, and a member it omits leaves that setting as it was.
+    ///
+    /// An update writes the members its request carries and leaves the ones it omits
+    /// alone, and that holds at every level of the record it writes: a configuration
+    /// structure says what the caller is changing about that configuration, not that every
+    /// setting it does not mention is withdrawn — the same merge `UpdateGlobalSettings`
+    /// applies to the account's own nested Jira configuration.
+    pub fn apply_discovery_config(&mut self, supplied: WorkloadDiscoveryConfig) {
+        let merged = self.discovery_config.get_or_insert_with(Default::default);
+        if let Some(status) = supplied.trusted_advisor_integration_status {
+            merged.trusted_advisor_integration_status = Some(status);
+        }
+        if let Some(definition) = supplied.workload_resource_definition {
+            merged.workload_resource_definition = Some(definition);
+        }
+    }
+
+    /// Apply the Jira configuration an update supplied to this record, member by member —
+    /// the merge [`Self::apply_discovery_config`] states the rule for.
+    pub fn apply_jira_configuration(&mut self, supplied: WorkloadJiraConfigurationInput) {
+        let merged = self.jira_configuration.get_or_insert_with(Default::default);
+        if let Some(status) = supplied.issue_management_status {
+            merged.issue_management_status = Some(status);
+        }
+        if let Some(issue_management_type) = supplied.issue_management_type {
+            merged.issue_management_type = Some(issue_management_type);
+        }
+        if let Some(project_key) = supplied.jira_project_key {
+            merged.jira_project_key = Some(project_key);
         }
     }
 }

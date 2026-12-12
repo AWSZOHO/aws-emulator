@@ -977,10 +977,21 @@ async fn a_lens_is_listed_from_acceptance_and_described_by_its_imported_content(
         newer.get("description").and_then(Value::as_str),
         "case \"updated\": the description comes from the imported document, got {updated:?}"
     );
+    // "The date and time when the lens was last updated" is reported as the whole epoch
+    // second that instant falls in, the granularity every `Timestamp` of this service
+    // travels at, so a relanding inside the same second as the first import reports the
+    // same instant: what the content moves is never BEHIND the instant the lens carried,
+    // and it is still a whole second.
+    let reported = timestamp(&updated, "UpdatedAt");
     assert!(
-        timestamp(&updated, "UpdatedAt") > timestamp(&accepted, "UpdatedAt"),
+        reported >= timestamp(&accepted, "UpdatedAt"),
         "case \"updated\": UpdatedAt moves with the content, got {updated:?} after \
          {accepted:?}"
+    );
+    assert_eq!(
+        reported.unwrap_or_default().fract(),
+        0.0,
+        "case \"updated\": UpdatedAt is a whole epoch second, got {updated:?}"
     );
     assert_eq!(
         timestamp(&updated, "CreatedAt"),

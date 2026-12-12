@@ -322,13 +322,17 @@ async fn an_untagged_workload_reports_an_empty_tag_map() {
 }
 
 /// A workload always has a discovery configuration, and its Trusted Advisor
-/// integration status is `DISABLED` until somebody enables it. Rows differ along which
+/// integration status is `DISABLED` until somebody enables it. A workload somebody DID
+/// configure discovery for identifies its resources by some mode, so its configuration
+/// reports the mode it was given or the service's default. Rows differ along which
 /// members of the configuration the request supplies. Status values come from
 /// `smithy_query(query="shape", shape="TrustedAdvisorIntegrationStatus")` and the
 /// resource-definition values from `shape="DefinitionType"`.
 #[tokio::test]
 async fn discovery_config_reports_the_default_trusted_advisor_status() {
     let cases: Vec<(&str, Option<Value>, Value)> = vec![
+        // Nobody configured discovery for this workload, so it discovers nothing and
+        // reports no mode to discover by.
         (
             "never-configured",
             None,
@@ -337,12 +341,18 @@ async fn discovery_config_reports_the_default_trusted_advisor_status() {
         (
             "explicitly-disabled",
             Some(json!({"TrustedAdvisorIntegrationStatus": "DISABLED"})),
-            json!({"TrustedAdvisorIntegrationStatus": "DISABLED"}),
+            json!({
+                "TrustedAdvisorIntegrationStatus": "DISABLED",
+                "WorkloadResourceDefinition": ["WORKLOAD_METADATA"],
+            }),
         ),
         (
             "enabled",
             Some(json!({"TrustedAdvisorIntegrationStatus": "ENABLED"})),
-            json!({"TrustedAdvisorIntegrationStatus": "ENABLED"}),
+            json!({
+                "TrustedAdvisorIntegrationStatus": "ENABLED",
+                "WorkloadResourceDefinition": ["WORKLOAD_METADATA"],
+            }),
         ),
         // Only the resource definition supplied: the status is still defaulted, and the
         // definition is kept as given.
