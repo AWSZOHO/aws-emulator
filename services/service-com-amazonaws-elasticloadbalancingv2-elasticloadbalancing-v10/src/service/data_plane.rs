@@ -575,13 +575,13 @@ fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) 
 
     let host = addressed.host.map(host_only);
 
-    // HOST-STYLE: the published `DNSName` itself.
+    // HOST-STYLE: the NAME the load balancer publishes, or the address the control plane
+    // reported as its `DNSName`.
     if let Some(addressed_authority) = addressed.host {
-        if let Some(record) = store
-            .load_balancers
-            .values()
-            .find(|record| addresses_published_name(&record.dns_name, addressed_authority))
-        {
+        if let Some(record) = store.load_balancers.values().find(|record| {
+            addresses_published_name(&record.published_host, addressed_authority)
+                || addresses_published_name(&record.dns_name, addressed_authority)
+        }) {
             return resolved(&store, record, addressed.path);
         }
     }
@@ -615,6 +615,9 @@ fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) 
                 store.load_balancers.values().find(|record| {
                     resolves_to.iter().any(|target| {
                         super::aliased_names::names_the_published_address(
+                            &record.published_host,
+                            target,
+                        ) || super::aliased_names::names_the_published_address(
                             &record.dns_name,
                             target,
                         ) || super::aliased_names::names_the_published_address(
@@ -835,12 +838,15 @@ fn addresses_published_name(dns_name: &str, addressed: &str) -> bool {
     dns_name.eq_ignore_ascii_case(host_only(addressed))
 }
 
-/// The load balancer `named` names, by its DNS name or by its own name, both read
+/// The load balancer `named` names, by the host name it publishes, by the address the control
+/// plane reported as its `DNSName`, or by its own name — all read
 /// case-insensitively (a DNS name is case-insensitive, and a load balancer's name is
 /// unique per Region).
 fn named_load_balancer<'s>(store: &'s ElbState, named: &str) -> Option<&'s LoadBalancerRecord> {
     store.load_balancers.values().find(|record| {
-        record.dns_name.eq_ignore_ascii_case(named) || record.name.eq_ignore_ascii_case(named)
+        (!record.published_host.is_empty() && record.published_host.eq_ignore_ascii_case(named))
+            || record.dns_name.eq_ignore_ascii_case(named)
+            || record.name.eq_ignore_ascii_case(named)
     })
 }
 

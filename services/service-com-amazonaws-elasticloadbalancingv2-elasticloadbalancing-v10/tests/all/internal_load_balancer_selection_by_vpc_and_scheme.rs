@@ -5,13 +5,13 @@
 //! and the `DNSName` that selection then reads.
 //!
 //! The rule under test: **a load balancer reports, in the create's own answer and in every later
-//! read, the scheme-dependent DNS NAME Elastic Load Balancing's form gives a load balancer of its
-//! family — carrying the fixed `internal-` prefix exactly when it is an INTERNAL Application Load
-//! Balancer, then its own `Name`, the id generated for that name, the Region and the zone the name
-//! sits in — beside the `Scheme` and the `VpcId` of its placement. So a client that selects a VPC's
-//! internal load balancers out of an unfiltered read is handed names it can tell apart by that
-//! prefix and resolve, and never a `<host>:<port>` address literal, which carries no name, no
-//! Region and no scheme.**
+//! read, the `Scheme` and the `VpcId` of its placement beside a `DNSName` a client can reach it
+//! at — the address this emulator serves it on — and it is GIVEN the scheme-dependent host NAME
+//! Elastic Load Balancing's form gives a load balancer of its family: the fixed `internal-`
+//! prefix exactly when it is an INTERNAL Application Load Balancer, then its own `Name`, the id
+//! generated for that name, the Region and the zone the name sits in. So a client that selects a
+//! VPC's internal load balancers out of an unfiltered read is handed addresses it can reach, and
+//! names it can tell apart by that prefix.**
 //!
 //! Why this suite sits beside `load_balancer_dns_name_form.rs`. That suite tables the FORM of the
 //! published value per family, scheme and Region, reading each load balancer back by its own ARN.
@@ -38,9 +38,11 @@ use std::net::IpAddr;
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::load_balancer_dns_name_form::{is_reachable_authority, published_host_and_port};
+use crate::load_balancer_dns_name_form::{
+    is_reachable_authority, published_host, published_host_and_port,
+};
 use crate::provisioning_loop::{action, call, first_text, members, p, Reply, REGION};
-use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2, reported};
+use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2_engine, reported};
 use service_common::data_plane_addressing::LOOPBACK_ZONE;
 
 /// The fixed text an INTERNAL Application Load Balancer's name carries ahead of the load
@@ -240,26 +242,28 @@ async fn create(router: &MultiServiceRouter, networks: &[Network], row: &Row) ->
     reply
 }
 
-/// Judge the name `published` against the rule, for the load balancer `row` asked for.
-fn assert_published_name(case: &str, row: &Row, published: &str) {
+/// Judge the value `published` and the name `name` beside it against the rule, for the load
+/// balancer `row` asked for.
+fn assert_published_name(case: &str, row: &Row, published: &str, name: &str) {
     assert!(
         is_reachable_authority(published),
         "case {case:?}: expected an address a client can dial, got {published:?}"
     );
-    let (host, _port) = published_host_and_port(published);
+    let (host, _port) = published_host_and_port(name);
     let lowered = host.to_ascii_lowercase();
-    // The defect this suite pins: an address literal is no DNS name at all — it carries no name,
-    // no Region and no scheme, so nothing in it tells an internal load balancer from a public one.
+    // The defect this suite pins: the NAME a load balancer is given carries its own `Name`, its
+    // Region and — for an internal Application Load Balancer — the fixed prefix, so nothing of it
+    // is an address literal.
     assert!(
         lowered.parse::<IpAddr>().is_err(),
-        "case {case:?}: expected a DNS name, got the address literal {published:?}"
+        "case {case:?}: expected a DNS name, got the address literal {name:?}"
     );
 
     // The name is one LABEL naming the load balancer on the zone its family's form puts it under:
     // the Region ahead of the `elb` label for an Application Load Balancer, and the other way
     // round for a Network one.
     let (label, zone) = lowered.split_once('.').unwrap_or_else(|| {
-        panic!("case {case:?}: expected a name of several labels, got {published:?}")
+        panic!("case {case:?}: expected a name of several labels, got {name:?}")
     });
     let expected_zone = match row.lb_type {
         "application" => format!("{REGION}.{ELB_LABEL}.{LOOPBACK_ZONE}"),
@@ -267,7 +271,7 @@ fn assert_published_name(case: &str, row: &Row, published: &str) {
     };
     assert_eq!(
         zone, expected_zone,
-        "case {case:?}: expected the name to sit under {expected_zone:?}, got {published:?}"
+        "case {case:?}: expected the name to sit under {expected_zone:?}, got {name:?}"
     );
 
     // Only an INTERNAL Application Load Balancer's name carries the fixed prefix, and the label
@@ -277,21 +281,21 @@ fn assert_published_name(case: &str, row: &Row, published: &str) {
         label.starts_with(INTERNAL_PREFIX),
         internal_application,
         "case {case:?}: expected the {INTERNAL_PREFIX:?} prefix exactly for an internal \
-         application load balancer, got {published:?}"
+         application load balancer, got {name:?}"
     );
     let named = label.strip_prefix(INTERNAL_PREFIX).unwrap_or(label);
     let generated = named
         .strip_prefix(&format!("{}-", row.name.to_ascii_lowercase()))
         .unwrap_or_else(|| {
             panic!(
-                "case {case:?}: expected the load balancer's own name {:?} in the published name, \
-                 got {published:?}",
+                "case {case:?}: expected the load balancer's own name {:?} in the name it is \
+                 given, got {name:?}",
                 row.name
             )
         });
     assert!(
         !generated.is_empty(),
-        "case {case:?}: expected an id generated beside the name, got {published:?}"
+        "case {case:?}: expected an id generated beside the name, got {name:?}"
     );
 }
 
@@ -328,12 +332,13 @@ async fn reported_load_balancers(router: &MultiServiceRouter) -> Vec<Reported> {
 }
 
 /// RULE: see the module docs — the unfiltered read reports every load balancer's `Scheme` and
-/// `VpcId` beside the scheme-dependent DNS name of its family, so selecting one VPC's internal
-/// load balancers yields exactly those, each identified by the fixed `internal-` prefix an
-/// internal Application Load Balancer's name carries.
+/// `VpcId` beside the address this emulator serves it at, and each is given the scheme-dependent
+/// host name of its family, so selecting one VPC's internal load balancers yields exactly those,
+/// each identified by the fixed `internal-` prefix an internal Application Load Balancer's name
+/// carries.
 #[tokio::test]
 async fn an_internal_load_balancer_is_selected_by_vpc_and_scheme_and_named_as_one() {
-    let router = emulator_with_ec2();
+    let (router, engine) = emulator_with_ec2_engine();
     let mut networks: Vec<Network> = Vec::new();
     for index in 0..NETWORKS.len() {
         networks.push(seed_network(&router, index).await);
@@ -346,7 +351,8 @@ async fn an_internal_load_balancer_is_selected_by_vpc_and_scheme_and_named_as_on
         let published = created
             .text("DNSName")
             .unwrap_or_else(|| panic!("case {:?}: no DNSName in {}", row.case, created.body));
-        assert_published_name(row.case, row, &published);
+        let name = published_host(&engine, &published);
+        assert_published_name(row.case, row, &published, &name);
         published_by_name.push((row.name, published));
     }
 
@@ -392,15 +398,15 @@ async fn an_internal_load_balancer_is_selected_by_vpc_and_scheme_and_named_as_on
                 "case {case:?}: the selection must read the value the create published, got {:?}",
                 held.dns_name
             );
-            assert_published_name(case, row, &held.dns_name);
+            let name = published_host(&engine, &held.dns_name);
+            assert_published_name(case, row, &held.dns_name, &name);
             // The whole point of the selection: an internal APPLICATION load balancer is the one a
             // client identifies by the prefix, exactly as the lifecycle's own assertion does.
             if row.lb_type == "application" {
                 assert!(
-                    held.dns_name.to_ascii_lowercase().starts_with(INTERNAL_PREFIX),
+                    name.to_ascii_lowercase().starts_with(INTERNAL_PREFIX),
                     "case {case:?}: an internal application load balancer's DNS name carries the \
-                     {INTERNAL_PREFIX:?} prefix, got {:?}",
-                    held.dns_name
+                     {INTERNAL_PREFIX:?} prefix, got {name:?}"
                 );
             }
         }
@@ -411,12 +417,12 @@ async fn an_internal_load_balancer_is_selected_by_vpc_and_scheme_and_named_as_on
             .iter()
             .filter(|held| held.vpc_id == network.vpc && held.scheme != INTERNAL)
         {
+            let name = published_host(&engine, &held.dns_name);
             assert!(
-                !held.dns_name.to_ascii_lowercase().starts_with(INTERNAL_PREFIX),
+                !name.to_ascii_lowercase().starts_with(INTERNAL_PREFIX),
                 "case the public load balancers of VPC {index}: {:?} carries the \
-                 {INTERNAL_PREFIX:?} prefix of an internal one, got {:?}",
-                held.name,
-                held.dns_name
+                 {INTERNAL_PREFIX:?} prefix of an internal one, got {name:?}",
+                held.name
             );
         }
     }

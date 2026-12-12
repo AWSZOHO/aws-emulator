@@ -661,13 +661,22 @@ pub struct LoadBalancerRecord {
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
     /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    /// balancer"): the NAME Elastic Load Balancing's form gives it for its family and scheme
-    /// ([`load_balancer_dns_name`]) on the port of the socket this emulator opened for it
-    /// ([`load_balancer_endpoint`], which states why the name is written over a zone this
-    /// emulator answers in and why the port travels with it). A load balancer of an engine
-    /// that vends no listener at all has no socket to name, and publishes that name with no
-    /// port beside it.
+    /// balancer"): the `host:port` of the socket this emulator opened for it
+    /// ([`load_balancer_endpoint`], which states why that member carries an address this
+    /// emulator answers on rather than a name nothing on this machine resolves). A load balancer
+    /// of an engine that vends no listener at all has no socket to publish, and publishes the
+    /// NAME its family and scheme give it instead ([`load_balancer_dns_name`]).
     pub dns_name: String,
+    /// The host NAME Elastic Load Balancing's own form gives this load balancer for its family
+    /// and scheme ([`load_balancer_dns_name`]).
+    ///
+    /// Not what the `DNSName` member reports — that is the address this emulator answers on
+    /// ([`Self::dns_name`]) — but the name every resolver of this emulator answers with this
+    /// load balancer's nodes ([`published_names`]), the host its listeners answer a request
+    /// addressed to ([`crate::service::data_plane`]), and the value a Route 53 alias target
+    /// names it by ([`crate::service::aliased_names`]). Minted once with the load balancer, so
+    /// every reader sees one name.
+    pub published_host: String,
     /// The `host:port` this emulator SERVES this load balancer at — the address its published
     /// name resolves to, which is the socket the create opened for it. Empty for a load
     /// balancer of an engine that vends no listener at all, which this emulator answers at no
@@ -1731,8 +1740,15 @@ pub const ENABLE_PREFIX_FOR_IPV6_SOURCE_NAT_DEFAULT: &str = "off";
 /// [`load_balancer_dns_name`].
 pub const APPLICATION_DNS_ID_DIGITS: u32 = 10;
 
-/// The host a load balancer publishes as its `DNSName` ("the public DNS name of the load
-/// balancer"), in the form Elastic Load Balancing publishes for the FAMILY it belongs to.
+/// The host Elastic Load Balancing's own form gives a load balancer, in the form that service
+/// publishes for the FAMILY it belongs to.
+///
+/// WHERE it is used. It is what the resolvers of this emulator answer with the load balancer's
+/// nodes ([`published_names`]), the host a request may address its listeners by
+/// ([`crate::service::data_plane`]) — and the value a load balancer publishes as its `DNSName`
+/// only where this emulator could open it no socket at all, since that member is the one
+/// address a client is handed and a name nothing on this machine resolves reaches nothing
+/// ([`load_balancer_endpoint`]).
 ///
 /// The two forms differ in three ways, and the family decides all three:
 ///
@@ -4317,13 +4333,13 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
         }
     }
 
-    /// Whether the DNS name of a load balancer this store holds already carries `number`
+    /// Whether the host name of a load balancer this store holds already carries `number`
     /// as the id beside its name.
     fn dns_number_in_use(&self, number: &str) -> bool {
         let label = format!("-{number}.");
         self.load_balancers
             .values()
-            .any(|lb| lb.dns_name.contains(&label))
+            .any(|lb| lb.published_host.contains(&label))
     }
 
     /// Whether any load balancer, target group, listener or rule in the store already

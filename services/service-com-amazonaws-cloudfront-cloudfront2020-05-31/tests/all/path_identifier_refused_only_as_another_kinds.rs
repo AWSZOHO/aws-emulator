@@ -30,10 +30,12 @@
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record, while a value opening under no namespace letter of this mint claims none and is
 //! resolved against their store; the public
-//! key's routes read that one claim ALONE, so a value written exactly as another kind of this
-//! mint issues its identifiers, and an identifier another kind really holds a record under, are
+//! key's routes read the FORM an identifier of their kind is issued in alone, so a value written
+//! exactly as another kind of this service has its identifiers issued — another kind's letter over
+//! a body of the issued width, or the UUID the kinds keyed outside that letter mint carry theirs
+//! in — and an identifier another kind really holds a record under, are
 //! each the identifier they report they cannot read, while every other value — outside the
-//! alphabet, in lower case, around separators, as a UUID nobody was issued, at any width under
+//! alphabet, in lower case, around separators, at any width under
 //! their own letter — is resolved against their store and reported as the key that is simply
 //! absent.
 //!
@@ -383,7 +385,7 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
         "a UUID nobody was issued, the form CloudFront issues its other kinds' identifiers in"
             .to_string(),
         UUID_FORM.to_string(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
     // And the class ruled out: an identifier this account really holds for another kind of this
     // service, which NAMES that record and so could never have named a key.

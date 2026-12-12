@@ -288,10 +288,10 @@ fn values_of_no_identifier_shape() -> Vec<(String, String, &'static str)> {
 /// opaque body a distribution tenant carries — with NO record of either kind held under them:
 /// `(case, value, the sentence the one code carries)`.
 ///
-/// The form alone says which kind would issue such a value, never that one ever was, so these are
-/// the store's to answer for; what makes such a value another kind's identifier is that this
-/// account really HOLDS that kind's record under it, which
-/// [`crate::public_key_identifier_form_decides_the_sentence`] pins over a live key group.
+/// A public key is issued its identifier in the letter mint's token form alone, so a value of the
+/// UUID form was written as the identifier of one of the kinds keyed in that form and is the
+/// identifier this route cannot READ whether or not a record answers to it; the namespace LABEL
+/// form is an issued form of neither, so such a value is the store's to answer for.
 fn identifiers_of_another_mint() -> Vec<(String, String, &'static str)> {
     vec![
         (
@@ -302,7 +302,7 @@ fn identifiers_of_another_mint() -> Vec<(String, String, &'static str)> {
         (
             "a UUID of the shape the policy kinds' ids take, never minted".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
     ]
 }

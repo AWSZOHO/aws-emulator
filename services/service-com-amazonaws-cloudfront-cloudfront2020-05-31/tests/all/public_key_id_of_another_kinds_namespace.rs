@@ -10,14 +10,14 @@
 //! DeletePublicKey")`, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
 //! no `@length`) — so one code and one status carry TWO sentences and the FORM the submitted
 //! value is written in chooses between them. ONE thing says a public key was never issued the
-//! value, and it is a property of the value alone: it is written exactly as ANOTHER kind of the
-//! LETTER mint issues its identifiers — that kind's namespace letter over a body of the issued
-//! width — which is the identifier the route reports it cannot READ. EVERY other value is carried
+//! value, and it is a property of the value alone: it is written exactly as ANOTHER kind of this
+//! service has its identifiers issued — that kind's namespace letter over a body of the issued
+//! width in the LETTER mint, or the UUID the kinds keyed outside that mint carry theirs in —
+//! which is the identifier the route reports it cannot READ. EVERY other value is carried
 //! through to the STORE, and the key the account holds none under is the key reported ABSENT,
 //! because WHICH identifier was ever issued is a property of the store, the width this service
 //! mints at is one width CloudFront writes an identifier in rather than the only one, and a value
-//! drawn from a mint of another kind's own (a key group's UUID, a namespaced label) claims no
-//! namespace of the letter mint for a route to read.
+//! under a namespaced label or outside both forms claims no issued form for a route to read.
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
@@ -127,12 +127,12 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
             UNREADABLE_IDENTIFIER,
         ),
         // A live record of a kind keyed OUTSIDE that mint: a key group's id is drawn as a UUID,
-        // so it claims no namespace of the letter mint and nothing about it says a public key was
-        // not issued it — the store is what says none was.
+        // the form those kinds have their identifiers issued in and a public key never does — so
+        // the form is again what rules a public key out.
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         // The other two namespaces of the LETTER mint, at the width an identifier is issued at:
         // the value is written as that kind's identifier whether or not a record answers to it.

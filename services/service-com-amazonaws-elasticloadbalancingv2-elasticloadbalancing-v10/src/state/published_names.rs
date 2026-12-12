@@ -154,27 +154,22 @@ impl PublishedLoadBalancerNames {
     fn asked(&self, asked: &str) -> Option<Named> {
         let store = self.state.lock();
         for record in store.load_balancers.values() {
-            if record.dns_name.is_empty() {
+            if record.published_host.is_empty() {
                 continue;
             }
-            // The value the control plane published carries the PORT the plane answers on
-            // ([`super::load_balancer_endpoint`]), while a RESOLVER is asked the NAME inside
-            // it. Both spellings name this load balancer, so either is read here, and the
-            // zone every name of it sits in is the NAME's ([`zone_authority`]).
-            let published = normalized(::service_common::data_plane_addressing::host_only(
-                &record.dns_name,
-            ));
-            let dialled = normalized(&record.dns_name);
-            let Some(zonal) = [published.as_str(), dialled.as_str()]
-                .into_iter()
-                .find_map(|spelling| match asked == spelling {
-                    true => Some(None),
-                    false => asked
-                        .strip_suffix(spelling)
-                        .and_then(|label| label.strip_suffix('.'))
-                        .map(Some),
-                })
-            else {
+            // A RESOLVER is asked the NAME Elastic Load Balancing's form gives the load balancer
+            // ([`super::LoadBalancerRecord::published_host`]); the value the control plane
+            // PUBLISHES is the address this emulator answers on, which no resolver resolves
+            // because it is already an address ([`super::load_balancer_endpoint`]). The zone
+            // every name of this load balancer sits in is the NAME's ([`zone_authority`]).
+            let published = normalized(&record.published_host);
+            let Some(zonal) = (match asked == published {
+                true => Some(None),
+                false => asked
+                    .strip_suffix(published.as_str())
+                    .and_then(|label| label.strip_suffix('.'))
+                    .map(Some),
+            }) else {
                 continue;
             };
             let subnets: Vec<String> = match zonal {

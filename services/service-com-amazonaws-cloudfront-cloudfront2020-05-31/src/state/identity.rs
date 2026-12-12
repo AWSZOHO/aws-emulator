@@ -1411,6 +1411,22 @@ pub fn is_another_kinds_issued_identifier(issued_under: char, value: &str) -> bo
         .any(|letter| *letter != issued_under && is_prefixed_token(value, *letter))
 }
 
+/// Whether `value` is written exactly as another kind of this service has its identifiers
+/// issued, in EITHER of the two forms CloudFront issues one in: the LETTER mint
+/// ([`is_another_kinds_issued_identifier`] — a namespace letter other than `issued_under` over a
+/// body of the issued width) and the UUID mint ([`is_minted_uuid`] — the 8-4-4-4-12 lowercase hex
+/// a key group, a cache policy, an origin request policy, a response headers policy, a key value
+/// store and a continuous deployment policy all carry their identifier in).
+///
+/// [`is_another_kinds_issued_identifier`] reads the letter mint alone, so a value drawn as a UUID
+/// is no identifier of it and says nothing about the kind; this reading adds the second mint, and
+/// `issued_under` names a kind of the LETTER mint, so no UUID is ever that kind's own. A route
+/// whose recorded answers refuse a value that was issued for another kind — whichever mint issued
+/// it — reads this.
+pub fn is_another_kinds_minted_identifier(issued_under: char, value: &str) -> bool {
+    is_another_kinds_issued_identifier(issued_under, value) || is_minted_uuid(value)
+}
+
 /// Whether `value` could be an identifier CloudFront issued for the kind whose identifiers this
 /// service mints under `issued_under` — all a REQUEST alone settles about a value bound to the
 /// path of a route whose recorded answers read the identifier's own FORM before they resolve it.

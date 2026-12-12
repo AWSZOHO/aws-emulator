@@ -109,19 +109,20 @@ const ROWS: &[Row] = &[
 /// nodes answer at, per zone.
 struct Published {
     arn: String,
-    /// What `CreateLoadBalancer` reported as `DNSName`.
-    dns_name: String,
+    /// The host NAME Elastic Load Balancing's form gives the load balancer, which is what a
+    /// RESOLVER is asked (`src/state/load_balancer_endpoint.rs`).
+    published_host: String,
     /// The zone name and the addresses of the nodes in it, in the order the row's subnets are
     /// listed.
     zones: Vec<(String, Vec<IpAddr>)>,
 }
 
 impl Published {
-    /// The NAME inside the published value — what a RESOLVER is asked — without the port the
-    /// plane answers on, which the published value carries beside it
+    /// The NAME a RESOLVER is asked, which the `DNSName` member does not carry: that member is
+    /// the address this emulator answers on
     /// (`src/state/load_balancer_endpoint.rs`).
     fn name(&self) -> &str {
-        service_common::data_plane_addressing::host_only(&self.dns_name)
+        &self.published_host
     }
 
     /// Every address a node of this load balancer answers at, as its own name resolves to them:
@@ -276,7 +277,7 @@ async fn create(
     }
     Published {
         arn,
-        dns_name,
+        published_host: crate::load_balancer_dns_name_form::published_host(engine, &dns_name),
         zones,
     }
 }
@@ -295,13 +296,16 @@ async fn each_published_name_resolves_to_the_nodes_it_names() {
     let register = published_names(&engine);
     for row in ROWS {
         let published = create(&router, &engine, row).await;
-        let name = published.dns_name.as_str();
+        let name = published.name();
 
-        // The load balancer's own name: every node it has. Both spellings of the published
-        // value name it — the value the control plane answered, which carries the port the
-        // plane answers on, and the NAME inside it, which is what a resolver is asked.
-        for spelling in [name, published.name()] {
-            let answered = register.addresses_of(spelling);
+        // The load balancer's own name: every node it has, in either case and with or without
+        // the trailing dot a fully qualified name carries.
+        for spelling in [
+            name.to_string(),
+            format!("{name}."),
+            name.to_ascii_uppercase(),
+        ] {
+            let answered = register.addresses_of(&spelling);
             assert_eq!(
                 answered,
                 published.all_addresses(),
@@ -358,7 +362,7 @@ async fn a_deleted_load_balancers_names_resolve_to_nothing() {
     let register = published_names(&engine);
     let row = &ROWS[0];
     let published = create(&router, &engine, row).await;
-    let name = published.dns_name.clone();
+    let name = published.name().to_string();
     let zonal = format!("{}.{name}", published.zones[0].0);
     assert!(
         !register.addresses_of(&name).is_empty() && !register.addresses_of(&zonal).is_empty(),
@@ -650,9 +654,10 @@ fn authority_owners(reply: &Value) -> Vec<String> {
 /// names through the nameserver its environment publishes is answered the nodes of that zone, and
 /// the name that does not exist for a zone the load balancer has no node in.
 ///
-/// The names are built from the NAME inside the published value, because that is what a resolver
-/// is asked: the published value carries the port the plane answers on beside it
-/// (`src/state/load_balancer_endpoint.rs`), and a port is no part of a DNS name.
+/// The names are built from the NAME Elastic Load Balancing's form gives the load balancer,
+/// because that is what a resolver is asked: the `DNSName` member carries the address this
+/// emulator answers on instead (`src/state/load_balancer_endpoint.rs`), and an address is not a
+/// name anything resolves.
 #[tokio::test]
 async fn a_relay_resolves_each_published_name_over_dns() {
     let (router, engine) = crate::lambda_health_check_verdict_reasons::emulator();

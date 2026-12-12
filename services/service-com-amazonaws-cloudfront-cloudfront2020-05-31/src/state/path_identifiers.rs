@@ -41,17 +41,19 @@
 //! * the PUBLIC KEY routes read the VALUE and nothing else
 //!   ([`public_key_id_is_resolvable`],
 //!   [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]): this kind is
-//!   minted under a namespace letter of its OWN, so the submitted value by itself says whether
-//!   another kind of this mint was issued it — that kind's namespace letter over a body of the
-//!   issued width — and such a value is the identifier the route reports it cannot READ. EVERY
-//!   other value is carried through to the store — this kind's own namespace letter over a body
-//!   of any width, a letter no kind of this service issues an identifier under, a value outside
-//!   the identifier alphabet altogether, and an identifier issued for a kind keyed OUTSIDE this
-//!   mint (a key group's UUID, a policy's, a tenant's namespaced token), which is drawn from no
-//!   namespace of the mint and so rules no kind out — and the key the account holds none under is
-//!   the key reported ABSENT ([`super::no_such_public_key`]), because WHICH identifier was ever
-//!   issued is a property of the store and the width this service MINTS a public key id at is one
-//!   width CloudFront writes one in rather than the only one;
+//!   issued its identifiers under a namespace letter of its OWN, so the submitted value by itself
+//!   says whether another kind of this service was issued it — another kind's namespace letter
+//!   over a body of the issued width, or the UUID the kinds keyed outside the letter mint (a key
+//!   group, a cache policy, an origin request policy, a response headers policy, a key value
+//!   store, a continuous deployment policy) carry theirs in — and such a value is the identifier
+//!   the route reports it cannot READ. EVERY other value is carried through to the store — this
+//!   kind's own namespace letter over a body of any width, a letter no kind of this service
+//!   issues an identifier under, and a value outside the identifier alphabet that is no UUID
+//!   either (a word, a hyphenated name, a namespace label over an opaque body, a recased
+//!   identifier) — and the key the account holds none under is the key reported ABSENT
+//!   ([`super::no_such_public_key`]), because WHICH identifier was ever issued is a property of
+//!   the store and the width this service MINTS a public key id at is one width CloudFront writes
+//!   one in rather than the only one;
 //! * the ANYCAST STATIC IP LIST reads whether the value is written in a form an identifier of
 //!   that kind could have been issued in — under a namespace label
 //!   ([`super::is_namespaced_resource_id`]), the form its own identifiers carry, or in the
@@ -338,38 +340,40 @@ pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
 ///
 /// What the REQUEST alone settles is NOT how WIDE the value is, nor which alphabet it is
 /// written in: the only thing the value alone says is that it was written exactly as ANOTHER
-/// kind of this mint issues its identifiers ([`is_another_kinds_issued_identifier`]) — that
-/// kind's namespace letter over a body of the issued width — which is how an identifier
-/// CloudFront issued for a distribution, a streaming distribution, an origin access identity, an
-/// origin access control or either field-level encryption record arrives on a public key's route.
-/// A public key could never have answered to one of those, so it is the identifier the route
-/// reports it cannot READ.
+/// kind of this service has its identifiers ISSUED
+/// ([`is_another_kinds_minted_identifier`]), in either of the two forms CloudFront issues one
+/// in — another kind's namespace letter over a body of the issued width, which is how an
+/// identifier issued for a distribution, a streaming distribution, an origin access identity, an
+/// origin access control or either field-level encryption record arrives on a public key's route,
+/// and the 8-4-4-4-12 lowercase hex of a UUID ([`is_minted_uuid`]), which is how an identifier
+/// issued for a key group, a cache policy, an origin request policy, a response headers policy, a
+/// key value store or a continuous deployment policy arrives on one. A public key is issued an
+/// identifier in NEITHER of those forms, so it could never have answered to such a value and the
+/// route reports the identifier it cannot READ.
 ///
 /// EVERY other value is carried through to the store, and the key the account holds none under
 /// is the key reported ABSENT ([`super::no_such_public_key`]): this kind's own namespace letter
 /// over a body of ANY width, a letter no kind of this service issues an identifier under, and a
 /// value written outside the identifier alphabet altogether — in lower case, around a separator,
-/// as a UUID, as a word. WHICH identifier was ever issued is a property of the STORE, and the
-/// width this service MINTS a public key id at ([`ISSUED_ENTITY_ID_LEN`]) is one width CloudFront
-/// writes one in rather than the only one, so refusing a value on its width or its characters
-/// would answer a malformed identifier for a key that is merely absent.
+/// as a word, under a namespace label. WHICH identifier was ever issued is a property of the
+/// STORE, and the width this service MINTS a public key id at ([`ISSUED_ENTITY_ID_LEN`]) is one
+/// width CloudFront writes one in rather than the only one, so refusing a value on its width or
+/// its characters would answer a malformed identifier for a key that is merely absent.
 ///
 /// This is the WHOLE reading these routes give
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]), and the records
 /// of other kinds add nothing to it: whether a public key could ever have answered to the value is
-/// settled by the value, and WHICH key was ever issued is settled by the key store. An identifier
-/// issued for a kind keyed OUTSIDE this mint — a key group's or a policy's UUID, a tenant's
-/// namespaced token — is drawn from no namespace of the mint, so it is written in none of the
-/// forms this mint issues an identifier in and says nothing about the kind it was issued for: it
-/// is resolved against the key store like any other such value, and the key the account holds none
-/// under is the key reported ABSENT.
+/// settled by the value, and WHICH key was ever issued is settled by the key store — so a value
+/// of a form no public key is issued in earns the same sentence whether or not this account holds
+/// the record it names, and a value of a form one IS issued in earns the absent-key sentence
+/// whatever else the account holds.
 ///
 /// The ONE reading every route ADDRESSED by a public key `Id` shares, so no two of them can
 /// disagree about what an identifier is. A public key id borne by a submitted DOCUMENT
 /// (`EncryptionEntity$PublicKeyId`, `KeyGroupConfig$Items`) addresses no route, so it is resolved
 /// against the store alone and refused as that document's own unusable reference.
 pub fn public_key_id_is_resolvable(id: &str) -> bool {
-    !is_another_kinds_issued_identifier(PUBLIC_KEY_ID_PREFIX, id)
+    !is_another_kinds_minted_identifier(PUBLIC_KEY_ID_PREFIX, id)
 }
 
 impl ComAmazonawsCloudfrontCloudfront20200531State {
@@ -380,14 +384,13 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// no key under.
     ///
     /// ONE thing says a public key could never have answered to the value, and it is a property of
-    /// the VALUE alone: the value is written exactly as another kind of this mint issues its
-    /// identifiers ([`public_key_id_is_resolvable`]) — that kind's namespace letter over a body of
-    /// the issued width. This kind is minted under a namespace letter of its OWN, so the value
-    /// settles that by itself and the records this account holds of other kinds add nothing: an
-    /// identifier issued for a kind keyed OUTSIDE the mint (a key group's or a policy's UUID, a
-    /// tenant's namespaced token) is drawn from no namespace of the mint, so it is resolved
-    /// against the key store like every other value of no namespace of the mint and the key the
-    /// account holds none under is the key reported ABSENT.
+    /// the VALUE alone: the value is written exactly as another kind of this service has its
+    /// identifiers issued ([`public_key_id_is_resolvable`]) — another kind's namespace letter over
+    /// a body of the issued width, or the UUID the kinds keyed outside that letter mint carry
+    /// theirs in. A public key is issued its identifier in neither of those forms, so the value
+    /// settles that by itself and the records this account holds of other kinds add nothing: the
+    /// same value earns the same sentence whether or not this account happens to hold the record it
+    /// names.
     ///
     /// [`Self::unresolved_origin_access_control_id`] reads the records of other kinds BESIDE the
     /// value for its own kind, deliberately rather than alike: a control's identifiers come from

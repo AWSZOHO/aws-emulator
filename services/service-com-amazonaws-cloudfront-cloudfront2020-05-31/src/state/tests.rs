@@ -172,23 +172,24 @@ fn an_id_predicate_admits_only_the_shape_its_mint_renders() {
 /// (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 /// DeletePublicKey",model_path="services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/\
 /// smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so one code and one
-/// status cover two conditions and the MESSAGE separates them. This kind is minted under a
-/// namespace letter of its OWN, so the SUBMITTED VALUE settles by itself whether a public key
-/// could ever have answered to it: the identifier the route reports it cannot READ is the answer
-/// to a value written exactly as another kind of this mint issues its identifiers — that kind's
-/// namespace letter over a body of the issued width — and EVERY other value is carried through to
-/// the store, where the key the account holds none under is the key reported ABSENT. The width
-/// this service mints a public key id at, the alphabet a value is written in, and what records of
-/// OTHER kinds this account happens to hold are no part of that reading: none of them says which
-/// kind could have answered to the value. Both sentences are fixed text, so neither echoes the
-/// submitted value.
+/// status cover two conditions and the MESSAGE separates them. This kind is issued its
+/// identifiers under a namespace letter of its OWN, so the SUBMITTED VALUE settles by itself
+/// whether a public key could ever have answered to it: the identifier the route reports it
+/// cannot READ is the answer to a value written exactly as another kind of this service has its
+/// identifiers issued — another kind's namespace letter over a body of the issued width, or the
+/// UUID the kinds keyed outside that letter mint carry theirs in — and EVERY other value is
+/// carried through to the store, where the key the account holds none under is the key reported
+/// ABSENT. The width this service mints a public key id at, the alphabet a value is written in,
+/// and what records of OTHER kinds this account happens to hold are no part of that reading:
+/// none of them says which kind could have answered to the value. Both sentences are fixed
+/// text, so neither echoes the submitted value.
 ///
 /// The rows span what the rule generalises over — which kind, if any, the value was written as the
 /// identifier of. Every crossed-kind row is drawn from this crate's OWN allocators rather than
 /// written out, so the table follows the mint instead of restating it: each kind of the shared
 /// `prefix` + body mint, whose form alone says it was issued for that kind, and a kind keyed
 /// OUTSIDE that mint (by a UUID), both as a record this account really holds and as a value nobody
-/// was issued, since a value drawn from no namespace of the mint rules no kind out either way. The
+/// was issued, since what rules a public key out is the FORM and not the record. The
 /// hand-written rows span the public key's own namespace letter at the issued width and at widths
 /// either side of it, a letter no kind of this service issues an identifier under at three
 /// widths, and values outside the identifier alphabet altogether.
@@ -239,10 +240,9 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
             state.allocate_field_level_encryption_config_id(),
         ),
     ];
-    // A kind keyed OUTSIDE that mint: a key group's id is a UUID, drawn from no namespace of the
-    // mint, so nothing about the value ties it to a kind — whether or not this account really
-    // holds the group under it, no public key answers to it and the key is the one reported
-    // ABSENT.
+    // A kind keyed OUTSIDE the letter mint: a key group's id is a UUID, the form this service
+    // issues the identifiers of several kinds in and no public key's — so no public key could
+    // ever have answered to it, whether or not this account really holds the group under it.
     let held_group_id = state.allocate_key_group_id();
     let group_etag = state.next_etag();
     state.key_groups.insert(
@@ -323,12 +323,12 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             held_group_id.clone(),
-            ABSENT_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a UUID of that same form this account holds no record under".to_string(),
             unheld_uuid,
-            ABSENT_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
     ];
     rows.extend(crossed.into_iter().map(|(kind, id)| {

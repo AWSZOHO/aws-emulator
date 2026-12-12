@@ -14,20 +14,22 @@
 //! CloudFront issues an identifier in two forms: the prefixed TOKEN, written in decimal digits
 //! and uppercase letters, whose leading character names the kind that issued it, and the UUID its
 //! key groups, its policy kinds and its key value stores are minted with, written in lower-case
-//! hex around separators. A value of the UUID form opens under no namespace letter of the TOKEN
-//! mint, so it is written as none of that mint's identifiers and says nothing about which kind
-//! could have answered to it — not even when this account really HOLDS a record of another kind
-//! under it, since a route's answer is decided before it goes near records of kinds it does not
-//! address. So the PUBLIC KEY's routes, which read whether the value was written as another kind
-//! of the token mint issues its identifiers, resolve every value of the UUID form against their
-//! own store and report the key that is ABSENT, and so do the field-level encryption profile's
-//! routes, which read the namespace a value claims, for the profile.
+//! hex around separators. A PUBLIC KEY is issued its identifier in the token form alone, so a
+//! value of the UUID form was written as the identifier of one of the kinds keyed in that other
+//! form and no public key could ever have answered to it — whether or not this account really
+//! HOLDS such a record under it, since a route's answer is decided by the value it was handed and
+//! not by the records of kinds it does not address. So the PUBLIC KEY's routes, which read
+//! whether the value was written as another kind of this service has its identifiers issued,
+//! report the identifier they cannot READ for every value of the UUID form, while the
+//! field-level encryption profile's routes, whose recorded answers read only the NAMESPACE a
+//! value claims and a UUID claims none of the token mint's, carry it through to their own store
+//! and report the profile that is ABSENT.
 //!
 //! The rows span what the rule generalises over:
 //!
 //! * the PROVENANCE of the UUID: one a `CreateKeyGroup` of this account really minted (so the
-//!   value names another kind's record), and three nobody minted — neither the record nor the form
-//!   rules the addressed kind out;
+//!   value names another kind's record), and three nobody minted — the FORM decides the sentence,
+//!   so the record behind the value changes nothing;
 //! * the BODY of the UUID: both extremes of its hex alphabet (all zeros and all `f`s) and a
 //!   mixed one;
 //! * the ADDRESSED KIND: a public key, through every operation addressed by one of its
@@ -70,13 +72,16 @@ pub(crate) const NO_SUCH_PROFILE: &str =
 /// reason.
 pub(crate) const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
-/// Whether `id` was written exactly as a kind OTHER than a public key of this service's TOKEN mint
-/// issues its identifiers, which is the whole of what a public key route reads of a value it
-/// cannot resolve: the identifier alphabet (decimal digits and uppercase ASCII, carrying no
-/// separator) under one of the namespace letters ([`ID_NAMESPACE_LETTERS`]) other than the public
-/// key's own ([`PUBLIC_KEY_ID_PREFIX`]), over a body of the issued width
-/// ([`ISSUED_ENTITY_ID_LEN`]). A value drawn from a mint of another kind's own — a key group's UUID
-/// — is written in none of those forms, whatever record this account holds under it.
+/// Whether `id` was written exactly as a kind OTHER than a public key of this service has its
+/// identifiers issued, which is the whole of what a public key route reads of a value it cannot
+/// resolve. Two forms qualify, because CloudFront issues an identifier in two:
+///
+/// * the TOKEN form — the identifier alphabet (decimal digits and uppercase ASCII, carrying no
+///   separator) under one of the namespace letters ([`ID_NAMESPACE_LETTERS`]) other than the
+///   public key's own ([`PUBLIC_KEY_ID_PREFIX`]), over a body of the issued width
+///   ([`ISSUED_ENTITY_ID_LEN`]);
+/// * the UUID form, which the key groups, the policy kinds and the key value stores are keyed in
+///   and a public key never is.
 ///
 /// Written out from the mint's own constants rather than taken from the producer under test, so
 /// the rows are held to the rule rather than to the code that implements it.
@@ -86,7 +91,8 @@ pub(crate) fn issued_for_another_kind(id: &str) -> bool {
     let another_kinds_letter = id.chars().next().is_some_and(|letter| {
         ID_NAMESPACE_LETTERS.contains(&letter) && letter != PUBLIC_KEY_ID_PREFIX
     });
-    alphabet && another_kinds_letter && id.chars().count() == ISSUED_ENTITY_ID_LEN
+    (alphabet && another_kinds_letter && id.chars().count() == ISSUED_ENTITY_ID_LEN)
+        || is_minted_uuid(id)
 }
 
 /// The sentence the kind behind `code` answers the value `id`, which IS an identifier CloudFront
@@ -95,7 +101,7 @@ pub(crate) fn issued_for_another_kind(id: &str) -> bool {
 ///
 /// How much of such a value a route reads before it resolves it is that resource kind's own
 /// recorded contract. The field-level encryption profile's routes read the NAMESPACE a value
-/// claims, and a value of the UUID form opens under no namespace letter of this mint, so they
+/// claims, and a value of the UUID form opens under no namespace letter of the token mint, so they
 /// carry it through to the store and report the profile that is ABSENT. The public key's routes
 /// read whether the value was written as another KIND's identifier ([`issued_for_another_kind`]):
 /// such a value is the identifier they report they cannot READ, and every other one is the store's
@@ -291,14 +297,12 @@ pub(crate) async fn assert_held_records_survived(router: &MultiServiceRouter, he
     );
 }
 
-/// RULE: a value written in the UUID form CloudFront issues identifiers in opens under no
-/// namespace letter of the kinds minted under one, so it is written as none of their identifiers
-/// and rules no kind out — not even the kind whose record this account really holds under it, which
-/// a route addressed by another kind's identifier never reads. So a public key route resolves every
-/// value of that form against the key store and reports the key that is ABSENT, whether a key group
-/// of this account answers to it or nobody was ever issued it, and the field-level encryption
-/// profile's routes, which read only the namespace a value claims, report the profile that is
-/// ABSENT for every one of them.
+/// RULE: a value written in the UUID form is written as the identifier of one of the kinds
+/// CloudFront keys in that form and never as a public key's, so a public key route reports the
+/// identifier it cannot READ for every value of it — whether a key group of this account answers
+/// to it or nobody was ever issued it. The field-level encryption profile's routes, whose recorded
+/// answers read only the namespace a value claims, report the profile that is ABSENT for every one
+/// of them.
 #[tokio::test]
 async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
     let router = emulator();

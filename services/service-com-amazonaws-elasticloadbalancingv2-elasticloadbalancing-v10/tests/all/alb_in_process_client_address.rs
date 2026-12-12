@@ -598,15 +598,13 @@ async fn the_published_address_is_served_for_a_client_inside_the_emulator() {
          got {:?}",
         planes.served_by(&published)
     );
-    // The register holds the TWO spellings of the ONE address this load balancer is reached
-    // at: the value it published — its own name on the socket's port — and the socket's own
-    // `host:port`, which is where that name leads. A client is resolved by whichever of them
-    // it holds, and this service has no other address open beside those two.
+    // The register holds the ONE address this load balancer is reached at — the value it
+    // published, which is the socket's own `host:port` — and this service has no other address
+    // open beside it.
     assert_eq!(
         planes.len(),
-        2,
-        "expected both spellings of the one address the load balancer published to be open, \
-         got {planes:?}"
+        1,
+        "expected the one address the load balancer published to be open, got {planes:?}"
     );
 
     let answered = request_from(
