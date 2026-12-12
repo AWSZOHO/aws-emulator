@@ -38,8 +38,8 @@ const VPC_IPV6_BLOCK: &str = "2001:db8:a::/56";
 /// The IPv6 address pool the fixture VPC's block is brought from.
 const IPV6_POOL: &str = "ipv6pool-ec2-0123456789abcdef0";
 
-/// The IPv6 block of the dual-stack subnet: a `/64` of [`VPC_IPV6_BLOCK`], the one published
-/// subnet block size ([`ec2::state::SUBNET_IPV6_PREFIX_LENGTH`]).
+/// The IPv6 block of the dual-stack subnet: a `/64` of [`VPC_IPV6_BLOCK`], the smallest
+/// published subnet block size ([`ec2::state::MAX_SUBNET_IPV6_PREFIX`]).
 const SUBNET_IPV6_BLOCK: &str = "2001:db8:a:1::/64";
 
 /// One `action` call carrying `params`, as its HTTP status and XML body.

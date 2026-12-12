@@ -207,8 +207,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Either 'ipv6CidrBlock' or 'ipv6IpamPoolId' must be specified",
             ));
         };
-        // The block in the canonical form AWS stores it in, at the one published size an
-        // IPv6 subnet block has ([`crate::state::SUBNET_IPV6_PREFIX_LENGTH`]).
+        // The block in the canonical form AWS stores it in, at one of the published sizes an
+        // IPv6 subnet block comes in ([`crate::state::is_subnet_ipv6_prefix_length`]).
         let ipv6_cidr_block = match state::canonical_subnet_ipv6_cidr(requested_cidr) {
             Ok(canonical) => canonical,
             Err(state::CidrProblem::Malformed) => {
@@ -225,17 +225,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(state::invalid_subnet_ipv6_range(requested_cidr))
             }
         };
-
-        // "You can only associate a single IPv6 CIDR block with your subnet"
-        // (`AssociateSubnetCidrBlock`), so a subnet that already has one is at its limit.
-        if let Some(held) = held_block.as_deref() {
-            return Err(state::cidr_limit_exceeded(format!(
-                "The subnet '{subnet_id}' already has the IPv6 CIDR block '{held}' \
-                 associated with it, and only a single IPv6 CIDR block can be associated \
-                 with a subnet",
-                subnet_id = input.subnet_id,
-            )));
-        }
 
         // A subnet's block is a block OF its VPC's, so it has to sit inside one of the
         // IPv6 blocks associated with the VPC — exactly the containment `CreateSubnet`
@@ -288,9 +277,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .ipv6_cidr_block_association_set
                     .iter()
                     .flatten()
-                    // Only a block another subnet still HOLDS can be overlapped, on the
-                    // same reading of an association's state as the two checks above:
-                    // one rule for all three sites.
+                    // Only a block a subnet still HOLDS can be overlapped, on the same
+                    // reading of an association's state as the two checks above: one rule
+                    // for all three sites.
                     .filter(|association| {
                         holds_its_block(
                             association
@@ -306,6 +295,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The block the REQUEST asked for: the canonical form above is what the store
             // compares and keeps.
             return Err(state::invalid_subnet_conflict(requested_cidr));
+        }
+
+        // "You can only associate a single IPv6 CIDR block with your subnet"
+        // (`AssociateSubnetCidrBlock`), so a subnet that already has one is at its limit —
+        // asked AFTER the overlap above, because a block that is in use is in use whatever
+        // room the subnet has left: a range any subnet of the VPC still holds, the
+        // requesting subnet's own included, conflicts, and only a FREE range is refused for
+        // the one-block-per-subnet limit.
+        if let Some(held) = held_block.as_deref() {
+            return Err(state::cidr_limit_exceeded(format!(
+                "The subnet '{subnet_id}' already has the IPv6 CIDR block '{held}' \
+                 associated with it, and only a single IPv6 CIDR block can be associated \
+                 with a subnet",
+                subnet_id = input.subnet_id,
+            )));
         }
 
         // How many association records this store keeps for one subnet is a ceiling of the

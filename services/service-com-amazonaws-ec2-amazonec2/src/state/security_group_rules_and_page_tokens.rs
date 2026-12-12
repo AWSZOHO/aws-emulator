@@ -509,25 +509,47 @@ pub fn canonical_subnet_ipv4_cidr(value: &str) -> Result<String, CidrProblem> {
     Ok(canonical)
 }
 
-/// The one prefix length an IPv6 SUBNET CIDR block may have.
+/// The smallest IPv6 prefix length a SUBNET CIDR block may have: "The CIDR block size must be
+/// between /44 and /64" (`CreateSecondarySubnetRequest$Ipv6CidrBlock`, the one sentence this
+/// model states a subnet-level IPv6 block size in), so like the IPv4 side this is a RANGE of
+/// sizes rather than a single one — an IPv6 subnet block is a block of that size cut out of
+/// one of the IPv6 blocks associated with its VPC.
+pub const MIN_SUBNET_IPV6_PREFIX: u8 = 44;
+
+/// The largest IPv6 prefix length a subnet CIDR block may have (see
+/// [`MIN_SUBNET_IPV6_PREFIX`]) — the smallest block a subnet is given.
+pub const MAX_SUBNET_IPV6_PREFIX: u8 = 64;
+
+/// The step the sizes in that range go in: the published IPv6 subnet block sizes are the ones
+/// [`MIN_SUBNET_IPV6_PREFIX`]..=[`MAX_SUBNET_IPV6_PREFIX`] reaches in increments of four bits
+/// (Amazon VPC User Guide, "Subnet CIDR blocks"), so a size BETWEEN two of them is no more a
+/// subnet block size than one outside the range is.
+pub const SUBNET_IPV6_PREFIX_INCREMENT: u8 = 4;
+
+/// Is `prefix_length` one of the published IPv6 subnet block sizes?
 ///
-/// "The IPv6 CIDR block size is fixed at /64" (Amazon VPC User Guide, "IP addressing for
-/// your VPCs and subnets" → "Subnet CIDR blocks"), so unlike the IPv4 side this is a
-/// single size rather than a range: an IPv6 subnet block is a /64 of one of the IPv6
-/// blocks associated with its VPC.
-pub const SUBNET_IPV6_PREFIX_LENGTH: u8 = 64;
+/// The ONE reading of that catalogue ([`MIN_SUBNET_IPV6_PREFIX`],
+/// [`MAX_SUBNET_IPV6_PREFIX`], [`SUBNET_IPV6_PREFIX_INCREMENT`]), so the reader below and any
+/// operation that wants to ask about a size before building a block agree about which sizes a
+/// subnet's IPv6 block comes in.
+pub fn is_subnet_ipv6_prefix_length(prefix_length: u8) -> bool {
+    (MIN_SUBNET_IPV6_PREFIX..=MAX_SUBNET_IPV6_PREFIX).contains(&prefix_length)
+        && prefix_length
+            .saturating_sub(MIN_SUBNET_IPV6_PREFIX)
+            .is_multiple_of(SUBNET_IPV6_PREFIX_INCREMENT)
+}
 
 /// A requested IPv6 SUBNET CIDR block in the canonical form AWS stores it in.
 ///
 /// The same canonicalisation every IPv6 block of this crate goes through
 /// ([`canonical_ipv6_cidr`] — the host bits cleared, the address rendered the one way
-/// `Ipv6Addr` renders it), held to the one published subnet block size
-/// ([`SUBNET_IPV6_PREFIX_LENGTH`]). It is the IPv6 counterpart of
+/// `Ipv6Addr` renders it), held to the published subnet block sizes
+/// ([`is_subnet_ipv6_prefix_length`]). It is the IPv6 counterpart of
 /// [`canonical_subnet_ipv4_cidr`], so the two families differ only in the published size.
 pub fn canonical_subnet_ipv6_cidr(value: &str) -> Result<String, CidrProblem> {
     let canonical = canonical_ipv6_cidr(value)?;
     let (_, prefix_length) = split_ipv6_cidr(&canonical).ok_or(CidrProblem::Malformed)?;
-    if prefix_length != SUBNET_IPV6_PREFIX_LENGTH {
+    if !is_subnet_ipv6_prefix_length(prefix_length) {
         return Err(CidrProblem::PrefixLength);
     }
     Ok(canonical)
@@ -575,8 +597,10 @@ pub const MAX_SECONDARY_SUBNET_IPV4_PREFIX: u8 = 28;
 /// The smallest IPv6 prefix length a SECONDARY SUBNET CIDR block may have: "For an IPv6 CIDR
 /// block, the allowed size is between /44 netmask and /64 netmask" (`CreateSecondarySubnet`),
 /// also stated on the member itself — "The CIDR block size must be between /44 and /64"
-/// (`CreateSecondarySubnetRequest$Ipv6CidrBlock`). Unlike an ordinary subnet's IPv6 block,
-/// whose size is fixed at one value ([`SUBNET_IPV6_PREFIX_LENGTH`]), this one is a range.
+/// (`CreateSecondarySubnetRequest$Ipv6CidrBlock`). The same bounds an ordinary subnet's IPv6
+/// block has ([`MIN_SUBNET_IPV6_PREFIX`]..=[`MAX_SUBNET_IPV6_PREFIX`]), named separately
+/// because they come from a different sentence and the two could move apart — a secondary
+/// subnet's size is a plain range, with no step inside it.
 pub const MIN_SECONDARY_SUBNET_IPV6_PREFIX: u8 = 44;
 
 /// The largest IPv6 prefix length a secondary subnet CIDR block may have (see
@@ -1822,8 +1846,8 @@ pub fn invalid_subnet_conflict<E>(cidr_block: &str) -> Scaffolded<E> {
 /// Refuse a subnet CIDR block the subnet's range rules do not admit: HTTP 400
 /// `InvalidSubnet.Range`, whichever rule it fails — a block of a size the service does not
 /// permit (the published IPv4 subnet block size
-/// [`MIN_SUBNET_IPV4_PREFIX`]..=[`MAX_SUBNET_IPV4_PREFIX`], or the one size an IPv6 subnet
-/// block may have, [`SUBNET_IPV6_PREFIX_LENGTH`]) and one outside the block of the VPC the
+/// [`MIN_SUBNET_IPV4_PREFIX`]..=[`MAX_SUBNET_IPV4_PREFIX`], or the published IPv6 subnet block
+/// sizes, [`is_subnet_ipv6_prefix_length`]) and one outside the block of the VPC the
 /// subnet would sit in. ONE wording site for that code, the way [`invalid_vpc_range`] is the
 /// one site for a VPC's.
 ///
@@ -1844,7 +1868,7 @@ pub fn invalid_subnet_range<E>(cidr_block: &str) -> Scaffolded<E> {
 /// `InvalidSubnet.Range`, `The IPv6 CIDR '<block>' is invalid.`
 ///
 /// The IPv6 half of [`invalid_subnet_range`], and the same rule: a block of a size an IPv6
-/// subnet block may not have ([`SUBNET_IPV6_PREFIX_LENGTH`]) and one outside the IPv6 block
+/// subnet block may not have ([`is_subnet_ipv6_prefix_length`]) and one outside the IPv6 block
 /// of the VPC the subnet would sit in both earn it. EC2 names the FAMILY of the block it
 /// refused here, where the IPv4 sentence names none, so every operation that admits an IPv6
 /// block for a subnet — the create and the later association — answers this one.

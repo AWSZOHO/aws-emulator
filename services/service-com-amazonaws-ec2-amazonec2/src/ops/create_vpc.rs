@@ -532,27 +532,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `associating`: like the VPC's own, the clock owes it `associated`.
         if amazon_provided || requested_ipv6.is_some() || ipam_ipv6.is_some() {
             let association_id = store.next_id("vpc-cidr-assoc");
-            // Where the block came from decides what the association REPORTS about it: a
-            // range taken out of an IPAM pool reports the pool's own source and address
-            // attribute, a range the caller brought reports `byoip`, and one Amazon chose
-            // reports `amazon`. An IPAM pool is not an `Ipv6Pool` — that member names an EC2
-            // address pool — so a pool-allocated association names none.
-            let (ipv6_cidr_block, ipv6_pool, ip_source, address_attribute) = match ipam_ipv6 {
-                Some((block, (ip_source, address_attribute))) => {
-                    (block, None, ip_source, address_attribute)
-                }
+            // Where the block came from decides what the association REPORTS about it,
+            // through the one reading of each origin ([`crate::state::Ipv6BlockOrigin`]): a
+            // range taken out of an IPAM pool reports that pool's own source and address
+            // attribute, a range the caller brought reports `byoip` and the EC2 address pool
+            // it came out of, and one Amazon chose reports `amazon` and Amazon's own pool. An
+            // IPAM pool is not an `Ipv6Pool` — that member names an EC2 address pool — so a
+            // pool-allocated association names none.
+            let (ipv6_cidr_block, origin) = match ipam_ipv6 {
+                Some((block, (ip_source, address_attribute))) => (
+                    block,
+                    state::Ipv6BlockOrigin::from_ipam_pool(ip_source, address_attribute),
+                ),
                 None => match requested_ipv6 {
                     Some(block) => (
                         block,
-                        input.ipv6_pool.clone(),
-                        state::IP_SOURCE_BYOIP,
-                        state::IPV6_ADDRESS_PUBLIC,
+                        state::Ipv6BlockOrigin::brought_by_caller(input.ipv6_pool.clone()),
                     ),
                     None => (
                         store.mint_amazon_ipv6_cidr(),
-                        None,
-                        state::IP_SOURCE_AMAZON,
-                        state::IPV6_ADDRESS_PUBLIC,
+                        state::Ipv6BlockOrigin::amazon_provided(),
                     ),
                 },
             };
@@ -571,9 +570,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .clone()
                         .unwrap_or(region),
                 ),
-                ipv6_pool,
-                ipv6_address_attribute: Some(address_attribute.to_string()),
-                ip_source: Some(ip_source.to_string()),
+                ipv6_pool: origin.ipv6_pool,
+                ipv6_address_attribute: origin.ipv6_address_attribute,
+                ip_source: origin.ip_source,
             };
             if let Some(vpc) = store.vpcs.get_mut(&vpc_id) {
                 vpc.ipv6_cidr_block_association_set = Some(vec![association]);

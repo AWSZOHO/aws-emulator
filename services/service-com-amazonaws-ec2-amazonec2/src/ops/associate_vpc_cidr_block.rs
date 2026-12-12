@@ -308,13 +308,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`AllocateIpamPoolCidr`), which is still a scaffold: this operation reports no
         // association it cannot back with a range.
         let ipv4_block = input.cidr_block.as_deref().map(canonical_ipv4);
-        let ipv6_block = match (
+        // Beside the block, WHERE it came from: the pool it was allocated out of, the source
+        // that allocated it and whether that space is advertised on the internet are facts of
+        // the block, so they are settled here with the block itself through the one reading of
+        // each origin ([`crate::state::Ipv6BlockOrigin`]) — the same reading `CreateVpc` gives
+        // the block it associates, so a VPC's IPv6 association reports its pool the same way
+        // whichever call made it.
+        let (ipv6_block, ipv6_origin) = match (
             input.ipv6_cidr_block.as_deref(),
             input.amazon_provided_ipv6_cidr_block == Some(true),
         ) {
-            (Some(requested), _) => Some(requested.to_string()),
-            (None, true) => Some(store.mint_amazon_ipv6_cidr()),
-            (None, false) => None,
+            (Some(requested), _) => (
+                Some(requested.to_string()),
+                state::Ipv6BlockOrigin::brought_by_caller(input.ipv6_pool.clone()),
+            ),
+            (None, true) => (
+                Some(store.mint_amazon_ipv6_cidr()),
+                state::Ipv6BlockOrigin::amazon_provided(),
+            ),
+            (None, false) => (None, state::Ipv6BlockOrigin::default()),
         };
 
         // WHICH ranges this VPC admits at all: Amazon VPC User Guide, "VPC CIDR blocks",
@@ -437,7 +449,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.vpc_id,
                 ipv6_cidr_block,
                 input.ipv6_cidr_block_network_border_group.clone(),
-                input.ipv6_pool.clone(),
+                ipv6_origin,
             );
         }
 

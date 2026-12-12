@@ -5,8 +5,9 @@
 //! [`super::ec2_query`] harness.
 //!
 //! The rule under test is that A SUBNET'S IPv6 CIDR BLOCK IS A BLOCK OF ONE ITS VPC HOLDS: a
-//! create that names one is served when the block is a `/64` inside an IPv6 block the VPC
-//! still holds and overlaps no other subnet of that VPC, and is refused `InvalidSubnet.Range`
+//! create that names one is served when the block is of one of the published subnet block
+//! sizes, inside an IPv6 block the VPC still holds, and overlaps no other subnet of that VPC,
+//! and is refused `InvalidSubnet.Range`
 //! — "The IPv6 CIDR '<block>' is invalid." — when it is not, creating no subnet. A VPC with no
 //! IPv6 association at all has no block to cut one out of, so every IPv6 block is outside its
 //! range.
@@ -208,15 +209,15 @@ async fn an_ipv6_block_outside_the_vpcs_range_is_refused() {
             "The IPv6 CIDR '2001:db8:c::/64' is invalid.".to_string(),
         ),
         (
-            "a block larger than the one size a subnet's IPv6 block has",
+            "a block larger than the largest published subnet block size",
             &dual_stack,
             "10.161.3.0/24",
-            "2001:db8:b::/56",
+            "2001:db8::/40",
             INVALID_SUBNET_RANGE,
-            "The IPv6 CIDR '2001:db8:b::/56' is invalid.".to_string(),
+            "The IPv6 CIDR '2001:db8::/40' is invalid.".to_string(),
         ),
         (
-            "a block smaller than that size",
+            "a block smaller than the smallest published subnet block size",
             &dual_stack,
             "10.161.4.0/24",
             "2001:db8:b::/80",
@@ -377,14 +378,24 @@ async fn described_subnet_ids(router: &MultiServiceRouter) -> Vec<String> {
     ids
 }
 
-/// The one published size an IPv6 subnet block has, as this crate declares it — pinned here
-/// so a row above that names a `/64` and the rule the handler enforces cannot drift apart.
+/// The published sizes an IPv6 subnet block comes in, as this crate declares them — pinned
+/// here so a row above that names a `/64` and the rule the handler enforces cannot drift
+/// apart.
 #[test]
-fn the_published_subnet_ipv6_block_size_is_the_one_the_rows_name() {
-    assert_eq!(
-        ec2::state::SUBNET_IPV6_PREFIX_LENGTH,
-        64,
-        "the rows above name /64 blocks because that is the one size a subnet's IPv6 block \
-         has"
-    );
+fn the_published_subnet_ipv6_block_sizes_are_the_ones_the_rows_name() {
+    for (case, prefix_length, admitted) in [
+        ("the smallest published size", 44u8, true),
+        ("one past the smallest", 43u8, false),
+        ("the largest published size", 64u8, true),
+        ("one past the largest", 65u8, false),
+        ("the size the rows above name", 64u8, true),
+        ("a size between two published ones", 63u8, false),
+    ] {
+        assert_eq!(
+            ec2::state::is_subnet_ipv6_prefix_length(prefix_length),
+            admitted,
+            "case {case:?}: /{prefix_length} must {}be a subnet IPv6 block size",
+            if admitted { "" } else { "not " }
+        );
+    }
 }

@@ -204,8 +204,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The IPv6 network range for the subnet, in CIDR notation" (`Ipv6CidrBlock`), read
-        // for its FORM here — before the store is asked anything — at the one published size
-        // an IPv6 subnet block has ([`crate::state::SUBNET_IPV6_PREFIX_LENGTH`]), by the same
+        // for its FORM here — before the store is asked anything — at one of the published
+        // sizes an IPv6 subnet block comes in
+        // ([`crate::state::is_subnet_ipv6_prefix_length`]), by the same
         // reader the later association of one uses. Whether the VPC HOLDS a block it can be
         // cut out of is asked further down, where the VPC is resolved.
         let requested_ipv6_cidr = input

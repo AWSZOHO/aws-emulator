@@ -44,8 +44,9 @@ use ec2::ops::types::SECONDARY_NETWORK_TYPE_VALUES;
 use ec2::state::{
     DEFAULT_INSTANCE_TYPE, INVALID_FILTER, INVALID_PARAMETER_VALUE, INVALID_POOL_ID_MALFORMED,
     INVALID_SUBNET_CONFLICT, INVALID_SUBNET_RANGE, INVALID_VOLUME_ZONE_MISMATCH, INVALID_VPC_RANGE,
-    MAX_ECHOED_COIP_POOL_ID_CHARS, MAX_SUBNET_IPV4_PREFIX, MAX_VPC_IPV4_PREFIX,
-    MIN_SUBNET_IPV4_PREFIX, MIN_VPC_IPV4_PREFIX, SUBNET_IPV6_PREFIX_LENGTH, VOLUME_IN_USE,
+    MAX_ECHOED_COIP_POOL_ID_CHARS, MAX_SUBNET_IPV4_PREFIX, MAX_SUBNET_IPV6_PREFIX,
+    MAX_VPC_IPV4_PREFIX, MIN_SUBNET_IPV4_PREFIX, MIN_SUBNET_IPV6_PREFIX, MIN_VPC_IPV4_PREFIX,
+    VOLUME_IN_USE,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -423,8 +424,8 @@ async fn a_subnet_block_refusal_names_the_requested_block_and_no_stored_subnet()
     // Class 7: a block the subnet range rules do not admit, whichever rule it fails — one
     // past each published bound, far past the lower one, a single address, and two blocks of
     // a permitted size that lie OUTSIDE the VPC's own block — plus the IPv6 counterpart
-    // through the operation that associates one, whose only published size is
-    // `SUBNET_IPV6_PREFIX_LENGTH`. One sentence for all of them.
+    // through the operation that associates one, one past each of its published bounds
+    // ([`MIN_SUBNET_IPV6_PREFIX`], [`MAX_SUBNET_IPV6_PREFIX`]). One sentence for all of them.
     let sizes = [
         format!("10.83.0.0/{}", MAX_SUBNET_IPV4_PREFIX + 1),
         format!("10.0.0.0/{}", MIN_SUBNET_IPV4_PREFIX - 1),
@@ -442,7 +443,7 @@ async fn a_subnet_block_refusal_names_the_requested_block_and_no_stored_subnet()
         // Neither the published block size nor the VPC whose block it is outside of.
         withheld: [block_size_withheld(), vec![vpc_id.clone()]].concat(),
     }));
-    for prefix in [SUBNET_IPV6_PREFIX_LENGTH - 8, SUBNET_IPV6_PREFIX_LENGTH + 8] {
+    for prefix in [MIN_SUBNET_IPV6_PREFIX - 1, MAX_SUBNET_IPV6_PREFIX + 8] {
         let block = format!("2001:db8::/{prefix}");
         rows.push(Row {
             case: format!("AssociateSubnetCidrBlock asking for the IPv6 block {block}"),

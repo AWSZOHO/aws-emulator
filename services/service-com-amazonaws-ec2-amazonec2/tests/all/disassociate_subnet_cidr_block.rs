@@ -238,8 +238,8 @@ fn held_blocks(case: &str, body: &str) -> Vec<String> {
 ///
 /// A subnet's IPv6 block is a block OF its VPC's, and `/64` blocks step by 2^64 addresses —
 /// so the index lands in the lowest bit of the prefix. The arithmetic is the test's own,
-/// written from the published subnet block size ([`ec2::state::SUBNET_IPV6_PREFIX_LENGTH`])
-/// rather than from the service's helpers.
+/// written from the smallest published subnet block size
+/// ([`ec2::state::MAX_SUBNET_IPV6_PREFIX`]) rather than from the service's helpers.
 fn nth_subnet_ipv6_block(block: &str, index: u64) -> String {
     let (address, _) = block
         .split_once('/')
@@ -251,7 +251,7 @@ fn nth_subnet_ipv6_block(block: &str, index: u64) -> String {
     format!(
         "{child}/{size}",
         child = Ipv6Addr::from(child),
-        size = ec2::state::SUBNET_IPV6_PREFIX_LENGTH,
+        size = ec2::state::MAX_SUBNET_IPV6_PREFIX,
     )
 }
 

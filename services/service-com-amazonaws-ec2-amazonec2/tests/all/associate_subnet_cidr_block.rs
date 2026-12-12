@@ -7,9 +7,9 @@
 //! credential scope, so every call here carries one.
 //!
 //! The rule under test is that AN IPv6 CIDR BLOCK IS ASSOCIATED WITH A STORED SUBNET ONLY
-//! AS A BLOCK OF ONE OF THE IPv6 BLOCKS ASSOCIATED WITH THAT SUBNET'S VPC, AT THE ONE
-//! PUBLISHED SUBNET BLOCK SIZE, AT MOST ONE PER SUBNET AND OVERLAPPING NO OTHER SUBNET OF
-//! THE VPC — answered in the non-terminal `associating` state the clock owes `associated`,
+//! AS A BLOCK OF ONE OF THE IPv6 BLOCKS ASSOCIATED WITH THAT SUBNET'S VPC, AT ONE OF THE
+//! PUBLISHED SUBNET BLOCK SIZES, AT MOST ONE PER SUBNET AND OVERLAPPING NO SUBNET OF THE
+//! VPC — answered in the non-terminal `associating` state the clock owes `associated`,
 //! and reading back through `DescribeSubnets`; everything else is refused with the code
 //! that says why and nothing is stored.
 //!
@@ -159,8 +159,8 @@ async fn describe_subnet(case: &str, router: &MultiServiceRouter, subnet_id: &st
 ///
 /// A subnet's IPv6 block is a block OF its VPC's, and `/64` blocks step by 2^64 addresses
 /// — so the index lands in the lowest bit of the prefix. The arithmetic is the test's own,
-/// written from the published subnet block size
-/// ([`ec2::state::SUBNET_IPV6_PREFIX_LENGTH`]) rather than from the service's helpers.
+/// written from the smallest published subnet block size
+/// ([`ec2::state::MAX_SUBNET_IPV6_PREFIX`]) rather than from the service's helpers.
 fn nth_subnet_ipv6_block(block: &str, index: u64) -> String {
     let (address, _) = block
         .split_once('/')
@@ -172,7 +172,7 @@ fn nth_subnet_ipv6_block(block: &str, index: u64) -> String {
     format!(
         "{child}/{size}",
         child = Ipv6Addr::from(child),
-        size = ec2::state::SUBNET_IPV6_PREFIX_LENGTH,
+        size = ec2::state::MAX_SUBNET_IPV6_PREFIX,
     )
 }
 
@@ -342,12 +342,13 @@ async fn associate_subnet_cidr_block_stores_the_block_and_round_trips_through_de
 /// code that says why, and nothing is stored.
 ///
 /// The rows are the ways a request can fail to name a usable block on a usable subnet: a
-/// subnet the account does not hold, a block of the wrong size (each side of the one
-/// published size, and well past it on each side — a size violation being the
-/// `InvalidSubnet.Range` this crate words at one site, the same answer `CreateSubnet`
-/// gives an IPv4 block outside its published size), a block that is not an IPv6 block at
-/// all, no block, a block outside the VPC's own, a block overlapping another subnet's (in
-/// each of the forms an overlap takes), and a subnet that already has one.
+/// subnet the account does not hold, a block of a size the published sizes do not reach
+/// (one on each side of the smallest one, one past the largest, and a single address — a
+/// size violation being the `InvalidSubnet.Range` this crate words at one site, the same
+/// answer `CreateSubnet` gives an IPv4 block outside its published size), a block that is
+/// not an IPv6 block at all, no block, a block outside the VPC's own, a block overlapping
+/// another subnet's (in each of the forms an overlap takes), and a subnet that already has
+/// one.
 #[tokio::test]
 async fn associate_subnet_cidr_block_refuses_a_block_it_cannot_associate() {
     let router = emulator();
@@ -396,7 +397,7 @@ async fn associate_subnet_cidr_block_refuses_a_block_it_cannot_associate() {
             400,
         ),
         (
-            "one bit larger than the published size",
+            "one bit larger than the smallest published size",
             vec![
                 param("SubnetId", &subject),
                 param("Ipv6CidrBlock", "2001:db8:b:30::/63"),
@@ -405,7 +406,7 @@ async fn associate_subnet_cidr_block_refuses_a_block_it_cannot_associate() {
             400,
         ),
         (
-            "one bit smaller than the published size",
+            "one bit smaller than the smallest published size",
             vec![
                 param("SubnetId", &subject),
                 param("Ipv6CidrBlock", "2001:db8:b:30::/65"),
@@ -414,10 +415,10 @@ async fn associate_subnet_cidr_block_refuses_a_block_it_cannot_associate() {
             400,
         ),
         (
-            "the VPC's own block size",
+            "a block larger than the largest published size",
             vec![
                 param("SubnetId", &subject),
-                param("Ipv6CidrBlock", "2001:db8:b::/56"),
+                param("Ipv6CidrBlock", "2001:db8::/40"),
             ],
             "InvalidSubnet.Range",
             400,

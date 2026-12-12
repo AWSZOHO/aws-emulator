@@ -37,6 +37,77 @@ use crate::ops::types::VpcIpv6CidrBlockAssociation;
 /// `AssociationId` be looked up across both sets.
 pub const VPC_CIDR_ASSOCIATION_ID_PREFIX: &str = "vpc-cidr-assoc";
 
+/// The `Ipv6Pool` id EC2 reports for a block it provided out of Amazon's own IPv6 space.
+///
+/// "The ID of the IPv6 address pool from which the IPv6 CIDR block is allocated"
+/// (`VpcIpv6CidrBlockAssociation$Ipv6Pool`): a block the caller brought comes out of one of the
+/// account's own EC2 address pools, named by its `ipv6pool-ec2-` id, and a block
+/// `AmazonProvidedIpv6CidrBlock` asked for comes out of Amazon's, which EC2 names `Amazon`. It
+/// is not a pool `DescribeIpv6Pools` lists: the account holds no record of it.
+pub const IPV6_POOL_AMAZON: &str = "Amazon";
+
+/// What an IPv6 CIDR block association reports about WHERE its block came from: the address
+/// pool it was allocated out of ([`VpcIpv6CidrBlockAssociation::ipv6_pool`]), the source that
+/// allocated that space ([`VpcIpv6CidrBlockAssociation::ip_source`]) and whether the space is
+/// advertised on the internet from AWS
+/// ([`VpcIpv6CidrBlockAssociation::ipv6_address_attribute`]).
+///
+/// All three are facts of the BLOCK rather than of the call that associated it, so they are
+/// settled in ONE place per origin here and carried through by every writer and every reader
+/// of an association — which is what lets a SUBNET's association report them off the VPC block
+/// its own block was cut out of
+/// ([`ComAmazonawsEc2Amazonec2State::associate_subnet_ipv6_cidr_block`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ipv6BlockOrigin {
+    /// The address pool the block was allocated from, where it came out of one this service
+    /// names: [`IPV6_POOL_AMAZON`] for Amazon's own space, the account's `ipv6pool-ec2-` id for
+    /// a block it brought, and none for space taken out of an IPAM pool, which is not an EC2
+    /// address pool at all.
+    pub ipv6_pool: Option<String>,
+    /// The `IpSource` that allocated the space ([`IP_SOURCE_AMAZON`], [`IP_SOURCE_BYOIP`] or
+    /// [`IP_SOURCE_NONE`]).
+    pub ip_source: Option<String>,
+    /// The `Ipv6AddressAttribute` of the space ([`IPV6_ADDRESS_PUBLIC`] or
+    /// [`IPV6_ADDRESS_PRIVATE`]).
+    pub ipv6_address_attribute: Option<String>,
+}
+
+impl Ipv6BlockOrigin {
+    /// A block Amazon provided out of its own space, as
+    /// `CreateVpcRequest$AmazonProvidedIpv6CidrBlock` asks for: allocated out of Amazon's pool
+    /// ([`IPV6_POOL_AMAZON`]) by Amazon ([`IP_SOURCE_AMAZON`]) and advertised on the internet
+    /// from AWS ([`IPV6_ADDRESS_PUBLIC`]).
+    pub fn amazon_provided() -> Self {
+        Self {
+            ipv6_pool: Some(IPV6_POOL_AMAZON.to_string()),
+            ip_source: Some(IP_SOURCE_AMAZON.to_string()),
+            ipv6_address_attribute: Some(IPV6_ADDRESS_PUBLIC.to_string()),
+        }
+    }
+
+    /// A block the caller brought to AWS, out of the EC2 address pool `ipv6_pool` named (none
+    /// where the request named no pool): "space that you have allocated with Bring your own IP"
+    /// ([`IP_SOURCE_BYOIP`]), which is public space ([`IPV6_ADDRESS_PUBLIC`]).
+    pub fn brought_by_caller(ipv6_pool: Option<String>) -> Self {
+        Self {
+            ipv6_pool,
+            ip_source: Some(IP_SOURCE_BYOIP.to_string()),
+            ipv6_address_attribute: Some(IPV6_ADDRESS_PUBLIC.to_string()),
+        }
+    }
+
+    /// A block allocated out of an IPAM pool, whose source and address attribute are facts of
+    /// THAT pool ([`ipam_pool_ipv6_block_source`]). An IPAM pool is not an EC2 address pool, so
+    /// such an association names no `Ipv6Pool`.
+    pub fn from_ipam_pool(ip_source: &str, ipv6_address_attribute: &str) -> Self {
+        Self {
+            ipv6_pool: None,
+            ip_source: Some(ip_source.to_string()),
+            ipv6_address_attribute: Some(ipv6_address_attribute.to_string()),
+        }
+    }
+}
+
 /// The three private IPv4 ranges of RFC 1918, "Address Allocation for Private Internets":
 /// `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`.
 pub const RFC_1918_RANGES: [&str; 3] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
@@ -125,16 +196,17 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The same for an IPv6 block: associate `ipv6_cidr_block` with the VPC `vpc_id` and
     /// answer the association as it was stored, `None` for a VPC this store does not hold.
     ///
-    /// `network_border_group` and `ipv6_pool` are what the REQUEST decided about where the
-    /// block is advertised from and where it came from
-    /// (`AssociateVpcCidrBlockRequest$Ipv6CidrBlockNetworkBorderGroup`, `$Ipv6Pool`), so they
-    /// are carried through rather than derived here.
+    /// `network_border_group` is what the REQUEST decided about where the block is advertised
+    /// from (`AssociateVpcCidrBlockRequest$Ipv6CidrBlockNetworkBorderGroup`), so it is carried
+    /// through rather than derived here, and `origin` is where the block came FROM
+    /// ([`Ipv6BlockOrigin`]) — a fact of the block, settled by the caller that knows which
+    /// space it took.
     pub fn associate_vpc_ipv6_cidr_block(
         &mut self,
         vpc_id: &str,
         ipv6_cidr_block: String,
         network_border_group: Option<String>,
-        ipv6_pool: Option<String>,
+        origin: Ipv6BlockOrigin,
     ) -> Option<VpcIpv6CidrBlockAssociation> {
         if !self.vpcs.contains_key(vpc_id) {
             return None;
@@ -148,9 +220,9 @@ impl ComAmazonawsEc2Amazonec2State {
                 status_message: None,
             }),
             network_border_group,
-            ipv6_pool,
-            ipv6_address_attribute: None,
-            ip_source: None,
+            ipv6_pool: origin.ipv6_pool,
+            ipv6_address_attribute: origin.ipv6_address_attribute,
+            ip_source: origin.ip_source,
         };
         let vpc = self.vpcs.get_mut(vpc_id)?;
         vpc.ipv6_cidr_block_association_set
