@@ -97,6 +97,7 @@ pub mod node_admission;
 pub mod resp_frame;
 pub mod resp_wire;
 pub mod role_routing;
+pub mod scripting;
 pub mod slot_routing;
 pub mod slow_log;
 pub mod transactions;
@@ -144,6 +145,14 @@ pub type SharedKeyspace = Arc<Mutex<Keyspace>>;
 /// node a delivered record names.
 pub type SharedSlowLog = Arc<Mutex<SlowLog>>;
 
+/// The cache of loaded SCRIPTS of ONE node, shared by every session on that node's socket.
+///
+/// Per SOCKET rather than per keyspace, as the slow log is: a script cache belongs to the
+/// node the body was loaded on, and this engine does not propagate a loaded script to the
+/// other nodes of a cache, so a client that wants a script on every node loads it on every
+/// node ([`scripting`]).
+pub type SharedScripts = Arc<Mutex<scripting::ScriptCache>>;
+
 /// The SigV4 signing name of this service, which is what the in-process register names as
 /// the service answering at an address this service opened a listener at
 /// (`smithy_query(query="service_info")`: `sigv4Name: elasticache`).
@@ -158,6 +167,11 @@ pub fn lock_keyspace(keyspace: &SharedKeyspace) -> std::sync::MutexGuard<'_, Key
 /// Lock a node's slow log, recovering from a poisoned lock as [`lock_keyspace`] does.
 pub fn lock_slow_log(slow_log: &SharedSlowLog) -> std::sync::MutexGuard<'_, SlowLog> {
     slow_log.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Lock a node's script cache, recovering from a poisoned lock as [`lock_keyspace`] does.
+pub fn lock_scripts(scripts: &SharedScripts) -> std::sync::MutexGuard<'_, scripting::ScriptCache> {
+    scripts.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// WHICH cache a socket serves, as a session resolves it against the store on every
@@ -1025,6 +1039,9 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
         // One slow log per SOCKET, which is one per node: it is the log of what this node
         // executed, whoever the session was and whichever keyspace it reached.
         slow_log: Arc::new(Mutex::new(SlowLog::default())),
+        // And one script cache per socket, for the same reason: a script is loaded on the
+        // NODE it was sent to ([`scripting`]).
+        scripts: Arc::new(Mutex::new(scripting::ScriptCache::default())),
         // The CloudWatch Logs store of this same engine, which is where a slow-log
         // `LogDeliveryConfiguration` naming a log group delivers. Read once, when the
         // socket is opened: the HANDLE is to the one shared store, so a group created later

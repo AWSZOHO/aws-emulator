@@ -81,6 +81,35 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # permissions boundary and the session policies in force on that principal through STS's
 # own view of the IAM store on the same engine.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# `mlua`: the Lua interpreter, embedded in this process, which is what RUNS the body of a
+# script a client of a cache submits with `SCRIPT LOAD` / `EVAL` / `EVALSHA`. A cache engine
+# that speaks RESP answers those commands with whatever the caller's own Lua produced, so
+# that Lua is EXECUTED rather than read by hand
+# (`src/state/cache_data_plane/scripting.rs`).
+# It is an EXECUTION SUBSTRATE, so the confinement and the bounds of one run are stated and
+# enforced in that module: a fresh interpreter per run, built with the language libraries
+# alone (`string`, `table`, `math`) — which leaves the host-reaching ones (`io`, `os`,
+# `package`, `debug`, `coroutine`) UNREGISTERED, so no file, process, environment variable,
+# host library or thread is reachable by name from a script — a body compiled as TEXT only,
+# so the interpreter's own unverified bytecode is never loaded, an environment that module
+# builds rather than the interpreter's globals, the string library's pattern functions
+# wrapped so what one call of them can cost is bounded before it is made, one memory ceiling
+# and one step-plus-wall-clock budget spent by the interpreter's own debug hook against a
+# latch the script cannot reach and watched from outside the interpreter too, a cap on what
+# one run may answer with, and the run on a thread of its own with its slot accounted until
+# that thread ends. The `lua51` feature selects the language version a cache engine's own
+# scripting surface is (Lua 5.1), and `vendored` compiles that interpreter's C sources with
+# `cc` inside this build, so nothing is fetched or started outside this process and the C is
+# the interpreter's own; `module`, `luajit` (which would bring that engine's FFI, and with it
+# native calls from a script) and the serialization features are left out. The bindings
+# themselves use unsafe code to call those C sources, which is accepted for the same reason
+# the other embedded engines of this workspace are: it is the engine's own published binding,
+# and 0.11 carries no advisory.
+mlua = { version = "0.11", default-features = false, features = ["lua51", "vendored"] }
+# SHA-1 is the digest a cache's script cache keys a loaded script by — the value
+# `SCRIPT LOAD` answers with and the one `EVALSHA` names a script by — and the digest the
+# `redis.sha1hex` a script reaches computes.
+sha1 = "0.10"
 # The `application/x-www-form-urlencoded` parameter list an awsQuery request's body is,
 # read by the crate that decodes that media type rather than by a split of the bytes: the
 # authorization gate reads the identifier its request addresses a resource by out of it

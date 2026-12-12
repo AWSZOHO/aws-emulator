@@ -39,7 +39,7 @@ use super::resp_frame::{encoded, next_command, FrameError, Reply};
 use super::slot_routing;
 use super::slow_log::{SlowLogEntry, UNKNOWN_CLIENT_ADDRESS};
 use super::transactions::{self, Pending, Transaction};
-use super::{commands, CacheFacts, CacheIdentity, SharedKeyspace, SharedSlowLog};
+use super::{commands, scripting, CacheFacts, CacheIdentity, SharedKeyspace, SharedScripts, SharedSlowLog};
 
 /// How many bytes one read off a connection takes at most.
 const READ_CHUNK: usize = 16 * 1024;
@@ -62,6 +62,10 @@ pub struct CacheSocket {
     /// The slow log of the node this socket serves — shared by every session on it, as the
     /// engine's own slow log is shared by every client of one node.
     pub slow_log: SharedSlowLog,
+    /// The cache of scripts loaded on the node this socket serves — shared by every session
+    /// on it, as the engine's own script cache is shared by every client of one node
+    /// ([`scripting`]).
+    pub scripts: SharedScripts,
     /// The CloudWatch Logs store of the same shared engine, where an active slow-log
     /// `LogDeliveryConfiguration` of this cache delivers its records. `None` on an engine
     /// that holds no such store.
@@ -403,6 +407,12 @@ impl Session {
             "config" => self.config_command(&facts, arguments),
             "cluster" => self.cluster_command(&facts, arguments),
             "slowlog" => self.slowlog_command(arguments),
+            // The SCRIPTING family: the body a client submits, the node's cache of it, and the
+            // run of one body over this cache's keyspace ([`scripting`]).
+            "script" => self.script_command(arguments).await,
+            "eval" | "evalsha" | "eval_ro" | "evalsha_ro" => {
+                self.eval_command(&facts, &identity, arguments).await
+            }
             _ => {
                 let now = SystemTime::now();
                 let limits = facts.limits;
@@ -548,6 +558,167 @@ impl Session {
             ),
             _unknown => unknown_subcommand(arguments, "SLOWLOG"),
         }
+    }
+
+    /// `SCRIPT LOAD <body> | EXISTS <sha> … | FLUSH [ASYNC|SYNC] | HELP`: the cache of scripts
+    /// loaded on the node this session is on ([`scripting`]).
+    ///
+    /// `LOAD` answers the SHA-1 of the body it was handed, after compiling it — a body that
+    /// does not compile is not a script, so it is refused and nothing is held under its
+    /// digest.
+    async fn script_command(&mut self, arguments: &[Vec<u8>]) -> Reply {
+        let subcommand = String::from_utf8_lossy(&arguments[1]).to_ascii_lowercase();
+        match subcommand.as_str() {
+            "load" => {
+                if arguments.len() != 3 {
+                    return commands::wrong_arity("script|load");
+                }
+                let source = arguments[2].clone();
+                if let Err(refusal) = scripting::compiles(source.clone()).await {
+                    return Reply::Error(refusal);
+                }
+                let sha = super::lock_scripts(&self.socket.scripts).load(&source);
+                Reply::Bulk(sha.into_bytes())
+            }
+            "exists" => {
+                // The engine takes at least one digest: `SCRIPT EXISTS` on its own is the
+                // wrong number of arguments rather than the empty array.
+                if arguments.len() < 3 {
+                    return commands::wrong_arity("script|exists");
+                }
+                let scripts = super::lock_scripts(&self.socket.scripts);
+                Reply::Array(
+                    arguments
+                        .iter()
+                        .skip(2)
+                        .map(|named| {
+                            Reply::Integer(i64::from(
+                                scripts.holds(&String::from_utf8_lossy(named)),
+                            ))
+                        })
+                        .collect(),
+                )
+            }
+            "flush" => {
+                // The engine takes one option on a flush, which says whether it frees the
+                // bodies now or later; either way the node holds no script afterwards.
+                if let Some(option) = arguments.get(2) {
+                    let option = String::from_utf8_lossy(option).to_ascii_uppercase();
+                    if !matches!(option.as_str(), "ASYNC" | "SYNC") || arguments.len() > 3 {
+                        return Reply::Error(
+                            "ERR SCRIPT FLUSH only support SYNC|ASYNC option".to_string(),
+                        );
+                    }
+                }
+                super::lock_scripts(&self.socket.scripts).flush();
+                Reply::ok()
+            }
+            // The engine's own two subcommands this cache does not serve, each answered for
+            // what it is rather than as a subcommand that does not exist. A run here is held
+            // to the budget it was given rather than stopped from another session, so a KILL
+            // with nothing running is the engine's own `NOTBUSY`, and one with a run in flight
+            // says what ends a run instead.
+            "kill" => {
+                if scripting::runs_in_flight() == 0 {
+                    Reply::Error("NOTBUSY No scripts in execution right now.".to_string())
+                } else {
+                    Reply::Error(
+                        "ERR this cache stops a running script by the time and the work one \
+                         script may spend rather than from another session"
+                            .to_string(),
+                    )
+                }
+            }
+            "debug" => {
+                Reply::Error("ERR this cache does not serve the script debugger".to_string())
+            }
+            "help" => Reply::Array(
+                [
+                    "SCRIPT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+                    "EXISTS <sha1> [<sha1> ...]",
+                    "    Return information about the existence of the scripts in the \
+                     script cache.",
+                    "FLUSH [ASYNC|SYNC]",
+                    "    Flush the Lua scripts cache. Very dangerous on replicas.",
+                    "LOAD <script>",
+                    "    Load a script into the scripts cache without executing it.",
+                    "HELP",
+                    "    Print this help.",
+                ]
+                .into_iter()
+                .map(Reply::text)
+                .collect(),
+            ),
+            _unknown => unknown_subcommand(arguments, "SCRIPT"),
+        }
+    }
+
+    /// `EVAL <body> <numkeys> [key …] [argument …]` and `EVALSHA <sha> <numkeys> …`: RUN a
+    /// script over this cache's keyspace ([`scripting`]).
+    ///
+    /// `EVAL` carries the body itself and the node caches it, so a later `EVALSHA` of its
+    /// digest finds it; `EVALSHA` names a body this node already holds, and a digest it does
+    /// not hold is the engine's own `NOSCRIPT` rather than a run of something else. The `_RO`
+    /// form of either is the same run with WRITING withdrawn from it: a write the body calls is
+    /// refused whatever this node allows.
+    async fn eval_command(
+        &mut self,
+        facts: &CacheFacts,
+        identity: &Identity,
+        arguments: &[Vec<u8>],
+    ) -> Reply {
+        let declared = match String::from_utf8_lossy(&arguments[2]).trim().parse::<i64>() {
+            Ok(declared) => declared,
+            Err(_) => {
+                return Reply::Error("ERR value is not an integer or out of range".to_string())
+            }
+        };
+        if declared < 0 {
+            return Reply::Error("ERR Number of keys can't be negative".to_string());
+        }
+        let declared = usize::try_from(declared).unwrap_or_default();
+        let carried = arguments.len().saturating_sub(3);
+        if declared > carried {
+            return Reply::Error(
+                "ERR Number of keys can't be greater than number of args".to_string(),
+            );
+        }
+        let keys: Vec<Vec<u8>> = arguments.iter().skip(3).take(declared).cloned().collect();
+        let argv: Vec<Vec<u8>> = arguments.iter().skip(3 + declared).cloned().collect();
+        let verb = String::from_utf8_lossy(&arguments[0]).to_ascii_lowercase();
+        let by_digest = verb.starts_with("evalsha");
+        let read_only = verb.ends_with("_ro");
+        let source = if by_digest {
+            let named = String::from_utf8_lossy(&arguments[1]).to_string();
+            match super::lock_scripts(&self.socket.scripts).body(&named) {
+                Some(body) => body.to_vec(),
+                None => {
+                    return Reply::Error(
+                        "NOSCRIPT No matching script. Please use EVAL.".to_string(),
+                    )
+                }
+            }
+        } else {
+            arguments[1].clone()
+        };
+        let node = scripting::ScriptNode {
+            keyspace: Arc::clone(&self.socket.keyspace),
+            limits: facts.limits,
+            user_name: identity.user_name.clone(),
+            rules: identity.rules.clone(),
+            writable: facts.writable,
+            read_only,
+            cluster_enabled: facts.cluster_enabled,
+            serving_slots: facts.serving_slots,
+            cluster_slots: facts.cluster_slots.clone(),
+        };
+        let outcome = scripting::evaluate(source.clone(), keys, argv, node).await;
+        // A body the node RAN is a body it holds, exactly as the engine caches what it
+        // compiled: a client may `EVALSHA` the digest of a script it only ever `EVAL`ed.
+        if !by_digest && outcome.compiled {
+            super::lock_scripts(&self.socket.scripts).load(&source);
+        }
+        outcome.reply
     }
 
     /// `AUTH password` / `AUTH username password`.

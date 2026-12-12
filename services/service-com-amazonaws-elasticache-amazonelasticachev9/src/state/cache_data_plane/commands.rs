@@ -187,6 +187,17 @@ pub const CATALOG: &[CommandSpec] = &[
     CommandSpec { name: "xpending", arity: -3, write: false, keys: Some((1, 1, 1)), categories: &["read", "stream", "slow"] },
     CommandSpec { name: "xclaim", arity: -6, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
     CommandSpec { name: "xautoclaim", arity: -6, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
+    // SCRIPTING: the Lua a client submits, the node's own cache of it, and the run of one
+    // body over this keyspace ([`super::scripting`]). `EVAL` and `EVALSHA` name their keys
+    // after the count they carry rather than at a fixed position, which is what
+    // [`command_keys`] reads for them; neither is itself a write — what a script writes is
+    // the commands it calls, and each of those is judged on its own. The `_RO` pair is the
+    // same two commands over a run that may not write at all.
+    CommandSpec { name: "eval", arity: -3, write: false, keys: None, categories: &["slow", "scripting"] },
+    CommandSpec { name: "evalsha", arity: -3, write: false, keys: None, categories: &["slow", "scripting"] },
+    CommandSpec { name: "eval_ro", arity: -3, write: false, keys: None, categories: &["slow", "scripting"] },
+    CommandSpec { name: "evalsha_ro", arity: -3, write: false, keys: None, categories: &["slow", "scripting"] },
+    CommandSpec { name: "script", arity: -2, write: false, keys: None, categories: &["slow", "scripting"] },
     // Transactions, which are the CONNECTION's own: the session serves these, since what a
     // block holds is the connection's and not the keyspace's ([`super::transactions`]).
     CommandSpec { name: "multi", arity: 1, write: false, keys: None, categories: &["fast", "transaction"] },
@@ -292,7 +303,10 @@ pub fn command_keys(spec: &CommandSpec, arguments: &[Vec<u8>]) -> Vec<String> {
     // and its slot on these keys, so they are read HERE rather than inside the command, and
     // one reading answers both questions.
     if MOVABLE_KEYS.contains(&spec.name) {
-        return keys_after_streams(arguments);
+        return match spec.name {
+            "eval" | "evalsha" | "eval_ro" | "evalsha_ro" => declared_keys(arguments),
+            _named_after_a_keyword => keys_after_streams(arguments),
+        };
     }
     let Some((first, last, step)) = spec.keys else {
         return Vec::new();
@@ -314,9 +328,33 @@ pub fn command_keys(spec: &CommandSpec, arguments: &[Vec<u8>]) -> Vec<String> {
     keys
 }
 
-/// The commands whose keys are named after a `STREAMS` keyword rather than at a fixed
-/// position among their arguments — the engine's own `movablekeys` commands of this catalog.
-const MOVABLE_KEYS: &[&str] = &["xreadgroup"];
+/// The commands whose keys are not at a fixed position among their arguments — the engine's
+/// own `movablekeys` commands of this catalog, in the two shapes it has them in: the keys named
+/// after a `STREAMS` keyword (`XREADGROUP`), and the keys a COUNT the request carries declares
+/// (the four `EVAL` forms, whose `numkeys` says how many of the arguments after it are keys).
+const MOVABLE_KEYS: &[&str] = &["xreadgroup", "eval", "evalsha", "eval_ro", "evalsha_ro"];
+
+/// The keys a script's own call DECLARES: `EVAL <body> <numkeys> <key> … <argument> …` says
+/// how many of the arguments after the count are keys, so that count is what is read.
+///
+/// A count past what the request carries names the keys it does carry and no more: the command
+/// itself refuses such a request, and the session's own checks are made on names that are
+/// really there rather than on a count the request only claimed.
+fn declared_keys(arguments: &[Vec<u8>]) -> Vec<String> {
+    let Some(declared) = arguments.get(2) else {
+        return Vec::new();
+    };
+    let Ok(declared) = String::from_utf8_lossy(declared).trim().parse::<i64>() else {
+        return Vec::new();
+    };
+    let declared = usize::try_from(declared).unwrap_or_default();
+    arguments
+        .iter()
+        .skip(3)
+        .take(declared)
+        .map(|key| String::from_utf8_lossy(key).to_string())
+        .collect()
+}
 
 /// The keys a `STREAMS` section names.
 ///
