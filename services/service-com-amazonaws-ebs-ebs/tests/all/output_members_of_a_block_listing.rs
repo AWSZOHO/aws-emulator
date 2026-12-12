@@ -432,11 +432,11 @@ async fn a_snapshot_listing_reports_the_same_token_expiry_on_every_page() {
 
         // The window is measured from the snapshot's own clock, which the write moved
         // forward, so the deadline is at least a window past the SECOND the start it
-        // reported fell in — the deadline is a count of whole minutes from a whole second
-        // ([`crate::expiry_time_is_a_whole_second_instant`]), so it carries none of the
-        // sub-second remainder `StartTime` does. The upper bound is the window plus room for
-        // the calls above to have been made, which is deliberately loose: the rule under
-        // test is WHICH window, not how fast the host runs.
+        // reported fell in — both instants are whole seconds
+        // ([`crate::expiry_time_is_a_whole_second_instant`],
+        // [`crate::start_time_is_a_whole_second_instant`]). The upper bound is the window
+        // plus room for the calls above to have been made, which is deliberately loose: the
+        // rule under test is WHICH window, not how fast the host runs.
         let window = f64::from(*minutes) * 60.0;
         let anchor_second = start_time.floor();
         let room_for_the_calls_above = 300.0;

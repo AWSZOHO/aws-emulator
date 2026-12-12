@@ -144,8 +144,8 @@ async fn sealed_child(router: &MultiServiceRouter, row: &Row, parent: &str) -> (
     );
 
     // The second the start instant falls in, which is the second the deadline is anchored at.
-    // `StartTime` is the instant the call was served and carries the precision the clock
-    // reported it with; the deadline is a whole number of minutes from the second it fell in.
+    // `StartTime` is itself a whole second ([`crate::start_time_is_a_whole_second_instant`]);
+    // the deadline is a whole number of minutes from the second it fell in.
     (snapshot_id, start_time.floor() as i64)
 }
 

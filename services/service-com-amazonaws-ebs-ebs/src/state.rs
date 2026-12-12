@@ -279,11 +279,15 @@ pub struct Snapshot {
     pub status: SnapshotStatus,
     pub volume_size: i64,
     pub block_size: i32,
+    /// When this snapshot was created — the instant the `StartSnapshot` that minted it was
+    /// served, at the granularity this service reports an instant at
+    /// ([`whole_seconds`]), which is what `StartSnapshotResponse$StartTime` carries.
     pub start_time: SystemTime,
     /// When `CompleteSnapshot` sealed this snapshot, or `None` for one it has not sealed.
     ///
     /// Stamped by the call that applies the seal, so the instant is the one the snapshot
-    /// completed AT rather than the one somebody first looked at it. The EBS direct APIs
+    /// completed AT rather than the one somebody first looked at it, and at the same
+    /// granularity every other instant this service stores is ([`whole_seconds`]). The EBS direct APIs
     /// report no completion time of their own — `ec2:DescribeSnapshots` is the read that
     /// carries it (`Snapshot$CompletionTime`).
     pub completed_at: Option<SystemTime>,
@@ -435,7 +439,7 @@ impl Snapshot {
             // completion time the EC2 side of the same snapshot reports
             // (`Snapshot$CompletionTime`, "the time stamp when the snapshot was
             // completed"), which only a snapshot that completed has.
-            self.completed_at = Some(now);
+            self.completed_at = Some(whole_seconds(now));
         } else {
             // The content is not the content its producer claimed, so the snapshot is
             // finalised to `error` — and a snapshot in `error` keeps no block
@@ -1351,6 +1355,16 @@ pub fn expiry_from_timeout(anchor: SystemTime, timeout_minutes: i32) -> SystemTi
 
 /// `instant` with its sub-second remainder dropped: the whole second it falls in, which is
 /// the latest whole second that is not after it.
+///
+/// THE GRANULARITY THIS SERVICE STORES AND REPORTS AN INSTANT AT. Every instant it holds is
+/// reported through a member targeting the bare `timestamp` `TimeStamp`
+/// (`StartSnapshotResponse$StartTime`, `ListSnapshotBlocksResponse$ExpiryTime`,
+/// `ListChangedBlocksResponse$ExpiryTime`), which carries no `@timestampFormat`, so restJson1
+/// puts it on the wire as a number of epoch seconds; the sub-second remainder of whichever
+/// clock the instant was read from is no part of the value the service tracks. Applying this
+/// where an instant is STAMPED onto a record, rather than at each read, is what keeps the one
+/// instant the same value everywhere it is reported from and everywhere it is compared
+/// against.
 pub fn whole_seconds(instant: SystemTime) -> SystemTime {
     match instant.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(since_epoch) => SystemTime::UNIX_EPOCH + Duration::from_secs(since_epoch.as_secs()),

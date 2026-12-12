@@ -157,8 +157,8 @@ use crate::state::{
     SnapshotStatus, StartSnapshotAnswer, StartSnapshotIdempotencyRecord, StoredTag,
     CLIENT_TOKEN_CONFLICT_MESSAGE, DEFAULT_SNAPSHOT_TIMEOUT_MINUTES,
     MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL, MAX_STORED_SNAPSHOTS,
-    MAX_TAGS_PER_SNAPSHOT, MAX_VOLUME_SIZE_GIB, PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE,
-    SNAPSHOT_BLOCK_SIZE_BYTES,
+    whole_seconds, MAX_TAGS_PER_SNAPSHOT, MAX_VOLUME_SIZE_GIB,
+    PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE, SNAPSHOT_BLOCK_SIZE_BYTES,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -440,7 +440,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: SnapshotStatus::Pending,
             volume_size: input.volume_size,
             block_size: SNAPSHOT_BLOCK_SIZE_BYTES,
-            start_time: now,
+            // "The timestamp when the snapshot was created", stamped at the granularity
+            // this service tracks an instant at ([`whole_seconds`]) rather than at the
+            // resolution the host clock happened to answer `now` with: the member that
+            // reports it is a bare `timestamp` whose restJson1 wire form is a number of
+            // epoch seconds, so no sub-second remainder of that clock is part of the
+            // instant. Normalised HERE, where the record is minted, so the one value is
+            // what every later read, comparison and idempotent replay of this snapshot's
+            // creation instant sees.
+            start_time: whole_seconds(now),
             // "The new snapshot enters the pending state after the request completes": no
             // seal has been applied yet, so there is no completion instant to report.
             completed_at: None,
