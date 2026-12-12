@@ -20,12 +20,14 @@
 //! nothing leaves the process. Nothing is cached: a certificate imported a moment ago is
 //! weighed at once, and one whose validation has just completed stops being refused at once.
 //!
-//! WHAT THIS GATE READS IS A STATUS, and nothing else. A certificate Certificate Manager
-//! answers about is weighed by the status it answered with; an answer that establishes no
-//! status — a hop that could not be made, a certificate that service holds no record of, a
-//! status outside the modelled catalog — establishes nothing, so it refuses nothing and says
-//! so at `warn`. That is the same reading of silence [`super::vpc_endpoints`] takes, and the
-//! refusal that IS served is the one the owner's answer grounds.
+//! WHAT THIS GATE READS IS WHAT CERTIFICATE MANAGER ANSWERED. A certificate that service
+//! reports is weighed by the status it reported; a certificate it answers it holds NO RECORD
+//! of is not a certificate of this account at all, which is a definite answer of its own and
+//! the one refusal that does not name a status ([`CERTIFICATE_NOT_OWNED`]). An answer that
+//! establishes neither — a hop that could not be made, a call nothing served, a status
+//! outside the modelled catalog — establishes nothing, so it refuses nothing and says so at
+//! `warn`. That is the same reading of silence [`super::vpc_endpoints`] takes, and the refusal
+//! that IS served is the one the owner's answer grounds.
 //!
 //! The per-crate client below is this tree's convention for that hop, for the reason
 //! [`super::vpc_endpoints`] records: each service asks a different question and takes its own
@@ -67,6 +69,28 @@ const CERTIFICATE_STATUS_VALUES: &[&str] = &[
 /// earns.
 pub const CERTIFICATE_NOT_ISSUED: &str =
     "Certificate is not in an ISSUED state, and cannot be used";
+
+/// The sentence a request naming a certificate Certificate Manager holds NO RECORD of is
+/// refused with.
+///
+/// A certificate that service answers nothing about is not a certificate the calling account
+/// owns — a deleted one, or one of another account — and a domain name can only present a
+/// certificate of its own account, so the refusal states the OWNERSHIP the request fails
+/// rather than a state the certificate is in.
+///
+/// FIXED TEXT, and the most fixed of the three: it carries no part of the request at all —
+/// not the ARN, not the member that named it and not a status — which is what keeps it
+/// distinguishable from the not-issued refusal above ([`CERTIFICATE_NOT_ISSUED`], which names
+/// a state) and from the unreadable-ARN refusal ([`super::INVALID_ARN`]) a value that is no
+/// certificate ARN at all earns.
+pub const CERTIFICATE_NOT_OWNED: &str =
+    "The certificate provided must be owned by the account creating the domain.";
+
+/// The error code Certificate Manager answers with for a certificate it holds no record of:
+/// `ResourceNotFoundException`, "the specified certificate cannot be found in the requested
+/// Amazon Web Services Region" — the modelled client error of `acm:DescribeCertificate`
+/// (`smithy_query(query="operation",operation="DescribeCertificate",model_path="services/service-com-amazonaws-acm-certificatemanager/smithy-model/com-amazonaws-acm-certificatemanager.json")`).
+const CERTIFICATE_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 
 /// How many DISTINCT certificates one request is resolved for.
 ///
@@ -118,11 +142,14 @@ fn acm(
 
 /// What the owner of certificates answered about the one a request named.
 enum Answer {
-    /// No status was established — evidence of nothing (see this module's documentation).
+    /// Nothing was established — evidence of nothing (see this module's documentation).
     Unknown,
     /// Whether the certificate asked about has been ISSUED, as Certificate Manager reports
     /// its status.
     Issued(bool),
+    /// Certificate Manager holds NO RECORD of the certificate, so it is none of this
+    /// account's: a certificate that has been deleted, or one that never was.
+    NoSuchCertificate,
 }
 
 /// Whether a status Certificate Manager reported is one this gate can read, and if so whether
@@ -167,7 +194,14 @@ async fn certificate_is_issued(
             None => Answer::Unknown,
         },
         Err(error) => {
-            // At `warn`: this gate refuses nothing on an answer that establishes no status, so
+            // A DEFINITE negative: Certificate Manager answered, with a client status, that it
+            // holds no record of this certificate. That is an answer about the certificate
+            // rather than silence, so it is read as the certificate this account does not own
+            // and refuses the request ([`CERTIFICATE_NOT_OWNED`]).
+            if holds_no_record(&error) {
+                return Answer::NoSuchCertificate;
+            }
+            // At `warn`: this gate refuses nothing on an answer that establishes nothing, so
             // an emulator where the hop cannot be made admits a domain name AWS would refuse,
             // and that is worth seeing. The ARN is metadata of the request, not a secret, and
             // nothing of the certificate itself is read here.
@@ -181,6 +215,40 @@ async fn certificate_is_issued(
     }
 }
 
+/// Whether `error` is Certificate Manager answering that it holds NO RECORD of the
+/// certificate asked about.
+///
+/// Three things make it that answer rather than silence: it came with a CLIENT status, so it
+/// is a judgement about the request; it names the code that service answers a certificate it
+/// cannot find with ([`CERTIFICATE_NOT_FOUND_CODE`]); and it is not the in-process
+/// transport's OWN refusal of a call that reached no service at all — an emulator assembled
+/// with no Certificate Manager beside this one answers that refusal, which establishes
+/// nothing about any certificate (`::service_common::in_process_refusal`).
+fn holds_no_record<E>(
+    error: &::aws_sdk_acm::error::SdkError<
+        E,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> bool
+where
+    E: ::aws_sdk_acm::error::ProvideErrorMetadata + ::std::error::Error + 'static,
+{
+    let Some(answered) = error.raw_response() else {
+        return false;
+    };
+    if !answered.status().is_client_error() {
+        return false;
+    }
+    if answered
+        .body()
+        .bytes()
+        .is_some_and(::service_common::in_process_refusal::is_transport_refusal)
+    {
+        return false;
+    }
+    ::aws_sdk_acm::error::ProvideErrorMetadata::code(error) == Some(CERTIFICATE_NOT_FOUND_CODE)
+}
+
 /// Resolve every certificate a custom domain name WOULD reference against the state
 /// Certificate Manager holds it in.
 ///
@@ -191,10 +259,11 @@ async fn certificate_is_issued(
 /// about once.
 ///
 /// `Ok(())` for a request whose every named certificate Certificate Manager reports as
-/// [`STATUS_ISSUED`], and for one no status could be established for (see this module's
-/// documentation). `Err` carries [`CERTIFICATE_NOT_ISSUED`] for the operation's
-/// `BadRequestException`, so a domain name that could never present its certificate is
-/// refused before anything is stored.
+/// [`STATUS_ISSUED`], and for one nothing could be established for (see this module's
+/// documentation). `Err` carries the sentence for the operation's `BadRequestException`, so a
+/// domain name that could never present its certificate is refused before anything is stored:
+/// [`CERTIFICATE_NOT_OWNED`] for a certificate Certificate Manager holds no record of, and
+/// [`CERTIFICATE_NOT_ISSUED`] for one it holds in another status.
 pub async fn resolve_certificates_issued<'arn, I>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     request_region: &str,
@@ -224,6 +293,7 @@ where
         match certificate_is_issued(ctx, request_region, certificate_arn).await {
             Answer::Unknown | Answer::Issued(true) => {}
             Answer::Issued(false) => return Err(CERTIFICATE_NOT_ISSUED.to_string()),
+            Answer::NoSuchCertificate => return Err(CERTIFICATE_NOT_OWNED.to_string()),
         }
     }
     Ok(())
@@ -252,7 +322,7 @@ mod tests {
         ];
         for (status, expected) in rows {
             let read = match reading_of(status) {
-                Answer::Unknown => None,
+                Answer::Unknown | Answer::NoSuchCertificate => None,
                 Answer::Issued(issued) => Some(issued),
             };
             assert_eq!(

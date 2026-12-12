@@ -4860,3 +4860,8 @@ pub use measured_duration::*;
 /// The `SdkType` catalog `GetSdkTypes` pages and `GetSdkType` resolves one id out of;
 /// re-exported whole, so a handler still reaches each name as `crate::state::…`.
 pub use sdk_types::*;
+
+/// The KMS grant the TLS connection manager holds to decrypt the certificate a custom domain
+/// name PRESENTS — taken, moved and retired as the record's certificate member changes; see
+/// that module.
+pub mod tls_connection_manager_grant;

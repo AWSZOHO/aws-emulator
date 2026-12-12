@@ -40,7 +40,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::base_path_mapping::create_mapping;
 use crate::domain_name_collection::created_domain;
 use crate::execute_api_data_plane::{deploy, json_template, mock_resource};
-use crate::rest_api_lifecycle::{create_api, gateway_with_acm_and_s3, string_member, Gateway};
+use crate::rest_api_lifecycle::{
+    create_api, gateway_with_acm_and_s3, gateway_with_s3, string_member, Gateway,
+};
 
 /// The Region every call of this suite is signed for, and so the Region the truststore
 /// object is read from.
@@ -785,16 +787,21 @@ async fn a_regional_custom_domain_routes_by_base_path_and_refuses_an_unmapped_pa
 
 /// RULE (the handshake where Certificate Manager holds no material): a record that enforces
 /// mutual TLS is served on its published address whether or not this emulator holds key
-/// material for the certificate it names — a certificate Certificate Manager ISSUED rather
-/// than one a caller imported has no private key here — and the three mutual-TLS outcomes
-/// are the same ones: a trusted client certificate is served the stage, an untrusted one is
-/// refused `403` `Forbidden`, and a client presenting none gets no HTTP answer at all.
+/// material for the certificate it names — the certificate's key material lives in the shared
+/// directory Certificate Manager writes, and an emulator with no Certificate Manager beside
+/// this service holds none for any ARN — and the three mutual-TLS outcomes are the same
+/// ones: a trusted client certificate is served the stage, an untrusted one is refused `403`
+/// `Forbidden`, and a client presenting none gets no HTTP answer at all.
+///
+/// The record is created with no Certificate Manager mounted, which is also what makes the
+/// ARN it names one no certificate precondition can weigh: an answer that establishes nothing
+/// refuses nothing (`crate::state::acm_certificate_state`).
 #[tokio::test]
 async fn mutual_tls_is_enforced_for_a_certificate_no_key_material_is_held_for() {
-    let gateway = gateway_with_acm_and_s3();
+    let gateway = gateway_with_s3();
     let domain_name = "issued.frontdoor.example.com";
-    // The ARN of a certificate this emulator holds no serving material for, which is what a
-    // certificate Certificate Manager issued (rather than one a caller imported) is here.
+    // The ARN of a certificate this emulator holds no serving material for: nothing here
+    // holds certificates at all, which is the state a record naming one is served in.
     let certificate_arn = format!(
         "arn:aws:acm:{REGION}:000000000000:certificate/11111111-2222-3333-4444-555555555555"
     );
@@ -957,12 +964,18 @@ async fn only_a_regional_record_publishes_a_dialable_address() {
     ];
     for (index, (case, configuration, regional, edge)) in cases.iter().enumerate() {
         let domain_name = format!("endpoint-{index}.frontdoor.example.com");
-        let created = created_domain(
-            &gateway,
-            &domain_name,
-            json!({ "endpointConfiguration": configuration }),
-        )
-        .await;
+        // The certificate the row's endpoint type PRESENTS has to be one Certificate Manager
+        // holds for this account, so each record names a real imported one — in the member
+        // that endpoint's certificate travels in.
+        let certificate_arn =
+            import_certificate(&gateway, case, &leaf(&domain_name)).await;
+        let member = match regional {
+            true => "regionalCertificateArn",
+            false => "certificateArn",
+        };
+        let mut body = json!({ "endpointConfiguration": configuration });
+        body[member] = json!(certificate_arn);
+        let created = created_domain(&gateway, &domain_name, body).await;
         let published = created["regionalDomainName"].as_str();
         match regional {
             true => assert!(
@@ -992,10 +1005,19 @@ async fn only_a_regional_record_publishes_a_dialable_address() {
 async fn an_update_that_migrates_a_record_to_a_regional_endpoint_publishes_a_dialable_address() {
     let gateway = gateway_with_acm_and_s3();
     let domain_name = "migrated.frontdoor.example.com";
+    // The certificate an edge-optimized record presents, imported through Certificate
+    // Manager's own API: the create names the certificate its endpoint type serves traffic
+    // with, and the migration below leaves that member where it is.
+    let certificate_arn =
+        import_certificate(&gateway, "the migrated record's certificate", &leaf(domain_name))
+            .await;
     let created = created_domain(
         &gateway,
         domain_name,
-        json!({ "endpointConfiguration": { "types": ["EDGE"] } }),
+        json!({
+            "endpointConfiguration": { "types": ["EDGE"] },
+            "certificateArn": certificate_arn,
+        }),
     )
     .await;
     assert!(

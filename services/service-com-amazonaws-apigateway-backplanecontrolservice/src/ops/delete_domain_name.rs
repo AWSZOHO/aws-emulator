@@ -7,8 +7,9 @@
 //! `BasePathMapping` records that record HOLDS go with it, so a later `GetBasePathMapping`
 //! no longer finds them either; a stored `DomainNameAccessAssociation` that NAMES the
 //! record is left where it is, as an orphan, because it is a record of the account rather
-//! than of the domain name; answers `NotFoundException` when no record answers to those
-//! identifiers.
+//! than of the domain name; retires the KMS grant the TLS connection manager held to decrypt
+//! the certificate the record presented; answers `NotFoundException` when no record answers
+//! to those identifiers.
 //!
 //! ## Shape of an operation
 //!
@@ -231,6 +232,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store lock is released before the outcome is recorded: the critical section
         // covers the state change only.
         drop(store);
+        // Nothing presents this record's certificate once it is gone, so the permission the
+        // TLS connection manager held to decrypt that certificate for it goes back: the
+        // grant is retired, which is what makes a grant audit of the Certificate Manager
+        // managed key report nothing for a deleted domain name. See
+        // `crate::state::tls_connection_manager_grant`.
+        crate::state::tls_connection_manager_grant::settle_domain_name_grant(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &domain_name_arn,
+            None,
+        );
         // Nothing will present this record's certificates once it is gone, so the references
         // it held are given up — and the removal is ACCEPTED here rather than finished (the
         // endpoints still have to be taken down), so each reference stays in use until that

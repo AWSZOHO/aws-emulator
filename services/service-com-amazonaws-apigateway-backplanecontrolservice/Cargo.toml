@@ -244,6 +244,13 @@ subtle = "2.6"
 # series a WAFv2 web ACL in front of a stage publishes reaches that service through this
 # declaration too (`tests/all/stage_web_acl_request_metrics.rs`).
 service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
+# The GRANT the TLS connection manager holds to decrypt the certificate a custom domain name
+# presents lives on the account's Certificate Manager managed key, which is an AWS KMS record:
+# it is written, moved and retired in the store `kms:CreateGrant` writes and `kms:ListGrants`
+# reports (`state::tls_connection_manager_grant`), reached on the one shared engine — the same
+# seam the WAFv2 decision and the CloudWatch series above are read and written over, because
+# no request could take a grant for a service principal through that operation.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

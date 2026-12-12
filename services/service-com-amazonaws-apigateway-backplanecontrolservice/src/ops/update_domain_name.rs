@@ -5,7 +5,9 @@
 //! the `domainName` (and, for a private one, the `domainNameId`) addresses, in request
 //! order, and reports the patched record — the same one a later `GetDomainName` reads
 //! back. A certificate the patch configures is resolved against the state Certificate
-//! Manager holds it in first, by the rule `CreateDomainName` reads the same members by.
+//! Manager holds it in first, by the rule `CreateDomainName` reads the same members by, and
+//! the KMS grant that lets the TLS connection manager decrypt the certificate the record
+//! presents follows the patched record.
 //!
 //! ## Shape of an operation
 //!
@@ -773,8 +775,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let output = Self::Output::from(CreateDomainNameOutput::from(stored));
         let resource_arn = stored.domain_name_arn.clone();
         let referenced_certificates = stored.referenced_certificate_arns();
+        // The certificate the PATCHED record's endpoint presents, which is what the TLS
+        // connection manager may decrypt for it from now on; see
+        // `crate::state::tls_connection_manager_grant`.
+        let presented_certificate =
+            crate::state::tls_connection_manager_grant::presented_certificate_arn(stored)
+                .map(str::to_string);
         // The lock covers the state change only; everything below is owned.
         drop(store);
+        // The permission follows the certificate: a patch that pointed the record at another
+        // certificate (or away from one) retires the grant the TLS connection manager held
+        // for the old one and takes the grant the new one needs, so the key's grants report
+        // what the record presents now. See `crate::state::tls_connection_manager_grant`.
+        crate::state::tls_connection_manager_grant::settle_domain_name_grant(
+            &*self.engine,
+            &region,
+            &resource_arn,
+            presented_certificate.as_deref(),
+        );
         // What this record references NOW replaces what it referenced before: a certificate
         // the patch pointed it away from stays in use until the endpoint still presenting it
         // has migrated, which is what the span records. See

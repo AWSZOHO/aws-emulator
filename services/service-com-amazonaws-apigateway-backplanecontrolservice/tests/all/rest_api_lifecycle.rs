@@ -345,6 +345,59 @@ pub(crate) fn gateway_with_acm_and_s3() -> Gateway {
     gateway
 }
 
+/// One emulator with this service AND Amazon S3 mounted on one shared engine, and NO
+/// Certificate Manager.
+///
+/// What a custom domain name is served as when nothing in the emulator HOLDS certificates:
+/// the mutual-TLS truststore is still an object the store holds at the record's
+/// `truststoreUri`, and no key material exists for the certificate the record names \u2014 which
+/// is also an answer no certificate precondition can weigh. Built on the one constructor
+/// above, so this service is mounted and the router configured exactly once in this target.
+pub(crate) fn gateway_with_s3() -> Gateway {
+    let mut gateway = Gateway::new();
+    let engine = Arc::clone(&gateway.engine);
+    gateway
+        .router
+        .register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(engine));
+    gateway
+}
+
+/// One emulator with this service, Certificate Manager AND AWS KMS mounted on ONE shared
+/// engine.
+///
+/// A custom domain name that presents a Certificate Manager certificate takes a grant on the
+/// account's managed key for that service, which is an AWS KMS record: the grant is written
+/// in that service's own store and read back through its own `ListGrants`, so both services
+/// have to be mounted on the same router for a case to bring the certificate in through
+/// Certificate Manager's own API and read the grant through KMS's. Built on the one
+/// constructor above, so this service is mounted and the router configured exactly once in
+/// this target.
+pub(crate) fn gateway_with_acm_and_kms() -> Gateway {
+    let mut gateway = Gateway::new();
+    let engine = Arc::clone(&gateway.engine);
+    gateway.router.register_service(
+        service_com_amazonaws_acm_certificatemanager::EmulatedService::new(Arc::clone(&engine)),
+    );
+    gateway.router.register_service(
+        service_com_amazonaws_kms_trentservice::EmulatedService::new(engine),
+    );
+    gateway
+}
+
+/// One emulator with this service AND AWS KMS mounted on one shared engine, and NO
+/// Certificate Manager.
+///
+/// What a certificate precondition reads when the service holding the certificates cannot be
+/// asked at all: the hop reaches nothing, which establishes nothing about any certificate.
+pub(crate) fn gateway_with_kms_only() -> Gateway {
+    let mut gateway = Gateway::new();
+    let engine = Arc::clone(&gateway.engine);
+    gateway.router.register_service(
+        service_com_amazonaws_kms_trentservice::EmulatedService::new(engine),
+    );
+    gateway
+}
+
 /// One emulator with this service, Certificate Manager, Amazon S3 AND Amazon Route 53
 /// mounted on ONE shared engine.
 ///

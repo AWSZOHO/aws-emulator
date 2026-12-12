@@ -14,13 +14,16 @@
 //!
 //! > A member that names an Amazon Web Services-managed certificate — `certificateArn`,
 //! > `regionalCertificateArn`, `ownershipVerificationCertificateArn` — configures the custom
-//! > domain name to USE that certificate, so the certificate has to be one Certificate
-//! > Manager reports as `ISSUED` at the moment of the call: a call configuring one in any
-//! > other status is the operation's modelled `BadRequestException` (400) whose message is
-//! > the fixed sentence [`CERTIFICATE_NOT_ISSUED`], with nothing stored and nothing changed.
-//! > The gate is ordered AFTER the unreadable-ARN refusal, so a value that is no certificate
-//! > ARN at all still earns that one, and it weighs a STATE alone: an answer establishing no
-//! > status refuses nothing.
+//! > domain name to USE that certificate, so the certificate has to be one the calling
+//! > account owns and one Certificate Manager reports as `ISSUED` at the moment of the call:
+//! > a call configuring one in any other status is the operation's modelled
+//! > `BadRequestException` (400) whose message is the fixed sentence
+//! > [`CERTIFICATE_NOT_ISSUED`], and one naming a certificate Certificate Manager holds NO
+//! > RECORD of — a deleted certificate, or another account's — is the same error with the
+//! > fixed sentence [`CERTIFICATE_NOT_OWNED`], with nothing stored and nothing changed
+//! > either way. The gate is ordered AFTER the unreadable-ARN refusal, so a value that is no
+//! > certificate ARN at all still earns that one, and it reads what that service ANSWERED: an
+//! > answer establishing nothing refuses nothing.
 //!
 //! And the other half of the same seam, which the suite's last test drives:
 //!
@@ -71,6 +74,15 @@ const ISSUED: &str = "ISSUED";
 /// handling keys on, so this suite pins it independently of the constant the handler carries.
 /// Fixed text with no variable part — it names the STATE, not the certificate.
 const CERTIFICATE_NOT_ISSUED: &str = "Certificate is not in an ISSUED state, and cannot be used";
+
+/// The sentence AWS answers a call naming a certificate the calling account does not own
+/// with — one Certificate Manager holds no record of.
+///
+/// Spelled out here for the same reason as the sentence above. Fixed text with no variable
+/// part at all: it names neither the certificate nor a state, which is what keeps it
+/// distinguishable from the two refusals beside it.
+const CERTIFICATE_NOT_OWNED: &str =
+    "The certificate provided must be owned by the account creating the domain.";
 
 /// The `TLS_1_2` security policy every case asks for, one of the values the model's
 /// `SecurityPolicy` declares (`smithy_query(query="shape", shape="SecurityPolicy")`).
@@ -208,12 +220,17 @@ struct Certificate {
 }
 
 impl Certificate {
-    /// Whether a custom domain name may be configured to use this certificate: only an
-    /// `ISSUED` one — and a certificate no status could be established for is not refused by
-    /// this rule, so an ARN that service holds no record of is admitted here (what an absent
-    /// certificate itself earns is a different precondition, with a different refusal).
-    fn admitted(&self) -> bool {
-        self.status.as_deref().is_none_or(|status| status == ISSUED)
+    /// The sentence a call configuring a custom domain name to use this certificate is
+    /// refused with, or `None` for a certificate such a call may name: only an `ISSUED` one.
+    ///
+    /// A certificate Certificate Manager holds NO RECORD of is not one the calling account
+    /// owns, which is a refusal of its own — the ownership sentence, which names no state.
+    fn refusal(&self) -> Option<&'static str> {
+        match self.status.as_deref() {
+            Some(ISSUED) => None,
+            Some(_) => Some(CERTIFICATE_NOT_ISSUED),
+            None => Some(CERTIFICATE_NOT_OWNED),
+        }
     }
 }
 
@@ -382,7 +399,15 @@ async fn a_created_domain_name_may_only_use_a_certificate_the_manager_has_issued
                 body["regionalCertificateArn"] = json!(serving);
             }
             let answer = create_domain(&gateway, body).await;
-            if certificate.admitted() {
+            if let Some(expected) = certificate.refusal() {
+                assert_failure(&answer, 400, BAD_REQUEST, &case);
+                let message = string_member(&answer.body, "message", &case);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected {expected:?}, got {message:?}"
+                );
+                refused_names.push(domain_name);
+            } else {
                 assert_eq!(
                     answer.status, 201,
                     "case {case:?}: expected 201, got {} with {:?}",
@@ -395,14 +420,6 @@ async fn a_created_domain_name_may_only_use_a_certificate_the_manager_has_issued
                     answer.body
                 );
                 admitted_names.push(domain_name);
-            } else {
-                assert_failure(&answer, 400, BAD_REQUEST, &case);
-                let message = string_member(&answer.body, "message", &case);
-                assert_eq!(
-                    message, CERTIFICATE_NOT_ISSUED,
-                    "case {case:?}: expected the state refusal, got {message:?}"
-                );
-                refused_names.push(domain_name);
             }
         }
     }
@@ -540,7 +557,14 @@ async fn a_patch_may_only_configure_a_certificate_the_manager_has_issued() {
             let case = format!("a patch of {member} to {}", certificate.case);
             let answer =
                 patch_domain(&gateway, domain_name, &format!("/{member}"), &certificate.arn).await;
-            if certificate.admitted() {
+            if let Some(expected) = certificate.refusal() {
+                assert_failure(&answer, 400, BAD_REQUEST, &case);
+                let message = string_member(&answer.body, "message", &case);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected {expected:?}, got {message:?}"
+                );
+            } else {
                 assert_eq!(
                     answer.status, 200,
                     "case {case:?}: expected 200, got {} with {:?}",
@@ -553,13 +577,6 @@ async fn a_patch_may_only_configure_a_certificate_the_manager_has_issued() {
                     answer.body
                 );
                 held.insert(member, Some(certificate.arn.clone()));
-            } else {
-                assert_failure(&answer, 400, BAD_REQUEST, &case);
-                let message = string_member(&answer.body, "message", &case);
-                assert_eq!(
-                    message, CERTIFICATE_NOT_ISSUED,
-                    "case {case:?}: expected the state refusal, got {message:?}"
-                );
             }
             // Whatever the verdict, what a later caller reads is what the ADMITTED calls left:
             // a refused patch changed nothing, on the member it named or on any other.

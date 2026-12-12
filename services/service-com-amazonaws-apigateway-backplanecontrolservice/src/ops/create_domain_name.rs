@@ -6,7 +6,10 @@
 //! assigns it — and reports that stored record. A create that names no certificate for the
 //! endpoint type it resolved to is refused, and the certificates the request does name are
 //! resolved against the state Certificate Manager holds them in, so a domain name
-//! that could never present its certificate is refused instead of stored. Writes.
+//! that could never present its certificate — one naming a certificate that service holds no
+//! record of included — is refused instead of stored. A record whose own endpoint terminates
+//! TLS also takes the KMS grant that lets the TLS connection manager decrypt the certificate
+//! it presents. Writes.
 //!
 //! ## Shape of an operation
 //!
@@ -715,9 +718,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let output = CreateDomainNameOutput::from(stored);
         let resource_arn = stored.domain_name_arn.clone();
         let referenced_certificates = stored.referenced_certificate_arns();
+        // The certificate this record's own endpoint will PRESENT, which is what the TLS
+        // connection manager has to be allowed to decrypt for it; see
+        // `crate::state::tls_connection_manager_grant`.
+        let presented_certificate =
+            crate::state::tls_connection_manager_grant::presented_certificate_arn(stored)
+                .map(str::to_string);
         // Everything below is owned, so the store lock is released before the record is
         // formatted: the critical section covers the state change only.
         drop(store);
+        // Completing a handshake under that certificate means decrypting its private key,
+        // which Certificate Manager holds encrypted under the account's managed key for that
+        // service — a permission only KMS can hold, and the one a key owner audits and
+        // revokes this record's use of the certificate by. Taken AFTER the record is stored,
+        // for exactly the certificate the stored record presents. See
+        // `crate::state::tls_connection_manager_grant`.
+        crate::state::tls_connection_manager_grant::settle_domain_name_grant(
+            &*self.engine,
+            &region,
+            &resource_arn,
+            presented_certificate.as_deref(),
+        );
         // This record now REFERENCES the certificates its members name, which is a fact the
         // service holding them has to know: it cannot see this store, and may not let a
         // certificate be deleted or revoked while a domain name is presenting it. Recorded in
