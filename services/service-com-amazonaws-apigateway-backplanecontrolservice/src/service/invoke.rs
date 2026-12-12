@@ -119,6 +119,11 @@
 //! prose — and the class is the endpoint's own, which the control-plane model does not
 //! declare for the data plane any more than it declares the endpoint itself.
 //!
+//! An api's ENDPOINT outlives the api: the invoke address is one a client holds, so this plane
+//! keeps answering it once the api behind it is deleted ([`endpoint_space`]) — nothing of an
+//! api is read for it, which is the state a stage this endpoint does not serve is in, so it
+//! earns the same `403` `{"message":"Forbidden"}` rather than being left to the front door.
+//!
 //! Whatever the outcome, the response NAMES THE REQUEST it answered: every response this
 //! endpoint serves carries a per-request id in the header API Gateway reports it in, which
 //! is what lets a client correlate the answer it holds with what the API processed. The ids a
@@ -1004,8 +1009,9 @@ fn service_named_by_host(host: &str) -> Option<String> {
 /// Whether THIS data plane serves the request these parts came from — the data-plane half
 /// of `Service::can_handle`.
 ///
-/// Narrowed to an api this service HOLDS, read from the one shared store, so nothing is
-/// claimed that this service cannot answer about and exactly one service claims a request.
+/// Narrowed to an api this service HOLDS, read from the one shared store, plus the ENDPOINT
+/// of an api it has served and holds no record for any more ([`endpoint_space`]), so nothing
+/// is claimed that this service cannot answer about and exactly one service claims a request.
 pub fn claims_parts<Eng: Send + Sync + 'static>(
     engine: &Eng,
     parts: &http::request::Parts,
@@ -1036,6 +1042,11 @@ fn claims<Eng: Send + Sync + 'static>(engine: &Eng, addressed: Addressed<'_>) ->
     // borrows are dropped.
     let store = state.lock();
     resolve(&store, &addressed).is_some()
+        // And the api's own ENDPOINT once the api behind it is gone: an address a client
+        // holds outlives the api's records, so this plane answers it rather than leaving it
+        // to the front door ([`endpoint_space`]). Asked only where the resolution found no
+        // api, so nothing an api of this service holds changes hands.
+        || endpoint_space::addresses_a_removed_api(&store, &addressed)
 }
 
 /// Whether the host this request ADDRESSED is an address this emulator published for another
@@ -1401,8 +1412,10 @@ async fn serving<Eng: Send + Sync + 'static>(
         let planned = 'planned: {
             let store = state.lock();
             let Some(resolved) = resolve(&store, &addressed) else {
-                // The api was deleted between the claim and now, or another process minted
-                // the host: an endpoint that serves no api of this account is `403 Forbidden`.
+                // The api is gone — deleted before this request arrived ([`endpoint_space`],
+                // which claims its endpoint so this plane answers the address a client still
+                // holds) or between the claim and now: an endpoint that serves no api of this
+                // account is `403 Forbidden`, the refusal a stage it does not serve earns.
                 break 'planned Planned::Answered(Box::new(refusal_response(None, FORBIDDEN)));
             };
             let api = resolved.api;
@@ -4942,3 +4955,8 @@ mod call_identity;
 mod gateway_refusal;
 pub use gateway_refusal::*;
 use call_identity::CallIds;
+
+/// What this plane answers at the `execute-api` endpoint of an api it holds no record for any
+/// more, in a file of its own: the one concern that is about an address OUTLIVING the api it
+/// was published for rather than about serving one.
+mod endpoint_space;

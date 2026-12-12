@@ -2,17 +2,24 @@
 
 //! What the `execute-api` endpoint space answers for an api id it resolves to NO api.
 //!
-//! The rule under test, one level above the recorded case (a REST api deleted while a client
-//! kept calling its stage URL):
+//! The rule under test, one level above the recorded cases (an api of each kind deleted while a
+//! client kept calling its url):
 //!
 //! > AWS serves ONE `execute-api` endpoint space for both kinds of API Gateway api, and an
 //! > address in it whose api id names no api is answered by API Gateway itself — not by the
 //! > front door's "no service claimed this" refusal, and not by an api's own protocol, since
-//! > nothing of an api is read for it. An api's endpoint holds NOTHING once its api is gone, at
-//! > any path and whichever addressing carried the id, so every request made there is the
-//! > endpoint's own `404` `{"message":"Not Found"}` — the answer a client polling the url of an
-//! > api it deleted reads from then on. An api the space DOES resolve keeps answering from its
-//! > own records, so a path that api serves nothing at is its own answer and not this one.
+//! > nothing of an api is read for it. WHICH answer it is follows the endpoint's own plane,
+//! > because that is the plane whose front door published the address: a REST api's endpoint
+//! > refuses a request it serves nothing for with `403` `{"message":"Forbidden"}` — the very
+//! > refusal it gives for a stage of a live api that it does not serve — while an HTTP api's
+//! > endpoint holds nothing at any path once its api is gone and so answers its own `404`
+//! > `{"message":"Not Found"}`. Either answer holds at every path of that endpoint and whichever
+//! > addressing carried the id. An api the space DOES resolve keeps answering from its own
+//! > records, so a path that api serves nothing at is its own answer and not this one.
+//!
+//! An id NEITHER plane ever served is the one address the space cannot place: nothing of this
+//! emulator published it, so there is no plane whose refusal it is, and it is answered by the
+//! half that answers for the endpoints nobody here served — the `404` above.
 //!
 //! Only a cross-service suite can pin it: the endpoint space is shared by API Gateway (REST)
 //! and API Gateway V2, each of which holds its own apis, so an id neither holds is claimed by
@@ -55,6 +62,15 @@ const SERVED_BODY: &str = r#"{"at":"root"}"#;
 /// (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/
 /// http_api_unresolved_endpoint_root.rs` pins the rule over the addressings and methods).
 const NOT_FOUND: (u16, &str) = (404, "Not Found");
+
+/// The answer the REST half of the space owes an endpoint of ITS own that resolves to no api:
+/// the gateway refusal an `execute-api` endpoint gives for an api or a stage it does not serve.
+/// Its body is fixed text for the class, and it is the same refusal a stage of a LIVE api that
+/// the api does not hold earns
+/// (`services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/
+/// deleted_rest_api_invoke_endpoint.rs` pins the rule over the addressings, paths and methods,
+/// and holds the two against each other).
+const FORBIDDEN: (u16, &str) = (403, "Forbidden");
 
 /// The answer a LIVE api owes a path its deployment serves no resource for — the taxonomy
 /// `services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/stage_invoke.rs`
@@ -298,13 +314,13 @@ fn an_execute_api_address_whose_api_id_resolves_to_nothing_is_answered_by_the_sp
                         "a deleted REST api, on the reserved path prefix".to_string(),
                         LOCAL_ENDPOINT.to_string(),
                         prefixed_path(&gone, &stage_path),
-                        NOT_FOUND,
+                        FORBIDDEN,
                     ),
                     (
                         "a deleted REST api, on its own execute-api host".to_string(),
                         endpoint_host(&gone),
                         stage_path.clone(),
-                        NOT_FOUND,
+                        FORBIDDEN,
                     ),
                     (
                         "a deleted HTTP api, on the reserved path prefix".to_string(),
@@ -334,7 +350,15 @@ fn an_execute_api_address_whose_api_id_resolves_to_nothing_is_answered_by_the_sp
                         "the ROOT of a deleted REST api's endpoint".to_string(),
                         endpoint_host(&gone),
                         "/".to_string(),
-                        NOT_FOUND,
+                        FORBIDDEN,
+                    ),
+                    (
+                        "the ROOT of a deleted REST api's endpoint, on the reserved path \
+                         prefix"
+                            .to_string(),
+                        LOCAL_ENDPOINT.to_string(),
+                        prefixed_path(&gone, "/"),
+                        FORBIDDEN,
                     ),
                     (
                         "the ROOT of a deleted HTTP api's endpoint".to_string(),

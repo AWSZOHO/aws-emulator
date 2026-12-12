@@ -139,6 +139,17 @@ pub struct ComAmazonawsApigatewayBackplanecontrolserviceState {
     /// what a call racing that delete resolves the id against. See
     /// [`REST_API_DELETION_SPAN`].
     pub rest_api_deletions_in_flight: RestApiDeletionsInFlight,
+    /// The api ids whose `execute-api` endpoint this account's REST API plane has served and
+    /// that name no API any more: one per API a `DeleteRestApi` has removed, with the rank its
+    /// removal was recorded at.
+    ///
+    /// An invoke endpoint is an address a CLIENT holds, so it outlives the API behind it — a
+    /// caller polling the URL it was handed keeps calling it after the API is gone. What that
+    /// address then answers is this plane's to give rather than nobody's, which is what these
+    /// ids are read for ([`crate::service::invoke`]). Capped at
+    /// [`MAX_REMOVED_REST_API_ENDPOINTS`], the longest-gone endpoint forgotten first, so it
+    /// never grows with the deletes an account makes.
+    pub removed_rest_api_endpoints: RemovedRestApiEndpoints,
     /// Drives [`ComAmazonawsApigatewayBackplanecontrolserviceState::next_sequence`]: the creation rank stamped on each
     /// record so a listing can report creation order rather than id order.
     pub sequence_counter: u64,
