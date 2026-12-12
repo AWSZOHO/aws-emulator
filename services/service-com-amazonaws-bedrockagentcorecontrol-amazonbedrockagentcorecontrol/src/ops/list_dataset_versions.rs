@@ -187,10 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?),
         };
 
-        // The versions of one dataset are held in publication order, so the
-        // page walks them by that order — the same ascending-key rule every
-        // listing of this service pages by, with the version number
-        // zero-padded in the key so 10 follows 9 rather than 1.
+        // "Lists all published versions of a dataset, sorted by version number
+        // descending (newest first)" — which is what the page walks: each
+        // version's own key is its number complemented, so the ascending-key
+        // rule every listing of this service pages by orders them descending
+        // and a continuation token still resumes strictly after the version its
+        // page ended on.
         // "Returns only versions whose example counts meet at least one of these
         // conditions": each version is judged by the examples the snapshot itself
         // holds, which is what its own `exampleCountByField` counts.
@@ -204,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|version| {
                 crate::state::satisfies_example_count_conditions(&version.examples, conditions)
             })
-            .map(|version| (format!("{:010}", version.version), version.summary()))
+            .map(|version| (version.page_key(), version.summary()))
             .collect();
         let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);
         let (versions, next_token) =

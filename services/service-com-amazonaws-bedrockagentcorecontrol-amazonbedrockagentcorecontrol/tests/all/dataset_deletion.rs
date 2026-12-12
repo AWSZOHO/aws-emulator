@@ -566,7 +566,8 @@ struct VersionRow {
     name: &'static str,
     /// The `datasetVersion` the delete carries.
     label: &'static str,
-    /// The published versions the dataset still holds once the removal is due.
+    /// The published versions the dataset still holds once the removal is due, as the
+    /// listing reports them: newest first.
     remaining: &'static [&'static str],
     /// How many examples the DRAFT working copy holds afterwards.
     draft_examples: i64,
@@ -594,21 +595,21 @@ async fn a_delete_naming_a_version_removes_only_that_version() {
             case: "the oldest published version",
             name: "oldest_set",
             label: "1",
-            remaining: &["2", "3"],
+            remaining: &["3", "2"],
             draft_examples: EXAMPLES as i64,
         },
         VersionRow {
             case: "the latest published version",
             name: "latest_set",
             label: "3",
-            remaining: &["1", "2"],
+            remaining: &["2", "1"],
             draft_examples: EXAMPLES as i64,
         },
         VersionRow {
             case: "the DRAFT working copy",
             name: "draft_set",
             label: "DRAFT",
-            remaining: &["1", "2", "3"],
+            remaining: &["3", "2", "1"],
             draft_examples: 0,
         },
     ];

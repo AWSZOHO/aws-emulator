@@ -412,6 +412,51 @@ pub fn required_example_fields(schema_type: &str) -> &'static [&'static str] {
     }
 }
 
+/// The longest `ExampleId` the model admits: `@length(max: 256)` on `ExampleId`
+/// (`smithy_query shape=ExampleId`).
+const MAX_EXAMPLE_ID_LENGTH: usize = 256;
+
+/// How far the derivation of an auto-generated `ExampleId` moves its counter
+/// when the id it produced is one the dataset already holds. Odd, so repeated
+/// strides walk every value the counter can take rather than a subset of them.
+const MINT_RETRY_STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Whether `candidate` is a value the model's `ExampleId` admits:
+/// `@pattern("^[a-zA-Z0-9_.:-]+$")` with `@length(max: 256)` (`smithy_query
+/// shape=ExampleId`), checked by hand because this crate carries no regex
+/// engine.
+fn is_modelled_example_id(candidate: &str) -> bool {
+    !candidate.is_empty()
+        && candidate.len() <= MAX_EXAMPLE_ID_LENGTH
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-'))
+}
+
+/// The identity an example carries in the SOURCE it arrived in, when it carries
+/// one a later request can address it by: the scenario the example IS — both
+/// AgentCore evaluation schemas describe an example as a scenario, keyed by
+/// [`EXAMPLE_FIELD_SCENARIO_ID`] — when that value is a string `ExampleId`
+/// admits.
+///
+/// TAKEN rather than generated because that is the id the service really
+/// records such an example under, and the one every later read answers with:
+/// the model's prose for the inline source ("each example is assigned an
+/// auto-generated UUID") describes what an example carrying no identity of its
+/// own gets, which is what [`DatasetRecord::mint_example_id`] assigns. An
+/// example that carries no such identity — content that is not a JSON object, a
+/// dataset whose schema keys an example by something else, or a scenario id no
+/// `ExampleId` can spell — is assigned one.
+fn source_example_id(content: &Document) -> Option<String> {
+    let Document::Object(members) = content else {
+        return None;
+    };
+    let Document::String(carried) = members.get(EXAMPLE_FIELD_SCENARIO_ID)? else {
+        return None;
+    };
+    is_modelled_example_id(carried).then(|| carried.clone())
+}
+
 /// The modelled validation error for an example that does not satisfy the
 /// dataset's schema: which example in the submitted batch failed, and the field
 /// of the schema it omits.
@@ -773,12 +818,13 @@ fn json_number(number: &::serde_json::Number) -> ::aws_smithy_types::Number {
 /// One example of a dataset: the free-form JSON document the source carried,
 /// under the id it was assigned when it entered the dataset.
 ///
-/// An example is addressed by that id for the rest of its life — "each example
-/// is assigned an auto-generated UUID" (`smithy_query shape=InlineExamplesSource
-/// member=examples`), which is what an add answers and what a later update or
-/// delete names (`ExampleId`, `^[a-zA-Z0-9_.:-]+$`) — so the id is stored beside
-/// the content rather than derived from the example's position in the working
-/// copy, which every later write would change.
+/// An example is addressed by that id for the rest of its life — it is what an
+/// add answers and what a later list, update or delete names (`ExampleId`,
+/// `^[a-zA-Z0-9_.:-]+$`) — so the id is stored beside the content rather than
+/// derived from the example's position in the working copy, which every later
+/// write would change. The id an example enters under is the identity its own
+/// source carried ([`source_example_id`]) whenever it carried one, and the
+/// auto-generated UUID the model documents otherwise.
 #[derive(Debug, Clone)]
 pub struct DatasetExampleRecord {
     /// The `ExampleId` this example is addressed by, unique within the dataset.
@@ -864,6 +910,19 @@ impl DatasetVersionRecord {
             example_count_by_field: Some(example_count_by_field(&self.examples)),
             created_at: timestamp(self.created_at),
         }
+    }
+
+    /// The key a listing pages this version by: its version number
+    /// COMPLEMENTED inside the range a version number is held in, and
+    /// zero-padded so 10 sorts past 9 rather than between 1 and 2.
+    ///
+    /// Complemented because the ascending-key order every listing of this
+    /// service pages by must come out NEWEST FIRST here: the version history is
+    /// reported "sorted by version number descending (newest first)"
+    /// (`smithy_query doc shape=ListDatasetVersions`), so a caller reading the
+    /// first element finds the latest version rather than the oldest.
+    pub fn page_key(&self) -> String {
+        format!("{:010}", u32::MAX - self.version)
     }
 }
 
@@ -982,10 +1041,9 @@ impl DatasetRecord {
             draft_modified: true,
             next_example_seq: 0,
         };
-        // "Each example is assigned an auto-generated UUID": an example gets
-        // the id it is addressed by where it ENTERS the working copy, whichever
-        // call put it there, so the create and a later add mint ids the same
-        // way. A source yielding more examples than the working copy holds is
+        // An example gets the id it is addressed by where it ENTERS the working
+        // copy, whichever call put it there, so the create and a later add
+        // assign ids the same way. A source yielding more examples than the working copy holds is
         // refused by that append, which leaves the draft empty: the dataset
         // settles in the failure state its source earned, as "DRAFT record
         // exists but contains no examples" describes.
@@ -1334,10 +1392,17 @@ impl DatasetRecord {
         }
     }
 
-    /// Put `examples` into the working copy under freshly minted ids, answering
-    /// those ids in the order the examples were appended — or `None` when the
-    /// batch would take the working copy past [`MAX_DATASET_EXAMPLES`], in which
-    /// case not one of them is appended.
+    /// Put `examples` into the working copy under the id each one is addressed
+    /// by, answering those ids in the order the examples were appended — or
+    /// `None` when the batch would take the working copy past
+    /// [`MAX_DATASET_EXAMPLES`], in which case not one of them is appended.
+    ///
+    /// The id is the IDENTITY THE EXAMPLE ITSELF CARRIES whenever the source
+    /// supplied one ([`source_example_id`]), so a client that submits examples
+    /// keyed by its own scenario ids addresses, lists, updates and deletes them
+    /// afterwards under exactly those ids; only an example carrying no such
+    /// identity, or one whose identity another example of the working copy
+    /// already holds, is assigned the auto-generated UUID the model documents.
     ///
     /// The ONE place an example enters a dataset, which is why the ceiling lives
     /// here (`draft_examples` is private for exactly that reason): so every
@@ -1352,30 +1417,41 @@ impl DatasetRecord {
             .iter()
             .map(|example| example.example_id.clone())
             .collect();
-        let mut minted = Vec::with_capacity(examples.len());
+        let mut assigned = Vec::with_capacity(examples.len());
         for content in examples {
-            let example_id = self.next_example_id(&mut held, now);
-            minted.push(example_id.clone());
+            // Counted for every example that enters, whichever id it ends up
+            // under, so the paging sequence stays ascending and unique and no
+            // minted id is derived from a counter a sibling already used.
+            self.next_example_seq = self.next_example_seq.wrapping_add(1);
+            let example_id = match source_example_id(&content) {
+                Some(carried) if held.insert(carried.clone()) => carried,
+                _ => self.mint_example_id(&mut held, now),
+            };
+            assigned.push(example_id.clone());
             self.draft_examples.push(DatasetExampleRecord {
                 example_id,
                 content,
                 seq: self.next_example_seq,
             });
         }
-        Some(minted)
+        Some(assigned)
     }
 
-    /// An `ExampleId` no example of this dataset holds: the UUID form the model
-    /// documents ("an auto-generated UUID"), derived from this dataset's id and
-    /// the next example sequence, which `ExampleId`'s own pattern
+    /// An `ExampleId` no example of this dataset holds, for an example whose
+    /// source carried no identity of its own: the UUID form the model documents
+    /// ("an auto-generated UUID"), derived from this dataset's id and the
+    /// example's entry sequence, which `ExampleId`'s own pattern
     /// `^[a-zA-Z0-9_.:-]+$` admits.
-    fn next_example_id(&mut self, held: &mut HashSet<String>, at: SystemTime) -> String {
+    fn mint_example_id(&self, held: &mut HashSet<String>, at: SystemTime) -> String {
+        let mut counter = self.next_example_seq;
         loop {
-            self.next_example_seq = self.next_example_seq.wrapping_add(1);
-            let candidate = super::uuid_shaped(&self.dataset_id, self.next_example_seq, at);
+            let candidate = super::uuid_shaped(&self.dataset_id, counter, at);
             if held.insert(candidate.clone()) {
                 return candidate;
             }
+            // Reached only when the derivation landed on an id the dataset
+            // already holds; a different counter gives a different id.
+            counter = counter.wrapping_add(MINT_RETRY_STRIDE);
         }
     }
 

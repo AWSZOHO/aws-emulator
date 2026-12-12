@@ -3,9 +3,12 @@
 //! @op AddDatasetExamples
 //!
 //! Appends examples to a dataset's DRAFT working copy in [`crate::state`], under
-//! the `ExampleId` each one is assigned as it enters, and answers those ids. The
-//! examples live on the dataset's record, so the count every later read of the
-//! dataset reports is the number the working copy really holds.
+//! the `ExampleId` each one is assigned as it enters, and answers those ids —
+//! the identity the submitted example carries itself whenever it carries one, so
+//! a client that keyed its examples by its own scenario ids holds the ids the
+//! service recorded. The examples live on the dataset's record, so the count
+//! every later read of the dataset reports is the number the working copy really
+//! holds.
 //!
 //! The batch is checked against the DATASET's schema type — the one the create
 //! persisted, not anything the request carries — before any of it is written, so

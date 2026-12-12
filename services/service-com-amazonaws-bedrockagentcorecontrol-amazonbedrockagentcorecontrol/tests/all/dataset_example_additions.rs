@@ -3,7 +3,8 @@
 //! End-to-end HTTP tests for `AddDatasetExamples`.
 //!
 //! The rule under test: an add appends the batch its `source` yields to the dataset's
-//! DRAFT working copy, under one freshly minted `ExampleId` per example, reports that
+//! DRAFT working copy, under one `ExampleId` per example — the identity the example
+//! itself carries, or a generated one for an example carrying none — reports that
 //! count and those ids, and leaves the dataset `UPDATING` until the clock settles it —
 //! refusing the whole batch when one example fails the DATASET's schema, refusing a write
 //! while the dataset is in a status that blocks writes, and refusing a `datasetId` naming
@@ -973,7 +974,11 @@ async fn a_replayed_client_token_adds_the_batch_once() {
         "case {case:?}: the add reports the dataset the request named, got {}",
         crossed.text("datasetId")
     );
-    assert_minted_ids(case, &crossed.example_ids(), 3, &already_held);
+    // An `ExampleId` addresses an example of ONE dataset, so the ids this dataset
+    // recorded the batch under are checked for being its own and distinct from each
+    // other; they are the identities the batch carries, which another dataset holding
+    // the same scenarios legitimately records them under too.
+    assert_minted_ids(case, &crossed.example_ids(), 3, &BTreeSet::new());
     let read = emulator.get_dataset(&elsewhere).await;
     assert_eq!(
         read.number("exampleCount"),
