@@ -40,96 +40,20 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
-/// What Cost Explorer answers for a `Granularity` outside the modelled enum.
-///
-/// A FIXED sentence: it states the granularities the service accepts in the service's own
-/// words and carries nothing from the request — neither the rejected value, nor the member
-/// path, nor the modelled value set — so it is the same sentence for every unsupported
-/// granularity and for every operation that takes the member. The boundary validator's
-/// generic enum report states all three of those, which is why `override_refusal` reroutes
-/// a `granularity` enum refusal to this text.
-pub const GRANULARITY_REJECTION_MESSAGE: &str = "Granularity can only be MONTHLY, DAILY or HOURLY";
+/// How this service words the requests the framework refuses before any handler runs.
+/// Kept in its own module because that wording is a table over members and constraints,
+/// not part of how the service claims and routes a request.
+mod refusal_wording;
 
-/// Reword a boundary constraint violation on an enum member this service states in its
-/// own fixed words rather than as a constraint report.
-///
-/// Two kinds of member qualify, and both are answered with a fixed sentence that echoes
-/// neither the rejected value nor the member path:
-///
-/// * a member whose OPERATION admits only a proper subset of the enum shape it targets —
-///   the boundary validator can only check the shape, so its report advertises values the
-///   operation refuses;
-/// * a member the service itself words, where the shape's whole value set is admissible
-///   but the service states the rule in its own vocabulary instead of the framework's.
-///
-/// One row per such member; everything else keeps the framework's wording.
-///
-/// A row matches on the member path AND on the value set the member was checked against,
-/// so the row is tied to the enum shape rather than to a name. The path alone would be
-/// enough today, but a same-named member of an UNRELATED enum added later would then
-/// silently inherit this service's sentence; the value-set test declines it instead.
-fn service_enum_refusal(violation: &Violation) -> Option<Refused> {
-    let (code, message) = match (violation.path.as_str(), &violation.kind) {
-        // `GetDimensionValuesRequest$Context`: the service refuses a context this
-        // operation does not take with a fixed sentence naming `RESERVATIONS` and
-        // `COST_AND_USAGE` (recorded wire behaviour), while the `Context` enum also
-        // carries `SAVINGS_PLANS`. A value in the enum but outside the operation's set
-        // never reaches here (the shape accepts it); the handler refuses that one with
-        // the SAME sentence.
-        ("context", ViolationKind::EnumValue(checked))
-            if narrows(
-                &crate::ops::get_dimension_values::ADMISSIBLE_CONTEXTS,
-                checked,
-            ) =>
-        {
-            (
-                "ValidationException",
-                crate::ops::get_dimension_values::CONTEXT_REJECTION_MESSAGE,
-            )
-        }
-        // Any operation's `Granularity` member (`GetCostAndUsage`,
-        // `GetCostAndUsageWithResources`, the forecasts, the reservation and savings-plans
-        // reports): the whole modelled enum is a value set the service names itself, so a
-        // value outside it is refused with Cost Explorer's own sentence.
-        ("granularity", ViolationKind::EnumValue(checked))
-            if same_values(crate::ops::types::GRANULARITY_VALUES, checked) =>
-        {
-            ("ValidationException", GRANULARITY_REJECTION_MESSAGE)
-        }
-        // Every other refusal keeps the framework's generic constraint report.
-        _ => return None,
-    };
-    Some(Refused {
-        code: code.to_string(),
-        message: message.to_string(),
-    })
-}
-
-/// Whether `admissible` is a PROPER subset of the `checked` value set the boundary
-/// validator reported — i.e. whether the member really is one whose operation narrows the
-/// enum shape it was validated against.
-fn narrows(admissible: &[&str], checked: &[String]) -> bool {
-    checked.len() > admissible.len()
-        && admissible
-            .iter()
-            .all(|value| checked.iter().any(|checked| checked == value))
-}
-
-/// Whether the `checked` value set the boundary validator reported is exactly `expected`,
-/// as a SET: the validator reports a shape's values in the model's order, which need not
-/// be the order the generated value list carries them in.
-fn same_values(expected: &[&str], checked: &[String]) -> bool {
-    checked.len() == expected.len()
-        && expected
-            .iter()
-            .all(|value| checked.iter().any(|checked| checked == value))
-}
+pub use refusal_wording::{
+    missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL,
+    MISSING_METRICS_REFUSAL, MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
+};
 
 /// The `com-amazonaws-costexplorer-awsinsightsindexservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -185,15 +109,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
         // service reword it. Cost Explorer keeps the framework's generic
-        // `ValidationException` report for almost everything — but not for the enum
-        // members it states in its own fixed words: a member whose operation admits
-        // only part of the enum shape it targets, where that report would name values
-        // the operation refuses, and a member whose rule the service words itself.
-        // `service_enum_refusal` holds one row per such member and declines the rest,
-        // so the generic validator stays in place for every other operation and
-        // member.
+        // `ValidationException` report for almost everything — see
+        // [`refusal_wording`] for the members it states in its own words and for the
+        // enum whose value set it reports in an order of its own.
         match refusal {
-            Refusal::Invalid(violations) => violations.iter().find_map(service_enum_refusal),
+            Refusal::Invalid(violations) => refusal_wording::service_refusal(violations),
             // Authentication refusals, and any refusal kind added later, keep the
             // framework's wording.
             _ => None,
@@ -229,138 +149,3 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The value set the boundary validator reports for the `Context` enum shape
-    /// (`smithy_query(query="shape", shape="Context")`).
-    fn context_enum() -> Vec<String> {
-        ["COST_AND_USAGE", "RESERVATIONS", "SAVINGS_PLANS"]
-            .iter()
-            .map(|value| value.to_string())
-            .collect()
-    }
-
-    fn violation(path: &str, kind: ViolationKind) -> Violation {
-        Violation {
-            path: path.to_string(),
-            kind,
-            value: Some("whatever the caller sent".to_string()),
-            sensitive: false,
-        }
-    }
-
-    /// The value set the boundary validator reports for the `Granularity` enum shape, in
-    /// the model's own order (`smithy_query(query="shape", shape="Granularity")`) — which
-    /// is NOT the order the generated value list carries.
-    fn granularity_enum() -> Vec<String> {
-        ["DAILY", "MONTHLY", "HOURLY"]
-            .iter()
-            .map(|value| value.to_string())
-            .collect()
-    }
-
-    /// The narrowed member is reworded to the operation's fixed sentence.
-    #[test]
-    fn a_narrowed_enum_member_takes_the_operation_scoped_sentence() {
-        let refused = service_enum_refusal(&violation(
-            "context",
-            ViolationKind::EnumValue(context_enum()),
-        ))
-        .expect("case \"context against the whole Context enum\": expected a rewording");
-        assert_eq!(
-            (refused.code.as_str(), refused.message.as_str()),
-            (
-                "ValidationException",
-                crate::ops::get_dimension_values::CONTEXT_REJECTION_MESSAGE
-            ),
-            "case \"context against the whole Context enum\": got {refused:?}"
-        );
-    }
-
-    /// A `granularity` member checked against the whole `Granularity` enum is reworded to
-    /// the service's own sentence, whatever order the value set arrives in.
-    #[test]
-    fn a_granularity_member_takes_the_services_own_sentence() {
-        let refused = service_enum_refusal(&violation(
-            "granularity",
-            ViolationKind::EnumValue(granularity_enum()),
-        ))
-        .expect("case \"granularity against the Granularity enum\": expected a rewording");
-        assert_eq!(
-            (refused.code.as_str(), refused.message.as_str()),
-            ("ValidationException", GRANULARITY_REJECTION_MESSAGE),
-            "case \"granularity against the Granularity enum\": got {refused:?}"
-        );
-    }
-
-    /// Everything else keeps the framework's generic report — including a `context`
-    /// member of some UNRELATED enum, which is what keeps this row from spreading to a
-    /// same-named member added to another operation later.
-    #[test]
-    fn every_other_violation_keeps_the_generic_report() {
-        let unrelated_enum = ["ALPHA", "BETA", "GAMMA", "DELTA"]
-            .iter()
-            .map(|value| value.to_string())
-            .collect();
-        let cases = [
-            (
-                "a context member of an unrelated enum",
-                violation("context", ViolationKind::EnumValue(unrelated_enum)),
-            ),
-            (
-                "a context member checked against exactly the admissible set",
-                violation(
-                    "context",
-                    ViolationKind::EnumValue(
-                        crate::ops::get_dimension_values::ADMISSIBLE_CONTEXTS
-                            .iter()
-                            .map(|value| value.to_string())
-                            .collect(),
-                    ),
-                ),
-            ),
-            (
-                "a context member failing a constraint that is not the enum",
-                violation("context", ViolationKind::MaxLength(8)),
-            ),
-            (
-                "another enum member this service does not word itself",
-                violation("dimension", ViolationKind::EnumValue(context_enum())),
-            ),
-            (
-                "a granularity member of an unrelated enum",
-                violation(
-                    "granularity",
-                    ViolationKind::EnumValue(
-                        ["HOURLY", "WEEKLY"]
-                            .iter()
-                            .map(|value| value.to_string())
-                            .collect(),
-                    ),
-                ),
-            ),
-            (
-                "a granularity member failing a constraint that is not the enum",
-                violation("granularity", ViolationKind::MaxLength(7)),
-            ),
-            (
-                "an absent required member",
-                Violation {
-                    path: "timePeriod".to_string(),
-                    kind: ViolationKind::MissingRequiredMember,
-                    value: None,
-                    sensitive: false,
-                },
-            ),
-        ];
-        for (label, violation) in cases {
-            assert_eq!(
-                service_enum_refusal(&violation),
-                None,
-                "case {label:?}: expected the framework's own wording"
-            );
-        }
-    }
-}

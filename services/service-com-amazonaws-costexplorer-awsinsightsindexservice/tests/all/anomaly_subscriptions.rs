@@ -19,9 +19,9 @@ use crate::harness::{error_code, error_message, Emulator};
 /// every paginated read, with the rejected page size not echoed.
 const PAGE_SIZE_REFUSAL: &str = "Number of results per page cannot be smaller than 1";
 
-/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with. Fixed text:
-/// the rejected token is not echoed.
-const INVALID_TOKEN_REFUSAL: &str = "Provided token is invalid";
+/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with: fixed text
+/// around the name of the member that carried it, and nothing of the token.
+const INVALID_TOKEN_REFUSAL: &str = "NextPageToken is invalid";
 
 /// An email subscriber address, in the form `SubscriberAddress`'s modelled pattern admits
 /// for the email channel.

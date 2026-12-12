@@ -12,8 +12,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::get_cost_categories::MAX_PAGE_SIZE;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    month_start_shifted, unreadable_time_period_date, Timestamp, EFFECTIVE_START_MONTHS_BACK,
-    INVALID_NEXT_TOKEN_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES,
+    invalid_next_token_refusal, invalid_time_period_date, month_start_shifted, Timestamp,
+    EFFECTIVE_START_MONTHS_BACK, INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES,
     PROCESSING_SPAN,
 };
 
@@ -1282,7 +1282,7 @@ async fn a_report_period_must_open_strictly_before_it_closes() {
             "a start no calendar admits",
             "2026-02-30",
             "2026-03-01",
-            Some(unreadable_time_period_date("Start", "2026-02-30")),
+            Some(invalid_time_period_date("Start")),
         ),
     ];
 
@@ -1672,7 +1672,7 @@ async fn the_report_pages_the_names_without_repeating_or_skipping_one() {
             (
                 400,
                 "InvalidNextTokenException",
-                INVALID_NEXT_TOKEN_REFUSAL
+                invalid_next_token_refusal("NextPageToken").as_str()
             ),
             "case {case:?}: got {status}: {body}"
         );

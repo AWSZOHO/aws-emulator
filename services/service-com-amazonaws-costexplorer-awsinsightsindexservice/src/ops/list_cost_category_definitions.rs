@@ -218,11 +218,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // An unreadable cursor is refused with the sentence every paginated read in this
+        // service shares, which names the member that carried it. This operation models no
+        // pagination-token failure of its own, so it travels through the validation
+        // channel.
         let resume_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_next_token(token).ok_or_else(|| {
-                crate::scaffolded::Scaffolded::validation(format!(
-                    "NextToken '{token}' is not a token this service issued"
+                crate::scaffolded::Scaffolded::validation(crate::state::invalid_next_token_refusal(
+                    "NextToken",
                 ))
             })?),
         };

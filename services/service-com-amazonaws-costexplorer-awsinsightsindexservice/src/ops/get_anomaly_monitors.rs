@@ -151,13 +151,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A page resumes at the ARN its cursor names. An unreadable cursor is the one
         // failure this operation models for the member, carrying the sentence every
-        // paginated read in this service shares.
+        // paginated read in this service shares, which names the member that carried it.
         let resume_at = match input.next_page_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_next_token(token).ok_or_else(|| {
                 GetAnomalyMonitorsErrorModeled::InvalidNextTokenException(
                     InvalidNextTokenException {
-                        message: Some(crate::state::INVALID_NEXT_TOKEN_REFUSAL.to_string()),
+                        message: Some(crate::state::invalid_next_token_refusal("NextPageToken")),
                     },
                 )
             })?),

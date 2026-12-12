@@ -190,21 +190,24 @@ async fn every_other_refusal_keeps_the_generic_constraint_report() {
         Case {
             label: "GetDimensionValues with a required member absent",
             operation: "GetDimensionValues",
-            body: json!({"Dimension": "SERVICE"}),
-            path: "timePeriod",
+            body: json!({"TimePeriod": {"Start": "2024-01-01", "End": "2024-02-01"}}),
+            path: "dimension",
         },
         Case {
-            // `TermInYears` targets the `TermInYears` enum (values ONE_YEAR,
-            // THREE_YEARS) and this service words no sentence of its own for it, so the
-            // generic report stands. `GetCostAndUsage`'s `Granularity` used to sit here;
-            // it has its own fixed sentence now (see `granularity_refusal.rs`).
+            // `Metric` targets the `Metric` enum and this service words no sentence of its
+            // own for it, so the generic report stands. `GetReservationPurchaseRecommendation`'s
+            // `TermInYears` used to sit here; that request's own enum members now take the
+            // service's "Invalid <member>. Supported value(s)" sentence, and
+            // `GetCostAndUsage`'s `Granularity` is reported generically again — both in
+            // `granularity_refusal.rs`.
             label: "another operation's enum member, outside its enum",
-            operation: "GetReservationPurchaseRecommendation",
+            operation: "GetCostForecast",
             body: json!({
-                "Service": "Amazon Elastic Compute Cloud - Compute",
-                "TermInYears": "NOT_A_TERM",
+                "TimePeriod": {"Start": "2024-01-01", "End": "2024-02-01"},
+                "Granularity": "MONTHLY",
+                "Metric": "NOT_A_METRIC",
             }),
-            path: "termInYears",
+            path: "metric",
         },
     ];
 

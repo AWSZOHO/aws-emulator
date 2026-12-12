@@ -38,13 +38,20 @@ pub fn parse_year_month_day(value: &str) -> Option<Timestamp> {
     }
 }
 
-/// The refusal a `TimePeriod` member carrying a date no calendar admits is answered with.
+/// The refusal a time-period member carrying something the service cannot read as a date
+/// is answered with.
 ///
-/// The modelled pattern is enforced before a handler runs, so this is reachable only for
-/// a value the pattern admits and the calendar does not. It names the member and the
-/// value the caller sent, because that is what they have to fix.
-pub fn unreadable_time_period_date(member: &str, value: &str) -> String {
-    format!("TimePeriod {member} '{value}' is not a date on the calendar")
+/// Cost Explorer's own sentence: `role` is the member's role in the period it belongs to
+/// (`Start` or `End`), and the rest is fixed text naming the one date format the service
+/// accepts. Between the two the service states the date it read off the member, and this
+/// refusal is reached only when it read none at all — a value the modelled pattern rejects,
+/// or one the pattern admits and no calendar does — so that slot is empty and the two
+/// spaces after the role are part of the sentence here.
+///
+/// One function for both, so the boundary refusal and the handler's cannot drift apart on
+/// the wording of "this is not a date".
+pub fn invalid_time_period_date(role: &str) -> String {
+    format!("{role} time  is invalid. Valid format is: yyyy-MM-dd.")
 }
 
 /// The half-open window a `DateInterval` names: `Start` inclusive, `End` exclusive — "if
@@ -55,10 +62,9 @@ pub fn unreadable_time_period_date(member: &str, value: &str) -> String {
 /// `Err` carries the refusal text for a period that names no window: one whose members
 /// are not dates, and one whose start does not come strictly before its end.
 pub fn time_period_window(period: &DateInterval) -> Result<(Timestamp, Timestamp), String> {
-    let start = parse_year_month_day(&period.start)
-        .ok_or_else(|| unreadable_time_period_date("Start", &period.start))?;
-    let end = parse_year_month_day(&period.end)
-        .ok_or_else(|| unreadable_time_period_date("End", &period.end))?;
+    let start =
+        parse_year_month_day(&period.start).ok_or_else(|| invalid_time_period_date("Start"))?;
+    let end = parse_year_month_day(&period.end).ok_or_else(|| invalid_time_period_date("End"))?;
     if start >= end {
         return Err(INVERTED_TIME_PERIOD_REFUSAL.to_string());
     }

@@ -103,9 +103,9 @@ const MANAGED_MONITOR_LIMIT_REFUSAL: &str = "Limit exceeded on dimensional spend
 /// rejected page size is not echoed.
 const PAGE_SIZE_REFUSAL: &str = "Number of results per page cannot be smaller than 1";
 
-/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with. Fixed text:
-/// the rejected token is not echoed.
-const INVALID_TOKEN_REFUSAL: &str = "Provided token is invalid";
+/// The sentence Cost Explorer refuses a `NextPageToken` it cannot read with: fixed text
+/// around the name of the member that carried it, and nothing of the token.
+const INVALID_TOKEN_REFUSAL: &str = "NextPageToken is invalid";
 
 /// The sentence Cost Explorer refuses a customer managed monitor carrying no
 /// `MonitorSpecification` with. Fixed text: it names the member and the monitor kind in
