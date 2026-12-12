@@ -27,7 +27,11 @@
 //! is accepted, so the application — and everything held for it — stops resolving before
 //! the response is written ([`RegionState::deregister_application`]) and every later call
 //! naming that id answers the condition that the account has no such registered
-//! application ([`no_registered_application`], [`application_not_found_message`]). It is
+//! application ([`no_registered_application`], [`application_not_found_message`]). What
+//! it does not end is the history of the calls already made: a record this service handed
+//! an id out for — an `Operation` or a `ConfigurationCheckOperation` — stays resolvable by
+//! that id, scoped to the registration it was filed against, so a later registration made
+//! under the same id reports none of it. It is
 //! also the one changing call that files NO operation record: its modelled output carries
 //! no `OperationId` and the registration a listing reports records under ends with it, so
 //! a record of it is one neither reader of this store could ever reach.
@@ -2241,10 +2245,22 @@ impl RegionState {
         let Some(run) = self.configuration_check_operations.get(id) else {
             return;
         };
-        let (application_id, check_id) = (run.application_id.clone(), run.check_id.clone());
+        let (application_id, check_id, registration) = (
+            run.application_id.clone(),
+            run.check_id.clone(),
+            run.registration.clone(),
+        );
         // The application is resolved here rather than held on the run, so the rules
-        // judge the configuration as it stands when the run ends.
-        let evaluated = match self.applications.get(&application_id) {
+        // judge the configuration as it stands when the run ends — and it is the
+        // REGISTRATION the run was started against that has to still be there
+        // ([`StoredConfigurationCheckOperation::registration`]), so a run whose subject
+        // was deregistered while it was going reports that whether or not the id has
+        // since been registered again.
+        let evaluated = match self
+            .applications
+            .get(&application_id)
+            .filter(|application| application.app_registry_arn == registration)
+        {
             Some(application) => configuration_check_entry(&check_id)
                 .map(|entry| entry.evaluate(application, arn_region(&application.arn)))
                 .ok_or_else(|| uncatalogued_configuration_check_message(&check_id)),
@@ -2267,26 +2283,29 @@ impl RegionState {
     /// in which one caller sees it gone and another still sees it.
     ///
     /// What was held FOR that registration goes with it: its tags and the resource
-    /// permissions granted on it, both keyed by its ARN, and the configuration check runs
-    /// that inspected it, which describe a configuration that no longer exists. What is
+    /// permissions granted on it, both keyed by its ARN. What is
     /// held PER RESOURCE goes for every resource of the registration — the application's
     /// own ARN and the ARNs of the resources DERIVED from it
     /// ([`StoredApplication::resource_arns`]) — since a database or a component cannot
     /// outlive the registration it came from and neither can what was tagged or granted on
     /// it.
     ///
-    /// Its `Operation` records STAY: they are the history of calls already made, which
-    /// `GetOperation` resolves by the ids those calls handed out and
-    /// [`MAX_RETAINED_OPERATIONS`] bounds — and they stay the records of the registration
-    /// they were filed against, which has ended, so no later registration made under the
-    /// same id reports them as its own ([`Self::operations_for`]). The deregistration
-    /// itself files none: with the registration gone there is no listing that could report
-    /// such a record, and the call hands out no id to resolve it by, so one would be
-    /// history no caller could ever read.
+    /// Its OPERATION records STAY, of both kinds: the `Operation`s `GetOperation` resolves
+    /// and the `ConfigurationCheckOperation`s `GetConfigurationCheckOperation` resolves are
+    /// alike the history of calls already made, which each reader resolves by the ids those
+    /// calls handed out and [`MAX_RETAINED_OPERATIONS`] bounds — and they stay the records
+    /// of the registration they were filed against, which has ended, so no later
+    /// registration made under the same id reports them as its own
+    /// ([`Self::operations_for`], [`Self::configuration_check_operations_for`]). A check
+    /// run that had not finished when the registration ended therefore settles as a run
+    /// whose subject stopped existing ([`configuration_check_subject_gone_message`])
+    /// instead of vanishing, so an id this service handed out never stops naming a record.
+    /// The deregistration itself files none: with the registration gone there is no listing
+    /// that could report such a record, and the call hands out no id to resolve it by, so
+    /// one would be history no caller could ever read.
     pub fn deregister_application(&mut self, application_id: &str) -> Option<StoredApplication> {
         let application = self.applications.remove(application_id)?;
         let destroyed = application.resource_arns(arn_region(&application.arn));
-        self.forget_configuration_checks_for(application_id);
         self.forget_destroyed(destroyed);
         Some(application)
     }
@@ -2903,7 +2922,7 @@ impl RegionState {
             .collect()
     }
 
-    /// File a configuration check operation for `check_id` against `application_id` and
+    /// File a configuration check operation for `check_id` against `application` and
     /// return the record, so the caller reports the SAME thing a later
     /// `GetConfigurationCheckOperation` reads.
     ///
@@ -2913,15 +2932,23 @@ impl RegionState {
     /// [`StoredConfigurationCheckOperation::settle`] materialises that transition once
     /// the clock reaches it. The id is a fresh UUID, which is what the model's
     /// `OperationId` pattern describes.
+    ///
+    /// Takes the application rather than its id for the reason [`Self::record_operation`]
+    /// does: the record names the REGISTRATION it was started against as well as the id
+    /// ([`StoredConfigurationCheckOperation::registration`]).
     pub fn record_configuration_check(
         &mut self,
-        application_id: &str,
+        application: &StoredApplication,
         check_id: &str,
         now: SystemTime,
     ) -> StoredConfigurationCheckOperation {
         let record = StoredConfigurationCheckOperation {
             id: new_operation_id(),
-            application_id: application_id.to_string(),
+            application_id: application.id.clone(),
+            // The registration the run was started against, by the identity that is
+            // minted per registration rather than by the id it reused
+            // ([`StoredConfigurationCheckOperation::registration`]).
+            registration: application.app_registry_arn.clone(),
             check_id: check_id.to_string(),
             status: OPERATION_STATUS_INPROGRESS.to_string(),
             // `StatusMessage` explains a non-success status; a check that is still
@@ -2960,6 +2987,11 @@ impl RegionState {
     /// The configuration check operation for `check_id` that is still running against
     /// `application_id`, if one is.
     ///
+    /// Scoped to the registration that id currently names, for the reason
+    /// [`Self::configuration_check_operations_for`] gives: a run started against a
+    /// registration that has ended is no work under way on the application registered
+    /// under that id now.
+    ///
     /// Call [`Self::settle`] first, so a check whose terminal status the clock already
     /// owes does not read as running.
     pub fn configuration_check_in_progress(
@@ -2967,8 +2999,9 @@ impl RegionState {
         application_id: &str,
         check_id: &str,
     ) -> Option<&StoredConfigurationCheckOperation> {
+        let registration = &self.applications.get(application_id)?.app_registry_arn;
         self.configuration_check_operations.values().find(|record| {
-            record.application_id == application_id
+            record.registration == *registration
                 && record.check_id == check_id
                 && record.status == OPERATION_STATUS_INPROGRESS
         })
@@ -2986,6 +3019,15 @@ impl RegionState {
     /// records started in the same instant are ordered by their ids, so the choice is
     /// deterministic. `false` is `ALL_OPERATIONS`: every record, nothing collapsed.
     ///
+    /// A record names the REGISTRATION the call that started it ran against
+    /// ([`StoredConfigurationCheckOperation::registration`]), so the records of an
+    /// application are the ones started against the registration this id currently names,
+    /// exactly as [`Self::operations_for`] joins the operation records — which is what
+    /// keeps a registration from inheriting the runs of a dead one made under the same id.
+    /// Those runs are not destroyed: they are the history of calls already made, which
+    /// `GetConfigurationCheckOperation` resolves by id and [`MAX_RETAINED_OPERATIONS`]
+    /// bounds.
+    ///
     /// Call [`Self::settle`] first, so a record whose terminal status the clock already
     /// owes is reported in it.
     pub fn configuration_check_operations_for(
@@ -2993,10 +3035,13 @@ impl RegionState {
         application_id: &str,
         latest_per_check: bool,
     ) -> Vec<&StoredConfigurationCheckOperation> {
+        let Some(application) = self.applications.get(application_id) else {
+            return Vec::new();
+        };
         let mine = self
             .configuration_check_operations
             .values()
-            .filter(|record| record.application_id == application_id);
+            .filter(|record| record.registration == application.app_registry_arn);
         if !latest_per_check {
             return mine.collect();
         }
@@ -3018,15 +3063,6 @@ impl RegionState {
             latest.into_values().collect();
         kept.sort_by(|left, right| left.id.cmp(&right.id));
         kept
-    }
-
-    /// Drop every configuration check operation filed against `application_id`, and with
-    /// it every result those runs produced — used when a deregistration completes, since
-    /// a check run reports the configuration of an application that no longer exists and
-    /// nothing else would ever reclaim it.
-    pub fn forget_configuration_checks_for(&mut self, application_id: &str) {
-        self.configuration_check_operations
-            .retain(|_, record| record.application_id != application_id);
     }
 }
 

@@ -2,10 +2,12 @@
 
 //! @op ListConfigurationCheckOperations
 //!
-//! Reports the configuration check operations filed against one registered application
+//! Reports the configuration check operations started against one registered application
 //! in the Region the request was signed for: the records `StartConfigurationChecks`
 //! wrote and `GetConfigurationCheckOperation` reads back, projected by
-//! [`crate::state::StoredConfigurationCheckOperation::view`]. `ListMode` chooses
+//! [`crate::state::StoredConfigurationCheckOperation::view`] — those of the registration
+//! that `ApplicationId` names now, so a registration made under a reused id reports its
+//! own runs alone. `ListMode` chooses
 //! between every run (`ALL_OPERATIONS`) and the latest run of each check
 //! (`LATEST_PER_CHECK`, see
 //! [`crate::state::RegionState::configuration_check_operations_for`]), `Filters` narrow

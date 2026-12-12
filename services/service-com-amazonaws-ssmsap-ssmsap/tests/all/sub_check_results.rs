@@ -786,11 +786,12 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     }
 }
 
-/// RULE: a result is forgotten exactly when the run that produced it is — deregistering
-/// the application drops its runs, so neither reader resolves their ids afterwards, while
-/// another application's results are untouched.
+/// RULE: a result is forgotten exactly when the run that produced it is — and a run is
+/// the history of a call already made rather than part of the registration it inspected,
+/// so deregistering the application forgets neither: both readers keep resolving the ids
+/// of the runs it had, exactly as they do for an application nobody deregistered.
 #[tokio::test]
-async fn deregistering_an_application_forgets_its_results() {
+async fn deregistering_an_application_keeps_the_results_its_runs_produced() {
     let emulator = Emulator::new();
     emulator.with_application("HDB-GONE").await;
     emulator.with_application("HDB-STAYS").await;
@@ -815,26 +816,24 @@ async fn deregistering_an_application_forgets_its_results() {
         deregistered.status, 200,
         "expected 200 from DeregisterApplication, got {deregistered:?}"
     );
-    // The deregistration is asynchronous: the runs are dropped with the application, when
-    // the removal the clock owes it falls due.
-    settle().await;
 
+    // The runs had already finished, so nothing is owed to either of them: what the
+    // deregistration may not do is retract the ids this service handed out.
     for (application_id, operation_id, sub_check_result_id) in &runs {
-        let expected = if *application_id == "HDB-GONE" { 400 } else { 200 };
         let run = emulator
             .list_sub_check_results(json!({"OperationId": operation_id}))
             .await;
         assert_eq!(
-            run.status, expected,
-            "case {application_id:?}: expected {expected} from the run listing, got {}: {:?}",
+            run.status, 200,
+            "case {application_id:?}: expected 200 from the run listing, got {}: {:?}",
             run.status, run.body
         );
         let rules = emulator
             .list_rule_results(json!({"SubCheckResultId": sub_check_result_id}))
             .await;
         assert_eq!(
-            rules.status, expected,
-            "case {application_id:?}: expected {expected} from the rule listing, got {}: {:?}",
+            rules.status, 200,
+            "case {application_id:?}: expected 200 from the rule listing, got {}: {:?}",
             rules.status, rules.body
         );
     }

@@ -4,11 +4,15 @@
 //!
 //! Ends the registration of an application: the call is accepted only for an application
 //! this account has registered in this Region, and that registration stops existing at the
-//! instant it is accepted — the record, the tags held for its ARN, the resource
-//! permissions granted on it and the configuration check runs that inspected it all stop
+//! instant it is accepted — the record, the tags held for its ARN and the resource
+//! permissions granted on it all stop
 //! resolving before the response is written, so every later read or mutation of that id is
 //! refused as naming no registered application. The operation records of calls already
-//! made survive, since they are the history `GetOperation` resolves by id — and this call
+//! made survive, the `Operation`s `GetOperation` resolves by id and the
+//! `ConfigurationCheckOperation`s `GetConfigurationCheckOperation` resolves by id alike,
+//! each scoped to the registration it was filed against so a later one made under the same
+//! id reports none of them; a check run that had not finished reaches the modelled failure
+//! status saying the application it was started against is no longer registered. This call
 //! files no record of its own: its modelled output carries no `OperationId` and the
 //! registration a listing would report such a record under ends here, so nothing could
 //! ever report it.

@@ -406,8 +406,9 @@ async fn a_deregistration_takes_the_application_out_of_every_path_at_once() {
             }
         }
 
-        // What is held FOR the registration while it exists: its tags, and a
-        // configuration check run that inspected it. A run can only be started against an
+        // What is held FOR the registration while it exists: its tags. A configuration
+        // check run is started beside them, which is history of a call rather than
+        // something held for the registration — a run can only be started against an
         // application whose registration has completed, so the row that deregisters one
         // still registering starts none.
         let tags_before = list_tags_in_region(&emulator, REGION, &expected_arn(case.id)).await;
@@ -504,10 +505,9 @@ async fn a_deregistration_takes_the_application_out_of_every_path_at_once() {
         for run in &check_runs {
             let reply = emulator.get_check(run).await;
             assert_eq!(
-                (reply.status, reply.code()),
-                (400, VALIDATION_EXCEPTION),
-                "case {label:?}: the run {run:?} that inspected it stops resolving, got \
-                 {reply:?}"
+                reply.status, 200,
+                "case {label:?}: the run {run:?} is the record of a call already made, which \
+                 the deregistration keeps, got {reply:?}"
             );
         }
 

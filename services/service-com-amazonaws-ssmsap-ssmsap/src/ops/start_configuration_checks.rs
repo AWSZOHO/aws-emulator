@@ -253,7 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for check in &checks {
             started.push(
                 region_state
-                    .record_configuration_check(&application_id, check, now)
+                    .record_configuration_check(&application, check, now)
                     .view(),
             );
         }

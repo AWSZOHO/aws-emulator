@@ -787,8 +787,9 @@ impl StoredRuleResult {
 ///
 /// A sub-check result belongs to the check operation that ran it
 /// ([`StoredConfigurationCheckOperation::sub_check_results`]), so it lives and dies with
-/// that record: deregistering the application forgets the operation and with it every
-/// sub-check result and rule result the run produced.
+/// that record: it is forgotten exactly when the run that produced it is, and a run is
+/// history of a call already made rather than part of the registration it inspected, so
+/// deregistering that application forgets neither.
 #[derive(Debug, Clone)]
 pub struct StoredSubCheckResult {
     /// The `SubCheckResultId`, a UUID — the form the model's pattern describes.
@@ -841,6 +842,21 @@ pub struct StoredConfigurationCheckOperation {
     pub id: String,
     /// The `ApplicationId` of the application the check was started against.
     pub application_id: String,
+    /// WHICH registration this run was started against: the ARN of the AppRegistry
+    /// application assigned when that application was registered
+    /// ([`StoredApplication::app_registry_arn`]). Not a modelled member — the record
+    /// reports the application, not the registration — and nothing but the joins below
+    /// read it.
+    ///
+    /// Held for the reason [`StoredOperation::registration`] gives, and read the same way:
+    /// an `ApplicationId` is free again the instant a deregistration completes, so the id
+    /// this record names does not tell the registration it was started against apart from
+    /// a later one made under the same id, while the AppRegistry application is minted per
+    /// registration and never reassigned. That is what scopes a listing to the records of
+    /// the registration it is about ([`RegionState::configuration_check_operations_for`])
+    /// and what decides whether the subject of a run that is still going still exists
+    /// ([`RegionState::settle`]).
+    pub registration: String,
     /// A `ConfigurationCheckType` value (see
     /// [`crate::ops::types::CONFIGURATION_CHECK_TYPE_VALUES`]).
     pub check_id: String,

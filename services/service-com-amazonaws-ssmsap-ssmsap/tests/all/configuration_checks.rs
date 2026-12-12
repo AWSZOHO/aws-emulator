@@ -726,7 +726,7 @@ async fn an_operation_id_that_names_no_configuration_check_is_refused() {
 }
 
 #[tokio::test]
-async fn deregistering_an_application_forgets_its_configuration_checks() {
+async fn deregistering_an_application_keeps_its_configuration_check_records() {
     let emulator = Emulator::new();
     emulator.with_application("HDB-TEST").await;
     emulator.with_application("survivor").await;
@@ -756,17 +756,48 @@ async fn deregistering_an_application_forgets_its_configuration_checks() {
         "expected 200 from DeregisterApplication, got {deregistered:?}"
     );
 
-    // The registration ended when the call was accepted, so the runs that inspected it
-    // are gone at that instant; the other application's run is untouched.
+    // The registration ended when the call was accepted, but a run is the record of a
+    // call already made: every id the starts handed out still names a record, the
+    // deregistered application's included (what such a run then settles as is pinned by
+    // `tests/all/configuration_checks_outlive_registration.rs`).
     for (application, id) in &ids {
         let reply = emulator.get_check(id).await;
-        let expected = if *application == "HDB-TEST" { 400 } else { 200 };
         assert_eq!(
-            reply.status, expected,
-            "case {application:?}/{id:?}: expected {expected}, got {}: {:?}",
+            reply.status, 200,
+            "case {application:?}/{id:?}: expected 200, got {}: {:?}",
             reply.status, reply.body
         );
+        assert_eq!(
+            string_field(&read_record(&reply), "Id"),
+            *id,
+            "case {application:?}/{id:?}: the record read back is the one the start filed, \
+             got {reply:?}"
+        );
     }
+
+    // The LISTING is another matter: it is scoped to a registered application, so the
+    // deregistered id is refused as not found while the survivor's runs are reported.
+    let refused = emulator
+        .send(
+            "/list-configuration-check-operations",
+            json!({"ApplicationId": "HDB-TEST"}),
+        )
+        .await;
+    assert_eq!(
+        (refused.status, refused.code()),
+        (404, RESOURCE_NOT_FOUND),
+        "a listing scoped to a deregistered id is refused as not found, got {refused:?}"
+    );
+    let listed = emulator
+        .send(
+            "/list-configuration-check-operations",
+            json!({"ApplicationId": "survivor"}),
+        )
+        .await;
+    assert_eq!(
+        listed.status, 200,
+        "expected 200 from the survivor's listing, got {listed:?}"
+    );
 }
 
 #[tokio::test]
