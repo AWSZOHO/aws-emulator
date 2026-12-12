@@ -129,22 +129,19 @@ use aws_smithy_types::body::SdkBody;
 use ::rustls::client::{danger as handshake_signatures};
 use ::rustls::server::{danger as client_certificates};
 
-use crate::state::{
-    ComAmazonawsApigatewayBackplanecontrolserviceState as ApiGatewayState, DomainNameEntry,
-};
+use crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState as ApiGatewayState;
 
 /// Which api, stage and resource path a request addressed to this domain name reaches, and
 /// which hosts address the record at all — the one reading this socket and the data plane
 /// that serves the relayed request share.
 use super::invoke::custom_domain_arrival;
 
-/// The most truststore bytes this socket reads into the process per connection.
-///
-/// CHOSEN by this emulator rather than read off a published quota, and the same ceiling the
-/// sibling trust-store reader applies: a CA bundle is on the order of a kilobyte per
-/// certificate, and the read is RANGED to this, so a larger object is read as a truststore
-/// nothing could be trusted from rather than buffered whole.
-const MAX_TRUSTSTORE_BYTES: usize = 1_048_576;
+/// WHERE the mutual-TLS truststore of a record is, and how many of its bytes are read: the
+/// one reading of `mutualTlsAuthentication`'s own address that the control plane processing
+/// the truststore and this socket enforcing it share.
+use crate::state::mutual_tls_truststore::{
+    truststore_location, TruststoreLocation, MAX_TRUSTSTORE_BYTES,
+};
 
 /// How many request BODIES this socket reads at once across every custom domain name's
 /// address: the core's own HTTP in-flight cap, one permit per request, taken before a byte of
@@ -275,14 +272,6 @@ struct ConnectionPlan {
     /// Where the mutual-TLS truststore is, for a record that enforces mutual TLS: the
     /// `s3://bucket/key` of `truststoreUri` and the `truststoreVersion` beside it.
     truststore: Option<TruststoreLocation>,
-}
-
-/// The address of a mutual-TLS truststore object, as `mutualTlsAuthentication` names it.
-#[derive(Debug, Clone)]
-struct TruststoreLocation {
-    bucket: String,
-    key: String,
-    version: Option<String>,
 }
 
 impl CustomDomainSocket {
@@ -520,31 +509,6 @@ impl CustomDomainSocket {
             .into_iter()
             .collect()
     }
-}
-
-/// Where the mutual-TLS truststore of `record` is, or `None` for a record that enforces no
-/// mutual TLS.
-///
-/// `truststoreUri` is "an Amazon S3 URL that specifies the truststore for mutual TLS
-/// authentication, for example `s3://bucket-name/key-name`", so the bucket is the host of
-/// that URL and the key is the path under it; anything that is not such a URL addresses no
-/// object and enforces nothing.
-fn truststore_location(record: &DomainNameEntry) -> Option<TruststoreLocation> {
-    let authentication = record.mutual_tls_authentication.as_ref()?;
-    let uri = authentication.truststore_uri.as_deref()?.trim();
-    let (bucket, key) = uri.strip_prefix("s3://")?.split_once('/')?;
-    if bucket.is_empty() || key.is_empty() {
-        return None;
-    }
-    Some(TruststoreLocation {
-        bucket: bucket.to_string(),
-        key: key.to_string(),
-        version: authentication
-            .truststore_version
-            .as_ref()
-            .map(|version| version.trim().to_string())
-            .filter(|version| !version.is_empty()),
-    })
 }
 
 /// Every PEM certificate block of `body`, as the DER a handshake validates against.

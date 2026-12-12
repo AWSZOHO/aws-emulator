@@ -211,6 +211,14 @@ http-body-util = "0.1"
 rustls = { workspace = true }
 rustls-pemfile = "2"
 tokio-rustls = "0.26"
+# Reads the X.509 CERTIFICATES of that truststore as certificates: the subject a
+# `truststoreWarnings` entry names an invalid certificate authority by, and the validity
+# period that decides whether it is one, come from the maintained X.509 reader this tree
+# parses a certificate with (`state::mutual_tls_truststore`) rather than from DER taken apart
+# here. The version the sibling certificate-manager and private-CA services read
+# certificates with; the suite that reads a `GenerateClientCertificate` body parses it
+# through this declaration too.
+x509-cert = "0.2"
 # Writes the values of the XML document an `AWS` integration to a QUERY api answers a call
 # its execution role may not make with (`service::invoke::aws_integration::sns`): the
 # maintained coder for that format, so a role ARN or a resource ARN a caller configured
@@ -334,12 +342,11 @@ service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # suite uses.
 aws-sigv4 = { workspace = true }
 aws-credential-types = { workspace = true }
-# Reads the X.509 certificate `GenerateClientCertificate` reports in its
+# Reads the RSA key inside the X.509 certificate `GenerateClientCertificate` reports in its
 # `pemEncodedCertificate`, so the suite asserts the certificate's own signature and key
-# algorithms as a client parsing the member sees them rather than by matching bytes:
-# `x509-cert` for the certificate and its `SubjectPublicKeyInfo`, `pkcs1` for the RSA key
-# inside it. The versions the sibling certificate-manager service reads certificates with.
-x509-cert = "0.2"
+# algorithms as a client parsing the member sees them rather than by matching bytes. The
+# certificate itself is read with `x509-cert`, a runtime dependency above. The version the
+# sibling certificate-manager service reads a key with.
 pkcs1 = "0.7"
 
 [lints]

@@ -551,6 +551,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
+        // The TRUSTSTORE this record's mutual TLS is configured with is PROCESSED here, before
+        // the store is reached: `truststoreWarnings` is "a list of warnings that API Gateway
+        // returns while processing your truststore", so the object the configuration addresses
+        // is read and its certificate authorities are checked once, when the configuration is
+        // accepted, and every later read of the record reports what that processing found.
+        // Reading an object cannot be done while the store is held; see
+        // `crate::state::mutual_tls_truststore`.
+        let truststore_warnings = crate::state::mutual_tls_truststore::truststore_warnings(
+            ctx.callback(),
+            &region,
+            input
+                .mutual_tls_authentication
+                .as_ref()
+                .and_then(|requested| requested.truststore_uri.as_deref()),
+            input
+                .mutual_tls_authentication
+                .as_ref()
+                .and_then(|requested| requested.truststore_version.as_deref()),
+        )
+        .await;
+
         // The ADDRESS a REGIONAL domain name is served at, opened BEFORE the store is locked
         // because opening a socket is asynchronous. `regionalDomainName` is a DNS host name a
         // client points a DNS record AT, so what the record publishes is the name composed
@@ -664,11 +685,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MutualTlsAuthentication {
                     truststore_uri: requested.truststore_uri,
                     truststore_version: requested.truststore_version,
-                    // The warnings are what AWS reports about certificates in the
-                    // truststore it could not read. The truststore is an S3 object this
-                    // emulator does not fetch, so nothing read one and there is nothing
-                    // to warn about.
-                    truststore_warnings: None,
+                    // What processing the truststore found: one warning per certificate
+                    // authority in the bundle that is not valid, and NO member at all when
+                    // every one of them is — "invalid certificates produce warnings", so a
+                    // clean truststore has nothing to report. See
+                    // `crate::state::mutual_tls_truststore`.
+                    truststore_warnings,
                 }
             }),
             ownership_verification_certificate_arn: input.ownership_verification_certificate_arn,

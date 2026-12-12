@@ -295,7 +295,10 @@ fn apply_patch(entry: &mut DomainNameEntry, patch: &Patch) -> Result<(), PatchFa
 ///
 /// `truststoreWarnings` is not among its patchable members: the warnings are what the
 /// service reports about the certificates in the truststore, not a setting a caller
-/// writes.
+/// writes. A patch that configures the truststore DROPS them, because they are what
+/// processing the previous truststore found; what processing the configured one finds is
+/// written back by the handler, which is the only place an object can be read (see
+/// [`crate::state::mutual_tls_truststore`]).
 fn apply_mutual_tls_patch(entry: &mut DomainNameEntry, patch: &Patch) -> Result<(), PatchFailure> {
     let mut authentication = entry.mutual_tls_authentication.clone().unwrap_or_default();
     // The structure's own members are addressed the way a top-level member is, with the
@@ -314,14 +317,22 @@ fn apply_mutual_tls_patch(entry: &mut DomainNameEntry, patch: &Patch) -> Result<
         }
         _ => return Err(patch.unsupported_path()),
     }
+    authentication.truststore_warnings = None;
     // A structure with no member set is no configuration at all: a record that carried no
     // mutual TLS authentication and whose only patch CLEARED a member of it reports none,
     // rather than an empty structure a create could never have stored.
     entry.mutual_tls_authentication = (authentication.truststore_uri.is_some()
-        || authentication.truststore_version.is_some()
-        || authentication.truststore_warnings.is_some())
+        || authentication.truststore_version.is_some())
     .then_some(authentication);
     Ok(())
+}
+
+/// Whether `patches` CONFIGURES the record's mutual-TLS truststore — the one thing that makes
+/// the service process a truststore again.
+fn configures_the_truststore(patches: &[Patch]) -> bool {
+    patches
+        .iter()
+        .any(|patch| patch.member() == "mutualTlsAuthentication")
 }
 
 /// Apply one patch that reaches into the `endpointConfiguration` structure.
@@ -630,7 +641,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the store is held. The probe applies the same patches to a copy of the stored record
         // and reads what they leave; a list this operation goes on to refuse drops the socket
         // handle, which closes the port again.
-        let (migrates_to_regional, configured_certificates) = {
+        let (migrates_to_regional, configured_certificates, configured_truststore) = {
             let store = state.lock();
             match store.domain_names.get(&key) {
                 Some(record) => {
@@ -644,14 +655,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             endpoint_types(&probe) != served_by
                                 && crate::state::is_regional_domain_name(&probe),
                             newly_referenced_certificates(record, &probe),
+                            probe.mutual_tls_authentication.clone(),
                         ),
                         // A list that cannot be applied at all is refused below, by the one
                         // application of it that answers the caller.
-                        Err(_) => (false, Vec::new()),
+                        Err(_) => (false, Vec::new(), None),
                     }
                 }
-                None => (false, Vec::new()),
+                None => (false, Vec::new(), None),
             }
+        };
+
+        // An update that CONFIGURES the truststore makes the service process it again:
+        // `truststoreWarnings` is "a list of warnings that API Gateway returns while
+        // processing your truststore", so the object the patched configuration addresses is
+        // read and its certificate authorities are checked, and what that finds replaces what
+        // processing the previous truststore found. Read before the store is locked, like the
+        // certificate resolution above, because an object cannot be read while it is held; an
+        // update that leaves the configuration alone processes nothing and the record keeps
+        // the warnings it carries. See `crate::state::mutual_tls_truststore`.
+        let truststore_warnings = if configures_the_truststore(&patches) {
+            Some(
+                crate::state::mutual_tls_truststore::truststore_warnings(
+                    ctx.callback(),
+                    &region,
+                    configured_truststore
+                        .as_ref()
+                        .and_then(|configured| configured.truststore_uri.as_deref()),
+                    configured_truststore
+                        .as_ref()
+                        .and_then(|configured| configured.truststore_version.as_deref()),
+                )
+                .await,
+            )
+        } else {
+            None
         };
 
         // The same precondition `CreateDomainName` resolves: a certificate this update would
@@ -718,6 +756,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let served_by = endpoint_types(&updated);
         for patch in &patches {
             apply_patch(&mut updated, patch).map_err(patch_failure)?;
+        }
+        // What processing the configured truststore found, on the record the patches left: the
+        // warnings are the service's own report on that truststore, so they are written where
+        // the configuration the read was made for ended up and nowhere else.
+        if let Some(found) = truststore_warnings {
+            if let Some(authentication) = updated.mutual_tls_authentication.as_mut() {
+                authentication.truststore_warnings = found;
+            }
         }
         // The PATCHED record is held to the pairing its own members publish:
         // `endpointAccessMode` is only available on a record whose `securityPolicy` admits
