@@ -246,12 +246,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If an ipynb file with the same name already exists in the workgroup, throws an
         // error": a second import under that name would either replace a notebook this
-        // call never imported or report success for one it did not create.
+        // call never imported or report success for one it did not create. The same class
+        // the create states for a name already taken
+        // (`crate::state::notebook_name_taken`), so both report it identically.
         if store.notebooks.holds_name(&input.work_group, &input.name) {
-            return Err(invalid_request(crate::state::notebook_name_exists(
-                &input.work_group,
-                &input.name,
-            )));
+            return Err(crate::state::notebook_name_taken());
         }
 
         if store.notebooks.would_exceed_capacity(payload.len()) {

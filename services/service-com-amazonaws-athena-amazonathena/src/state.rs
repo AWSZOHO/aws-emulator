@@ -2847,6 +2847,21 @@ pub fn work_group_disabled(name: &str) -> String {
 /// breaks its modelled constraint is refused whole with, before any id is resolved.
 pub const ERROR_CODE_INVALID_INPUT: &str = "INVALID_INPUT";
 
+/// The error code of a refusal whose cause is the REQUEST AS A WHOLE rather than one value
+/// in it: work the service will not perform in the state the account or the addressed
+/// resource is in — a resource of that name already held where the operation would have
+/// minted one, a grant asked for over a resource that is not running.
+///
+/// RECORDED, per class, exactly as every other code of this service is: the model enumerates
+/// no `AthenaErrorCode` token
+/// (`smithy_query(query="shape",shape="InvalidRequestException,ErrorCode",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`
+/// reports `@length 1..256` and nothing else), so a class carries the token Athena answers
+/// IT with, and no handler may pick a token for a class on its own: the token is paired with
+/// that class's sentence where the class is worded ([`notebook_name_taken`],
+/// [`session_endpoint_not_available`]). Distinct from [`ERROR_CODE_INVALID_INPUT`], which
+/// says a VALUE the request carried is to be repaired locally.
+pub const ERROR_CODE_INVALID_REQUEST: &str = "INVALID_REQUEST";
+
 /// The error code of a refusal whose cause is that the `QueryExecutionId` names no
 /// execution this account minted: its own class, so a poller can tell a permanent miss
 /// from any other bad request and stop.

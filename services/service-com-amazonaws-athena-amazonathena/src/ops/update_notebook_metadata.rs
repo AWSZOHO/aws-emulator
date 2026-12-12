@@ -192,10 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .notebooks
             .holds_name_other_than(&work_group, &input.name, &input.notebook_id)
         {
-            return Err(invalid_request(crate::state::notebook_name_exists(
-                &work_group,
-                &input.name,
-            )));
+            return Err(crate::state::notebook_name_taken());
         }
 
         let Some(record) = store.notebooks.notebook_mut(&input.notebook_id) else {

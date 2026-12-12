@@ -579,7 +579,7 @@ async fn an_import_needs_a_spark_enabled_workgroup_that_holds_the_name_free() {
             "a name the workgroup already holds a notebook under",
             SPARK_WORK_GROUP,
             "taken.ipynb",
-            state::notebook_name_exists(SPARK_WORK_GROUP, "taken.ipynb"),
+            state::NOTEBOOK_ALREADY_EXISTS.to_string(),
         ),
     ];
 
@@ -778,7 +778,7 @@ async fn the_emulator_holds_at_most_its_notebook_bound() {
     );
     assert_eq!(
         error_message(&listed),
-        state::notebook_name_exists(SPARK_WORK_GROUP, "bulk-0.ipynb"),
+        state::NOTEBOOK_ALREADY_EXISTS,
         "expected the name to still be taken, got {listed:?}"
     );
 }

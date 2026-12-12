@@ -21,7 +21,7 @@
 //! The SENTENCE is AWS's own validation wording — `N validation error(s) detected: ` over one
 //! clause per broken constraint, each naming the member and the requirement — which
 //! `service_common::validation_message` renders from the violations the framework hands over,
-//! so neither the envelope nor any requirement is spelled here. Four renderings are this
+//! so neither the envelope nor any requirement is spelled here. Five renderings are this
 //! service's own, and they are all this file chooses:
 //!
 //! * a clause states NO value: the member and the requirement it broke, never the bytes the
@@ -38,7 +38,16 @@
 //!   model declares them: the values are held keyed on their own text, so the set is
 //!   enumerated out of that table. For `EncryptionOption`, declared `SSE_S3`, `SSE_KMS`,
 //!   `CSE_KMS` (`smithy_query(query="shape",shape="EncryptionOption")`), that is `CSE_KMS`,
-//!   `SSE_KMS`, `SSE_S3`.
+//!   `SSE_KMS`, `SSE_S3`;
+//! * a constraint one ELEMENT of a list broke is stated at the LIST MEMBER, carrying the
+//!   element shape's WHOLE declared constraint set nested inside `Member must satisfy
+//!   constraint: [ … ]` — never at the `<member>.<position>.member` path the walk reports it
+//!   at, and never the one constraint that happened to fail. The set is a property of the
+//!   MODEL rather than of one request (a refusal carries only what the value broke), so it is
+//!   read off this service's own operation input schemas ([`INPUT_SCHEMAS`]), where codegen
+//!   attaches a collection member's element constraints. Two offending elements of one list,
+//!   and two constraints of one element, are therefore ONE validation error about one member.
+//!   A constraint on the list ITSELF (its `@length`) keeps its own clause and its own path.
 //!
 //! One kind of broken bound is NOT stated in that envelope at all: a bound the service also
 //! states as a RULE of its own is reported as that rule, in the service's own sentence for it
@@ -109,6 +118,104 @@ const ERROR_CODE_MEMBER: &str = "ErrorCode";
 /// and its `@range`.
 const TARGET_DPUS_MEMBER: &str = "targetDpus";
 
+/// Every operation INPUT shape of this service, as the schemas codegen derives from the
+/// Smithy model.
+///
+/// What they are read for: a constraint one ELEMENT of a list broke is stated at the list
+/// member carrying the element shape's WHOLE declared set, and that set is a property of the
+/// model rather than of one request — a refusal carries only the constraints a value actually
+/// broke. Codegen attaches a collection member's element constraints to that member's schema,
+/// which is where the shared rendering reads them and where the walk read them to refuse the
+/// request.
+///
+/// ALL of them, not the ones one refusal happens to name: the rule holds for every
+/// constrained collection of every operation. `grep -h 'super::types::.*_INPUT_SCHEMA'
+/// src/ops/*.rs` names exactly these, one per operation file; one missing from this list is
+/// not a wrong clause, only a clause stating the constraint that failed at the element's own
+/// path.
+const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = {
+    use crate::ops::types;
+
+    &[
+        types::BATCH_GET_NAMED_QUERY_INPUT_SCHEMA,
+        types::BATCH_GET_PREPARED_STATEMENT_INPUT_SCHEMA,
+        types::BATCH_GET_QUERY_EXECUTION_INPUT_SCHEMA,
+        types::CANCEL_CAPACITY_RESERVATION_INPUT_SCHEMA,
+        types::CREATE_CAPACITY_RESERVATION_INPUT_SCHEMA,
+        types::CREATE_DATA_CATALOG_INPUT_SCHEMA,
+        types::CREATE_NAMED_QUERY_INPUT_SCHEMA,
+        types::CREATE_NOTEBOOK_INPUT_SCHEMA,
+        types::CREATE_PREPARED_STATEMENT_INPUT_SCHEMA,
+        types::CREATE_PRESIGNED_NOTEBOOK_URL_INPUT_SCHEMA,
+        types::CREATE_SYSTEM_TABLE_CONFIGURATION_INPUT_SCHEMA,
+        types::CREATE_WORK_GROUP_INPUT_SCHEMA,
+        types::DELETE_CAPACITY_RESERVATION_INPUT_SCHEMA,
+        types::DELETE_DATA_CATALOG_INPUT_SCHEMA,
+        types::DELETE_NAMED_QUERY_INPUT_SCHEMA,
+        types::DELETE_NOTEBOOK_INPUT_SCHEMA,
+        types::DELETE_PREPARED_STATEMENT_INPUT_SCHEMA,
+        types::DELETE_SYSTEM_TABLE_CONFIGURATION_INPUT_SCHEMA,
+        types::DELETE_WORK_GROUP_INPUT_SCHEMA,
+        types::EXPORT_NOTEBOOK_INPUT_SCHEMA,
+        types::GET_CALCULATION_EXECUTION_CODE_INPUT_SCHEMA,
+        types::GET_CALCULATION_EXECUTION_INPUT_SCHEMA,
+        types::GET_CALCULATION_EXECUTION_STATUS_INPUT_SCHEMA,
+        types::GET_CAPACITY_ASSIGNMENT_CONFIGURATION_INPUT_SCHEMA,
+        types::GET_CAPACITY_RESERVATION_INPUT_SCHEMA,
+        types::GET_DATABASE_INPUT_SCHEMA,
+        types::GET_DATA_CATALOG_INPUT_SCHEMA,
+        types::GET_NAMED_QUERY_INPUT_SCHEMA,
+        types::GET_NOTEBOOK_METADATA_INPUT_SCHEMA,
+        types::GET_PREPARED_STATEMENT_INPUT_SCHEMA,
+        types::GET_QUERY_EXECUTION_INPUT_SCHEMA,
+        types::GET_QUERY_RESULTS_INPUT_SCHEMA,
+        types::GET_QUERY_RESULT_STREAM_INPUT_SCHEMA,
+        types::GET_QUERY_RUNTIME_STATISTICS_INPUT_SCHEMA,
+        types::GET_RESOURCE_DASHBOARD_INPUT_SCHEMA,
+        types::GET_SESSION_ENDPOINT_INPUT_SCHEMA,
+        types::GET_SESSION_INPUT_SCHEMA,
+        types::GET_SESSION_STATUS_INPUT_SCHEMA,
+        types::GET_SYSTEM_TABLE_CONFIGURATION_INPUT_SCHEMA,
+        types::GET_TABLE_METADATA_INPUT_SCHEMA,
+        types::GET_WORK_GROUP_INPUT_SCHEMA,
+        types::IMPORT_NOTEBOOK_INPUT_SCHEMA,
+        types::LIST_APPLICATION_DPU_SIZES_INPUT_SCHEMA,
+        types::LIST_CALCULATION_EXECUTIONS_INPUT_SCHEMA,
+        types::LIST_CAPACITY_RESERVATIONS_INPUT_SCHEMA,
+        types::LIST_DATABASES_INPUT_SCHEMA,
+        types::LIST_DATA_CATALOGS_INPUT_SCHEMA,
+        types::LIST_ENGINE_VERSIONS_INPUT_SCHEMA,
+        types::LIST_EXECUTORS_INPUT_SCHEMA,
+        types::LIST_NAMED_QUERIES_INPUT_SCHEMA,
+        types::LIST_NOTEBOOK_METADATA_INPUT_SCHEMA,
+        types::LIST_NOTEBOOK_SESSIONS_INPUT_SCHEMA,
+        types::LIST_PREPARED_STATEMENTS_INPUT_SCHEMA,
+        types::LIST_QUERY_EXECUTIONS_INPUT_SCHEMA,
+        types::LIST_SESSIONS_INPUT_SCHEMA,
+        types::LIST_SYSTEM_TABLE_STATUSES_INPUT_SCHEMA,
+        types::LIST_TABLE_METADATA_INPUT_SCHEMA,
+        types::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
+        types::LIST_WORK_GROUPS_INPUT_SCHEMA,
+        types::PUT_CAPACITY_ASSIGNMENT_CONFIGURATION_INPUT_SCHEMA,
+        types::START_CALCULATION_EXECUTION_INPUT_SCHEMA,
+        types::START_QUERY_EXECUTION_INPUT_SCHEMA,
+        types::START_SESSION_INPUT_SCHEMA,
+        types::STOP_CALCULATION_EXECUTION_INPUT_SCHEMA,
+        types::STOP_QUERY_EXECUTION_INPUT_SCHEMA,
+        types::TAG_RESOURCE_INPUT_SCHEMA,
+        types::TERMINATE_SESSION_INPUT_SCHEMA,
+        types::UNTAG_RESOURCE_INPUT_SCHEMA,
+        types::UPDATE_CAPACITY_RESERVATION_INPUT_SCHEMA,
+        types::UPDATE_DATA_CATALOG_INPUT_SCHEMA,
+        types::UPDATE_NAMED_QUERY_INPUT_SCHEMA,
+        types::UPDATE_NOTEBOOK_INPUT_SCHEMA,
+        types::UPDATE_NOTEBOOK_METADATA_INPUT_SCHEMA,
+        types::UPDATE_PREPARED_STATEMENT_INPUT_SCHEMA,
+        types::UPDATE_SYSTEM_TABLE_CONFIGURATION_INPUT_SCHEMA,
+        types::UPDATE_WORK_GROUP_INPUT_SCHEMA,
+    ]
+};
+
 /// The wrapper this service hands back from `Service::override_operation`: it serves the
 /// operation the routing table names and then completes what that walk rendered
 /// ([`with_refusal_body`]).
@@ -157,9 +264,14 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
             });
     }
     let stated =
-        service_common::validation_message::aws_validation_refusal_withholding_violations_with(
+        service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations(
             &Refusal::Invalid(stated),
+            INPUT_SCHEMAS,
             quoted_pattern,
+            // A grouped clause of this service states the MEMBER and the requirement set and
+            // no value at all, exactly as every other clause of it does ([`withholds_value`]):
+            // the collection the elements belong to is not quoted back.
+            |_| None,
             withholds_value,
         )?;
     Some(Refused {

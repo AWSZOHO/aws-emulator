@@ -225,12 +225,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Throws an error if a file in the workgroup with the same name already exists": a
         // second create under that name would either replace a notebook this call never made
-        // or report success for one it did not create.
+        // or report success for one it did not create. One class for every operation that
+        // would have taken a name twice (`crate::state::notebook_name_taken`), so the code
+        // and the sentence are the same whichever of them was called.
         if store.notebooks.holds_name(&input.work_group, &input.name) {
-            return Err(invalid_request(crate::state::notebook_name_exists(
-                &input.work_group,
-                &input.name,
-            )));
+            return Err(crate::state::notebook_name_taken());
         }
 
         let payload = crate::state::EMPTY_IPYNB.to_string();

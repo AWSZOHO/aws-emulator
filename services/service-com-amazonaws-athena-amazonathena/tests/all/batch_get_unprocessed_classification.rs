@@ -269,12 +269,15 @@ async fn an_id_outside_the_modelled_identifier_refuses_the_whole_batch_as_invali
             body["QueryExecutions"].is_null() && body["UnprocessedQueryExecutionIds"].is_null(),
             "case {case:?}: a refused request partitions nothing, got {body:?}"
         );
-        // The clause names the member that broke its constraint — the element of the list,
-        // at the position the request listed it.
+        // The clause names the LIST MEMBER the offending element belongs to, never the
+        // element's own `<member>.<position>.member` path, and carries the element shape's
+        // whole constraint set rather than the one constraint that failed.
         assert!(
-            message(&body).contains("queryExecutionIds") && message(&body).contains(".member'"),
-            "case {case:?}: the refusal must name the member that broke its constraint, got \
-             {body:?}"
+            message(&body).contains("'queryExecutionIds'")
+                && message(&body).contains("Member must satisfy constraint: [")
+                && !message(&body).contains(".member'"),
+            "case {case:?}: the refusal must name the list member that carried the offending \
+             element, got {body:?}"
         );
         assert!(
             !message(&body).contains(id.as_str()) || id.trim().is_empty(),

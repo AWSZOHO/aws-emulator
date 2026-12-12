@@ -430,11 +430,31 @@ pub fn notebook_not_found(notebook_id: &str) -> String {
     format!("Notebook {notebook_id} was not found")
 }
 
-/// The message a create or an import into a workgroup that already holds a notebook of
-/// that name is refused with: the error both operations document for it ("If an ipynb file
-/// with the same name already exists in the workgroup, throws an error").
-pub fn notebook_name_exists(work_group: &str, name: &str) -> String {
-    format!("Notebook {name} already exists in WorkGroup {work_group}.")
+/// The message an operation that would have left a workgroup holding two notebooks of one
+/// name is refused with: the error those operations document for it ("If an ipynb file with
+/// the same name already exists in the workgroup, throws an error").
+///
+/// RECORDED wording, and wholly FIXED text: neither the name the request carried nor the
+/// workgroup it addressed is interpolated into it, so the sentence reads the same whichever
+/// name was taken and whichever operation — a create, an import, a rename — would have taken
+/// it again.
+pub const NOTEBOOK_ALREADY_EXISTS: &str = "Notebook already exists.";
+
+/// The refusal every operation that would have left a workgroup holding two notebooks of one
+/// name is answered with: HTTP 400 `InvalidRequestException`, the class
+/// [`ERROR_CODE_INVALID_REQUEST`] and the sentence [`NOTEBOOK_ALREADY_EXISTS`].
+///
+/// The class and the sentence are paired HERE, in the one place both are named, so no handler
+/// can state the one under the other's class: the collision is about the WORK the request
+/// asks for in the state the workgroup is in — the name is well formed and the request would
+/// have to be made against another name or another workgroup — rather than about a value to
+/// repair locally ([`ERROR_CODE_INVALID_INPUT`]). Generic over the operation's modeled error,
+/// so each handler returns it through its own error channel.
+pub fn notebook_name_taken<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_request(
+        ERROR_CODE_INVALID_REQUEST,
+        NOTEBOOK_ALREADY_EXISTS,
+    )
 }
 
 /// The message an operation that needs a Spark enabled workgroup
@@ -457,13 +477,17 @@ pub const WORK_GROUP_ENGINE_VERSION_NOT_SPARK: &str = "Workgroup EngineVersion i
 pub const NOTEBOOK_SESSION_ID_REQUIRED: &str =
     "SessionId is required if the notebook has an active session.";
 
-/// The message an import that names neither source, or both, is refused with.
+/// The message an import that names neither source is refused with.
 ///
 /// `ImportNotebook` documents the rule and the error: "the request must specify a value
 /// for either Payload or NoteBookS3LocationUri. If neither is specified or both are
 /// specified, an InvalidRequestException occurs."
-pub const NOTEBOOK_SOURCE_REQUIRED: &str =
-    "Either Payload or NotebookS3LocationUri must be specified, but not both.";
+///
+/// RECORDED wording, and wholly FIXED text: the sentence names the two MEMBERS the rule is
+/// about and carries no value from the request. Athena words the one-of rule as a
+/// requirement of PRESENCE, which is what the two halves of it are refused with — a request
+/// naming neither source named none, and a request naming both named no single one.
+pub const NOTEBOOK_SOURCE_REQUIRED: &str = "Either Payload or NotebookS3LocationUri is required";
 
 /// The message a notebook this emulator has no room left for is refused with.
 ///

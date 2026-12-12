@@ -32,7 +32,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     self, session_endpoint_unavailable, SessionRecord, APACHE_SPARK_ENGINE_VERSION,
-    ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG,
+    ERROR_CODE_INVALID_REQUEST, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG,
     AUTH_TOKEN_QUERY_FIELD, SESSION_CONNECTION_GRANT_VALIDITY, SESSION_CONNECTION_PATH,
     SESSION_NOT_FOUND, SESSION_STATE_CREATING, SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
     SESSION_STATE_TERMINATING,
@@ -521,7 +521,7 @@ async fn an_unknown_and_a_closed_session_keep_the_words_of_their_own_condition()
         "a session that is shutting down",
         status,
         &refused,
-        ERROR_CODE_INVALID_INPUT,
+        ERROR_CODE_INVALID_REQUEST,
         &expected_refusal(SESSION_STATE_TERMINATING),
     );
 
@@ -531,7 +531,7 @@ async fn an_unknown_and_a_closed_session_keep_the_words_of_their_own_condition()
         "a session whose resources are gone",
         status,
         &refused,
-        ERROR_CODE_INVALID_INPUT,
+        ERROR_CODE_INVALID_REQUEST,
         &expected_refusal(SESSION_STATE_TERMINATED),
     );
 
@@ -545,14 +545,16 @@ async fn an_unknown_and_a_closed_session_keep_the_words_of_their_own_condition()
 }
 
 /// The sentence a session whose resources are not up is refused with, built here from the
-/// fixed text and the state it names — so a message that dropped either part fails the row,
-/// and the state a session being STARTED is named by is the one Athena's own lifecycle gives
-/// it rather than the `SessionState` a status read reports.
+/// fixed text and the state it names — so a message that dropped either part fails the row.
+/// The state is named as the lifecycle of the session's RESOURCES names it, which is the
+/// vocabulary the refusal is recorded in and which the API's `SessionState` only partly
+/// shares: being acquired is PROVISIONING, shutting down is STOPPING, gone is STOPPED.
 fn expected_refusal(state: &str) -> String {
-    let named = if state == SESSION_STATE_CREATING {
-        "PROVISIONING"
-    } else {
-        state
+    let named = match state {
+        SESSION_STATE_CREATING => "PROVISIONING",
+        SESSION_STATE_TERMINATING => "STOPPING",
+        SESSION_STATE_TERMINATED => "STOPPED",
+        shared => shared,
     };
     format!("Can not generate Session endpoint URL for Session in {named} state")
 }
@@ -637,7 +639,7 @@ async fn a_session_whose_resources_are_not_up_is_refused_for_its_state() {
             case,
             status,
             &answered,
-            ERROR_CODE_INVALID_INPUT,
+            ERROR_CODE_INVALID_REQUEST,
             &expected_refusal(wanted),
         );
         // The service's own wording is the one asserted above, for every state a row covers.

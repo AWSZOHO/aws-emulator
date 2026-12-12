@@ -250,18 +250,40 @@ pub fn session_endpoint_unavailable(state: &str) -> String {
     )
 }
 
+/// The refusal a request for the connection endpoint of a session whose resources are not UP
+/// is answered with: HTTP 400 `InvalidRequestException`, the class
+/// [`ERROR_CODE_INVALID_REQUEST`] and the sentence [`session_endpoint_unavailable`] states
+/// for the state the session is in.
+///
+/// The class and the sentence are paired HERE, in the one place both are named: what the
+/// refusal is about is the grant the request asks for in the state the session is in — the
+/// `SessionId` is well formed and names a session this account holds, and a caller repairs it
+/// by waiting or by starting another session — rather than a value to repair locally
+/// ([`ERROR_CODE_INVALID_INPUT`]). Generic over the operation's modeled error, so each
+/// handler returns it through its own error channel.
+pub fn session_endpoint_not_available<E>(state: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_request(
+        ERROR_CODE_INVALID_REQUEST,
+        session_endpoint_unavailable(state),
+    )
+}
+
 /// The name Athena's session LIFECYCLE gives the state a session reporting the `SessionState`
 /// `state` is in.
 ///
-/// Only one differs from the API's own name, and the recording is what states it: the session
-/// whose resources are still being acquired — "CREATING - The session is being started,
-/// including acquiring resources" — is the session being PROVISIONED. Every other state is
-/// named by the API's own word for it, which is the name the lifecycle and the API share.
+/// The lifecycle of the RESOURCES behind a session is named in its own vocabulary, which the
+/// recordings of this refusal state and which the API's `SessionState` only partly shares: a
+/// session whose resources are still being acquired — "CREATING - The session is being
+/// started, including acquiring resources" — is being PROVISIONED, one shutting them down is
+/// STOPPING and one whose resources are gone is STOPPED. A state the vocabulary shares with
+/// the API is named by that one word.
 fn session_lifecycle_state(state: &str) -> &str {
-    if state == SESSION_STATE_CREATING {
-        return "PROVISIONING";
+    match state {
+        SESSION_STATE_CREATING => "PROVISIONING",
+        SESSION_STATE_TERMINATING => "STOPPING",
+        SESSION_STATE_TERMINATED => "STOPPED",
+        named => named,
     }
-    state
 }
 
 #[cfg(test)]
@@ -269,8 +291,9 @@ mod tests {
     use super::*;
 
     /// RULE: a session whose resources are not up is refused for the STATE it is in, named as
-    /// Athena's own lifecycle names it — which is the API's own word for every state but the
-    /// one whose resources are still being acquired.
+    /// the lifecycle of those resources names it — PROVISIONING while they are acquired,
+    /// STOPPING while they shut down, STOPPED once they are gone — and by the API's own word
+    /// for a state the two vocabularies share.
     #[test]
     fn the_state_refusal_names_the_state_the_session_is_in() {
         // (case, the `SessionState` a read reports, the name the lifecycle gives it)
@@ -283,12 +306,12 @@ mod tests {
             (
                 "a session shutting down",
                 SESSION_STATE_TERMINATING,
-                SESSION_STATE_TERMINATING,
+                "STOPPING",
             ),
             (
                 "a session whose resources are gone",
                 SESSION_STATE_TERMINATED,
-                SESSION_STATE_TERMINATED,
+                "STOPPED",
             ),
             (
                 "a session that is still being created",
@@ -303,6 +326,19 @@ mod tests {
                 format!("Can not generate Session endpoint URL for Session in {named} state"),
                 "case {case:?}: expected the class's own sentence naming {named:?}, got \
                  {stated:?}"
+            );
+            let refused: crate::scaffolded::Scaffolded<()> = session_endpoint_not_available(state);
+            let crate::scaffolded::Scaffolded::InvalidRequest(refusal) = &refused else {
+                panic!("case {case:?}: expected the service's own refusal, got {refused:?}");
+            };
+            assert_eq!(
+                refusal.error_code, ERROR_CODE_INVALID_REQUEST,
+                "case {case:?}: expected the class {ERROR_CODE_INVALID_REQUEST:?}, got \
+                 {refusal:?}"
+            );
+            assert_eq!(
+                refusal.message, stated,
+                "case {case:?}: expected the class's sentence beside its code, got {refusal:?}"
             );
         }
     }

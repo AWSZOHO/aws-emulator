@@ -17,7 +17,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, DEFAULT_WORK_GROUP, EMPTY_IPYNB, ERROR_CODE_INVALID_INPUT, NOTEBOOK_TYPE_IPYNB,
+    self, DEFAULT_WORK_GROUP, EMPTY_IPYNB, ERROR_CODE_INVALID_INPUT, ERROR_CODE_INVALID_REQUEST,
+    NOTEBOOK_TYPE_IPYNB,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -205,35 +206,39 @@ async fn a_create_needs_a_spark_enabled_workgroup_that_holds_the_name_free() {
 
     // Rows differ along WHICH precondition of the target workgroup fails: it does not
     // exist, it runs Athena SQL (named, or the account's default), or it already holds a
-    // notebook of that name.
-    let refusals: Vec<(&str, &str, &str, String)> = vec![
+    // notebook of that name — and each row carries the class of its own refusal.
+    let refusals: Vec<(&str, &str, &str, String, &str)> = vec![
         (
             "a workgroup this account does not hold",
             "never-created",
             "new",
             state::WORK_GROUP_NOT_FOUND.to_string(),
+            ERROR_CODE_INVALID_INPUT,
         ),
         (
             "an Athena SQL workgroup",
             SQL_WORK_GROUP,
             "new",
             state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK.to_string(),
+            ERROR_CODE_INVALID_INPUT,
         ),
         (
             "the account's default workgroup",
             DEFAULT_WORK_GROUP,
             "new",
             state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK.to_string(),
+            ERROR_CODE_INVALID_INPUT,
         ),
         (
             "a name the workgroup already holds",
             WORK_GROUP,
             "taken",
-            state::notebook_name_exists(WORK_GROUP, "taken"),
+            state::NOTEBOOK_ALREADY_EXISTS.to_string(),
+            ERROR_CODE_INVALID_REQUEST,
         ),
     ];
 
-    for (case, work_group, name, expected) in refusals {
+    for (case, work_group, name, expected, class) in refusals {
         let (status, refused) = create(&router, work_group, name).await;
         assert_eq!(
             status, 400,
@@ -251,9 +256,8 @@ async fn a_create_needs_a_spark_enabled_workgroup_that_holds_the_name_free() {
         );
         assert_eq!(
             refused["AthenaErrorCode"].as_str(),
-            Some(ERROR_CODE_INVALID_INPUT),
-            "case {case:?}: expected AthenaErrorCode {ERROR_CODE_INVALID_INPUT:?}, got \
-             {refused:?}"
+            Some(class),
+            "case {case:?}: expected AthenaErrorCode {class:?}, got {refused:?}"
         );
     }
 

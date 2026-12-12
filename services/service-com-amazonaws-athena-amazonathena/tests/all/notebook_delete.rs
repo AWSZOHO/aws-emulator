@@ -22,7 +22,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, ERROR_CODE_INVALID_INPUT, ERROR_CODE_NOTEBOOK_NOT_FOUND, NOTEBOOK_TYPE_IPYNB,
+    self, ERROR_CODE_INVALID_INPUT, ERROR_CODE_INVALID_REQUEST, ERROR_CODE_NOTEBOOK_NOT_FOUND,
+    NOTEBOOK_TYPE_IPYNB,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -397,8 +398,8 @@ async fn a_deleted_notebook_frees_its_name_and_its_workgroups_contents() {
             &format!("{case}: the name while it is held"),
             status,
             &refused,
-            ERROR_CODE_INVALID_INPUT,
-            &state::notebook_name_exists(WORK_GROUP, &name),
+            ERROR_CODE_INVALID_REQUEST,
+            state::NOTEBOOK_ALREADY_EXISTS,
         );
 
         let (status, answered) = delete(&router, &first).await;

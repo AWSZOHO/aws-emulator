@@ -42,9 +42,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     session_endpoint_unavailable, APACHE_SPARK_ENGINE_VERSION, ERROR_CODE_INVALID_INPUT,
-    ERROR_CODE_UNAUTHORIZED, LIVE_UI_PATH, PERSISTENCE_UI_PATH, PYSPARK_ENGINE_VERSION,
-    RESOURCE_ARN_NOT_FOUND, SESSION_ID_PREFIX, SESSION_NOT_FOUND, SESSION_STATE_IDLE,
-    SESSION_STATE_TERMINATED,
+    ERROR_CODE_INVALID_REQUEST, ERROR_CODE_UNAUTHORIZED, LIVE_UI_PATH, PERSISTENCE_UI_PATH,
+    PYSPARK_ENGINE_VERSION, RESOURCE_ARN_NOT_FOUND, SESSION_ID_PREFIX, SESSION_NOT_FOUND,
+    SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -232,7 +232,7 @@ async fn the_connection_grant_follows_the_reported_state_and_the_engine_line() {
                     &format!("{case}, a session reporting {before}"),
                     status,
                     &answered,
-                    ERROR_CODE_INVALID_INPUT,
+                    ERROR_CODE_INVALID_REQUEST,
                     &session_endpoint_unavailable(&before),
                 );
                 ::tokio::time::sleep(POLL_INTERVAL).await;

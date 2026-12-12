@@ -184,12 +184,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are UP has anything to connect to: a session still acquiring them, one shutting
         // down and one whose resources are gone have no endpoint
         // (`crate::state::SessionRecord::is_ready_at`), so each is refused in the sentence
-        // Athena words for that class, which names the state the session is in
-        // (`crate::state::session_endpoint_unavailable`).
+        // Athena words for that class, which names the state the session is in, under that
+        // class's own code (`crate::state::session_endpoint_not_available`).
         if !session.is_ready_at(now) {
-            return Err(invalid_request(crate::state::session_endpoint_unavailable(
+            return Err(crate::state::session_endpoint_not_available(
                 session.state_at(now),
-            )));
+            ));
         }
 
         // A session whose resources are up still has a connection to grant only on the engine
@@ -233,13 +233,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The operation's own client error (HTTP 400), carrying `message`.
-///
-/// `InvalidRequestException` is the client error this operation models for a refusal the
-/// request itself caused: "Indicates that something is wrong with the input to the request."
-/// Raised through the service's own refusal channel, which carries the code under both names
-/// the wire gives it — the class of a refusal the caller's own input caused
-/// ([`crate::state::ERROR_CODE_INVALID_INPUT`]).
-fn invalid_request(message: impl Into<String>) -> GetSessionEndpointError {
-    GetSessionEndpointError::invalid_request(crate::state::ERROR_CODE_INVALID_INPUT, message)
-}
+// Every refusal above is stated where its class is worded — the `SessionId` constraint
+// (`crate::state::session_id_pattern_refusal`), a reference this service will not act on
+// (`crate::state::session_not_authorized`) and a session whose resources are not up
+// (`crate::state::session_endpoint_not_available`) — so the code and the sentence of each
+// class travel together and no two operations can disagree about either of them.
