@@ -339,7 +339,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
             }),
             cdc_stop_position: input.cdc_stop_position,
-            tags: crate::state::tags_for(&arn, input.tags),
+            tags: crate::state::attached_tags(input.tags),
             // Only `StartReplicationTask` puts a task on a run.
             run: None,
             // `creating` is not terminal: the task is owed `ready`, so a caller that

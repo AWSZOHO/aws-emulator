@@ -313,7 +313,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             create_time: now,
             // A configuration nothing has modified yet has no update time to report.
             update_time: None,
-            tags: crate::state::tags_for(&arn, input.tags),
+            tags: crate::state::attached_tags(input.tags),
             sequence,
         };
 

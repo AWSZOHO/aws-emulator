@@ -442,7 +442,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             excluded,
             // No individual assessment has failed, so there is no last failure to report.
             last_failure_message: None,
-            tags: crate::state::tags_for(&arn, input.tags),
+            tags: crate::state::attached_tags(input.tags),
             // `starting` is not terminal: the run is owed the status it completes in, so a
             // caller that reads it straight back still sees it starting.
             pending: Some(crate::state::Pending::after(

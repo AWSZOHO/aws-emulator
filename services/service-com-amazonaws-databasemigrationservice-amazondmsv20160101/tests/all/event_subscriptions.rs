@@ -14,8 +14,10 @@
 //!    in before it settles into `active` on its own. Every later reading reports the same
 //!    record.
 //! 2. The tags the create attached are the resource's own: `ListTagsForResource` reports
-//!    them at the subscription's `es` ARN, each carrying that ARN, and an ARN that names no
-//!    resource of the account is refused rather than answered with an empty list.
+//!    them at the subscription's `es` ARN — the key and the value as attached, and each
+//!    tag's own `ResourceArn` as well when the read names resources through
+//!    `ResourceArnList` — and an ARN that names no resource of the account is refused
+//!    rather than answered with an empty list.
 //! 3. A describe narrows by `SubscriptionName` and by the two filter names the member doc
 //!    publishes (`event-subscription-id`, `event-subscription-arn`); a narrowing that selects
 //!    nothing is the resource DMS cannot find, and a filter name outside the published pair is
@@ -391,8 +393,8 @@ async fn the_tags_a_create_attached_are_read_back_at_the_subscriptions_arn() {
             "the tags of one subscription",
             json!({ "ResourceArn": subscription_arn("es-tagged") }),
             json!([
-                { "Key": "team", "Value": "migrations", "ResourceArn": subscription_arn("es-tagged") },
-                { "Key": "stage", "Value": "test", "ResourceArn": subscription_arn("es-tagged") },
+                { "Key": "team", "Value": "migrations" },
+                { "Key": "stage", "Value": "test" },
             ]),
         ),
         (

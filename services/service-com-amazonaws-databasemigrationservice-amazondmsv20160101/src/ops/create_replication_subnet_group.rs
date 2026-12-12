@@ -336,7 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subnets,
             // A tag reports the ARN of the resource it was attached to
             // (`Tag$ResourceArn`), which for these is the group's own.
-            tags: crate::state::tags_for(&arn, input.tags),
+            tags: crate::state::attached_tags(input.tags),
         };
 
         // DMS provisions nothing for a subnet group — it records the subnets the account

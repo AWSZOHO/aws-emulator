@@ -1541,6 +1541,55 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             .map(|record| record.tags.as_slice())
     }
 
+    /// The tags the resource `arn` names carries, to be WRITTEN, or `None` when the account
+    /// holds no resource under that ARN.
+    ///
+    /// The write side of [`Self::tags_of`], walking the same records in the same order, so a
+    /// tag write and the tag read that follows it reach the one tag set of the one resource
+    /// the ARN names — whichever kind of resource that is.
+    pub fn tags_of_mut(&mut self, arn: &str) -> Option<&mut Vec<Tag>> {
+        if let Some(record) = self.replication_instances.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.endpoints.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.replication_tasks.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.replication_configs.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.instance_profiles.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.data_providers.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.migration_projects.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.data_migrations.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        if let Some(record) = self.assessment_runs.get_mut(arn) {
+            return Some(&mut record.tags);
+        }
+        // The two resources held under their own identifier rather than their ARN, as
+        // [`Self::tags_of`] reads them.
+        if let Some(record) = self
+            .replication_subnet_groups
+            .values_mut()
+            .find(|record| record.arn == arn)
+        {
+            return Some(&mut record.tags);
+        }
+        self.event_subscriptions
+            .values_mut()
+            .find(|record| record.arn() == arn)
+            .map(|record| &mut record.tags)
+    }
+
     /// The endpoint `arn` names, when it names one of `endpoint_type` the account holds.
     ///
     /// The ONE resolution every operation that migrates between two endpoints makes
@@ -1703,16 +1752,53 @@ pub fn identifier_refusal(member: &str, value: &str, max_len: Option<usize>) -> 
     None
 }
 
-/// The request's tags, each carrying the ARN of the resource they were attached to,
-/// which is what `Tag$ResourceArn` reports.
-pub fn tags_for(arn: &str, tags: Option<Vec<Tag>>) -> Vec<Tag> {
+/// The tags a request attached to a resource, as the resource holds them: the key and the
+/// value the caller supplied, and nothing else.
+///
+/// A tag's `ResourceArn` is the service's own statement of which resource a tag is created
+/// for, not part of the tag the caller attached, so it is NOT stored on the record: the
+/// record a tag sits on already is that resource, and the tag read derives the member from
+/// it where the operation reports it. Storing it would leave a second, copied answer to a
+/// question the record already answers.
+pub fn attached_tags(tags: Option<Vec<Tag>>) -> Vec<Tag> {
     tags.unwrap_or_default()
         .into_iter()
         .map(|tag| Tag {
-            resource_arn: Some(arn.to_string()),
-            ..tag
+            key: tag.key,
+            value: tag.value,
+            resource_arn: None,
         })
         .collect()
+}
+
+/// Attach `incoming` to the tags a resource already holds: a key the resource does not
+/// carry yet is appended, and a key it does carry takes the new value in place. Answers the
+/// reason the write is refused, having changed nothing, when it would leave the resource
+/// carrying more tags than [`MAX_REQUEST_LIST_ENTRIES`].
+///
+/// A tag is a key-value pair on one resource, so one key names at most one tag of it: the
+/// tag write is therefore the same call whether it introduces a key or changes the value of
+/// one already attached, and the resource keeps the order its keys were first attached in.
+/// The set lives on the record for the life of the process, so the resource's own tag count
+/// is held to the ceiling a caller-sized list of ONE request is held to as well — a
+/// sequence of writes cannot grow it without end.
+pub fn merge_tags(attached: &mut Vec<Tag>, incoming: Vec<Tag>) -> Result<(), String> {
+    let mut merged = attached.clone();
+    for tag in attached_tags(Some(incoming)) {
+        match merged.iter_mut().find(|existing| existing.key == tag.key) {
+            Some(existing) => existing.value = tag.value,
+            None => merged.push(tag),
+        }
+    }
+    if merged.len() > MAX_REQUEST_LIST_ENTRIES {
+        return Err(format!(
+            "a resource may carry at most {MAX_REQUEST_LIST_ENTRIES} tags, and this request \
+             would leave it carrying {}",
+            merged.len()
+        ));
+    }
+    *attached = merged;
+    Ok(())
 }
 
 /// A `Marker` that resumes a paged describe at `arn`.

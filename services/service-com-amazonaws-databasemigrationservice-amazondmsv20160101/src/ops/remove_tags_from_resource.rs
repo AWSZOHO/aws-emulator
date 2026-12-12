@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RemoveTagsFromResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RemoveTagsFromResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RemoveTagsFromResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes the tags the request's `TagKeys` name off the record of the DMS
+//! resource its `ResourceArn` names, which is where `ListTagsForResource` reads a
+//! resource's tags from. The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -63,6 +57,12 @@
 //! * `InvalidResourceStateFault` (HTTP 400) — The resource is in a state that prevents it
 //!   from being used for database migration.
 //! * `ResourceNotFoundFault` (HTTP 400) — The resource could not be found.
+//!
+//! A mutation: "Removes metadata tags from an DMS resource". A key names at most one tag of
+//! a resource, so each key the request names takes that tag off the resource and a key the
+//! resource does not carry takes nothing off it — which makes the same removal twice the
+//! same resource — and the answer carries no members at all. An ARN that names no resource
+//! of the account is the modelled `ResourceNotFoundFault`.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -136,18 +136,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RemoveTagsFromResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RemoveTagsFromResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RemoveTagsFromResource"))
+        // Every answer comes from the store, so `ctx` carries nothing this operation needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                <Self as smithy_server_runtime::Operation>::NAME,
+            ));
+        };
+
+        // "The value for this parameter is an Amazon Resource Name (ARN)": text that is not
+        // written as an ARN of this service names no DMS resource at all, which is a verdict
+        // on the parameter rather than a resource that is missing.
+        crate::state::check_arn_member("ResourceArn", &input.resource_arn)?;
+        // Each key is resolved against the tags the resource holds, so the caller-sized list
+        // is bounded before any of them is.
+        if let Some(refusal) = crate::state::request_list_refusal("TagKeys", input.tag_keys.len())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
+        let mut store = state.lock();
+        // A removal the clock already owed — a deleted resource leaving the account — was due
+        // whether or not anybody called, so this writes the resources the account holds NOW.
+        store.settle(::std::time::SystemTime::now());
+
+        let Some(attached) = store.tags_of_mut(&input.resource_arn) else {
+            return Err(RemoveTagsFromResourceErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::resource_not_found_message(
+                        &input.resource_arn,
+                    )),
+                },
+            )
+            .into());
+        };
+        attached.retain(|tag| {
+            tag.key
+                .as_ref()
+                .is_none_or(|key| !input.tag_keys.contains(key))
+        });
+
+        Ok(RemoveTagsFromResourceOutput {})
     }
 }

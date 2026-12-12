@@ -409,7 +409,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `sanitized` drops every password the request carried, so the store holds
             // no secret and no response can echo one.
             settings,
-            tags: crate::state::tags_for(&arn, input.tags),
+            tags: crate::state::attached_tags(input.tags),
             // Only `DeleteEndpoint` owes an endpoint a transition.
             pending: None,
             sequence,

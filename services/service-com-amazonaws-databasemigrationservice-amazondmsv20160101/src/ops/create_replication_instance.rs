@@ -389,7 +389,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // so nothing is waiting to be applied to it; only a modify leaves a pending
             // modified value behind.
             pending_modified_values: None,
-            tags: crate::state::tags_for(&arn, input.tags),
+            tags: crate::state::attached_tags(input.tags),
             // `creating` is not terminal: the instance is owed `available`, so a caller
             // that creates a task straight away still sees the transient status.
             pending: Some(crate::state::Pending::after(

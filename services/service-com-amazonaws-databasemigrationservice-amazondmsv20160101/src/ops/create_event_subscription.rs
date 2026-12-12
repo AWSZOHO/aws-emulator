@@ -321,9 +321,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sequence,
             pending: None,
         };
-        // A tag reports the ARN of the resource it was attached to (`Tag$ResourceArn`), which
-        // for these is the subscription's own.
-        record.tags = crate::state::tags_for(&record.arn(), Some(tags));
+        // The tags the create attached, as the subscription holds them.
+        record.tags = crate::state::attached_tags(Some(tags));
         record.owes_active(now);
 
         let event_subscription = record.to_shape();

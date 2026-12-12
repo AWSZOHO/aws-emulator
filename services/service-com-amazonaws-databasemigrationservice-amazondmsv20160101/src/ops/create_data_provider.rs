@@ -253,7 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             create_time: now,
             // A tag reports the ARN of the resource it was attached to
             // (`Tag$ResourceArn`), which for these is the provider's own.
-            tags: crate::state::tags_for(&arn, input.tags),
+            tags: crate::state::attached_tags(input.tags),
             sequence,
         };
 

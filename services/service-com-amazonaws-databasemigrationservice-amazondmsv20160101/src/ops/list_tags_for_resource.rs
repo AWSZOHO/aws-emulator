@@ -68,11 +68,16 @@
 //! * `ResourceNotFoundFault` (HTTP 400) — The resource could not be found.
 //!
 //! Reporting only. A tag is kept on the record of the resource it was attached to, so the
-//! answer is the tags of every resource the request names, in request order, each carrying
-//! that resource's ARN as its `ResourceArn` — which is what the `ResourceArnList` member doc
-//! publishes for a request that names several. An ARN that names no resource of the account
-//! is the modelled `ResourceNotFoundFault` rather than an empty list; a resource that carries
-//! no tags answers with an empty list, which is a different fact.
+//! answer is the tags of every resource the request names, in request order, each reported
+//! with the key and the value the caller attached. Which resource a tag belongs to is
+//! reported, as the tag's `ResourceArn`, for a request that names resources through
+//! `ResourceArnList` — the member whose doc publishes it: "It ALSO returns each tag's
+//! associated ResourceArn value" — because one such answer can carry the tags of several
+//! resources; the one-resource member's doc publishes "a list of keys (names of tags) ...
+//! and their associated tag values" and nothing more, so that answer is the keys and values
+//! alone. An ARN that names no resource of the account is the modelled
+//! `ResourceNotFoundFault` rather than an empty list; a resource that carries no tags
+//! answers with an empty list, which is a different fact.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -158,11 +163,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ARN string that uniquely identifies the DMS resource to list tags for" and
         // "list of ARNs that identify multiple DMS resources": either member names resources
         // to report, so both are read, in the order the request wrote them.
-        let arns: Vec<String> = input
-            .resource_arn
-            .into_iter()
-            .chain(input.resource_arn_list.unwrap_or_default())
-            .collect();
+        let listed = input.resource_arn_list.unwrap_or_default();
+        // A request that names resources through the many-resource member is answered with
+        // each tag's own resource ARN, because one answer can then carry the tags of several
+        // resources and a key alone would not say which resource it came from.
+        let reports_resource_arn = !listed.is_empty();
+        let arns: Vec<String> = input.resource_arn.into_iter().chain(listed).collect();
         // Text that is not an ARN of this service names no DMS resource at all, which is a
         // verdict on the parameter rather than a resource that is missing. The caller-sized
         // list is bounded first, since each entry is resolved against the account's records.
@@ -189,7 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            tags.extend(attached.iter().cloned());
+            tags.extend(attached.iter().map(|tag| Tag {
+                key: tag.key.clone(),
+                value: tag.value.clone(),
+                resource_arn: reports_resource_arn.then(|| arn.clone()),
+            }));
         }
 
         Ok(ListTagsForResourceOutput {
