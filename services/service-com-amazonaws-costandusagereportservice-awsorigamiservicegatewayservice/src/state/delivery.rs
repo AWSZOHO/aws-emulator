@@ -39,6 +39,13 @@
 //! account's cost and usage line items and this emulator holds none of those, so a report
 //! covering no line item is delivered as its manifest alone rather than as a file of
 //! invented usage.
+//!
+//! WHEN a performed delivery HAPPENED is one instant, established once by the pass that
+//! performs it ([`materialise_due_deliveries`]) and threaded to everything derived from it:
+//! the billing period the manifest states ([`billing_period`]) and the `lastDelivery` the
+//! service reports for that delivery ([`StoredReport::record_delivery`]) are two statements
+//! of the SAME instant, so a pass that straddles a calendar boundary cannot leave them
+//! disagreeing about when that one delivery happened.
 
 use ::std::time::{Duration, Instant, SystemTime};
 
@@ -118,20 +125,30 @@ impl StoredReport {
         self.next_delivery_due = Some(due_at);
     }
 
-    /// Record the delivery that fell due at `due_at` and ended `status`, and schedule the
-    /// next one for the instant the schedule's rule puts after `now` ([`next_due_after`]).
+    /// Record the delivery that fell due at `due_at`, was performed at `performed_at` and
+    /// ended `status`, and schedule the next one for the instant the schedule's rule puts
+    /// after `now` ([`next_due_after`]).
+    ///
+    /// `performed_at` is the instant the delivery was performed, established once by the pass
+    /// that performed it ([`materialise_due_deliveries`]) rather than read off the clock here:
+    /// the report's `lastDelivery` then states the SAME instant the manifest that delivery
+    /// wrote derived its billing period from.
     ///
     /// A report whose schedule has moved on since `due_at` records nothing: that delivery
     /// has already been performed, so two passes racing on one due delivery leave exactly
     /// what one pass would have.
-    pub fn record_delivery(&mut self, due_at: Instant, status: &str, now: Instant) {
+    pub fn record_delivery(
+        &mut self,
+        due_at: Instant,
+        status: &str,
+        performed_at: SystemTime,
+        now: Instant,
+    ) {
         if self.next_delivery_due != Some(due_at) {
             return;
         }
         self.last_delivery = Some(ReportDelivery {
-            // The instant the service performed the delivery, which is what the report's
-            // `lastDelivery` states.
-            at: SystemTime::now(),
+            at: performed_at,
             status: status.to_string(),
         });
         self.next_delivery_due = Some(next_due_after(now));
@@ -184,16 +201,25 @@ pub fn materialise_due_deliveries<Eng: Send + Sync + 'static>(engine: &Eng) {
     if due.is_empty() {
         return;
     }
+    // THE INSTANT THIS PASS'S DELIVERIES ARE PERFORMED AT, established once for the whole
+    // pass: everything one delivery states about when it happened is derived from this one
+    // instant — the billing period of the manifest it writes ([`manifest`]) and the
+    // `lastDelivery` the service then reports for it ([`StoredReport::record_delivery`]) —
+    // so a pass that straddles a boundary (a second, a day, the first instant of a calendar
+    // month) cannot leave the delivered manifest and the reported status disagreeing about
+    // when, or in which billing month, that delivery happened.
+    let performed_at = SystemTime::now();
     let performed: Vec<(String, Instant, &'static str)> = due
         .into_iter()
         .filter_map(|(report_name, due_at, definition)| {
-            perform_delivery(engine, &definition).map(|status| (report_name, due_at, status))
+            perform_delivery(engine, &definition, performed_at)
+                .map(|status| (report_name, due_at, status))
         })
         .collect();
     let mut store = state.lock();
     for (report_name, due_at, status) in performed {
         if let Some(report) = store.get_mut(&report_name) {
-            report.record_delivery(due_at, status, now);
+            report.record_delivery(due_at, status, performed_at, now);
         }
     }
 }
@@ -207,9 +233,13 @@ pub fn materialise_due_deliveries<Eng: Send + Sync + 'static>(engine: &Eng) {
 /// the bucket's policy, and the bucket may have gone or the grant may have been taken off it
 /// since the definition was accepted — which is a delivery the destination refused, and the
 /// two failing `LastStatus` values are what report it.
+///
+/// `performed_at` is the instant the pass established for its deliveries, threaded through to
+/// the manifest a delivery writes rather than read again here.
 fn perform_delivery<Eng: Send + Sync + 'static>(
     engine: &Eng,
     definition: &ReportDefinition,
+    performed_at: SystemTime,
 ) -> Option<&'static str> {
     match delivery_destination(engine, definition) {
         // With no object store on this engine, neither the bucket's absence nor its policy
@@ -224,7 +254,7 @@ fn perform_delivery<Eng: Send + Sync + 'static>(
         }
         DeliveryDestination::Missing => Some(LAST_STATUS_ERROR_NO_BUCKET),
         DeliveryDestination::Ungranted => Some(LAST_STATUS_ERROR_PERMISSIONS),
-        DeliveryDestination::Granted => write_manifest(engine, definition),
+        DeliveryDestination::Granted => write_manifest(engine, definition, performed_at),
     }
 }
 
@@ -236,12 +266,16 @@ fn perform_delivery<Eng: Send + Sync + 'static>(
 /// between the policy read and the write is the missing destination the write found, and a
 /// write the object store refused for a condition of its own is no verdict on the
 /// destination: nothing is recorded for it and the delivery stays due.
+///
+/// The manifest states the delivery as of `performed_at` — the instant the pass established
+/// for it ([`materialise_due_deliveries`]), which is also the instant the report's
+/// `lastDelivery` then states for this same delivery.
 fn write_manifest<Eng: Send + Sync + 'static>(
     engine: &Eng,
     definition: &ReportDefinition,
+    performed_at: SystemTime,
 ) -> Option<&'static str> {
-    let delivered_at = SystemTime::now();
-    let body = manifest(definition, delivered_at);
+    let body = manifest(definition, performed_at);
     let key = manifest_key(definition);
     let objects = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let written = {
@@ -421,6 +455,55 @@ mod tests {
                 (Some(start.to_string()), Some(end.to_string())),
                 "case {case:?}: expected the period {start}..{end}, got {:?}",
                 billing_period(at)
+            );
+        }
+    }
+
+    /// The instant one delivery was performed at is stated ONCE and threaded to both the
+    /// manifest the delivery writes and the delivery recorded against the report, so the
+    /// period the manifest covers always contains the instant the report reports for that
+    /// same delivery.
+    ///
+    /// The rows are the instants a pass could straddle if the instant were established twice:
+    /// the epoch, the last second of a calendar month, the first instant of the next one, the
+    /// last second of a year and the first instant of the year after it.
+    #[test]
+    fn the_manifest_and_the_recorded_delivery_state_one_instant() {
+        let cases = [
+            ("the epoch", 0_u64),
+            ("the last second of a month", 1_706_745_599),
+            ("the first instant of a month", 1_706_745_600),
+            ("the last second of a year", 1_767_225_599),
+            ("the first instant of a year", 1_767_225_600),
+        ];
+        let definition = ReportDefinition {
+            report_name: "one-instant-report".to_string(),
+            s3_bucket: "one-instant-bucket".to_string(),
+            ..Default::default()
+        };
+        for (case, seconds) in cases {
+            let performed_at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+            let due_at = Instant::now();
+            let mut report = StoredReport::new(definition.clone(), &[])
+                .expect("a definition with no tags is stored");
+            report.schedule_delivery(due_at);
+            report.record_delivery(due_at, LAST_STATUS_SUCCESS, performed_at, due_at);
+
+            let reported = report
+                .delivery_status()
+                .last_delivery
+                .unwrap_or_else(|| panic!("case {case:?}: a recorded delivery is reported"));
+            let written: ::serde_json::Value =
+                ::serde_json::from_slice(&manifest(&definition, performed_at))
+                    .expect("the manifest is a JSON document");
+            let period = (
+                written["billingPeriod"]["start"].as_str().unwrap_or_default(),
+                written["billingPeriod"]["end"].as_str().unwrap_or_default(),
+            );
+            assert!(
+                period.0 <= reported.as_str() && reported.as_str() < period.1,
+                "case {case:?}: expected the reported delivery {reported:?} inside the billing \
+                 period the manifest states, got {period:?}"
             );
         }
     }
