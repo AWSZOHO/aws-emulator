@@ -389,9 +389,9 @@ async fn called_carrying(
 ///
 /// `putting_back` is whether the deployment is putting the configuration in force before a
 /// failed operation BACK ([`super::StackProvenance::putting_back`]). A child that is UNDOING
-/// its own failed operation is already restoring exactly that configuration, and a stack with
-/// an operation in flight takes no update at all, so nothing is asked of it: the child's own
-/// rollback IS this put-back, and the parent's resource waits for it to settle
+/// its own failed operation, or that has already undone it, is in exactly that configuration,
+/// and a stack with an operation in flight takes no update at all, so nothing is asked of it:
+/// the child's own rollback IS this put-back, and the parent's resource waits for it to settle
 /// ([`readiness`]).
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -424,8 +424,16 @@ pub(super) async fn update(
         // force before the operation that failed, which is the one being asked for, and a
         // stack with an operation in flight takes no update anyway. So nothing is asked of
         // it, and the parent's resource waits for that rollback to settle ([`readiness`]).
+        //
+        // A child that has FINISHED undoing it is in that same configuration — that is what
+        // its status says ([`rolled_itself_back`]) — so nothing is asked of it either,
+        // whether the parent reaches this reading while the child is still rolling back or
+        // after it has settled. An update asked of it then would deploy the configuration it
+        // already holds as a fresh update of its own and overwrite its
+        // `UPDATE_ROLLBACK_COMPLETE` with `UPDATE_COMPLETE`, reporting an update carried
+        // through on a stack whose update failed.
         let (status, _) = reported_status(ctx, region, &resource.physical_resource_id).await?;
-        if rolling_its_own_operation_back(&status) {
+        if rolling_its_own_operation_back(&status) || rolled_itself_back(&status) {
             return Ok(Some(Created::default()));
         }
     }
