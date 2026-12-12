@@ -4416,15 +4416,35 @@ pub fn conflicting_domain_exists(
 /// which token it sent.
 ///
 /// The listing of a zone's association authorizations is recorded answering in
-/// exactly this form, and the listing of query logging configurations — the
-/// other zone-filtered listing of the same control plane — answers with it too.
-/// The listing of the zones a VPC is associated with words the SAME modelled
-/// error differently, as [`INVALID_NEXT_TOKEN_MESSAGE`]: a refusal's text
-/// belongs to the operation that answers it, not to the error shape the model
-/// reuses across operations, so neither helper may be substituted for the other.
+/// exactly this form. The listing of the zones a VPC is associated with words the
+/// SAME modelled error as [`INVALID_NEXT_TOKEN_MESSAGE`], and the listing of
+/// query logging configurations as
+/// [`INVALID_QUERY_LOGGING_CONFIGS_NEXT_TOKEN_MESSAGE`]: a refusal's text belongs
+/// to the operation that answers it, not to the error shape the model reuses
+/// across operations, so none of these helpers may be substituted for another.
 pub fn invalid_pagination_token(token: &str) -> InvalidPaginationToken {
     InvalidPaginationToken {
         message: Some(format!("Invalid pagination token: {token}")),
+    }
+}
+
+/// The message `ListQueryLoggingConfigs` words `InvalidPaginationToken` with.
+///
+/// FIXED TEXT for the class, naming the operation's own subject and the member the
+/// token arrived in rather than the token itself: the sentence states which page
+/// could not be got and which input to correct, and reflects nothing a caller made
+/// up back into the error body.
+pub const INVALID_QUERY_LOGGING_CONFIGS_NEXT_TOKEN_MESSAGE: &str =
+    "Route 53 can't get the next page of query logging configurations because the specified \
+     value for NextToken is invalid.";
+
+/// The modelled `InvalidPaginationToken` (HTTP 400) worded as
+/// [`INVALID_QUERY_LOGGING_CONFIGS_NEXT_TOKEN_MESSAGE`]: request-INDEPENDENT, so
+/// every token that identifies no page of that listing earns byte-for-byte the
+/// same body.
+pub fn invalid_query_logging_configs_next_token() -> InvalidPaginationToken {
+    InvalidPaginationToken {
+        message: Some(INVALID_QUERY_LOGGING_CONFIGS_NEXT_TOKEN_MESSAGE.to_string()),
     }
 }
 

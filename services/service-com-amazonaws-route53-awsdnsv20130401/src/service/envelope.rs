@@ -254,14 +254,23 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
     }
 }
 
+/// The routing key the model's own table resolves this request to — the modelled
+/// operation's name — or `None` when the request names none.
+///
+/// Read from the model-derived protocol (never from the service's own override, which
+/// routes straight back here), so the name a refusal is stated against is the one the
+/// table dispatched.
+fn routing_key<'r>(svc: &dyn Service, req: &'r RtRequest) -> Option<&'r str> {
+    svc.definition().protocol().routing_key(req).ok()
+}
+
 /// The modelled operation the request names, read from the model-derived routing table
 /// (never from the service's own override, which routes straight back here).
 fn modelled_operation<'s>(
     svc: &'s dyn Service,
     req: &RtRequest,
 ) -> Option<&'s dyn ErasedOperation> {
-    let key = svc.definition().protocol().routing_key(req).ok()?;
-    svc.definition().routing_table().get(key)
+    svc.definition().routing_table().get(routing_key(svc, req)?)
 }
 
 /// The seam every request this service serves runs through: it dispatches the modelled
@@ -314,18 +323,40 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             if let Some(refused) = crate::service::xml_schema::refusal(svc, req) {
                 return refused;
             }
+            // A key-signing key is addressed by `(HostedZoneId, Name)`, and Route 53 resolves
+            // the ZONE half of that address before it holds the rest of the request to its
+            // shape: a request naming a zone that does not exist is told THAT, whatever its
+            // name looks like (see `key_signing_key_address`). Every other request — one
+            // whose zone exists, and one whose own zone id breaks its bound — is handed on.
+            if let Some(refused) =
+                crate::service::key_signing_key_address::refusal(&*self.engine, svc, req)
+            {
+                return finished(refused);
+            }
             // The resource type a tag request names is put in scope around the run, so
             // a refusal of one of its resource ids can be stated at the field that type
-            // reports its own id at: the seam that words a refusal
-            // (`Service::override_refusal`) is handed no request, and the type is a
-            // property of this one. Every other request is run untouched.
+            // reports its own id at, and the OPERATION the request resolved to is put in
+            // scope the same way, so a refusal of an identifier can be stated at the
+            // validation field of the type that member targets; so are the VALUES the
+            // request's URI carries, so a clause quotes the whole value the caller sent
+            // rather than the framework's elision of it: the seam that words a refusal
+            // (`Service::override_refusal`) is handed no request, and all three are
+            // properties of this one. Every other request is run untouched.
             // The success document of the single-zone read carries the zone's
             // deletion-protection posture, which the serializer cannot write (see
             // `deletion_protection`); every other response passes through untouched.
+            let served = crate::service::quoted_values::serving(
+                req,
+                crate::service::validation_field::serving(
+                    routing_key(svc, req),
+                    crate::service::tag_resource_id::serving(req, op.run(svc, req, ctx)),
+                ),
+            )
+            .await;
             finished(crate::service::deletion_protection::reported(
                 &self.engine,
                 req,
-                crate::service::tag_resource_id::serving(req, op.run(svc, req, ctx)).await,
+                served,
             ))
         })
     }

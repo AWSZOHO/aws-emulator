@@ -90,7 +90,8 @@
 use super::types::*;
 
 use crate::state::{
-    invalid_pagination_token, minted_uuid_is_well_formed, no_such_hosted_zone, normalize_zone_id,
+    invalid_query_logging_configs_next_token, minted_uuid_is_well_formed, no_such_hosted_zone,
+    normalize_zone_id,
     served_page_size, DEFAULT_PAGE_SIZE,
 };
 
@@ -187,10 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_at = match input.next_token.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(token) if minted_uuid_is_well_formed(token) => Some(token.to_string()),
-            Some(token) => {
+            Some(_) => {
                 return Err(
                     ListQueryLoggingConfigsErrorModeled::InvalidPaginationToken(
-                        invalid_pagination_token(token),
+                        invalid_query_logging_configs_next_token(),
                     )
                     .into(),
                 );

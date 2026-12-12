@@ -34,7 +34,9 @@ struct BadRequest {
     method: &'static str,
     uri: String,
     body: String,
-    /// The member the refusal must name, as the request named it. Matched
+    /// The member the refusal must name, as the request named it — or, for an identifier,
+    /// the validation field Route 53 publishes for that identifier's TYPE (see
+    /// `identifier_field_tokens`). Matched
     /// case-insensitively, because the clause spells a member path in lowerCamel while
     /// the model spells the member itself in UpperCamel.
     member: &'static str,
@@ -101,13 +103,16 @@ async fn a_request_outside_the_models_rules_is_refused_as_invalid_input() {
             body: String::new(),
             member: "marker",
         },
-        // `ListHostedZones$DelegationSetId` targets `ResourceId`, len 0..32.
+        // `ListHostedZones$DelegationSetId` targets `ResourceId`, len 0..32 — an
+        // identifier, so the clause is stated at the validation field Route 53 publishes
+        // for that TYPE rather than at the member's own name (`identifier_field_tokens`
+        // owns that rule).
         BadRequest {
             case: "a delegationsetid one character past its length maximum".to_string(),
             method: "GET",
             uri: format!("/2013-04-01/hostedzone?delegationsetid={}", filler(33)),
             body: String::new(),
-            member: "delegationSetId",
+            member: "resourceId",
         },
         // `ListResourceRecordSets$StartRecordIdentifier`, len 1..128 — a different
         // operation, and a bound on a member the previous rows never touch.
@@ -138,13 +143,15 @@ async fn a_request_outside_the_models_rules_is_refused_as_invalid_input() {
             body: String::new(),
             member: "startContinentCode",
         },
-        // `ListHostedZonesByName$HostedZoneId` targets `ResourceId`, len 0..32.
+        // `ListHostedZonesByName$HostedZoneId` targets `ResourceId`, len 0..32 — another
+        // identifier of the same type, stated at the same field as the delegation set id
+        // above.
         BadRequest {
             case: "a hostedzoneid past its length maximum".to_string(),
             method: "GET",
             uri: format!("/2013-04-01/hostedzonesbyname?hostedzoneid={}", filler(33)),
             body: String::new(),
-            member: "hostedZoneId",
+            member: "resourceId",
         },
         // A required member the request leaves out is the same class of refusal to a
         // caller, and it travels in the BODY rather than the query string.

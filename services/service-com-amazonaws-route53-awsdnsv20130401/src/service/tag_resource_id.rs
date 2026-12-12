@@ -14,13 +14,14 @@
 //!
 //! Route 53 states it at the id field of the resource TYPE the request names instead:
 //! what the request got wrong is a health check's id or a hosted zone's id, so the field
-//! named is the one the model spells for that resource's own id in the operations that
-//! take it directly — `GetHealthCheckRequest$HealthCheckId` and
-//! `GetDNSSECRequest$HostedZoneId`
-//! (`smithy_query(query="shape",shape="GetHealthCheckRequest,GetDNSSECRequest")`) — in
-//! the lowerCamel a member path is spelled in. A client reading the field name out of the
-//! message then learns WHICH resource's id it got wrong, rather than a list position no
-//! Route 53 input declares.
+//! named is the one that resource reports its own id at — `healthCheckId` for a health
+//! check, `hostedZoneId` for a hosted zone — in the lowerCamel a member path is spelled
+//! in. A client reading the field name out of the message then learns WHICH resource's id
+//! it got wrong, rather than a list position no Route 53 input declares.
+//!
+//! The field is the TAG surface's own: this type is `TagResourceId`, and the field a
+//! refusal of an identifier of another type is stated at belongs to that type
+//! ([`super::validation_field`]), so neither rendering reaches the other's members.
 //!
 //! The framework hands [`smithy_server_runtime::Service::override_refusal`] no request,
 //! so that seam cannot see the resource type the refusal has to be stated against. The
@@ -43,12 +44,11 @@ use aws_smithy_schema_server::Violation;
 /// The id field each taggable resource type reports its OWN id at, one row per value of
 /// `TagResourceType` (`smithy_query(query="shape",shape="TagResourceType")`).
 ///
-/// The field is the member the model spells for that resource's id where an operation
-/// takes it directly — `HealthCheckId` on `GetHealthCheckRequest`, `HostedZoneId` on
-/// `GetDNSSECRequest` — in the lowerCamel every member path is spelled in
-/// (`aws_smithy_schema_server::constraints::path::member`). It is not in the model as a
-/// property of the tag operations, which type both ids as one `TagResourceId`; this is
-/// the mapping from the type a tag request names to the id it is naming.
+/// The field is the one each resource reports its own id at, in the lowerCamel every
+/// member path is spelled in (`aws_smithy_schema_server::constraints::path::member`). It
+/// is not in the model as a property of the tag operations, which type both ids as one
+/// `TagResourceId`; this is the mapping from the type a tag request names to the id it is
+/// naming.
 const ID_FIELDS: &[(&str, &str)] = &[
     ("healthcheck", "healthCheckId"),
     ("hostedzone", "hostedZoneId"),

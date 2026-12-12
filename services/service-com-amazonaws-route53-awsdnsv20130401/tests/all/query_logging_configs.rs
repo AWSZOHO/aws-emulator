@@ -878,3 +878,100 @@ async fn the_listing_pages_over_the_configurations_in_id_order() {
         );
     }
 }
+
+/// The whole message THIS listing answers `InvalidPaginationToken` with: fixed text that
+/// names the page it could not get and the member to correct, and carries no part of the
+/// request — so a token a caller made up is never reflected back into the error body.
+const INVALID_NEXT_TOKEN: &str = "Route 53 can't get the next page of query logging \
+                                  configurations because the specified value for NextToken \
+                                  is invalid.";
+
+#[tokio::test]
+async fn an_unminted_next_token_is_refused_with_this_listings_own_sentence() {
+    // The rule: the sentence a refusal carries belongs to the OPERATION that answers it
+    // rather than to the error shape the model reuses across listings, and where that
+    // sentence is fixed text it is a constant. The rows span what the rule generalises
+    // over — length (up to `PaginationToken`'s published maximum of 1024,
+    // `smithy_query(query="shape",shape="PaginationToken")`), character class, and how
+    // closely a token resembles one this listing could have minted (a UUID) — plus the
+    // served controls that bound it: no token at all, the empty token (the published
+    // minimum length, which names no page) and a token the listing really minted.
+    let router = emulator();
+    let zone = create_public_zone(&router, "token-text.example.com", "token-text").await;
+    let group = create_log_group(&router, "/aws/route53/token-text.example.com").await;
+    let created = create_config(&router, &zone, &group.plain).await;
+    assert_eq!(
+        created.status, 201,
+        "the fixture configuration must be created, got {} with body {}",
+        created.status, created.body
+    );
+    let minted = reported_config(&created, "the fixture configuration").0;
+
+    for (case, sent, received) in [
+        ("arbitrary text with hyphens", "garbled-token-xyz9", "garbled-token-xyz9"),
+        ("a bare number", "4711", "4711"),
+        ("a single character", "q", "q"),
+        ("a hosted-zone id, which is no configuration id", "Z1D633PJN98FT9", "Z1D633PJN98FT9"),
+        (
+            "a UUID missing its last group, so nearly a minted id",
+            "11111111-2222-3333-4444",
+            "11111111-2222-3333-4444",
+        ),
+        (
+            "a UUID in upper case, which no minted id is",
+            "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+        ),
+        ("a token carrying XML metacharacters", "%3Ctoken%3E", "<token>"),
+    ] {
+        let reply = list_configs(&router, &format!("?nexttoken={sent}")).await;
+        assert_eq!(
+            (reply.status, reply.error_code()),
+            (400, "InvalidPaginationToken"),
+            "case {case:?}: expected 400 InvalidPaginationToken, got body {}",
+            reply.body
+        );
+        assert_eq!(
+            reply.first("Error/Message"),
+            Some(INVALID_NEXT_TOKEN),
+            "case {case:?}: expected {INVALID_NEXT_TOKEN:?}, got {:?}",
+            reply.first("Error/Message")
+        );
+        // The message is a constant, so a token that is not already part of that constant
+        // cannot appear anywhere in it.
+        if !INVALID_NEXT_TOKEN.contains(received) {
+            let message = reply.first("Error/Message").unwrap_or_default();
+            assert!(
+                !message.contains(received),
+                "case {case:?}: the refusal must not report the token {received:?}, got \
+                 {message:?}"
+            );
+        }
+    }
+
+    // A token of the maximum modelled length is modelled-valid, so the listing is what
+    // refuses it — with the same sentence.
+    let longest = "Z".repeat(1024);
+    let reply = list_configs(&router, &format!("?nexttoken={longest}")).await;
+    assert_eq!(
+        (reply.status, reply.first("Error/Message")),
+        (400, Some(INVALID_NEXT_TOKEN)),
+        "a token of the maximum modelled length must earn the same sentence; body {}",
+        reply.body
+    );
+
+    // The controls: a token the listing minted resumes it, and a token naming no page at
+    // all is the whole listing rather than a refusal.
+    for (case, query) in [
+        ("no token at all", String::new()),
+        ("the empty token", "?nexttoken=".to_string()),
+        ("a token this listing minted", format!("?nexttoken={minted}")),
+    ] {
+        let reply = list_configs(&router, &query).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: expected the listing to be served, got {} with body {}",
+            reply.status, reply.body
+        );
+    }
+}

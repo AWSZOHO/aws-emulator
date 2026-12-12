@@ -76,6 +76,19 @@ pub mod xml_schema;
 /// the offending value.
 pub mod tag_resource_id;
 
+/// The field a refusal of an IDENTIFIER is stated at: the validation field token this
+/// service publishes for the identifier type the member targets, rather than the member's
+/// own name.
+pub mod validation_field;
+
+/// The answer a key-signing key's ADDRESS gives, for a name the constraint walk would
+/// refuse before the lookup ever ran.
+pub mod key_signing_key_address;
+
+/// The value half a constraint clause quotes: the whole value the request carried, where
+/// the framework's walk elided it.
+pub mod quoted_values;
+
 /// Whether THIS endpoint authenticated the request it is serving, by verifying the signature
 /// over the bytes its signed headers arrived with — the one class of request whose canonical
 /// form the emulator's own verifier cannot build as the sender did.
@@ -154,7 +167,14 @@ fn is_same_set(stated: &[&str], allowed: &[String]) -> bool {
 
 /// Every violation as this service states it: the framework's clause, with an
 /// enum's value set listed in the order this service publishes it
-/// ([`stated_value_order`]).
+/// ([`stated_value_order`]) and a `@pattern` requirement quoting the expression this
+/// service PUBLISHES rather than the model's text.
+///
+/// A Smithy `@pattern` is a FIND, so the `^`/`$` a model writes around the whole
+/// expression are how it makes the match total rather than part of the grammar a caller
+/// has to satisfy, and Route 53 quotes the expression inside that pair
+/// ([`service_common::validation::unanchored`], the shared home for that rendering). The
+/// CHECK always ran the model's pattern as written; only the rendering drops the pair.
 fn as_stated(violations: &[Violation]) -> Vec<Violation> {
     violations
         .iter()
@@ -162,6 +182,12 @@ fn as_stated(violations: &[Violation]) -> Vec<Violation> {
             ViolationKind::EnumValue(allowed) => Violation {
                 path: violation.path.clone(),
                 kind: ViolationKind::EnumValue(stated_value_order(allowed)),
+                value: violation.value.clone(),
+                sensitive: violation.sensitive,
+            },
+            ViolationKind::Pattern(regex) => Violation {
+                path: violation.path.clone(),
+                kind: ViolationKind::Pattern(service_common::validation::unanchored(regex)),
                 value: violation.value.clone(),
                 sensitive: violation.sensitive,
             },
@@ -305,12 +331,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The MESSAGE is the one the framework already renders and the one the
         // service answers: the per-member envelope `N validation error(s)
         // detected: Value '<value>' at '<member path>' failed to satisfy
-        // constraint: <requirement>`, built from the request. TWO renderings
+        // constraint: <requirement>`, built from the request. FOUR renderings
         // inside it are this service's rather than the framework's, because no
-        // model records either — the order an enum's value set is listed in
-        // ([`STATED_VALUE_ORDERS`]), and the field a tag operation's resource id
-        // is named by ([`tag_resource_id`]); everything else about the envelope
-        // is taken from the framework rather than restated here.
+        // model records any of them — the order an enum's value set is listed in
+        // ([`STATED_VALUE_ORDERS`]) and how a `@pattern` requirement is quoted
+        // (both [`as_stated`]); the FIELDS a refusal of an id is stated at (the
+        // validation field token of the identifier type a member targets,
+        // [`validation_field`], and the id field of the resource type a tag
+        // operation names, [`tag_resource_id`]); and the VALUE half a clause
+        // quotes, which is the whole value the request carried
+        // ([`quoted_values`]). Everything else about the envelope is taken from
+        // the framework rather than restated here.
         //
         // The ONE exception is a value this service RESOLVES rather than one the
         // request has to have — see [`unresolvable_regions`].
@@ -331,17 +362,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                         message: format!("[{}]", problems.join(", ")),
                     });
                 }
+                // Every rendering this service owns, applied to the framework's
+                // own violations: the value half a clause quotes, the requirement
+                // it states, and the field it is stated at. `None` when there are
+                // no violations to state, which keeps the framework's own wording
+                // rather than answering an empty message.
+                let stated = quoted_values::stated(violations);
+                let stated = as_stated(&stated);
+                let stated = validation_field::stated(&stated);
+                let stated = tag_resource_id::stated(&stated);
                 Some(Refused {
                     code: INVALID_INPUT.to_string(),
-                    // `None` when there are no violations to state, which keeps
-                    // the framework's own wording rather than answering an empty
-                    // message. The clauses are the framework's; the ORDER an
-                    // enum's value set is listed in is this service's
-                    // ([`as_stated`]), as is the field a tag operation's resource
-                    // id is named by ([`tag_resource_id::stated`]).
-                    message: aws_smithy_schema_server::envelope(&tag_resource_id::stated(
-                        &as_stated(violations),
-                    ))?,
+                    message: aws_smithy_schema_server::envelope(&stated)?,
                 })
             }
             // An unauthenticated caller is not an input problem at all, and this seam
