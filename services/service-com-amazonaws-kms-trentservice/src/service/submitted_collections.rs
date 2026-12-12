@@ -92,7 +92,15 @@ const PUBLISHED_AS_DECLARED: &[&str] = &["^[a-zA-Z0-9:/_-]+$"];
 /// publishes for the member's SHAPE ([`PUBLISHED_AS_DECLARED`]), through the tree's one
 /// reading of that rule. The CHECK always ran the model's pattern as written; this is the
 /// quoting alone.
+///
+/// A requirement about a character class the model does NOT declare
+/// ([`super::published_character_classes`]) carries the expression the front door publishes
+/// for that class already, so no rendering of a model text applies to it and it is stated as
+/// it stands.
 fn as_this_service_quotes_it(pattern: &str) -> String {
+    if super::published_character_classes::quoted_as_published(pattern) {
+        return pattern.to_string();
+    }
     ::service_common::validation::unanchored_unless_published_as_declared(
         pattern,
         PUBLISHED_AS_DECLARED,
@@ -184,8 +192,8 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
         .override_protocol()
         .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
     let (refusing, submitted_lists) = refusing_violations_with_mapped_echoes::<Op>(protocol, req);
-    // The character class the front door holds a custom key store's NAME to, which no
-    // validating walk applies because this model does not declare it
+    // The character classes the front door holds a custom key store's NAME and its ID to,
+    // which no validating walk applies because this model declares neither
     // ([`super::published_character_classes`]): read from the request itself, and only for an
     // operation whose input declares such a member, so no other request is opened for it.
     let published = if super::published_character_classes::declared_by(Op::INPUT_SCHEMA) {
@@ -230,8 +238,8 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
     }
     // ... and so is the order the clauses are stated in
     // ([`super::stated_clause_order`]), which is a property of the member paths a refusal
-    // names and so is the same whichever path words it. The clauses the published class
-    // earns are counted and ordered with the walk's own, so a value breaking both the class
+    // names and so is the same whichever path words it. The clauses a published class
+    // earns are counted and ordered with the walk's own, so a value breaking both a class
     // and a declared bound is ONE refusal of two clauses.
     violations.extend(published);
     let violations = super::stated_clause_order::as_this_service_orders(&violations);

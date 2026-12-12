@@ -7,8 +7,8 @@
 //! The rules under test, each a property of the refusal rather than of one request:
 //!
 //! * one message states every clause the request earned, counted — the ones the modelled
-//!   constraints produce and the one the character class the front door holds a custom key
-//!   store's name to produces, which this model does not declare
+//!   constraints produce and the ones the character classes the front door holds a custom key
+//!   store's name and its id to produce, neither of which this model declares
 //!   (`crate::service::published_character_classes`);
 //! * the clauses about DIFFERENT members are stated as the front door's own table of them is
 //!   walked, which is neither the input shape's member order nor the paths sorted, and the
@@ -22,9 +22,10 @@
 //!   whole-value pair for every other.
 //!
 //! The table differs along what the rules generalise over: the operation, how many members a
-//! request breaks (one and two), how many requirements of one member it breaks, the kind of
-//! value (a string, a long string, a blob, an enumerated value), and which of the two
-//! published expression forms the member's shape carries.
+//! request breaks (one and two), how many requirements of one member it breaks and which
+//! (a floor, a ceiling), the kind of value (a string, a long string, a blob, an enumerated
+//! value), which published class a member is held to, and which of the two published
+//! expression forms the member's shape carries.
 
 use serde_json::{json, Value};
 
@@ -73,6 +74,11 @@ fn rows(key_id: &str) -> Vec<Row> {
     // printable ASCII so the only requirement it breaks is that maximum. Longer than the
     // framework's own echo ceiling, so the clause can only quote it whole by restoring it.
     let long_name = "n".repeat(257);
+    // An id one character past what `CustomKeyStoreIdType` admits
+    // (`smithy_query(query="shape",shape="CustomKeyStoreIdType")`: `@length(1..64)`), of
+    // characters outside the class the front door holds a store's id to, so it breaks that
+    // maximum and the class at once.
+    let long_non_ascii_id = "\u{f6}".repeat(65);
     vec![
         Row {
             // TWO members at once: the blob's bound and the enumerated member's value set.
@@ -148,6 +154,81 @@ fn rows(key_id: &str) -> Vec<Row> {
                 Some("a st\u{f6}re"),
                 "customKeyStoreName",
                 "Member must satisfy regular expression pattern: [ -~]+",
+            )],
+        },
+        Row {
+            // ONE member breaking two requirements again, at the OTHER published class: the
+            // class the front door holds a store's ID to, quoted with the whole-value pair
+            // it publishes, and the minimum the model declares behind it.
+            case: "an empty store id, outside the published class and the declared minimum",
+            operation: "ConnectCustomKeyStore",
+            request: json!({"CustomKeyStoreId": ""}),
+            clauses: vec![
+                clause(
+                    Some(""),
+                    "customKeyStoreId",
+                    "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
+                ),
+                clause(
+                    Some(""),
+                    "customKeyStoreId",
+                    "Member must have length greater than or equal to 1",
+                ),
+            ],
+        },
+        Row {
+            // The id class alone, at a member of another operation: a value the model's own
+            // constraints admit, outside the class.
+            case: "a store id of a legal length that the published class refuses",
+            operation: "DisconnectCustomKeyStore",
+            request: json!({"CustomKeyStoreId": "cks-st\u{f6}re"}),
+            clauses: vec![clause(
+                Some("cks-st\u{f6}re"),
+                "customKeyStoreId",
+                "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
+            )],
+        },
+        Row {
+            // The same class at a member of an operation that is not about a key store at
+            // all, which is what shows it belongs to the SHAPE.
+            case: "a key create naming a store id outside the published class",
+            operation: "CreateKey",
+            request: json!({"CustomKeyStoreId": "cks-\u{1f600}"}),
+            clauses: vec![clause(
+                Some("cks-\u{1f600}"),
+                "customKeyStoreId",
+                "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
+            )],
+        },
+        Row {
+            // The class and the member's MAXIMUM, so the expression is shown ahead of a
+            // ceiling as well as a floor.
+            case: "a store id past its maximum and outside the published class",
+            operation: "DescribeCustomKeyStores",
+            request: json!({"CustomKeyStoreId": &long_non_ascii_id}),
+            clauses: vec![
+                clause(
+                    Some(&long_non_ascii_id),
+                    "customKeyStoreId",
+                    "Member must satisfy regular expression pattern: ^\\p{ASCII}+$",
+                ),
+                clause(
+                    Some(&long_non_ascii_id),
+                    "customKeyStoreId",
+                    "Member must have length less than or equal to 64",
+                ),
+            ],
+        },
+        Row {
+            // The class ADMITS every ASCII character, control characters included, so an id
+            // past the maximum alone states the one clause the model declares.
+            case: "an ASCII store id past its maximum alone",
+            operation: "ConnectCustomKeyStore",
+            request: json!({"CustomKeyStoreId": "c".repeat(65)}),
+            clauses: vec![clause(
+                Some(&"c".repeat(65)),
+                "customKeyStoreId",
+                "Member must have length less than or equal to 64",
             )],
         },
         Row {
@@ -251,4 +332,49 @@ async fn a_name_the_published_class_refuses_creates_no_store() {
         !error_message(&answered).contains("customKeyStoreName"),
         "case a name the class admits: expected no clause about the name, got {answered}"
     );
+}
+
+/// A store id the published class ADMITS is not refused by the boundary at all: it reaches
+/// the lookup, which answers for the store the id names — so the class refuses values and
+/// never the operations it is applied at.
+#[tokio::test]
+async fn a_store_id_the_published_class_admits_reaches_the_lookup() {
+    let router = super::harness::router();
+
+    // (case, the operation, the id submitted) — every id is inside the class and inside the
+    // member's declared bounds, and names no store this account holds.
+    let cases: [(&str, &str, String); 4] = [
+        ("one character, the member's floor", "ConnectCustomKeyStore", "c".to_string()),
+        (
+            "the member's ceiling",
+            "ConnectCustomKeyStore",
+            "c".repeat(64),
+        ),
+        (
+            "an id of the form this service mints",
+            "DisconnectCustomKeyStore",
+            STORE_ID.to_string(),
+        ),
+        (
+            "an id holding ASCII characters no store's id is minted with",
+            "DisconnectCustomKeyStore",
+            "cks-\t~\u{7f}".to_string(),
+        ),
+    ];
+
+    for (case, operation, id) in cases {
+        let (status, payload) = call(
+            &router,
+            REGION,
+            operation,
+            &json!({"CustomKeyStoreId": id}),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&payload).as_str()),
+            (400, "CustomKeyStoreNotFoundException"),
+            "case {case:?} at {operation}: expected the lookup's own answer, got {status} with \
+             {payload}"
+        );
+    }
 }

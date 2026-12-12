@@ -1,83 +1,127 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The character class the front door holds a custom key store's NAME to, which this
-//! service's model does not declare.
+//! The character classes the front door holds a custom key store's NAME and a custom key
+//! store's ID to, which this service's model does not declare.
 //!
 //! # The rule
 //!
 //! The validator in front of this service measures a member against a character class the
 //! model states nothing about, so a value the model's own constraints admit is still refused
-//! as invalid input: a custom key store's name must be a non-empty run of PRINTABLE ASCII.
-//! Such a value is refused before any state is looked at, with the `@pattern` requirement of
-//! the refusal envelope quoting the class as the front door publishes it (`[ -~]+`), counted
-//! together with every other clause the same request earns — a value that breaks the class
-//! AND the member's declared `@length` is ONE refusal of two clauses — and the clause about
-//! the class is stated before that member's bound clauses
+//! as invalid input. Such a value is refused before any state is looked at, with the
+//! `@pattern` requirement of the refusal envelope quoting the class as the front door
+//! PUBLISHES it, counted together with every other clause the same request earns — a value
+//! that breaks the class AND the member's declared `@length` is ONE refusal of two clauses —
+//! and the clause about the class is stated before that member's bound clauses
 //! ([`super::stated_clause_order`]).
 //!
-//! The class belongs to the SHAPE a member targets, so it holds for every member of every
-//! operation that names a custom key store's name, and the CHECK is a linear read of the
-//! value rather than a match: the class is a character class, and the expression above is
-//! what a clause QUOTES for it.
+//! A class belongs to the SHAPE a member targets, so it holds for every member of every
+//! operation that names a value of that shape, and the CHECK is a linear read of the value
+//! rather than a match: each class is a character class, and the expression beside it is what
+//! a clause QUOTES for it. The quoted text is the front door's own, not the model's, so it is
+//! stated exactly as it stands here and no `@pattern` rendering is applied to it
+//! ([`quoted_as_published`]).
 //!
-//! # Which members
+//! # Which classes, at which members
 //!
-//! The two members that target `com.amazonaws.kms#CustomKeyStoreNameType`
-//! (`smithy_query(query="operation",operation="CreateCustomKeyStore,UpdateCustomKeyStore")`:
-//! `CreateCustomKeyStore$CustomKeyStoreName` and
-//! `UpdateCustomKeyStore$NewCustomKeyStoreName`, both `@length(1..256)` and neither carrying
-//! a `@pattern`), spelled as the validating walk spells a member path.
+//! * a custom key store's NAME must be a non-empty run of PRINTABLE ASCII, quoted `[ -~]+`,
+//!   at the two members that target `com.amazonaws.kms#CustomKeyStoreNameType`
+//!   (`smithy_query(query="operation",operation="CreateCustomKeyStore,UpdateCustomKeyStore")`:
+//!   `CreateCustomKeyStore$CustomKeyStoreName` and `UpdateCustomKeyStore$NewCustomKeyStoreName`,
+//!   both `@length(1..256)` and neither carrying a `@pattern`);
+//! * a custom key store's ID must be a non-empty run of ASCII, quoted `^\p{ASCII}+$`, at
+//!   every member that targets `com.amazonaws.kms#CustomKeyStoreIdType`
+//!   (`smithy_query(query="operation",operation="ConnectCustomKeyStore,DisconnectCustomKeyStore,\
+//!   DeleteCustomKeyStore,DescribeCustomKeyStores,UpdateCustomKeyStore,CreateKey")`: all six
+//!   spell the member `CustomKeyStoreId`, `@length(1..64)` and no `@pattern`).
+//!
+//! Each member path is spelled as the validating walk spells one.
 //!
 //! # Evidence
 //!
 //! The recorded refusal of an EMPTY new name for a custom key store
 //! (`kms-update-custom-key-store-name-length-bound#task#3` of the `simparity-wire-aws-v1`
 //! corpus) carries two clauses about that one member: the class first, quoted `[ -~]+`, then
-//! the declared minimum length. The model declares only the second, so without the class a
-//! caller is told its value broke one rule where AWS says it broke two — and a value that is
-//! long enough but not printable ASCII is not refused at all.
+//! the declared minimum length. The recorded refusal of an EMPTY custom key store id carries
+//! the same pair, with the id's class quoted `^\p{ASCII}+$`. The model declares only the
+//! second clause of each, so without the class a caller is told its value broke one rule
+//! where AWS says it broke two — and a value that is long enough but outside the class is not
+//! refused at all.
 //!
 //! # Where it is applied
 //!
 //! The per-operation layer ([`super::submitted_collections`]), which is the only place that
 //! has the REQUEST: a class the model does not declare reaches no validating walk, so the
-//! value has to be read from the request itself, and a request that breaks the class while
+//! value has to be read from the request itself, and a request that breaks a class while
 //! satisfying every modelled constraint is refused there rather than served.
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints::path;
 use smithy_server_runtime::{Violation, ViolationKind};
 
-/// The expression a clause quotes for the class below: printable ASCII, one character or
-/// more, as the front door publishes it — the text the recorded refusal carries, which is
-/// not anchored.
-const PRINTABLE_ASCII: &str = "[ -~]+";
+/// One class the front door holds a member to: the expression a clause quotes for it, the
+/// member paths it is applied at, and whether a submitted value is what it admits.
+struct PublishedClass {
+    /// The expression a clause quotes, as the front door publishes it — stated here exactly
+    /// as it is quoted, because it is no `@pattern` of this model.
+    expression: &'static str,
+    /// The member paths the class holds at, as the validating walk spells a path.
+    members: &'static [&'static str],
+    /// Whether a value is what the class admits. A linear read of the value and no match at
+    /// all, so a caller's value buys one pass.
+    admits: fn(&str) -> bool,
+}
 
-/// The member paths this class is applied at: the members that target
-/// `com.amazonaws.kms#CustomKeyStoreNameType` (see the module docs), as the validating walk
-/// spells a path.
-const NAMED_MEMBERS: [&str; 2] = ["customKeyStoreName", "newCustomKeyStoreName"];
+/// The classes this front door applies, and the members each holds at (see the module docs).
+const CLASSES: [PublishedClass; 2] = [
+    PublishedClass {
+        // Printable ASCII, one character or more — the text the recorded refusal of a store
+        // NAME carries, which is not anchored.
+        expression: "[ -~]+",
+        members: &["customKeyStoreName", "newCustomKeyStoreName"],
+        admits: printable_ascii,
+    },
+    PublishedClass {
+        // ASCII, one character or more — the text the recorded refusal of a store ID
+        // carries, which keeps the whole-value pair the front door publishes it with.
+        expression: r"^\p{ASCII}+$",
+        members: &["customKeyStoreId"],
+        admits: any_ascii,
+    },
+];
 
-/// Whether `value` is what the class admits: at least one character, and every character
-/// printable ASCII — the space through the tilde, which is what the expression above states.
-///
-/// A linear read of the value and no match at all, so a caller's value buys one pass.
+/// Whether `value` is what the printable-ASCII class admits: at least one character, and
+/// every character the space through the tilde, which is what its expression states.
 fn printable_ascii(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|held| (' '..='~').contains(&held))
 }
 
-/// Whether `schema` declares a member this class is applied at — read before a request is
-/// opened, so an operation that names no such member costs nothing.
+/// Whether `value` is what the ASCII class admits: at least one character, and every
+/// character inside ASCII, which is what the class its expression names states.
+fn any_ascii(value: &str) -> bool {
+    !value.is_empty() && value.is_ascii()
+}
+
+/// Whether `schema` declares a member one of these classes is applied at — read before a
+/// request is opened, so an operation that names no such member costs nothing.
 pub(super) fn declared_by(schema: &'static Schema) -> bool {
     schema.members().iter().any(|member| {
-        member
-            .member_name()
-            .is_some_and(|name| NAMED_MEMBERS.contains(&path::member(name).as_str()))
+        member.member_name().is_some_and(|name| {
+            let at = path::member(name);
+            CLASSES
+                .iter()
+                .any(|class| class.members.contains(&at.as_str()))
+        })
     })
 }
 
-/// Every violation the values `leaves` carries earn from the class above: one per member the
-/// class is applied at whose submitted value it does not admit.
+/// Whether `expression` is a class stated here, whose text is therefore already what the
+/// front door publishes and takes no `@pattern` rendering (see the module docs).
+pub(super) fn quoted_as_published(expression: &str) -> bool {
+    CLASSES.iter().any(|class| class.expression == expression)
+}
+
+/// Every violation the values `leaves` carries earn from the classes above: one per member a
+/// class is applied at whose submitted value that class does not admit.
 ///
 /// `leaves` are the scalar values the request carried, keyed by the member path the
 /// validating walk reports a member at
@@ -87,12 +131,16 @@ pub(super) fn declared_by(schema: &'static Schema) -> bool {
 pub(super) fn violations_in(leaves: &[(String, String)]) -> Vec<Violation> {
     leaves
         .iter()
-        .filter(|(at, value)| NAMED_MEMBERS.contains(&at.as_str()) && !printable_ascii(value))
-        .map(|(at, value)| Violation {
-            path: at.clone(),
-            kind: ViolationKind::Pattern(PRINTABLE_ASCII.to_string()),
-            value: Some(value.clone()),
-            sensitive: false,
+        .filter_map(|(at, value)| {
+            let class = CLASSES
+                .iter()
+                .find(|class| class.members.contains(&at.as_str()))?;
+            (!(class.admits)(value)).then(|| Violation {
+                path: at.clone(),
+                kind: ViolationKind::Pattern(class.expression.to_string()),
+                value: Some(value.clone()),
+                sensitive: false,
+            })
         })
         .collect()
 }
@@ -101,36 +149,120 @@ pub(super) fn violations_in(leaves: &[(String, String)]) -> Vec<Violation> {
 mod tests {
     use super::*;
 
-    /// Every value the class refuses earns one clause naming the member, quoting the value
-    /// and stating the published expression; every value it admits earns none.
+    /// The expression the clause of a member quotes, for a member one class holds at.
+    fn quoted_at(member: &str) -> &'static str {
+        CLASSES
+            .iter()
+            .find(|class| class.members.contains(&member))
+            .map(|class| class.expression)
+            .unwrap_or_else(|| panic!("no class is applied at {member:?}"))
+    }
+
+    /// Every value a class refuses earns one clause naming the member, quoting the value and
+    /// stating the published expression; every value it admits earns none.
     #[test]
-    fn a_value_outside_the_class_earns_one_clause_quoting_the_expression() {
-        // (case, the value submitted, whether the class admits it)
-        let cases: [(&str, &str, bool); 8] = [
-            ("the empty name the recording carries", "", false),
-            ("a name of printable ASCII", "a key store", true),
-            ("one printable character", "x", true),
-            ("the class's own boundaries", " ~", true),
-            ("a name holding a tab", "a\tstore", false),
-            ("a name holding a newline", "a\nstore", false),
-            ("a name holding a character past ASCII", "störe", false),
-            ("a name holding a control character", "store\u{7f}", false),
+    fn a_value_outside_a_class_earns_one_clause_quoting_the_expression() {
+        // (case, the member the value was submitted at, the value, whether it is admitted)
+        let cases: [(&str, &str, &str, bool); 16] = [
+            // The name class: printable ASCII only.
+            (
+                "the empty name the recording carries",
+                "newCustomKeyStoreName",
+                "",
+                false,
+            ),
+            (
+                "a name of printable ASCII",
+                "newCustomKeyStoreName",
+                "a key store",
+                true,
+            ),
+            ("one printable character", "customKeyStoreName", "x", true),
+            ("the class's own boundaries", "customKeyStoreName", " ~", true),
+            (
+                "a name holding a tab",
+                "newCustomKeyStoreName",
+                "a\tstore",
+                false,
+            ),
+            (
+                "a name holding a newline",
+                "newCustomKeyStoreName",
+                "a\nstore",
+                false,
+            ),
+            (
+                "a name holding a character past ASCII",
+                "customKeyStoreName",
+                "störe",
+                false,
+            ),
+            (
+                "a name holding a control character",
+                "customKeyStoreName",
+                "store\u{7f}",
+                false,
+            ),
+            // The id class: any ASCII, control characters included.
+            (
+                "the empty id the recording carries",
+                "customKeyStoreId",
+                "",
+                false,
+            ),
+            (
+                "an id of the form this service mints",
+                "customKeyStoreId",
+                "cks-1234567890abcdef0",
+                true,
+            ),
+            ("one ASCII character", "customKeyStoreId", "x", true),
+            (
+                "an id holding a tab, which ASCII admits",
+                "customKeyStoreId",
+                "cks-\t",
+                true,
+            ),
+            (
+                "an id at the top of ASCII",
+                "customKeyStoreId",
+                "cks-\u{7f}",
+                true,
+            ),
+            (
+                "an id one character past ASCII",
+                "customKeyStoreId",
+                "cks-\u{80}",
+                false,
+            ),
+            (
+                "an id holding a letter past ASCII",
+                "customKeyStoreId",
+                "cks-störe",
+                false,
+            ),
+            (
+                "an id holding an emoji",
+                "customKeyStoreId",
+                "cks-\u{1f600}",
+                false,
+            ),
         ];
 
-        for (case, value, admitted) in cases {
-            let found = violations_in(&[("newCustomKeyStoreName".to_string(), value.to_string())]);
+        for (case, member, value, admitted) in cases {
+            let found = violations_in(&[(member.to_string(), value.to_string())]);
             assert_eq!(
                 found.is_empty(),
                 admitted,
                 "case {case:?}: expected admitted={admitted}, got {found:?}"
             );
             if let Some(violation) = found.first() {
+                let expression = quoted_at(member);
                 assert_eq!(
                     violation.message(),
                     format!(
-                        "Value '{value}' at 'newCustomKeyStoreName' failed to satisfy \
-                         constraint: Member must satisfy regular expression pattern: \
-                         {PRINTABLE_ASCII}"
+                        "Value '{value}' at '{member}' failed to satisfy constraint: Member \
+                         must satisfy regular expression pattern: {expression}"
                     ),
                     "case {case:?}: expected the published expression, got {violation:?}"
                 );
@@ -138,24 +270,46 @@ mod tests {
         }
     }
 
-    /// The class is applied at every member that targets the name shape, and at no other
-    /// member: a value of some other member is left to the constraints the model declares.
+    /// A class is applied at every member that targets its shape, and at no other member: a
+    /// value of some other member is left to the constraints the model declares.
     #[test]
-    fn the_class_is_applied_at_the_members_that_target_the_name_shape() {
-        for member in NAMED_MEMBERS {
-            let found = violations_in(&[(member.to_string(), String::new())]);
-            assert_eq!(
-                found.len(),
-                1,
-                "case {member:?}: expected one clause, got {found:?}"
+    fn a_class_is_applied_at_every_member_that_targets_its_shape() {
+        for class in &CLASSES {
+            for member in class.members {
+                let found = violations_in(&[((*member).to_string(), String::new())]);
+                assert_eq!(
+                    found.len(),
+                    1,
+                    "case {member:?}: expected one clause, got {found:?}"
+                );
+            }
+        }
+
+        for member in ["cloudHsmClusterId", "keyId", "description", "aliasName"] {
+            let found = violations_in(&[(member.to_string(), "\u{1f600}".to_string())]);
+            assert!(
+                found.is_empty(),
+                "case {member:?}: expected no clause from these classes, got {found:?}"
+            );
+        }
+    }
+
+    /// Each class's expression is quoted as it stands, and an expression of this model's own
+    /// is not: a `@pattern` keeps the rendering its shape is published with.
+    #[test]
+    fn a_classs_expression_is_quoted_as_published() {
+        for class in &CLASSES {
+            assert!(
+                quoted_as_published(class.expression),
+                "case {:?}: a class's own expression is published as it stands",
+                class.expression
             );
         }
 
-        for member in ["customKeyStoreId", "cloudHsmClusterId", "keyId", "description"] {
-            let found = violations_in(&[(member.to_string(), "\u{7f}".to_string())]);
+        for modelled in ["^cluster-[2-7a-zA-Z]{11,16}$", "^[a-zA-Z0-9:/_-]+$", "[ -~]*"] {
             assert!(
-                found.is_empty(),
-                "case {member:?}: expected no clause from this class, got {found:?}"
+                !quoted_as_published(modelled),
+                "case {modelled:?}: expected no class to claim this expression"
             );
         }
     }
@@ -166,19 +320,23 @@ mod tests {
     fn only_the_operations_declaring_such_a_member_are_read() {
         assert!(
             declared_by(crate::ops::types::UPDATE_CUSTOM_KEY_STORE_INPUT_SCHEMA),
-            "an update's input declares the new-name member"
+            "an update's input declares the new-name member and the id member"
         );
         assert!(
             declared_by(crate::ops::types::CREATE_CUSTOM_KEY_STORE_INPUT_SCHEMA),
             "a create's input declares the name member"
         );
         assert!(
-            !declared_by(crate::ops::types::DECRYPT_INPUT_SCHEMA),
-            "a decrypt's input declares no such member"
+            declared_by(crate::ops::types::CONNECT_CUSTOM_KEY_STORE_INPUT_SCHEMA),
+            "a connect names a key store by id"
         );
         assert!(
-            !declared_by(crate::ops::types::CONNECT_CUSTOM_KEY_STORE_INPUT_SCHEMA),
-            "a connect names a key store by id and carries no name member"
+            declared_by(crate::ops::types::CREATE_KEY_INPUT_SCHEMA),
+            "a key create may name the store it is created in by id"
+        );
+        assert!(
+            !declared_by(crate::ops::types::DECRYPT_INPUT_SCHEMA),
+            "a decrypt declares neither member"
         );
     }
 }

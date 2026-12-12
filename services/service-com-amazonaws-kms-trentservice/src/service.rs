@@ -111,8 +111,8 @@ pub mod stated_clause_order;
 /// Which value a constraint clause of this service quotes back, and which clause quotes
 /// none at all.
 pub mod stated_value_half;
-/// The character class the front door holds a custom key store's name to, which this
-/// service's model does not declare.
+/// The character classes the front door holds a custom key store's name and its id to,
+/// which this service's model does not declare.
 pub mod published_character_classes;
 /// The collection a constraint clause about a collection member of this service quotes.
 pub mod submitted_collections;
