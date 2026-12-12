@@ -3,14 +3,15 @@
 //! The `NetworkMigrationDefinition` representation every network-migration-definition
 //! operation answers with, end to end over HTTP.
 //!
-//! The rule these tests pin: the service maintains a `targetDeployment` and a
-//! `vpcProvisioningStrategy` on every definition — the value the create named, or the
-//! service's own value where the create named none — and the definition's tag container
-//! is part of that representation whether or not it holds entries, so it is reported as
-//! the map it is (empty rather than absent), while `scopeTags`, a setting rather than
-//! that container, stays absent while it is empty. Nothing of the three moves because a
-//! later request did not mention it, and the create, the update and the read project the
-//! one record.
+//! The rule these tests pin: the service maintains a `vpcProvisioningStrategy` on every
+//! definition — the value the create named, or the service's own value where the create
+//! named none — while `targetDeployment`, which the service maintains no value of its own
+//! for, is reported exactly as the create named it and stays ABSENT when the create named
+//! none; and the definition's tag container is part of that representation whether or not
+//! it holds entries, so it is reported as the map it is (empty rather than absent), while
+//! `scopeTags`, a setting rather than that container, stays absent while it is empty.
+//! Nothing of the three moves because a later request did not mention it, and the create,
+//! the update and the read project the one record.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same
 //! restJson1 deserialize → handle → serialize path a client drives, and reads the
@@ -38,11 +39,11 @@ const UPDATE: &str = "network-migration/UpdateNetworkMigrationDefinition";
 /// The modelled `http.uri` of `ListNetworkMigrationDefinitions`, likewise.
 const LIST: &str = "network-migration/ListNetworkMigrationDefinitions";
 
-/// The `TargetDeployment` a definition created without one is maintained under, stated
-/// from the spec side: one of the two values the model declares for the member
-/// (`smithy_query(query="shape",shape="TargetDeployment")`: `SINGLE_ACCOUNT` |
-/// `MULTI_ACCOUNT`).
-const MAINTAINED_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
+/// The `TargetDeployment` values the model declares for the member, stated from the spec
+/// side (`smithy_query(query="shape",shape="TargetDeployment")`: `SINGLE_ACCOUNT` |
+/// `MULTI_ACCOUNT`). The service maintains neither as a default, so a create that named
+/// none leaves the member absent.
+const TARGET_DEPLOYMENT_VALUES: [&str; 2] = ["SINGLE_ACCOUNT", "MULTI_ACCOUNT"];
 
 /// The `VpcProvisioningStrategy` a definition created without one is maintained under,
 /// likewise one of the model's two values
@@ -148,16 +149,25 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// What `request` must leave on the record for the two maintained settings and for the
-/// tag container: the value the request named, the service's own where it named none,
-/// and the tag container as a map — empty rather than absent.
+/// What `request` must leave on the record for the maintained setting, for the
+/// deployment target and for the tag container: the service's own value where the request
+/// named no provisioning strategy, the deployment target exactly as the request named it
+/// — absent when it named none, the service maintaining no value of its own for it — and
+/// the tag container as a map, empty rather than absent.
 fn expected_maintained(request: &Value) -> Value {
     let named_or = |member: &str, maintained: &str| match request[member].clone() {
         Value::Null => json!(maintained),
         named => named,
     };
+    let deployment = request["targetDeployment"].clone();
+    if let Some(named) = deployment.as_str() {
+        assert!(
+            TARGET_DEPLOYMENT_VALUES.contains(&named),
+            "a row must name a modelled TargetDeployment value, got {named:?}"
+        );
+    }
     json!({
-        "targetDeployment": named_or("targetDeployment", MAINTAINED_TARGET_DEPLOYMENT),
+        "targetDeployment": deployment,
         "vpcProvisioningStrategy": named_or(
             "vpcProvisioningStrategy",
             MAINTAINED_VPC_PROVISIONING_STRATEGY,
@@ -194,9 +204,10 @@ fn definition_id(record: &Value) -> String {
         .to_string()
 }
 
-/// The create answers both maintained settings and the tag container, a read answers the
-/// same record, and a partial update that mentions none of the three leaves all three as
-/// the create left them — for every row of the class.
+/// The create answers the maintained setting, the deployment target as named (or not at
+/// all) and the tag container, a read answers the same record, and a partial update that
+/// mentions none of the three leaves all three as the create left them — for every row of
+/// the class.
 #[tokio::test]
 async fn the_maintained_settings_and_the_tag_container_are_reported_by_every_projection() {
     // Every row gets its own emulator: `CreateNetworkMigrationDefinition` is

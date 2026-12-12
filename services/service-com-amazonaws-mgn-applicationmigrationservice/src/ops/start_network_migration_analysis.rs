@@ -310,6 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::EXECUTION_STAGE_ANALYZE,
                 crate::state::EXECUTION_ACTIVITY_ANALYZE,
                 now,
+                now + crate::state::ANALYSIS_JOB_DURATION,
             );
         }
         crate::state::audit(ctx.parts(), Self::NAME, &account, &job_id, "started");

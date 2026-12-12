@@ -150,8 +150,10 @@ async fn prepare(mgn: &Mgn, case: &str, name: &str, prepared: Prepared) -> (Stri
             let (status, body) =
                 start_mapping(mgn, &definition_id, &staged, Some(STRATEGIES[0])).await;
             assert_eq!(
-                status, 202,
-                "case {case:?}: the mapping start expected 202, got {status} with {body:?}"
+                status,
+                crate::network_migration_mapping_start::START_MAPPING_SUCCESS,
+                "case {case:?}: the mapping start expected {}, got {status} with {body:?}",
+                crate::network_migration_mapping_start::START_MAPPING_SUCCESS
             );
             finish_mapping_job(mgn, &job_id_of(case, &body));
             (definition_id, staged)
@@ -534,9 +536,16 @@ async fn a_start_conflicts_while_another_job_of_the_execution_is_in_flight() {
         } else {
             start_mapping(&mgn, &definition_id, &execution_id, Some(STRATEGIES[1])).await
         };
+        // The two operations answer different success statuses: the analysis start the
+        // modelled 202, the mapping start the 201 the service sends for the job it creates.
+        let expected = if analysis_blocks {
+            202
+        } else {
+            crate::network_migration_mapping_start::START_MAPPING_SUCCESS
+        };
         assert_eq!(
-            status, 202,
-            "case {case:?}: the blocking start expected 202, got {status} with {blocking:?}"
+            status, expected,
+            "case {case:?}: the blocking start expected {expected}, got {status} with {blocking:?}"
         );
         let blocking_job = job_id_of(case, &blocking);
 
@@ -622,9 +631,17 @@ async fn a_start_conflicts_while_another_job_of_the_execution_is_in_flight() {
         } else {
             start_analysis(&mgn, &definition_id, &execution_id).await
         };
+        // The accepted start is the OTHER operation of the pair, so the status it answers
+        // is that operation's: 202 for the analysis start, 201 for the mapping start.
+        let expected_accepted = if analysis_blocks {
+            crate::network_migration_mapping_start::START_MAPPING_SUCCESS
+        } else {
+            202
+        };
         assert_eq!(
-            status, 202,
-            "case {case:?}: a start after the blocking job finished expected 202, got {status} with {accepted:?}"
+            status, expected_accepted,
+            "case {case:?}: a start after the blocking job finished expected \
+             {expected_accepted}, got {status} with {accepted:?}"
         );
         assert_ne!(
             job_id_of(case, &accepted),

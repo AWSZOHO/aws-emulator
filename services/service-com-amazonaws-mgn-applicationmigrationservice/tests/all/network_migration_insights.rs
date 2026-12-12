@@ -295,7 +295,7 @@ async fn the_listing_reports_the_definitions_recorded_insights() {
         "the insight reports the message its producer recorded, got {first:?}"
     );
     assert!(
-        first["createdAt"].is_number(),
+        crate::application_lifecycle::reported_instant(&first["createdAt"]).is_some(),
         "the insight reports the instant it was recorded, got {first:?}"
     );
     assert!(

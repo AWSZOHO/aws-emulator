@@ -33,7 +33,7 @@ use service_com_amazonaws_mgn_applicationmigrationservice::state::{
     NetworkMigrationDefinition, NetworkMigrationDefinitionConfiguration, NetworkMigrationExecution,
 };
 
-use crate::application_lifecycle::{error_code, Mgn, OTHER_ACCOUNT, REGION};
+use crate::application_lifecycle::{error_code, reported_epoch_seconds, Mgn, OTHER_ACCOUNT, REGION};
 use crate::network_migration_analysis_start::JOB_IN_PROGRESS_MESSAGE;
 
 /// The modelled `http.uri` of `CreateNetworkMigrationDefinition`
@@ -46,6 +46,12 @@ pub(crate) const LIST_EXECUTIONS: &str = "network-migration/ListNetworkMigration
 
 /// The modelled `http.uri` of `StartNetworkMigrationMapping`, likewise.
 const START_MAPPING: &str = "network-migration/StartNetworkMigrationMapping";
+
+/// The status `StartNetworkMigrationMapping` answers a success with: `201 Created`, the
+/// status the service sends for the mapping job this call creates. The model's `@http`
+/// code for the operation is 202, and what the service sends is the contract a client
+/// branching on the exact 2xx reads.
+pub(crate) const START_MAPPING_SUCCESS: u16 = 201;
 
 /// The model's `SecurityGroupMappingStrategy` values, in the order the model lists them.
 /// Source: `smithy_query(query="shape",shape="SecurityGroupMappingStrategy")` →
@@ -210,14 +216,15 @@ async fn a_mapping_start_records_a_job_and_moves_its_execution_onto_the_mapping_
         let definition_id = create_definition(&mgn, case, &format!("mapping-plan-{index}")).await;
         let staged = staged_execution(&mgn, case, &definition_id).await;
         let execution_id = execution_id_of(case, &staged);
-        let staged_created_at = staged["createdAt"].as_f64().unwrap_or_else(|| {
-            panic!("case {case:?}: createdAt must be an epoch-seconds number, got {staged:?}")
-        });
+        let staged_created_at =
+            reported_epoch_seconds(&staged["createdAt"]).unwrap_or_else(|| {
+                panic!("case {case:?}: createdAt must be an epoch-seconds number, got {staged:?}")
+            });
 
         let (status, started) = start_mapping(&mgn, &definition_id, &execution_id, strategy).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: StartNetworkMigrationMapping expected 202, got {status} with {started:?}"
+            status, START_MAPPING_SUCCESS,
+            "case {case:?}: StartNetworkMigrationMapping expected {START_MAPPING_SUCCESS}, got {status} with {started:?}"
         );
         let job_id = job_id_of(case, &started);
         assert!(
@@ -315,7 +322,7 @@ async fn a_mapping_start_records_a_job_and_moves_its_execution_onto_the_mapping_
                 listed[member]
             );
         }
-        let updated_at = listed["updatedAt"].as_f64().unwrap_or_else(|| {
+        let updated_at = reported_epoch_seconds(&listed["updatedAt"]).unwrap_or_else(|| {
             panic!("case {case:?}: updatedAt must be an epoch-seconds number, got {listed:?}")
         });
         assert!(
@@ -334,8 +341,8 @@ async fn a_mapping_start_records_a_job_and_moves_its_execution_onto_the_mapping_
         // the retry of the call that started it.
         let (status, retried) = start_mapping(&mgn, &definition_id, &execution_id, strategy).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: the retry expected 202, got {status} with {retried:?}"
+            status, START_MAPPING_SUCCESS,
+            "case {case:?}: the retry expected {START_MAPPING_SUCCESS}, got {status} with {retried:?}"
         );
         assert_eq!(
             job_id_of(case, &retried),
@@ -556,8 +563,8 @@ async fn a_second_mapping_strategy_conflicts_while_the_job_runs_and_is_accepted_
     )
     .await;
     assert_eq!(
-        status, 202,
-        "the first start expected 202, got {status} with {started:?}"
+        status, START_MAPPING_SUCCESS,
+        "the first start expected {START_MAPPING_SUCCESS}, got {status} with {started:?}"
     );
     let first_job = job_id_of("conflict", &started);
 
@@ -613,8 +620,8 @@ async fn a_second_mapping_strategy_conflicts_while_the_job_runs_and_is_accepted_
     )
     .await;
     assert_eq!(
-        status, 202,
-        "a start after the previous job finished expected 202, got {status} with {body:?}"
+        status, START_MAPPING_SUCCESS,
+        "a start after the previous job finished expected {START_MAPPING_SUCCESS}, got {status} with {body:?}"
     );
     let second_job = job_id_of("after completion", &body);
     assert_ne!(
@@ -672,16 +679,16 @@ async fn each_execution_of_a_definition_runs_its_own_mapping_job() {
     let (status, first_body) =
         start_mapping(&mgn, &definition_id, &staged, Some(STRATEGIES[0])).await;
     assert_eq!(
-        status, 202,
-        "the staged execution's start expected 202, got {status} with {first_body:?}"
+        status, START_MAPPING_SUCCESS,
+        "the staged execution's start expected {START_MAPPING_SUCCESS}, got {status} with {first_body:?}"
     );
     // A different strategy on the OTHER execution is not a conflict: the two runs are
     // separate work.
     let (status, second_body) =
         start_mapping(&mgn, &definition_id, &second, Some(STRATEGIES[2])).await;
     assert_eq!(
-        status, 202,
-        "the seeded execution's start expected 202, got {status} with {second_body:?}"
+        status, START_MAPPING_SUCCESS,
+        "the seeded execution's start expected {START_MAPPING_SUCCESS}, got {status} with {second_body:?}"
     );
     assert_ne!(
         job_id_of("seeded execution", &second_body),

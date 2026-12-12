@@ -12,6 +12,10 @@
 //! whose execution is running another stage's job, is refused with 409
 //! `ConflictException`: one execution runs one job at a time.
 //!
+//! The success is `201 Created`: the call creates the mapping job it answers the id of,
+//! and that is the status Application Migration Service's own front end answers for it —
+//! the model's `@http` code for this operation (202) is not the status the service sends.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -157,7 +161,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "StartNetworkMigrationMapping";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_NETWORK_MIGRATION_MAPPING_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_NETWORK_MIGRATION_MAPPING_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 202u16;
+    /// The status this operation's success carries. The model declares `@http` code 202
+    /// for it, but the service answers `201 Created` — the call creates the mapping job
+    /// whose id it answers — and what the service sends is the contract a client branching
+    /// on the exact 2xx reads. See the module docs.
+    const SUCCESS_STATUS: u16 = 201u16;
 
     async fn handle(
         &self,
@@ -305,6 +313,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let job_id = store.mint_network_migration_job_id();
+        // What the mapping translates: one segment per source configuration the
+        // definition names, which is what the job's progress reports the segment counts
+        // of. Read off the definition this execution runs, so the count a read reports is
+        // backed by the record the mapping ran against.
+        let segment_count = store
+            .network_migration_definition_of(&account, &definition_id)
+            .map_or(0, |definition| {
+                definition.configuration.source_configurations.len()
+            });
         let stored = store.insert_network_migration_mapping_job(
             crate::state::NetworkMigrationMappingJob::started(
                 job_id.clone(),
@@ -312,6 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &execution_id,
                 &account,
                 strategy,
+                segment_count,
                 now,
             ),
         );
@@ -326,6 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::EXECUTION_STAGE_MAPPING,
                 crate::state::EXECUTION_ACTIVITY_MAPPING,
                 now,
+                now + crate::state::MAPPING_JOB_DURATION,
             );
         }
         crate::state::audit(ctx.parts(), Self::NAME, &account, &job_id, "started");

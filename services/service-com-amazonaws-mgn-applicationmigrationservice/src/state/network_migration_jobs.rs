@@ -72,6 +72,10 @@ pub struct JobInFlight {
 /// taken from the model's own generated value list.
 pub const NETWORK_MIGRATION_JOB_STATUS_STARTED: &str = network_migration_job_status("STARTED");
 
+/// The `NetworkMigrationJobStatus` a job's step carries while the run has not reached it,
+/// likewise.
+pub const NETWORK_MIGRATION_JOB_STATUS_PENDING: &str = network_migration_job_status("PENDING");
+
 /// The `NetworkMigrationJobStatus` a job carries once the work it runs is due to have
 /// finished, likewise.
 pub const NETWORK_MIGRATION_JOB_STATUS_SUCCEEDED: &str = network_migration_job_status("SUCCEEDED");
@@ -92,6 +96,34 @@ const fn network_migration_job_status(wanted: &str) -> &str {
     panic!("the model declares no such NetworkMigrationJobStatus")
 }
 
+/// The steps a mapping job's run is made of, in the order it runs them, as the service
+/// names them in the progress a mapping listing reports.
+///
+/// The names and their order are the SERVICE's, read off the mapping progress its own wire
+/// carries: the model declares no shape for this member at all (see
+/// `crate::ops::types::network_migration_mapping_job_details_types`), so there is nothing
+/// to derive them from — a run's steps are what the service does, not a function of the
+/// request. What this crate derives rather than states is everything about a particular
+/// run: which step it has reached, each step's status and the segment counts, all read
+/// from the job's own stored instants and record ([`NetworkMigrationMappingJob::progress`]).
+pub const MAPPING_JOB_STEPS: [&str; 5] = [
+    "Preparing",
+    "Translating",
+    "Linking Segments",
+    "Validating",
+    "Saving",
+];
+
+/// Which of [`MAPPING_JOB_STEPS`] translates the source network into segments: the step
+/// the segment counts belong to, the other four being steps of the run rather than of the
+/// segments.
+const MAPPING_JOB_TRANSLATING_STEP: usize = 1;
+
+/// The `statusDetails` a job reports when its run had nothing to report: the empty list of
+/// detail entries, which is what that member carries them as — a job that ran to its due
+/// instant without incident has none.
+pub const NETWORK_MIGRATION_JOB_NO_STATUS_DETAILS: &str = "[]";
+
 /// One stored network migration mapping job: the mapping run `StartNetworkMigrationMapping`
 /// recorded for one execution of one definition.
 ///
@@ -110,6 +142,10 @@ pub struct NetworkMigrationMappingJob {
     /// The request's `securityGroupMappingStrategy`: one of the model's
     /// `SecurityGroupMappingStrategy` values, or absent when the request named none.
     pub security_group_mapping_strategy: Option<String>,
+    /// How many segments this run translates: one per source configuration the definition
+    /// named when the run was started, which is the work the translating step reports the
+    /// counts of.
+    pub segment_count: usize,
     pub created_at: SystemTime,
     /// The instant this job's work is due to have finished: until then the job is
     /// running, from then on it has succeeded.
@@ -118,14 +154,15 @@ pub struct NetworkMigrationMappingJob {
 
 impl NetworkMigrationMappingJob {
     /// The job a mapping start records: minted for `execution_id` under `definition_id`
-    /// in `account_id`, running from `at` and due to have finished one
-    /// [`MAPPING_JOB_DURATION`] later.
+    /// in `account_id`, translating `segment_count` segments, running from `at` and due to
+    /// have finished one [`MAPPING_JOB_DURATION`] later.
     pub fn started(
         job_id: String,
         definition_id: &str,
         execution_id: &str,
         account_id: &str,
         security_group_mapping_strategy: Option<String>,
+        segment_count: usize,
         at: SystemTime,
     ) -> Self {
         Self {
@@ -134,6 +171,7 @@ impl NetworkMigrationMappingJob {
             network_migration_definition_id: definition_id.to_string(),
             account_id: account_id.to_string(),
             security_group_mapping_strategy,
+            segment_count,
             created_at: at,
             completes_at: at + MAPPING_JOB_DURATION,
         }
@@ -167,8 +205,10 @@ impl NetworkMigrationMappingJob {
     /// This job as the model's `NetworkMigrationMappingJobDetails` structure — the shape
     /// `ListNetworkMigrationMappings` lists — as of `now`.
     ///
-    /// `statusDetails` is absent: the service reports detail about work that had
-    /// something to report, and a job the emulator ran to its due instant has none.
+    /// `statusDetails` is the job's detail entries, which for a run the emulator carried
+    /// to its due instant is the empty list
+    /// ([`NETWORK_MIGRATION_JOB_NO_STATUS_DETAILS`]), and `progress` is where the run has
+    /// got to ([`Self::progress`]).
     pub fn to_shape(&self, now: SystemTime) -> NetworkMigrationMappingJobDetails {
         NetworkMigrationMappingJobDetails {
             job_id: Some(self.job_id.clone()),
@@ -177,7 +217,74 @@ impl NetworkMigrationMappingJob {
             created_at: Some(to_date_time(self.created_at)),
             ended_at: self.ended_at(now).map(to_date_time),
             status: Some(self.status(now).to_string()),
-            status_details: None,
+            status_details: Some(NETWORK_MIGRATION_JOB_NO_STATUS_DETAILS.to_string()),
+            progress: Some(self.progress(now)),
+        }
+    }
+
+    /// Where this run has got to at `now`: every step of [`MAPPING_JOB_STEPS`], each with
+    /// the status its share of the run's span gives it, and the segment counts on the step
+    /// that translates them.
+    ///
+    /// Read from the stored instants exactly as [`Self::status`] is — the run's span is
+    /// divided evenly over its steps — so no read has to move a step on and two reads at
+    /// the same instant report the same progress.
+    pub fn progress(&self, now: SystemTime) -> NetworkMigrationMappingJobProgress {
+        let steps = MAPPING_JOB_STEPS
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let status = self.step_status(index, now);
+                let translating = index == MAPPING_JOB_TRANSLATING_STEP;
+                let count = i32::try_from(self.segment_count).unwrap_or(i32::MAX);
+                NetworkMigrationMappingJobProgressStep {
+                    name: Some((*name).to_string()),
+                    status: Some(status.to_string()),
+                    // The counts belong to the translating step alone; the other steps of
+                    // the run report their status and nothing about segments.
+                    total_segment_count: translating.then_some(count),
+                    // A segment is running while the step that translates it is, and has
+                    // succeeded once that step has: the run translates them together.
+                    running_segment_count: translating.then_some(
+                        if status == NETWORK_MIGRATION_JOB_STATUS_STARTED {
+                            count
+                        } else {
+                            0
+                        },
+                    ),
+                    succeeded_segment_count: translating.then_some(
+                        if status == NETWORK_MIGRATION_JOB_STATUS_SUCCEEDED {
+                            count
+                        } else {
+                            0
+                        },
+                    ),
+                    // Nothing in a run the emulator carries to its due instant fails.
+                    failed_segment_count: translating.then_some(0),
+                }
+            })
+            .collect();
+        NetworkMigrationMappingJobProgress {
+            total_step_count: i32::try_from(MAPPING_JOB_STEPS.len()).ok(),
+            steps: Some(steps),
+        }
+    }
+
+    /// The status the step at `index` carries at `now`: the run's span is divided evenly
+    /// over [`MAPPING_JOB_STEPS`], so a step whose share has passed has `SUCCEEDED`, the
+    /// one whose share `now` falls in is `STARTED`, and a later one is `PENDING`.
+    fn step_status(&self, index: usize, now: SystemTime) -> &'static str {
+        if !self.is_running(now) {
+            return NETWORK_MIGRATION_JOB_STATUS_SUCCEEDED;
+        }
+        let share = MAPPING_JOB_DURATION / MAPPING_JOB_STEPS.len() as u32;
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        if now >= self.created_at + share * index.saturating_add(1) {
+            NETWORK_MIGRATION_JOB_STATUS_SUCCEEDED
+        } else if now >= self.created_at + share * index {
+            NETWORK_MIGRATION_JOB_STATUS_STARTED
+        } else {
+            NETWORK_MIGRATION_JOB_STATUS_PENDING
         }
     }
 }
@@ -241,6 +348,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// A job of ANY stage still running for any execution of the definition
     /// `definition_id` names within `account_id` at `now`, or `None` when none is: the
     /// work in flight that a request to remove the definition conflicts with.
+    ///
+    /// A code-generation run is NOT such work: the service serves a removal while one is
+    /// in flight, so only the stages whose runs block it are considered here.
     pub fn running_network_migration_job_of_definition(
         &self,
         account_id: &str,
@@ -284,6 +394,17 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                 job_id: job.job_id.clone(),
             });
         }
+        if let Some(job) = self.running_network_migration_code_generation_job(
+            account_id,
+            definition_id,
+            execution_id,
+            now,
+        ) {
+            return Some(JobInFlight {
+                kind: CODE_GENERATION_JOB_KIND,
+                job_id: job.job_id.clone(),
+            });
+        }
         self.running_network_migration_analysis_job(account_id, definition_id, execution_id, now)
             .map(|job| JobInFlight {
                 kind: ANALYSIS_JOB_KIND,
@@ -301,6 +422,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             let candidate = mint_uuid_shaped_id();
             if !self.network_migration_mapping_jobs.contains_key(&candidate)
                 && !self.network_migration_analysis_jobs.contains_key(&candidate)
+                && !self
+                    .network_migration_code_generation_jobs
+                    .contains_key(&candidate)
             {
                 return candidate;
             }
@@ -534,6 +658,28 @@ pub fn network_migration_job_in_progress(execution_id: &str) -> ConflictExceptio
 /// Service words a start refused because the execution is already running a job.
 const NETWORK_MIGRATION_JOB_IN_PROGRESS_MESSAGE: &str =
     "A job cannot be started because another job for this execution is currently in progress.";
+
+/// The modelled refusal for a start that would run a stage's work on an execution whose
+/// PREVIOUS stage has not completed successfully: the run has nothing to work from, so the
+/// request conflicts with the execution's current state.
+///
+/// The message names no request value — the service answers one fixed sentence for the
+/// condition — and the execution is reported in `resourceId`, which is what a client
+/// branching on the refusal reads.
+pub fn network_migration_previous_stage_incomplete(execution_id: &str) -> ConflictException {
+    ConflictException {
+        message: Some(NETWORK_MIGRATION_PREVIOUS_STAGE_INCOMPLETE_MESSAGE.to_string()),
+        code: None,
+        resource_id: Some(execution_id.to_string()),
+        resource_type: Some(NETWORK_MIGRATION_EXECUTION_RESOURCE_TYPE.to_string()),
+        errors: None,
+    }
+}
+
+/// The message [`network_migration_previous_stage_incomplete`] carries, as Application
+/// Migration Service words a start refused because the stage ahead of it has not finished.
+const NETWORK_MIGRATION_PREVIOUS_STAGE_INCOMPLETE_MESSAGE: &str =
+    "The previous stage did not complete successfully; unable to start a new job.";
 
 /// The modelled refusal for a request to remove a network migration definition while a
 /// job of one of its executions is still running: the removal conflicts with the

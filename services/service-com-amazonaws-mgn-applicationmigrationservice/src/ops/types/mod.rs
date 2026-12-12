@@ -82,6 +82,10 @@ pub mod list_tags_for_resource_types;
 pub mod list_template_actions_types;
 pub mod list_waves_types;
 pub mod mark_as_archived_types;
+/// The `NetworkMigrationMappingJobDetails` structure and the PROGRESS it reports: declared
+/// here, with its schema and codec written out, because its wire carries a member the model
+/// does not declare. See that module's docs.
+pub mod network_migration_mapping_job_details_types;
 pub mod pause_replication_types;
 pub mod put_source_server_action_types;
 pub mod put_template_action_types;
@@ -258,6 +262,8 @@ pub use list_template_actions_types::*;
 pub use list_waves_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use mark_as_archived_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use network_migration_mapping_job_details_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use pause_replication_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

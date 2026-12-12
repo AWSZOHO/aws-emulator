@@ -20,10 +20,11 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_mgn_applicationmigrationservice::state::NetworkMigrationExecution;
 
-use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT};
+use crate::application_lifecycle::{error_code, reported_instant, Mgn, EMULATOR_ACCOUNT};
 use crate::network_migration_mapping_start::{
     create_definition, execution_id_of, is_uuid_shaped, job_id_of, staged_execution, start_mapping,
-    uuid_shaped, EXECUTION_STAGE_MAPPING, JOB_STATUS_STARTED, JOB_STATUS_SUCCEEDED, STRATEGIES,
+    uuid_shaped, EXECUTION_STAGE_MAPPING, JOB_STATUS_STARTED, JOB_STATUS_SUCCEEDED,
+    START_MAPPING_SUCCESS, STRATEGIES,
 };
 
 /// The modelled `http.uri` of `ListNetworkMigrationMappings`
@@ -88,8 +89,8 @@ async fn started_jobs(mgn: &Mgn, case: &str, definition_id: &str, execution_id: 
         let strategy = STRATEGIES[index % STRATEGIES.len()];
         let (status, body) = start_mapping(mgn, definition_id, execution_id, Some(strategy)).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: mapping start {index} expected 202, got {status} with {body:?}"
+            status, START_MAPPING_SUCCESS,
+            "case {case:?}: mapping start {index} expected {START_MAPPING_SUCCESS}, got {status} with {body:?}"
         );
         jobs.push(job_id_of(case, &body));
     }
@@ -137,7 +138,7 @@ async fn the_listing_reports_the_jobs_recorded_for_the_execution() {
             "case {case:?}: the item must name the definition the execution belongs to, got {item:?}"
         );
         assert!(
-            item["createdAt"].as_f64().is_some(),
+            reported_instant(&item["createdAt"]).is_some(),
             "case {case:?}: createdAt must be an epoch-seconds number, got {item:?}"
         );
         // The earlier jobs' work is done; only the last one started is still running, so
@@ -150,7 +151,7 @@ async fn the_listing_reports_the_jobs_recorded_for_the_execution() {
             "case {case:?} job {index}: status must follow the job's instants, got {item:?}"
         );
         assert_eq!(
-            item["endedAt"].as_f64().is_some(),
+            reported_instant(&item["endedAt"]).is_some(),
             !last,
             "case {case:?} job {index}: endedAt is reported exactly for a job whose work is done, got {item:?}"
         );

@@ -23,7 +23,9 @@ use service_com_amazonaws_mgn_applicationmigrationservice::state::{
     NETWORK_MIGRATION_DEFINITION_QUOTA,
 };
 
-use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, REGION};
+use crate::application_lifecycle::{
+    error_code, reported_epoch_seconds, Mgn, EMULATOR_ACCOUNT, REGION,
+};
 
 /// The modelled `http.uri` of `CreateNetworkMigrationDefinition`
 /// (`smithy_query(query="operation",operation="CreateNetworkMigrationDefinition")`),
@@ -35,39 +37,37 @@ const GET: &str = "network-migration/GetNetworkMigrationDefinition";
 
 /// Every member of the modelled `NetworkMigrationDefinition` output shape that a create
 /// request can set and that the record reports back exactly as the request named it, so a
-/// row asserts the whole echoed surface rather than a few members. The three members the
-/// service maintains a value of its own for — `targetDeployment`,
-/// `vpcProvisioningStrategy` and the `tags` container — are asserted beside this list.
+/// row asserts the whole echoed surface rather than a few members. `targetDeployment` is
+/// one of them: the service maintains no value of its own for it, so it comes back exactly
+/// as the request named it and stays ABSENT when the request named none. The members the
+/// service does maintain a value for — `vpcProvisioningStrategy`, the target network's
+/// service-provisioned CIDRs and the `tags` container — are asserted beside this list.
 /// Source: `smithy_query(query="shape",shape="NetworkMigrationDefinition")`.
 const CONFIGURED_MEMBERS: [&str; 7] = [
     "name",
     "description",
     "sourceConfigurations",
     "targetS3Configuration",
-    "targetNetwork",
+    "targetDeployment",
     "cidrMappings",
     "scopeTags",
 ];
 
-/// The `TargetDeployment` a definition created without one is maintained under.
+/// The `VpcProvisioningStrategy` a definition created without one is maintained under.
 /// Source: the service's own constant, re-stated here from the SPEC side so the test
 /// pins a value rather than reading the implementation's.
-const MAINTAINED_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
-
-/// The `VpcProvisioningStrategy` a definition created without one is maintained under.
 const MAINTAINED_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
-/// What the record must report for the two settings the service maintains and for the
-/// tag container, given the create `request`: the value the request named, the service's
-/// own value where it named none, and the tag container as the map it is — empty rather
-/// than absent — because the definition is a resource the tag API addresses.
+/// What the record must report for the setting the service maintains and for the tag
+/// container, given the create `request`: the value the request named, the service's own
+/// value where it named none, and the tag container as the map it is — empty rather than
+/// absent — because the definition is a resource the tag API addresses.
 fn maintained_members(request: &Value) -> Value {
     let value_or = |member: &str, maintained: &str| match request[member].clone() {
         Value::Null => json!(maintained),
         named => named,
     };
     json!({
-        "targetDeployment": value_or("targetDeployment", MAINTAINED_TARGET_DEPLOYMENT),
         "vpcProvisioningStrategy": value_or(
             "vpcProvisioningStrategy",
             MAINTAINED_VPC_PROVISIONING_STRATEGY,
@@ -77,6 +77,54 @@ fn maintained_members(request: &Value) -> Value {
             named => named,
         },
     })
+}
+
+/// Assert the target network the record reports: the `topology` and the `inboundCidr` are
+/// the caller's own plan, reported as the request named them, while an `outboundCidr` or
+/// `inspectionCidr` the request named none for is a subnet the SERVICE provisions — a `/24`
+/// block of the space it provisions from (100.64.0.0/10, the range reserved for addressing
+/// a provider assigns), never a value taken from the request.
+///
+/// The rule those blocks follow — handed out, never repeated — is asserted over a class in
+/// `network_migration_pipeline_progress.rs`; here each row only has to see its own plan
+/// back and a provisioned block beside it.
+fn assert_target_network(case: &str, request: &Value, record: &Value) {
+    let reported = &record["targetNetwork"];
+    let requested = &request["targetNetwork"];
+    for member in ["topology", "inboundCidr"] {
+        assert_eq!(
+            reported[member], requested[member],
+            "case {case:?}: targetNetwork.{member} must be the caller's own plan, got {:?}",
+            reported[member]
+        );
+    }
+    for member in ["outboundCidr", "inspectionCidr"] {
+        match requested[member].as_str() {
+            Some(named) => assert_eq!(
+                reported[member].as_str(),
+                Some(named),
+                "case {case:?}: targetNetwork.{member} must be the block the request named, \
+                 got {:?}",
+                reported[member]
+            ),
+            None => {
+                let answered = reported[member].as_str().unwrap_or_default();
+                let octets: Vec<&str> = answered
+                    .split_once('/')
+                    .map(|(address, _)| address.split('.').collect())
+                    .unwrap_or_default();
+                let second = octets.get(1).and_then(|octet| octet.parse::<u32>().ok());
+                assert!(
+                    answered.ends_with("/24")
+                        && octets.first() == Some(&"100")
+                        && second.is_some_and(|second| (64..=127).contains(&second))
+                        && octets.get(3) == Some(&"0"),
+                    "case {case:?}: targetNetwork.{member} must be a /24 block of the \
+                     provisioned space, got {answered:?}"
+                );
+            }
+        }
+    }
 }
 
 /// `^nmd-[0-9a-zA-Z]{17}$` — the model's `NetworkMigrationDefinitionID` pattern
@@ -302,11 +350,12 @@ async fn a_network_migration_definition_is_created_and_read_back_from_state() {
                 created[member]
             );
         }
+        assert_target_network(case, &request, &created);
 
-        let created_at = created["createdAt"].as_f64().unwrap_or_else(|| {
+        let created_at = reported_epoch_seconds(&created["createdAt"]).unwrap_or_else(|| {
             panic!("case {case:?}: createdAt must be an epoch-seconds number, got {created:?}")
         });
-        let updated_at = created["updatedAt"].as_f64().unwrap_or_else(|| {
+        let updated_at = reported_epoch_seconds(&created["updatedAt"]).unwrap_or_else(|| {
             panic!("case {case:?}: updatedAt must be an epoch-seconds number, got {created:?}")
         });
         assert!(

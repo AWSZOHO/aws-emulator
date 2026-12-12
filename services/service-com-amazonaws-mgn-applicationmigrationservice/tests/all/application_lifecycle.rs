@@ -238,6 +238,24 @@ fn is_iso8601_z(value: &str) -> bool {
     separators_in_place && fraction_well_formed
 }
 
+/// The instant a `smithy.api#Timestamp` member of this service's wire names, or `None`
+/// when the member is absent or is not an instant at all.
+///
+/// Every such member of this model targets `smithy.api#Timestamp` with no
+/// `@timestampFormat`, so restJson1 carries it as an epoch-seconds NUMBER, and this
+/// service publishes that number at millisecond granularity (see
+/// `crate::state::to_date_time`). A suite that compares two reported instants, or orders
+/// them, reads them through this one reading of that form.
+pub(crate) fn reported_instant(member: &Value) -> Option<::aws_smithy_types::DateTime> {
+    reported_epoch_seconds(member).map(::aws_smithy_types::DateTime::from_secs_f64)
+}
+
+/// [`reported_instant`] as the epoch seconds the wire carries, for a suite that orders two
+/// instants or asserts one is after the epoch.
+pub(crate) fn reported_epoch_seconds(member: &Value) -> Option<f64> {
+    member.as_f64()
+}
+
 fn application_id(application: &Value) -> String {
     application["applicationID"]
         .as_str()

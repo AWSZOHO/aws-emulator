@@ -270,9 +270,10 @@ async fn a_delete_removes_the_definition_and_everything_recorded_under_it() {
             )
             .await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: StartNetworkMigrationMapping expected 202, got {status} with \
-             {started:?}"
+            status, crate::network_migration_mapping_start::START_MAPPING_SUCCESS,
+            "case {case:?}: StartNetworkMigrationMapping expected {}, got {status} with \
+             {started:?}",
+            crate::network_migration_mapping_start::START_MAPPING_SUCCESS
         );
         let job_id = started["jobID"]
             .as_str()
@@ -515,8 +516,10 @@ async fn a_delete_conflicts_with_a_mapping_job_still_running_under_the_definitio
         )
         .await;
     assert_eq!(
-        status, 202,
-        "StartNetworkMigrationMapping expected 202, got {status} with {started:?}"
+        status,
+        crate::network_migration_mapping_start::START_MAPPING_SUCCESS,
+        "StartNetworkMigrationMapping expected {}, got {status} with {started:?}",
+        crate::network_migration_mapping_start::START_MAPPING_SUCCESS
     );
     let job_id = started["jobID"]
         .as_str()

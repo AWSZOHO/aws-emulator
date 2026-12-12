@@ -27,7 +27,9 @@ use service_com_amazonaws_mgn_applicationmigrationservice::state::{
     NetworkMigrationDefinition, NetworkMigrationDefinitionConfiguration,
 };
 
-use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, OTHER_ACCOUNT, REGION};
+use crate::application_lifecycle::{
+    error_code, reported_epoch_seconds, Mgn, EMULATOR_ACCOUNT, OTHER_ACCOUNT, REGION,
+};
 
 /// The modelled `http.uri` of `CreateNetworkMigrationDefinition`
 /// (`smithy_query(query="operation",operation="CreateNetworkMigrationDefinition")`),
@@ -354,10 +356,10 @@ async fn an_update_replaces_the_named_members_and_preserves_the_rest() {
             without_updated_at(&expected),
             "case {case:?}: expected {expected:?}, got {answered:?}"
         );
-        let created_at = created["createdAt"].as_f64().unwrap_or_else(|| {
+        let created_at = reported_epoch_seconds(&created["createdAt"]).unwrap_or_else(|| {
             panic!("case {case:?}: createdAt must be an epoch-seconds number, got {created:?}")
         });
-        let updated_at = answered["updatedAt"].as_f64().unwrap_or_else(|| {
+        let updated_at = reported_epoch_seconds(&answered["updatedAt"]).unwrap_or_else(|| {
             panic!("case {case:?}: updatedAt must be an epoch-seconds number, got {answered:?}")
         });
         assert!(
@@ -473,8 +475,10 @@ async fn updated_at_moves_with_a_change_and_a_repeat_changes_nothing() {
         answered["createdAt"], before["createdAt"],
         "an update must not move createdAt, got {answered:?}"
     );
-    let created_at = answered["createdAt"].as_f64().expect("a numeric createdAt");
-    let updated_at = answered["updatedAt"].as_f64().expect("a numeric updatedAt");
+    let created_at =
+        reported_epoch_seconds(&answered["createdAt"]).expect("a numeric createdAt");
+    let updated_at =
+        reported_epoch_seconds(&answered["updatedAt"]).expect("a numeric updatedAt");
     assert!(
         updated_at > created_at,
         "a change must move updatedAt past createdAt {created_at}, got {updated_at}"

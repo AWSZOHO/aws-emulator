@@ -19,6 +19,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod network_migration_jobs;
 pub use network_migration_jobs::*;
 
+/// The network-migration CODE-GENERATION job concern: the run
+/// `StartNetworkMigrationCodeGeneration` records against an execution. Re-exported like
+/// every other part of this state.
+mod network_migration_code_generation_jobs;
+pub use network_migration_code_generation_jobs::*;
+
+/// The TARGET NETWORK CIDR concern: the subnets the service provisions for a network
+/// migration definition's target network, and the space it provisions them from.
+/// Re-exported like every other part of this state.
+mod target_network_cidrs;
+pub use target_network_cidrs::*;
+
 /// The CONNECTOR concern: the connectors `CreateConnector` mints and `ListConnectors`
 /// reports. Re-exported like every other part of this state.
 mod connectors;
@@ -100,6 +112,8 @@ use crate::ops::types::{
     InsightMessage, InternalServerException, LaunchedInstance, LifeCycle,
     NetworkMigrationExecution as NetworkMigrationExecutionShape,
     NetworkMigrationInsight as NetworkMigrationInsightShape, NetworkMigrationMappingJobDetails,
+    NetworkMigrationMappingJobProgress, NetworkMigrationMappingJobProgressStep,
+    CodeGenerationOutputFormatStatusDetails, NetworkMigrationCodeGenerationJobDetails,
     RemoteSourceAction as RemoteSourceActionShape,
     RemoteSourceActionInvocation as RemoteSourceActionInvocationShape,
     RemoteSourceActionInvocationResult, RemoteSourceActionJob as RemoteSourceActionJobShape,
@@ -145,18 +159,6 @@ const NETWORK_MIGRATION_DEFINITION_ID_BODY_LEN: usize = 17;
 /// `vpcProvisioningStrategy` is set to `USE_EXISTING`").
 pub const VPC_PROVISIONING_USE_EXISTING: &str = "USE_EXISTING";
 
-/// The `TargetDeployment` a network migration definition is maintained under when the
-/// request that created it named none.
-///
-/// The member is optional on the create
-/// (`smithy_query(query="operation",operation="CreateNetworkMigrationDefinition")`),
-/// but the service keeps a deployment target on every definition, and the one it
-/// resolves to is the narrower of the two values the model declares
-/// (`smithy_query(query="shape",shape="TargetDeployment")`: `SINGLE_ACCOUNT` |
-/// `MULTI_ACCOUNT`) — the single account the request was made for, since nothing in a
-/// request that names no target asks for a second account.
-pub const DEFAULT_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
-
 /// The `DefinitionType` a network migration definition is maintained under when the
 /// request that created it named none.
 ///
@@ -169,12 +171,18 @@ pub const DEFAULT_DEFINITION_TYPE: &str = "MIGRATION";
 /// The `VpcProvisioningStrategy` a network migration definition is maintained under
 /// when the request that created it named none.
 ///
-/// Optional on the create like [`DEFAULT_TARGET_DEPLOYMENT`], and resolved the same
+/// Optional on the create like [`DEFAULT_DEFINITION_TYPE`], and resolved the same
 /// way: of the two values the model declares
 /// (`smithy_query(query="shape",shape="VpcProvisioningStrategy")`: `CREATE_NEW` |
 /// `USE_EXISTING`), `CREATE_NEW` is the one that needs nothing else on the record,
 /// while `USE_EXISTING` names VPCs of the target account the definition would have to
 /// carry CIDR mappings for.
+/// The `outboundCidr` and `inspectionCidr` of a target network the create named none for
+/// are not resolved here: they are the subnets the SERVICE provisions, handed out of the
+/// space it provisions from by
+/// [`ComAmazonawsMgnApplicationmigrationserviceState::provision_target_network_cidrs`], so
+/// that no two definitions of one account are given the same block. See
+/// `state/target_network_cidrs.rs`.
 pub const DEFAULT_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
 /// How many `[0-9a-zA-Z]` characters follow the prefix of a `SourceServerID`
@@ -231,6 +239,11 @@ pub const EXECUTION_STATUS_PENDING: &str = "PENDING";
 /// finished the whole run.
 pub const EXECUTION_STATUS_STARTED: &str = "STARTED";
 
+/// The `ExecutionStatus` value an execution carries once the work of the stage it is at
+/// is due to have finished: the stage's job ran to its completion instant, so the run
+/// the caller started succeeded.
+pub const EXECUTION_STATUS_SUCCEEDED: &str = "SUCCEEDED";
+
 /// The `ExecutionStage` value a staged execution waits at: the first stage of the
 /// network migration pipeline, which a definition's execution is staged for (the
 /// model's `ExecutionStage` values are `MAPPING`, `CODE_GENERATION`, `DEPLOY`,
@@ -252,6 +265,16 @@ pub const EXECUTION_STAGE_ANALYZE: &str = "ANALYZE";
 /// the work in flight (one of the `ExecutionStageActivity` values listed on
 /// [`EXECUTION_ACTIVITY_MAPPING`]).
 pub const EXECUTION_ACTIVITY_ANALYZE: &str = "ANALYZE";
+
+/// The `ExecutionStage` value an execution carries once its code-generation run is the
+/// stage in flight: the pipeline's code-generation stage (one of the `ExecutionStage`
+/// values listed on [`EXECUTION_STAGE_MAPPING`]).
+pub const EXECUTION_STAGE_CODE_GENERATION: &str = "CODE_GENERATION";
+
+/// The `ExecutionStageActivity` value an execution carries while its code-generation run
+/// is the work in flight (one of the `ExecutionStageActivity` values listed on
+/// [`EXECUTION_ACTIVITY_MAPPING`]).
+pub const EXECUTION_ACTIVITY_CODE_GENERATION: &str = "CODE_GENERATION";
 
 /// The most network migration executions this store holds at a time — per account AND
 /// in total.
@@ -378,6 +401,12 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
     /// The `jobID`s in creation order, so a listing pages in a stable order and the
     /// job a retry replays is the last one started.
     pub network_migration_analysis_job_order: Vec<String>,
+    /// Every network migration code generation job, by `jobID`.
+    pub network_migration_code_generation_jobs:
+        HashMap<String, NetworkMigrationCodeGenerationJob>,
+    /// The `jobID`s in creation order, so a listing pages in a stable order and the
+    /// job a retry replays is the last one started.
+    pub network_migration_code_generation_job_order: Vec<String>,
     /// Every wave, by `waveID`.
     pub waves: HashMap<String, Wave>,
     /// The `waveID`s in creation order, so `ListWaves` pages in a stable order and a
@@ -794,6 +823,8 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         self.network_migration_analysis_job_order
             .retain(|id| !analyses.contains(id));
 
+        self.remove_network_migration_code_generation_jobs_of(account_id, definition_id);
+
         let executions: Vec<String> = self
             .network_migration_executions
             .values()
@@ -1050,7 +1081,10 @@ pub struct NetworkMigrationExecution {
     /// another's to read.
     pub account_id: String,
     /// One of the model's `ExecutionStatus` values (`PENDING`, `STARTED`, `SUCCEEDED`,
-    /// `FAILED`), or absent while nothing has set one.
+    /// `FAILED`), or absent while nothing has set one. While a stage's work is in
+    /// flight this is `STARTED` and [`Self::work_due_at`] says when it is owed to be
+    /// `SUCCEEDED`, so what a read reports is [`Self::reported_status`] rather than this
+    /// member alone.
     pub status: Option<String>,
     /// One of the model's `ExecutionStage` values, or absent while nothing has set one.
     pub stage: Option<String>,
@@ -1059,6 +1093,12 @@ pub struct NetworkMigrationExecution {
     pub activity: Option<String>,
     pub created_at: Option<::std::time::SystemTime>,
     pub updated_at: Option<::std::time::SystemTime>,
+    /// The instant the work the execution's current stage started is due to have
+    /// finished, set by [`Self::start_stage`]; `None` for an execution nothing has
+    /// started. Until then the run is `STARTED`, from then on it has `SUCCEEDED`, so the
+    /// status follows the clock without a read having to move it on and two reads at the
+    /// same instant answer the same status.
+    pub work_due_at: Option<::std::time::SystemTime>,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -1086,21 +1126,46 @@ impl NetworkMigrationExecution {
             // staged.
             created_at: Some(at),
             updated_at: Some(at),
+            // Nothing has started a stage of it, so no completion is owed.
+            work_due_at: None,
             tags: BTreeMap::new(),
         }
     }
 
     /// Record that `activity` has started at `stage`: the execution is running from
-    /// `at`, which is also when it was last updated.
+    /// `at`, which is also when it was last updated, and the work that stage runs is due
+    /// to have finished at `due_at`.
     ///
     /// What a `Start*` operation of the pipeline leaves on the execution it acts on, so
     /// a later read reports the stage and the activity that operation started rather
-    /// than the staged `PENDING` the definition's create left.
-    pub fn start_stage(&mut self, stage: &str, activity: &str, at: ::std::time::SystemTime) {
+    /// than the staged `PENDING` the definition's create left — and reports the run as
+    /// having succeeded once the clock passes `due_at`.
+    pub fn start_stage(
+        &mut self,
+        stage: &str,
+        activity: &str,
+        at: ::std::time::SystemTime,
+        due_at: ::std::time::SystemTime,
+    ) {
         self.status = Some(EXECUTION_STATUS_STARTED.to_string());
         self.stage = Some(stage.to_string());
         self.activity = Some(activity.to_string());
         self.updated_at = Some(at);
+        self.work_due_at = Some(due_at);
+    }
+
+    /// The `status` a read reports at `now`: the stored status, except that an execution
+    /// whose current stage's work is due to have finished reports
+    /// [`EXECUTION_STATUS_SUCCEEDED`].
+    ///
+    /// Read from the stored instants rather than written by a timer, exactly as a job's
+    /// own status is: no read has to move it on, and two reads at the same instant answer
+    /// the same status.
+    pub fn reported_status(&self, now: ::std::time::SystemTime) -> Option<String> {
+        match self.work_due_at {
+            Some(due_at) if now >= due_at => Some(EXECUTION_STATUS_SUCCEEDED.to_string()),
+            _ => self.status.clone(),
+        }
     }
 
     /// The `tags` member: the execution's tag container — see [`tags_map_shape`].
@@ -1109,12 +1174,13 @@ impl NetworkMigrationExecution {
     }
 
     /// This execution as the model's `NetworkMigrationExecution` structure — the shape
-    /// `ListNetworkMigrationExecutions` lists.
-    pub fn to_shape(&self) -> NetworkMigrationExecutionShape {
+    /// `ListNetworkMigrationExecutions` lists — as of `now`, which is what the status it
+    /// reports is read against ([`Self::reported_status`]).
+    pub fn to_shape(&self, now: ::std::time::SystemTime) -> NetworkMigrationExecutionShape {
         NetworkMigrationExecutionShape {
             network_migration_definition_id: Some(self.network_migration_definition_id.clone()),
             network_migration_execution_id: Some(self.network_migration_execution_id.clone()),
-            status: self.status.clone(),
+            status: self.reported_status(now),
             stage: self.stage.clone(),
             activity: self.activity.clone(),
             created_at: self.created_at.map(to_date_time),
@@ -1316,11 +1382,13 @@ pub struct NetworkMigrationDefinitionConfiguration {
     pub target_s3_configuration: TargetS3Configuration,
     pub target_network: TargetNetwork,
     /// One of the model's `TargetDeployment` values (`SINGLE_ACCOUNT`,
-    /// `MULTI_ACCOUNT`): what the caller named, or what
-    /// [`Self::with_service_defaults`] resolved for a request that named none.
+    /// `MULTI_ACCOUNT`): what the caller named, and ABSENT when the caller named none —
+    /// the service maintains no deployment target of its own, so a definition created
+    /// without one carries none and every read of it reports none.
     pub target_deployment: Option<String>,
     /// One of the model's `VpcProvisioningStrategy` values (`CREATE_NEW`,
-    /// `USE_EXISTING`), resolved the same way as [`Self::target_deployment`].
+    /// `USE_EXISTING`), resolved by [`Self::with_service_defaults`] for a request that
+    /// named none.
     pub vpc_provisioning_strategy: Option<String>,
     pub cidr_mappings: Vec<CidrMapping>,
     /// Stored sorted, so the tags a read reports are in one stable order.
@@ -1331,9 +1399,16 @@ pub struct NetworkMigrationDefinitionConfiguration {
 
 impl NetworkMigrationDefinitionConfiguration {
     /// This configuration with the settings the service maintains a value for resolved:
-    /// `targetDeployment` and `vpcProvisioningStrategy` are optional on the request, so
-    /// one the caller named none for takes the service's own value
-    /// ([`DEFAULT_TARGET_DEPLOYMENT`], [`DEFAULT_VPC_PROVISIONING_STRATEGY`]).
+    /// `definitionType` and `vpcProvisioningStrategy` are optional on the request, so one
+    /// the caller named none for takes the service's own value
+    /// ([`DEFAULT_DEFINITION_TYPE`], [`DEFAULT_VPC_PROVISIONING_STRATEGY`]).
+    ///
+    /// `targetDeployment` is NOT among them: the service maintains no value of its own
+    /// for it, so a request that named none leaves it unset and every read of the
+    /// definition reports it absent — a caller can tell "no deployment target chosen"
+    /// from a target it chose. Neither are the target network's service-provisioned
+    /// subnets, which are handed out of the space they come from rather than defaulted to
+    /// one value (`state/target_network_cidrs.rs`).
     ///
     /// Applied where a definition is CREATED, so the stored record carries the setting
     /// the definition is maintained under rather than the absence the request left: every
@@ -1343,8 +1418,6 @@ impl NetworkMigrationDefinitionConfiguration {
     pub fn with_service_defaults(mut self) -> Self {
         self.definition_type
             .get_or_insert_with(|| DEFAULT_DEFINITION_TYPE.to_string());
-        self.target_deployment
-            .get_or_insert_with(|| DEFAULT_TARGET_DEPLOYMENT.to_string());
         self.vpc_provisioning_strategy
             .get_or_insert_with(|| DEFAULT_VPC_PROVISIONING_STRATEGY.to_string());
         self
@@ -1393,11 +1466,30 @@ fn same_target_s3_configuration(
     left.s3_bucket == right.s3_bucket && left.s3_bucket_owner == right.s3_bucket_owner
 }
 
-fn same_target_network(left: &TargetNetwork, right: &TargetNetwork) -> bool {
-    left.topology == right.topology
-        && left.inbound_cidr == right.inbound_cidr
-        && left.outbound_cidr == right.outbound_cidr
-        && left.inspection_cidr == right.inspection_cidr
+/// Whether two target networks are the one plan: the caller's own members equal, and each
+/// SERVICE-provisioned subnet either equal or one the stored definition was provisioned
+/// for a request that named none ([`same_provisioned_cidr`]).
+fn same_target_network(stored: &TargetNetwork, requested: &TargetNetwork) -> bool {
+    stored.topology == requested.topology
+        && stored.inbound_cidr == requested.inbound_cidr
+        && same_provisioned_cidr(&stored.outbound_cidr, &requested.outbound_cidr)
+        && same_provisioned_cidr(&stored.inspection_cidr, &requested.inspection_cidr)
+}
+
+/// Whether a stored service-provisioned subnet is the one `requested` asks for.
+///
+/// A request that NAMED the subnet asks for exactly that block. A request that named none
+/// asks for whatever block the service provisions, so a stored definition that holds one
+/// of those blocks is the definition such a request created: the block it was handed is
+/// the service's, not part of what the request has to repeat for the retry to be
+/// recognised.
+fn same_provisioned_cidr(stored: &Option<String>, requested: &Option<String>) -> bool {
+    match requested.as_deref() {
+        Some(named) => stored.as_deref() == Some(named),
+        None => stored
+            .as_deref()
+            .is_none_or(is_service_provisioned_cidr),
+    }
 }
 
 fn same_source_configuration(left: &SourceConfiguration, right: &SourceConfiguration) -> bool {
@@ -1511,10 +1603,27 @@ fn list_shape<T: Clone>(stored: &[T]) -> Option<Vec<T>> {
     }
 }
 
-/// A stored instant as the model's `Timestamp`, rendered by the SDK crate this
-/// service already serialises its shapes with.
+/// A stored instant as the model's `Timestamp`, at the granularity this service reports
+/// one: whole MILLISECONDS since the epoch.
+///
+/// Every `Timestamp` member of this model targets `smithy.api#Timestamp` with no
+/// `@timestampFormat`, so `restJson1` writes it as an epoch-seconds NUMBER — and the
+/// number this service publishes carries the millisecond the instant fell in and nothing
+/// finer, whatever resolution the host clock the emulator read happens to have. A client
+/// that formats one of these instants therefore reads back exactly the value the service
+/// reported, and two records stamped in the same millisecond report the same instant.
+///
+/// Counted in whole milliseconds rather than through a seconds FLOAT: the conversion is
+/// the one arithmetic every reported instant of this service passes through, so it is
+/// exact rather than rounded at the end.
 pub fn to_date_time(at: ::std::time::SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    let since_epoch = match at.duration_since(::std::time::UNIX_EPOCH) {
+        Ok(since_epoch) => i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
+        // An instant before the epoch, which nothing this service stamps is: counted
+        // backwards from it rather than saturating at it.
+        Err(before) => -i64::try_from(before.duration().as_millis()).unwrap_or(i64::MAX),
+    };
+    ::aws_smithy_types::DateTime::from_millis(since_epoch)
 }
 
 /// The account an operation acts on: the request's `accountID` member when it carries

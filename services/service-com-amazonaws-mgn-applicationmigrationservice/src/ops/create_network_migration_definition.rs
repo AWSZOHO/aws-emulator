@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let configuration = crate::state::NetworkMigrationDefinitionConfiguration {
+        let mut configuration = crate::state::NetworkMigrationDefinitionConfiguration {
             name: input.name,
             description: input.description,
             source_configurations: input.source_configurations.unwrap_or_default(),
@@ -243,10 +243,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             scope_tags: input.scope_tags.unwrap_or_default().into_iter().collect(),
         }
-        // `targetDeployment`, `vpcProvisioningStrategy` and `definitionType` are optional
-        // on the wire but the service maintains one of each on every definition, so a
-        // request that named none of them is stored under the values it resolves to rather
-        // than without them.
+        // `vpcProvisioningStrategy` and `definitionType` are optional on the wire but the
+        // service maintains one of each on every definition, so a request that named
+        // neither is stored under the values it resolves to rather than without them.
+        // `targetDeployment` is not one of those: a request that named none leaves it
+        // unset.
         .with_service_defaults();
 
         let mut store = state.lock();
@@ -305,6 +306,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // The subnets the SERVICE creates for this target network: a block of the space it
+        // provisions from for each one the caller's plan named none for. Handed out after
+        // the retry check, which asks about the plan the REQUEST carries, and after the
+        // refusals above, so a request that creates nothing draws no block either.
+        store.provision_target_network_cidrs(&account, &mut configuration);
 
         // One instant for both timestamps: nothing has updated the definition since it
         // was created.

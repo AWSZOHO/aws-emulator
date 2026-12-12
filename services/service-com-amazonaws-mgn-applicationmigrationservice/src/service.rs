@@ -70,6 +70,17 @@
 //! service states is what the in-process front door (the inter-service callback path and
 //! the SDK connector, both of which serve `dispatch`'s response unchanged) delivers, and is
 //! pinned by `tests/all/empty_output_success_status.rs`.
+//!
+//! ## How an instant is carried
+//!
+//! Every `Timestamp` member of this model targets `smithy.api#Timestamp` with no
+//! `@timestampFormat` (`smithy_query(query="shape",shape="Timestamp")`), so the model's own
+//! `restJson1` writes each one as the epoch-seconds NUMBER that protocol defaults to — which
+//! is what this service answers, through the protocol below, unchanged. What the service
+//! decides is the GRANULARITY of that number: `crate::state::to_date_time`, the one
+//! conversion every reported instant passes through, carries the millisecond the instant
+//! fell in and nothing finer. `tests/all/network_migration_pipeline_progress.rs` pins the
+//! wire form.
 
 /// Whether IAM lets a request perform the action it asks for: the authorization step every
 /// operation whose model declares `AccessDeniedException` runs ahead of this service's own

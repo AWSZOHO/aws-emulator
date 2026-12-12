@@ -210,7 +210,7 @@ async fn a_started_job_records_one_invocation_per_source_server() {
             job["endedAt"]
         );
         assert!(
-            job["startedAt"].is_number(),
+            crate::application_lifecycle::reported_instant(&job["startedAt"]).is_some(),
             "case {case:?}: a started job carries the instant it started, got {:?}",
             job["startedAt"]
         );
@@ -397,7 +397,7 @@ async fn a_job_completes_from_the_clock_alone() {
         tokio::time::sleep(POLL_INTERVAL).await;
     };
     assert!(
-        completed["endedAt"].is_number(),
+        crate::application_lifecycle::reported_instant(&completed["endedAt"]).is_some(),
         "a completed job reports the instant it ended, got {completed:?}"
     );
 
@@ -415,7 +415,7 @@ async fn a_job_completes_from_the_clock_alone() {
             "an invocation whose command is due to have finished has succeeded, got {item:?}"
         );
         assert!(
-            item["endedAt"].is_number(),
+            crate::application_lifecycle::reported_instant(&item["endedAt"]).is_some(),
             "a finished invocation reports the instant it finished, got {item:?}"
         );
     }

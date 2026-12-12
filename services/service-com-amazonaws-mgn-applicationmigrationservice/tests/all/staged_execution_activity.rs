@@ -172,26 +172,32 @@ async fn a_staged_execution_reports_the_first_stages_activity() {
 /// once.
 #[tokio::test]
 async fn starting_a_stage_leaves_that_stages_activity() {
-    // (case, the operation that starts a stage, the stage and the activity the execution
-    // must then report). Both operations take exactly the two ids
+    // (case, the operation that starts a stage, the status it answers, the stage and the
+    // activity the execution must then report). Both operations take exactly the two ids
     // (`smithy_query(query="operation",operation="StartNetworkMigrationMapping,
-    // StartNetworkMigrationAnalysis")`) and answer 202.
-    let rows: [(&str, &str, &str, &str); 2] = [
+    // StartNetworkMigrationAnalysis")`); the analysis start answers the modelled 202 and
+    // the mapping start answers the 201 the service sends for the job it creates. The
+    // pipeline's code-generation stage is left to
+    // `network_migration_pipeline_progress.rs`, which drives it on the mapped execution it
+    // needs.
+    let rows: [(&str, &str, u16, &str, &str); 2] = [
         (
             "a mapping run",
             START_MAPPING,
+            201,
             STAGE_MAPPING,
             ACTIVITY_MAPPING,
         ),
         (
             "an analysis run",
             START_ANALYSIS,
+            202,
             STAGE_ANALYZE,
             ACTIVITY_ANALYZE,
         ),
     ];
 
-    for (case, operation, stage, activity) in rows {
+    for (case, operation, success, stage, activity) in rows {
         let mgn = Mgn::new();
         let definition_id = create_definition(
             &mgn,
@@ -218,8 +224,8 @@ async fn starting_a_stage_leaves_that_stages_activity() {
         });
         let (status, started) = mgn.call(operation, &request).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: {operation} expected 202, got {status} with {started:?}"
+            status, success,
+            "case {case:?}: {operation} expected {success}, got {status} with {started:?}"
         );
 
         let running = only_execution(&mgn, case, &definition_id).await;

@@ -220,6 +220,9 @@ fn seed_execution(
             activity: seed.activity.map(str::to_string),
             created_at: Some(created_at),
             updated_at: Some(updated_at),
+            // Nothing started a stage of this seeded execution, so the clock owes it no
+            // completion and the status it reports is the one seeded here.
+            work_due_at: None,
             tags: seed
                 .tags
                 .iter()
@@ -258,7 +261,10 @@ fn seed_execution(
     item
 }
 
-/// An instant as restJson1 renders a `Timestamp` member: epoch seconds.
+/// An instant as this service renders a `Timestamp` member: the epoch-seconds number
+/// restJson1 carries one as, at the millisecond granularity this service publishes
+/// (`crate::state::to_date_time`). The seeded instants below are whole seconds, so the
+/// number is the whole seconds themselves.
 fn epoch_seconds(at: SystemTime) -> Value {
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -397,8 +403,8 @@ async fn creating_a_definition_stages_one_pending_execution() {
             "case {name:?}: nothing has moved the execution on, so its timestamps must agree, got {staged:?}"
         );
         assert!(
-            staged["createdAt"].is_number(),
-            "case {name:?}: createdAt must be a timestamp, got {staged:?}"
+            staged["createdAt"].as_f64().is_some(),
+            "case {name:?}: createdAt must be an epoch-seconds number, got {staged:?}"
         );
 
         // Reading again reports the same execution: a read stages nothing.

@@ -34,15 +34,8 @@ pub struct ListNetworkMigrationMappingsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mgn#NetworkMigrationMappingJobDetails")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkMigrationMappingJobDetails {
-    pub job_id: Option<String>,
-    pub network_migration_execution_id: Option<String>,
-    pub network_migration_definition_id: Option<String>,
-    pub created_at: Option<::aws_smithy_types::DateTime>,
-    pub ended_at: Option<::aws_smithy_types::DateTime>,
-    pub status: Option<String>,
-    pub status_details: Option<String>,
-}
+// `NetworkMigrationMappingJobDetails`, the element shape of the list above, is declared in
+// `network_migration_mapping_job_details_types` rather than here: its wire carries a member
+// the model does not declare, so its schema and codec are written out there. See that
+// module's docs.
 

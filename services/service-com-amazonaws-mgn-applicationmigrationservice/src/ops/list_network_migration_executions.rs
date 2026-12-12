@@ -176,6 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the account the request is signed for — the same account key every other
         // network-migration operation uses.
         let account = crate::state::account_key(None);
+        // The status an execution reports follows the instant the work of its current
+        // stage is due to have finished, so every execution on this page is reported as
+        // of ONE instant: the one this request was served at.
+        let now = ::std::time::SystemTime::now();
 
         // `nextToken` is this service's own cursor, and only a string this service
         // issued is a token: the marker below plus the `networkMigrationExecutionID` the
@@ -216,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let matching: Vec<&crate::state::NetworkMigrationExecution> = store
             .network_migration_executions_of(&account, &input.network_migration_definition_id)
             .into_iter()
-            .filter(|execution| matches_filters(execution, input.filters.as_ref()))
+            .filter(|execution| matches_filters(execution, input.filters.as_ref(), now))
             .collect();
         // The page starts after the execution the token names. A token naming an
         // execution this selection does not hold cannot be resumed — it is a token for a
@@ -248,8 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             None
         };
-        let items: Vec<NetworkMigrationExecution> =
-            page.iter().map(|execution| execution.to_shape()).collect();
+        let items: Vec<NetworkMigrationExecution> = page
+            .iter()
+            .map(|execution| execution.to_shape(now))
+            .collect();
 
         Ok(ListNetworkMigrationExecutionsOutput {
             items: Some(items),
@@ -279,9 +285,14 @@ fn unresumable_token() -> ListNetworkMigrationExecutionsError {
 
 /// Whether `execution` satisfies every filter the request set. An absent filter, and a
 /// present-but-empty list, select everything; two present filters narrow together.
+///
+/// A status filter selects on the status a read REPORTS at `now`
+/// (`crate::state::NetworkMigrationExecution::reported_status`), so the page a filter
+/// selects and the status the items on it carry are one answer.
 fn matches_filters(
     execution: &crate::state::NetworkMigrationExecution,
     filters: Option<&ListNetworkMigrationExecutionRequestFilters>,
+    now: ::std::time::SystemTime,
 ) -> bool {
     let Some(filters) = filters else {
         return true;
@@ -294,9 +305,8 @@ fn matches_filters(
     if let Some(statuses) = filters.network_migration_execution_statuses.as_ref() {
         if !statuses.is_empty()
             && execution
-                .status
-                .as_ref()
-                .is_none_or(|status| !statuses.contains(status))
+                .reported_status(now)
+                .is_none_or(|status| !statuses.contains(&status))
         {
             return false;
         }
