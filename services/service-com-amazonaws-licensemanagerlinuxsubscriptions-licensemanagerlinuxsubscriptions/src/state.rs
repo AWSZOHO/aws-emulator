@@ -277,21 +277,51 @@ impl SubscriptionProviderRecord {
         }
     }
 
-    /// Point this registration at `secret_arn` and start the token validation that change
-    /// owes.
+    /// Point this registration at the credential a registration call read — the secret
+    /// `secret_arn` names together with the `verdict` that call reached about the value
+    /// behind it — and start the token validation that change owes.
     ///
     /// The `SubscriptionProviderStatus` reports on the access token License Manager holds
-    /// for the registration, so a registration pointed at another secret holds a token
+    /// for the registration, so a registration whose credential CHANGED holds a token
     /// nothing has checked yet: it reports [`PROVIDER_STATUS_PENDING`] again, with the
     /// terminal status owed at `now + `[`TOKEN_VALIDATION_DELAY`] exactly as a fresh
     /// registration's is, and with nothing to report about the new token.
     ///
+    /// The credential is the secret AND the value behind it: a secret rotated in place
+    /// keeps its ARN while the token it holds becomes another one, so what says the
+    /// credential changed is the pair — a different `SecretArn`, or a different verdict
+    /// about the value the named secret holds now. Either way the status this registration
+    /// will report is the one the token License Manager holds for it earns, never the one
+    /// a token it no longer holds earned.
+    ///
+    /// A call that read the credential the registration already holds — the same secret
+    /// with the same verdict about its value — is the `@idempotent` repeat and changes
+    /// nothing at all: the status stays where that same credential's validation put it, and
+    /// a validation still running keeps the due instant it already has rather than being
+    /// pushed back by a call that asked for nothing new. A `verdict` of `None` is a call
+    /// that established NOTHING about the value it read, so it reports no change of the
+    /// credential the registration already holds either and leaves it exactly as it stands;
+    /// against another secret it is the unvalidated credential a fresh registration's is.
+    ///
     /// `LastSuccessfulDataRetrievalTime` is left as it stands: it reports WHEN License
     /// Manager last retrieved subscription details from the provider, which is a retrieval
-    /// that happened and does not un-happen because the secret the next one will use
+    /// that happened and does not un-happen because the credential the next one will use
     /// changed.
-    fn point_at_secret(&mut self, secret_arn: &str, verdict: TokenVerdict, now: SystemTime) {
-        if self.secret_arn == secret_arn {
+    fn point_at_credential(
+        &mut self,
+        secret_arn: &str,
+        verdict: Option<TokenVerdict>,
+        now: SystemTime,
+    ) {
+        let same_secret = self.secret_arn == secret_arn;
+        let verdict = match verdict {
+            Some(verdict) => verdict,
+            // Nothing established about the value behind the secret already held: no
+            // evidence to move this registration's status on, in either direction.
+            None if same_secret => return,
+            None => TokenVerdict::Honoured,
+        };
+        if same_secret && self.token_verdict == verdict {
             return;
         }
         self.secret_arn = secret_arn.to_string();
@@ -524,19 +554,23 @@ impl ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscription
     /// (`smithy_query(query="operation",operation="RegisterSubscriptionProvider")`) — so a
     /// call naming a source this account already registered addresses THAT registration
     /// rather than minting a second resource: its `SubscriptionProviderArn` is the one the
-    /// first registration minted, and the secret it holds becomes the one this call named
-    /// ([`SubscriptionProviderRecord::point_at_secret`]). The `@idempotent` repeat — the
-    /// same source with the same secret — therefore changes nothing at all.
+    /// first registration minted, and the credential it holds becomes the one this call
+    /// read ([`SubscriptionProviderRecord::point_at_credential`]). The `@idempotent`
+    /// repeat — the same source with the same credential — therefore changes nothing at
+    /// all.
     ///
     /// Any tags the call carries are merged into the registration's tag set, exactly as
     /// `TagResource` merges them.
     ///
     /// `verdict` is what the token validation running behind this registration finds about
-    /// the access token the named secret holds, so it is carried onto the registration
-    /// whose validation this call starts — a fresh one, or one pointed at another secret —
-    /// and decides the terminal status that validation lands on
-    /// ([`SubscriptionProviderRecord::settle`]). The `@idempotent` repeat starts no
-    /// validation, so it carries none.
+    /// the access token the named secret holds NOW, so it is carried onto the registration
+    /// whose validation this call starts — a fresh one, or one whose credential this call
+    /// changed, the secret rotated under an unchanged ARN included — and decides the
+    /// terminal status that validation lands on ([`SubscriptionProviderRecord::settle`]).
+    /// The `@idempotent` repeat starts no validation, so what it carries changes nothing.
+    /// `None` is a call that established nothing about the value it read: it withholds
+    /// nothing from a fresh registration, and moves no registration already holding that
+    /// secret ([`SubscriptionProviderRecord::point_at_credential`]).
     ///
     /// `Err` is a registration this account may not take: a resultant tag set past
     /// [`MAX_TAGS_PER_RESOURCE`]. Nothing is written in that case.
@@ -546,7 +580,7 @@ impl ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscription
         source: &str,
         secret_arn: &str,
         tags: HashMap<String, String>,
-        verdict: TokenVerdict,
+        verdict: Option<TokenVerdict>,
         now: SystemTime,
     ) -> Result<SubscriptionProviderRecord, TagLimitExceeded> {
         self.settle_providers(now);
@@ -562,7 +596,7 @@ impl ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscription
             // the bound; a refused call leaves the registration exactly as it was — which
             // is why the merge is decided BEFORE the secret is written.
             merge_tags(&mut record.tags, tags)?;
-            record.point_at_secret(secret_arn, verdict, now);
+            record.point_at_credential(secret_arn, verdict, now);
             return Ok(record.clone());
         }
 
@@ -577,7 +611,8 @@ impl ComAmazonawsLicensemanagerlinuxsubscriptionsLicensemanagerlinuxsubscription
             source.to_string(),
             secret_arn.to_string(),
             fresh_tags,
-            verdict,
+            // A registration nothing was established about has nothing to withhold it on.
+            verdict.unwrap_or(TokenVerdict::Honoured),
             now,
         );
         self.providers.insert(arn, record.clone());

@@ -240,34 +240,9 @@ pub async fn create_secret_in(h: &Harness, region: &str, name: &str, members: &V
     // ClientRequestToken and include it in the request."
     // (`CreateSecretRequest$ClientRequestToken`, that service's Smithy model.)
     if body.get("SecretString").is_some() || body.get("SecretBinary").is_some() {
-        let token: String = format!("client-request-token-{name}")
-            .chars()
-            .chain(std::iter::repeat('-'))
-            .take(40)
-            .collect();
-        body["ClientRequestToken"] = json!(token);
+        body["ClientRequestToken"] = json!(client_request_token(name));
     }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!(
-            "https://secretsmanager.{region}.amazonaws.com/"
-        ))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", "secretsmanager.CreateSecret")
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTESTEXAMPLE/20260101/{region}/secretsmanager\
-                 /aws4_request, SignedHeaders=host;x-amz-target, Signature=0"
-            ),
-        )
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(&body).expect("the CreateSecret body serializes"),
-        ))
-        .expect("a well-formed request");
-    let response = h.router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let reply: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    let (status, reply) = secrets_manager_call(h, region, "CreateSecret", &body).await;
     assert_eq!(
         status, 200,
         "CreateSecret must succeed so a case has a real secret, got {status} with {reply:?}"
@@ -276,6 +251,80 @@ pub async fn create_secret_in(h: &Harness, region: &str, name: &str, members: &V
         .as_str()
         .unwrap_or_else(|| panic!("CreateSecret reports the new secret's ARN, got {reply:?}"))
         .to_string()
+}
+
+/// Store ANOTHER VALUE for the secret `secret_id` names, through the MOUNTED Secrets
+/// Manager service: the rotation IN PLACE a registration's `SecretArn` survives, so a
+/// suite can change what `RegisterSubscriptionProvider` reads without changing what it
+/// names.
+///
+/// `members` are the `PutSecretValue` members past `SecretId`, and `label` names the
+/// version this write stakes — Secrets Manager moves `AWSCURRENT` onto it, which is the
+/// version a later `GetSecretValue` reads.
+pub async fn put_secret_value(h: &Harness, secret_id: &str, label: &str, members: &Value) {
+    let mut body = json!({ "SecretId": secret_id, "ClientRequestToken": client_request_token(label) });
+    for (member, value) in members
+        .as_object()
+        .expect("the PutSecretValue members are a JSON object")
+    {
+        body[member] = value.clone();
+    }
+    let (status, reply) = secrets_manager_call(h, REGION, "PutSecretValue", &body).await;
+    assert_eq!(
+        status, 200,
+        "PutSecretValue must succeed so a case's secret holds the value it rotated to, got \
+         {status} with {reply:?}"
+    );
+}
+
+/// The version id a raw HTTP client has to generate for a Secrets Manager write
+/// (`ClientRequestToken`, length 32..64 in that service's model): `seed` padded out to a
+/// width inside those bounds, so a distinct seed stakes a distinct version.
+fn client_request_token(seed: &str) -> String {
+    format!("client-request-token-{seed}")
+        .chars()
+        .chain(std::iter::repeat('-'))
+        .take(40)
+        .collect()
+}
+
+/// Dispatch ONE Secrets Manager call on the mounted service and answer its HTTP status and
+/// JSON body.
+///
+/// Secrets Manager is `awsJson1_1` (`POST /` with `X-Amz-Target: secretsmanager.<Operation>`),
+/// which is a different wire protocol from this service's `restJson1` — hence its own
+/// request builder here, stated once for every secret a suite stores or rotates. That
+/// service reads the Region a request is addressed to off its SigV4 credential scope, so
+/// the scope and the host-style endpoint both name `region`, exactly as a client addressing
+/// that Region's endpoint sends them.
+async fn secrets_manager_call(
+    h: &Harness,
+    region: &str,
+    target: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://secretsmanager.{region}.amazonaws.com/"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("secretsmanager.{target}"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTEXAMPLE/20260101/{region}/secretsmanager\
+                 /aws4_request, SignedHeaders=host;x-amz-target, Signature=0"
+            ),
+        )
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(body).expect("a Secrets Manager request body serializes"),
+        ))
+        .expect("a well-formed request");
+    let response = h.router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (
+        status,
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null),
+    )
 }
 
 /// What a call answered: the HTTP status, the wire error code (if any) and the body.

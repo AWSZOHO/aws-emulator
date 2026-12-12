@@ -30,16 +30,21 @@
 //! A registration's identity is the `SubscriptionProviderSource` it is for: the account
 //! holds ONE registration per supported source, so a call naming a source it already
 //! registered addresses THAT registration — the `SubscriptionProviderArn` the first
-//! registration minted — rather than minting a second resource, and the secret the
-//! registration holds becomes the one this call named. Naming the same secret again is the
-//! `@idempotent` repeat and changes nothing; naming another one is how the stored
-//! credential is replaced, which puts the registration back in `PENDING` while the new
-//! token is validated.
+//! registration minted — rather than minting a second resource, and the credential the
+//! registration holds becomes the one this call read. A credential this call found to be
+//! another one than the registration holds — another `SecretArn`, or the same secret
+//! rotated to a value this call judges differently — is how the stored credential is
+//! replaced, which puts the registration back in `PENDING` while the new token is
+//! validated; reading the credential it already holds, the same secret with the same
+//! verdict about its value, is the `@idempotent` repeat and changes nothing.
 //!
 //! The credential is checked on EVERY call, ahead of that path, because the check is about
 //! the request's own credential rather than about what the store holds: a call made after
 //! the secret was deleted or rotated to a value that is not an access token no longer names
-//! a credential this service can use, and is refused like any other such call.
+//! a credential this service can use, and is refused like any other such call. The same
+//! read is what the status reports on — the ARN a registration holds says WHERE its
+//! credential is, never what it is, so the verdict this call reached about the value behind
+//! that ARN is the verdict the registration's validation lands on.
 //!
 //! The refusal's TEXT is the service's own, and it is ONE fixed sentence for the whole
 //! credential verdict (`PROVIDER_TOKEN_REFUSAL_MESSAGE`): the recorded behaviour states
@@ -222,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
         let verdict = match credential {
-            CredentialLookup::Usable(verdict) => verdict,
+            CredentialLookup::Usable(verdict) => Some(verdict),
             CredentialLookup::Unusable => {
                 return Err(RegisterSubscriptionProviderErrorModeled::ValidationException(
                     ValidationException {
@@ -232,8 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             // Nothing was established about the credential, so the validation behind the
-            // registration has nothing to withhold it on either.
-            CredentialLookup::Indeterminate => crate::state::TokenVerdict::Honoured,
+            // registration has nothing to withhold it on either — and no verdict this call
+            // reached to move a registration that already holds this secret.
+            CredentialLookup::Indeterminate => None,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
