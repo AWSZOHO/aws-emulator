@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEventCategories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEventCategories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEventCategories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the event categories each DMS source type publishes, read from the
+//! ONE catalog in [`crate::state::event_subscriptions`] that `CreateEventSubscription` and
+//! `ModifyEventSubscription` read a request's `EventCategories` against — so a category this
+//! report lists under a source type is one a subscription of that type can be created for.
+//! The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -58,6 +54,28 @@
 //! * `Filters` (FilterList) — Filters applied to the event categories.
 //! * `SourceType` (String) — The type of DMS resource that generates events. Valid values:
 //!   replication-instance | replication-task
+//!
+//! ## What this reports
+//!
+//! Reporting only, and the answer is a CATALOG rather than a record of the account: it is the
+//! same for every caller, so this handler reads no store and writes nothing.
+//!
+//! "Lists categories for all event source types, or, if specified, for a specified source
+//! type": a request that names a `SourceType` is answered with that one type's group, and one
+//! that names none with the group of every type DMS announces
+//! ([`crate::state::EVENT_SOURCE_TYPES`]).
+//!
+//! Both members are read the way the rest of this service reads them, since the model types
+//! `SourceType` as a plain `String` and this report's `Filters` doc publishes no filter name:
+//!
+//! * a `SourceType` outside the pair DMS announces is refused with the sentence DMS states
+//!   that rule with ([`crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE`]), the same refusal
+//!   the create and the modify answer the same value with — not an empty list, which would
+//!   read as "this type publishes no categories";
+//! * every other DMS report that takes a `FilterList` publishes the names it accepts in its
+//!   own `Filters` doc ("Valid filter names: ..."); this one publishes none, so no name
+//!   narrows it and any entry is the unrecognized-filter refusal
+//!   ([`crate::state::check_filter_names`]).
 //!
 //! ## Output
 //!
@@ -133,18 +151,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEventCategories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEventCategoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEventCategories"))
+        // The answer is the catalog this service publishes, which is the same for every
+        // account and every Region, so neither the store on `self.engine` nor the request
+        // metadata on `ctx` carries anything this report reads.
+        let _ = (ctx, &self.engine);
+
+        // This report publishes no filter name at all, so every `Filters` entry names a
+        // narrowing it cannot do.
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
+
+        // "The type of DMS resource that generates events. Valid values: replication-instance
+        // | replication-task": a value outside that pair names no source type, which is the
+        // refusal the create and the modify answer the same member with.
+        if let Some(source_type) = &input.source_type {
+            if !crate::state::EVENT_SOURCE_TYPES.contains(&source_type.as_str()) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE,
+                ));
+            }
+        }
+
+        Ok(DescribeEventCategoriesOutput {
+            event_category_group_list: Some(crate::state::event_category_groups(
+                input.source_type.as_deref(),
+            )),
+        })
     }
 }
+
+/// The filter names this report publishes: NONE. Every other DMS report that takes a
+/// `FilterList` names the ones it accepts in its own `Filters` doc ("Valid filter names:
+/// ..."); `DescribeEventCategories$Filters` is "filters applied to the event categories" and
+/// names not one, so no entry can narrow the catalog and every name is unrecognized
+/// ([`crate::state::check_filter_names`] words that refusal for every report alike).
+const DOCUMENTED_FILTERS: &[&str] = &[];

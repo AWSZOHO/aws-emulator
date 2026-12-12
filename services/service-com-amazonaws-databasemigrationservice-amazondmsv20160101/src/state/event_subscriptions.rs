@@ -21,7 +21,7 @@
 
 use std::time::SystemTime;
 
-use crate::ops::types::{EventSubscription, Tag};
+use crate::ops::types::{EventCategoryGroup, EventSubscription, Tag};
 
 use super::{Owed, Pending};
 
@@ -121,6 +121,32 @@ pub const EVENT_CATEGORY_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// The event-category groups a report answers with: the group of the one source type
+/// `source_type` names, or the group of EVERY type DMS announces when the request named none
+/// ("lists categories for all event source types, or, if specified, for a specified source
+/// type"), in the order [`EVENT_CATEGORY_GROUPS`] holds them.
+///
+/// This is the ONLY projection of that catalog onto the modelled shape, so what
+/// `DescribeEventCategories` lists per source type is exactly what `CreateEventSubscription`
+/// and `ModifyEventSubscription` read a request's `EventCategories` against: a category a
+/// client reads out of the report under a source type is one a subscription of that type can
+/// be created for.
+pub fn event_category_groups(source_type: Option<&str>) -> Vec<EventCategoryGroup> {
+    EVENT_CATEGORY_GROUPS
+        .iter()
+        .filter(|(name, _)| source_type.is_none_or(|asked| *name == asked))
+        .map(|(name, categories)| EventCategoryGroup {
+            source_type: Some((*name).to_string()),
+            event_categories: Some(
+                categories
+                    .iter()
+                    .map(|category| (*category).to_string())
+                    .collect(),
+            ),
+        })
+        .collect()
+}
 
 /// The event categories `source_type` publishes, or `None` when it is no source type this
 /// service knows.

@@ -101,9 +101,10 @@ pub use data_providers::{
     NO_DATA_PROVIDER_MATCHES_MESSAGE,
 };
 pub use event_subscriptions::{
-    category_outside_source_type, event_categories_of, invalid_event_category_message,
-    sns_topic_arn_refusal, subscription_creation_time, subscription_name_in_use_message,
-    subscription_name_refusal, subscription_not_found_message, EventSubscriptionRecord,
+    category_outside_source_type, event_categories_of, event_category_groups,
+    invalid_event_category_message, sns_topic_arn_refusal, subscription_creation_time,
+    subscription_name_in_use_message, subscription_name_refusal, subscription_not_found_message,
+    EventSubscriptionRecord,
     DEFAULT_EVENT_SUBSCRIPTION_ENABLED, EVENT_CATEGORY_GROUPS, EVENT_SOURCE_TYPES,
     EVENT_SUBSCRIPTION_ACTIVE, EVENT_SUBSCRIPTION_CREATING, EVENT_SUBSCRIPTION_DELETING,
     EVENT_SUBSCRIPTION_MODIFYING, EVENT_SUBSCRIPTION_RESOURCE_TYPE,
