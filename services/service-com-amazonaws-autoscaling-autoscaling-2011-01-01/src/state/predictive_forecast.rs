@@ -146,6 +146,13 @@ pub fn too_long_a_range_message() -> String {
 pub const START_TIME_TOO_OLD_MESSAGE: &str =
     "At most, the date and time can be one year before the current date and time.";
 
+/// The sentence a request whose two time members bound no window at all is refused with:
+/// Amazon EC2 Auto Scaling states the PAIR as what has to be valid, since neither instant on
+/// its own is wrong — an end at or before the start leaves nothing to forecast over. Fixed
+/// text, carrying neither instant: what the caller has to correct is the pair, not a value
+/// the sentence could quote.
+pub const INVALID_TIME_RANGE_MESSAGE: &str = "A valid start and end time must be specified.";
+
 /// The sentence a request whose range the rules of its two members leave no room in is
 /// refused with, or `None` for a range the forecast is computed over.
 ///
@@ -153,8 +160,9 @@ pub const START_TIME_TOO_OLD_MESSAGE: &str =
 /// [`MAX_FORECAST_LOOKBACK`]), and the range is a fact of the REQUEST, so it is taken before
 /// anything is read: the span the two instants bound is what the forecast's size is, so no
 /// caller decides how much work one read costs. A window that does not open is refused with
-/// the sentence this service states for that class wherever it states it
-/// ([`super::END_TIME_MESSAGE`]).
+/// this operation's own sentence for that class ([`INVALID_TIME_RANGE_MESSAGE`]) rather than
+/// with the one a scheduled action's own two instants are refused by
+/// ([`super::END_TIME_MESSAGE`]): each operation states the class in its own words.
 #[must_use]
 pub fn time_range_refusal(
     start: SystemTime,
@@ -162,7 +170,7 @@ pub fn time_range_refusal(
     now: SystemTime,
 ) -> Option<String> {
     let Some(span) = end.duration_since(start).ok().filter(|span| !span.is_zero()) else {
-        return Some(super::END_TIME_MESSAGE.to_string());
+        return Some(INVALID_TIME_RANGE_MESSAGE.to_string());
     };
     if span > MAX_FORECAST_RANGE {
         return Some(too_long_a_range_message());

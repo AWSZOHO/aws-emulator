@@ -181,6 +181,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let requested = input.scaling_processes.unwrap_or_default();
 
         let now = ::std::time::SystemTime::now();
+        // The values the REQUEST carries are checked before the group it names is resolved,
+        // so a process outside this service's own published catalog is refused with that
+        // member's own sentence whether or not a group answers to the name travelling with
+        // it ([`crate::state::named_processes`], the one reading of the member for both
+        // writers of a suspension).
+        crate::state::named_processes(&requested)
+            .map_err(|refusal| SuspendProcessesError::validation_error(refusal.message()))?;
         {
             let mut state = store.lock();
             state.materialize_due(&*self.engine, now);

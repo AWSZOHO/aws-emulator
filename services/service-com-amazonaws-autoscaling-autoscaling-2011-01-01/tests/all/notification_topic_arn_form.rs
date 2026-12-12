@@ -2,16 +2,20 @@
 
 //! The form a notification configuration's `TopicARN` has to take, over the awsQuery wire.
 //!
-//! The RULE under test: `PutNotificationConfiguration$TopicARN` and
-//! `DeleteNotificationConfiguration$TopicARN` are documented as "The Amazon Resource Name
-//! (ARN) of the Amazon SNS topic"
+//! The RULE under test: `PutNotificationConfiguration$TopicARN` is documented as "The Amazon
+//! Resource Name (ARN) of the Amazon SNS topic"
 //! (`smithy_query(query="doc", shape="PutNotificationConfigurationType", member="TopicARN")`),
-//! and the member is modelled as free text bounded by length alone — so the service holds
-//! the value to that form itself: it has to be a well-formed resource ARN of the Amazon SNS
+//! and the member is modelled as free text bounded by length alone — so the WRITE holds the
+//! value to that form itself: it has to be a well-formed resource ARN of the Amazon SNS
 //! namespace naming a topic in a Region. Anything else names no topic the group could ever
 //! be notified through, so the call is refused `ValidationError` (HTTP 400) with
 //! "Invalid TopicARN: " followed by the value the request carried, and the group's stored
-//! configurations do not change.
+//! configurations do not change. That refusal is about the REQUEST alone, so it is stated
+//! whether or not a group answers to the name travelling with it.
+//!
+//! The DELETE stores no destination: it resolves the one entry the request's pair keys, so
+//! every topic the group holds no configuration for — a value outside the form included — is
+//! reported as the notification that does not exist rather than as a malformed member.
 //!
 //! The rows span what the rule generalises over: HOW a value misses the form (no ARN
 //! separators at all, a bare topic name, an endpoint URL, a truncated ARN, an ARN naming no
@@ -249,11 +253,11 @@ async fn a_topic_arn_inside_the_form_is_stored() {
     }
 }
 
-/// The delete reads its `TopicARN` against the same form: a value outside it is refused as
-/// a bad request, while a well-formed topic the group was never configured with is refused
-/// as the absent configuration it is.
+/// The delete stores no destination, so it holds its `TopicARN` to no form: every topic the
+/// group holds no configuration for is reported as the notification that does not exist,
+/// whether the value could be a topic ARN or not, and the configurations it does hold stay.
 #[tokio::test]
-async fn the_delete_reads_its_topic_arn_against_the_same_form() {
+async fn the_delete_reports_every_topic_it_holds_no_configuration_for() {
     let router = router_with(new_engine());
     let group = "topic-form-delete-group";
     create_group(&router, group).await;
@@ -263,7 +267,15 @@ async fn the_delete_reads_its_topic_arn_against_the_same_form() {
     put_configuration(&router, case, group, &stored_topic, &[TEST_NOTIFICATION]).await;
     let expected = vec![(stored_topic.clone(), TEST_NOTIFICATION.to_string())];
 
-    for (case, value) in malformed_rows() {
+    // A value INSIDE the form that names no stored configuration is the same refusal as one
+    // outside it: what the delete resolves is the entry, not the shape of the value.
+    let mut rows = malformed_rows();
+    rows.push((
+        "a well-formed topic the group holds no configuration for".to_string(),
+        topic_arn("never-configured-topic"),
+    ));
+
+    for (case, value) in rows {
         let (status, code, message) = delete_configuration(&router, group, &value).await;
         assert_eq!(
             status, 400,
@@ -277,9 +289,9 @@ async fn the_delete_reads_its_topic_arn_against_the_same_form() {
         );
         assert_eq!(
             message,
-            invalid_topic_arn_message(&value),
-            "case {case:?}: expected the refusal to name the member and the value, got \
-             {message:?}"
+            absent_configuration_message(&value),
+            "case {case:?}: expected the refusal to report the notification that does not \
+             exist, got {message:?}"
         );
         let stored = configured(&router, &case, group).await;
         assert_eq!(
@@ -289,23 +301,17 @@ async fn the_delete_reads_its_topic_arn_against_the_same_form() {
         );
     }
 
-    // A value INSIDE the form naming a topic this group holds no configuration for is a
-    // different refusal: there is nothing to delete, not a value that is no topic.
-    let never_configured = topic_arn("never-configured-topic");
-    let (status, code, message) = delete_configuration(&router, group, &never_configured).await;
+    // The control: the configuration the group DOES hold is still deletable, so no row above
+    // passed on a delete that refuses everything.
+    let (status, code, message) = delete_configuration(&router, group, &stored_topic).await;
     assert_eq!(
-        status, 400,
-        "a delete naming no stored configuration expected 400, got {status} with message \
+        status, 200,
+        "the stored configuration must still be deletable, got {status} with {code:?} \
          {message:?}"
     );
-    assert_eq!(
-        code, "ValidationError",
-        "a delete naming no stored configuration expected \"ValidationError\", got {code:?}"
-    );
-    assert_eq!(
-        message,
-        absent_configuration_message(&never_configured),
-        "a well-formed topic the group holds no configuration for is refused as the absent \
-         configuration it is, got {message:?}"
+    let stored = configured(&router, "after the served delete", group).await;
+    assert!(
+        stored.is_empty(),
+        "the served delete takes the group's one configuration, got {stored:?}"
     );
 }

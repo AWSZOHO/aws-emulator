@@ -87,11 +87,8 @@ impl StoredGroup {
         requested: &[String],
         granularity: &str,
     ) -> Result<(), MetricsRefusal> {
-        if !super::is_valid_metric_granularity(granularity) {
-            return Err(MetricsRefusal::UnknownGranularity);
-        }
-        let named = named_metrics(requested)?;
-        for metric in named {
+        validate_metrics_collection_members(requested, Some(granularity))?;
+        for metric in named_metrics(requested)? {
             self.enabled_metrics
                 .insert(metric, granularity.to_string());
         }
@@ -107,6 +104,7 @@ impl StoredGroup {
         &mut self,
         requested: &[String],
     ) -> Result<(), MetricsRefusal> {
+        validate_metrics_collection_members(requested, None)?;
         let named = named_metrics(requested)?;
         for metric in named {
             self.enabled_metrics.remove(&metric);
@@ -134,6 +132,28 @@ impl StoredGroup {
             })
             .collect()
     }
+}
+
+/// The values a request carries for a group's metrics collection, checked against the rules
+/// that are about the REQUEST rather than about the group it names: the granularity against
+/// the ones this service aggregates at, where the request states one, and every metric name
+/// against the catalog it publishes ([`named_metrics`]).
+///
+/// Separate from the writers below because a request's own values are checked BEFORE the
+/// group it names is resolved, so an unusable value is refused with that value's own
+/// sentence rather than reported as the group another member names; both writers call it
+/// too, so a caller that has the group in hand cannot skip a rule.
+pub fn validate_metrics_collection_members(
+    requested: &[String],
+    granularity: Option<&str>,
+) -> Result<(), MetricsRefusal> {
+    if let Some(granularity) = granularity {
+        if !super::is_valid_metric_granularity(granularity) {
+            return Err(MetricsRefusal::UnknownGranularity);
+        }
+    }
+    named_metrics(requested)?;
+    Ok(())
 }
 
 /// The metrics a request names: the ones it listed, or the whole catalog when it listed

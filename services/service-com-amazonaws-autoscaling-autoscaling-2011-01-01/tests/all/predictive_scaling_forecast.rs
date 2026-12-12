@@ -976,7 +976,7 @@ async fn the_span_a_request_may_ask_a_forecast_over() {
     );
     let too_old = "At most, the date and time can be one year before the current date and \
                    time.";
-    let window_shut = "Given end time must be after start time";
+    let window_shut = "A valid start and end time must be specified.";
 
     let group = "forecast-range";
     let (router, _engine) = emulator();

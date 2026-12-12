@@ -25,7 +25,7 @@
 //!
 //! # What a `TopicARN` has to name
 //!
-//! Both writers of the collection take the topic as a `TopicARN` the model documents as
+//! The WRITER of the collection takes the topic as a `TopicARN` the model documents as
 //! "The Amazon Resource Name (ARN) of the Amazon SNS topic"
 //! (`smithy_query(query="operation",operation="PutNotificationConfiguration")`). The member
 //! is modelled as free text bounded by length alone, so nothing at the request boundary can
@@ -38,6 +38,12 @@
 //! ([`NotificationConfigurationRefusal::MalformedTopicArn`]) rather than stored as a
 //! destination that can receive nothing.
 //!
+//! That form is a fact of the REQUEST alone, so it is checked BEFORE the group the request
+//! names is resolved ([`validate_notification_configuration_members`]), beside the event
+//! types the same request carries: a member whose value this service can never accept is
+//! refused with that member's own sentence whether or not a group answers to the name
+//! travelling with it.
+//!
 //! # The delete
 //!
 //! `DeleteNotificationConfiguration` "deletes the specified notification"
@@ -48,6 +54,13 @@
 //! this collection holds no entry for names no notification to delete, so the request is
 //! refused rather than answered as a no-op
 //! ([`NotificationConfigurationRefusal::AbsentConfiguration`]).
+//!
+//! The delete states that ONE refusal for every topic the group holds no entry for, whatever
+//! form the value takes: it resolves the entry the pair keys and nothing else, and a value
+//! that is no topic ARN is a value this collection is keyed by no entry under — so it is
+//! reported as the notification that does not exist rather than as a malformed member. Only
+//! the WRITE holds the value to the form a stored destination has to take, because only the
+//! write stores one.
 //!
 //! # What the group is told about
 //!
@@ -113,6 +126,37 @@ impl NotificationConfigurationRefusal {
     }
 }
 
+/// The values a request carries for ONE notification configuration, checked against the
+/// rules that are about the REQUEST rather than about the group it names: the topic against
+/// the form a destination this service publishes to has to take ([`names_an_sns_topic`]),
+/// and every event type against the catalog this service notifies about
+/// (`DescribeAutoScalingNotificationTypes`).
+///
+/// Separate from [`StoredGroup::put_notification_configuration`] because a request's own
+/// values are checked BEFORE the resources it names are resolved, so the write refuses an
+/// unusable value with that value's own refusal rather than reporting the group another
+/// member names; the upsert calls it too, so a writer that has the group in hand cannot skip
+/// a rule.
+pub fn validate_notification_configuration_members(
+    topic_arn: &str,
+    notification_types: &[String],
+) -> Result<(), NotificationConfigurationRefusal> {
+    if !names_an_sns_topic(topic_arn) {
+        return Err(NotificationConfigurationRefusal::MalformedTopicArn(
+            topic_arn.to_string(),
+        ));
+    }
+    if let Some(unknown) = notification_types
+        .iter()
+        .find(|candidate| !super::AUTO_SCALING_NOTIFICATION_TYPES.contains(&candidate.as_str()))
+    {
+        return Err(NotificationConfigurationRefusal::UnknownNotificationType(
+            unknown.clone(),
+        ));
+    }
+    Ok(())
+}
+
 impl StoredGroup {
     /// Create or replace the configuration naming `topic_arn`, per the upsert rule in this
     /// module's own documentation.
@@ -124,19 +168,7 @@ impl StoredGroup {
         topic_arn: &str,
         notification_types: &[String],
     ) -> Result<(), NotificationConfigurationRefusal> {
-        if !names_an_sns_topic(topic_arn) {
-            return Err(NotificationConfigurationRefusal::MalformedTopicArn(
-                topic_arn.to_string(),
-            ));
-        }
-        if let Some(unknown) = notification_types
-            .iter()
-            .find(|candidate| !super::AUTO_SCALING_NOTIFICATION_TYPES.contains(&candidate.as_str()))
-        {
-            return Err(NotificationConfigurationRefusal::UnknownNotificationType(
-                unknown.clone(),
-            ));
-        }
+        validate_notification_configuration_members(topic_arn, notification_types)?;
         let configures_a_new_topic = !self.notification_configurations.contains_key(topic_arn);
         if configures_a_new_topic
             && self.notification_configurations.len() >= MAX_NOTIFICATION_TOPICS_PER_GROUP
@@ -157,16 +189,12 @@ impl StoredGroup {
     ///
     /// The whole entry goes, so the group stops notifying that topic about every event it
     /// was configured for; a topic this group holds no entry for is refused and nothing is
-    /// written.
+    /// written, whatever form that value takes — the delete resolves the entry the pair keys
+    /// and stores no destination, so there is no form for it to hold a value to.
     pub fn delete_notification_configuration(
         &mut self,
         topic_arn: &str,
     ) -> Result<(), NotificationConfigurationRefusal> {
-        if !names_an_sns_topic(topic_arn) {
-            return Err(NotificationConfigurationRefusal::MalformedTopicArn(
-                topic_arn.to_string(),
-            ));
-        }
         if self.notification_configurations.remove(topic_arn).is_none() {
             return Err(NotificationConfigurationRefusal::AbsentConfiguration(
                 topic_arn.to_string(),
@@ -202,7 +230,7 @@ impl StoredGroup {
 /// field: an SNS topic ARN's resource field is the topic name itself
 /// (`arn:aws:sns:<region>:<account>:<topic>`), so there is no resource type to match.
 ///
-/// THE ONE predicate for the whole crate: the writers hold a caller's `TopicARN` to it and
+/// THE ONE predicate for the whole crate: the WRITE holds a caller's `TopicARN` to it and
 /// the publisher of a confirmation and of an instance lifecycle event asks it before
 /// addressing a stored topic ([`super::sns_notifications`]), so what a group may be
 /// configured with and what the publisher can reach cannot drift apart.

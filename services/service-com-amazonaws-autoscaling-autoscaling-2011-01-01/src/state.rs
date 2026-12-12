@@ -207,7 +207,7 @@ pub use suspended_processes::{
 /// `DescribeAutoScalingGroups` projects from, and what a request may name.
 pub mod metrics_collection;
 
-pub use metrics_collection::{EnabledMetrics, MetricsRefusal};
+pub use metrics_collection::{validate_metrics_collection_members, EnabledMetrics, MetricsRefusal};
 
 /// The CloudWatch series those collected metrics are published into — the `AWS/AutoScaling`
 /// namespace a client watches its groups through — and the clock they are published on.
@@ -269,7 +269,8 @@ pub mod notification_configurations;
 
 pub use notification_configurations::{
     absent_notification_configuration_message, invalid_topic_arn_message, names_an_sns_topic,
-    too_many_topics_message, unknown_notification_type_message, NotificationConfigurationRefusal,
+    too_many_topics_message, unknown_notification_type_message,
+    validate_notification_configuration_members, NotificationConfigurationRefusal,
     NotificationConfigurations, MAX_NOTIFICATION_TOPICS_PER_GROUP,
 };
 

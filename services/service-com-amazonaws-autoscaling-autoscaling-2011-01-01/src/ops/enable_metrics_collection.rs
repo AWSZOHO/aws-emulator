@@ -189,6 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let requested = input.metrics.unwrap_or_default();
 
         let now = ::std::time::SystemTime::now();
+        // The values the REQUEST carries are checked before the group it names is resolved,
+        // so a granularity this service does not aggregate at, or a metric outside the
+        // catalog it publishes, is refused with that member's own sentence whether or not a
+        // group answers to the name travelling with it
+        // ([`crate::state::validate_metrics_collection_members`]).
+        crate::state::validate_metrics_collection_members(&requested, Some(&granularity)).map_err(
+            |refusal| EnableMetricsCollectionError::validation_error(refusal.message()),
+        )?;
         {
             let mut state = store.lock();
             state.materialize_due(&*self.engine, now);

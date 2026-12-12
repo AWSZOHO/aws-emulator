@@ -187,6 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let topic_arn = input.topic_arn;
         let notification_types = input.notification_types;
 
+        // The values the REQUEST carries are checked before the group it names is resolved,
+        // so a member this service can never accept — a `TopicARN` that is no Amazon SNS
+        // topic ARN, or an event type outside this service's own catalog — is refused with
+        // that member's own sentence whether or not a group answers to the name travelling
+        // with it ([`crate::state::validate_notification_configuration_members`]).
+        crate::state::validate_notification_configuration_members(&topic_arn, &notification_types)
+            .map_err(|refusal| {
+                PutNotificationConfigurationError::validation_error(refusal.message())
+            })?;
+
         let now = ::std::time::SystemTime::now();
         // The whole of the write, in ONE critical section that ENDS before the publish
         // below: the store's lock is not held across an await, so nothing of this service's

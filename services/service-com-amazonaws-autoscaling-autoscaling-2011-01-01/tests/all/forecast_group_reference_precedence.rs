@@ -160,7 +160,7 @@ async fn the_group_reference_is_resolved_before_the_span_is_weighed() {
             "a window that closes before it opens",
             next_hour,
             next_hour - PERIOD,
-            "Given end time must be after start time".to_string(),
+            "A valid start and end time must be specified.".to_string(),
         ),
         (
             "a span longer than the operation serves",
