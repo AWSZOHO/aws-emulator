@@ -12,9 +12,10 @@
 //! > burst is how many it admits at once and the rate how many per second it refills at, so
 //! > a request arriving when the method's bucket is empty is SHED with the stage's
 //! > `THROTTLED` gateway response, `429` `{"message":"Too Many Requests"}`, and the
-//! > integration is not performed for it. Either limit set to the one negative value a
-//! > method setting takes (`-1`, which asks for no throttle), and a method no entry is in
-//! > force for at all, admit every request.
+//! > integration is not performed for it. A limit of ZERO is a limit all the same — a burst of
+//! > no requests admits nothing, which is how a stage is closed outright — while either limit
+//! > set to the one negative value a method setting takes (`-1`, which asks for no throttle),
+//! > and a method no entry is in force for at all, admit every request.
 //!
 //! Every case drives the real wire path — the control plane over `restJson1` through the
 //! multi-service router, the invokes against the api's own `execute-api` host — so what is
@@ -30,8 +31,8 @@
 //!
 //! The rows differ along what the rule generalises over: which `methodSettings` key the
 //! limits ride on (the stage-wide wildcard, the served method's own, another method's), the
-//! burst (one, several), whether the rate or the burst carries the unthrottled sentinel, and
-//! a stage with no method settings at all.
+//! burst (none, one, several), whether the rate or the burst carries the unthrottled sentinel,
+//! and a stage with no method settings at all.
 
 use serde_json::{json, Value};
 
@@ -185,6 +186,25 @@ const ROWS: &[Row] = &[
         case: "a stage carrying no method settings at all",
         settings: &[],
         burst: None,
+    },
+    // The pair that admits NOTHING: a limit of zero is a limit, so the stage is closed for
+    // the method rather than metered by nothing — the pair AWS publishes as the way to block
+    // every request through a stage.
+    Row {
+        case: "both limits at zero, which closes the method",
+        settings: &[
+            ("/*/*/throttling/rateLimit", "0"),
+            ("/*/*/throttling/burstLimit", "0"),
+        ],
+        burst: Some(0),
+    },
+    Row {
+        case: "a burst of zero under a lax rate",
+        settings: &[
+            ("/*/*/throttling/rateLimit", "10000"),
+            ("/*/*/throttling/burstLimit", "0"),
+        ],
+        burst: Some(0),
     },
     Row {
         case: "the unthrottled sentinel on both limits",

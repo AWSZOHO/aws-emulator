@@ -89,7 +89,8 @@
 //!   backend's own answer rather than through a gateway response of the api, what was wrong
 //!   with it is said in the EXECUTION LOG of the request: an answer whose SHAPE is not a proxy
 //!   response is traced in API Gateway's own words for that class
-//!   ([`MALFORMED_PROXY_RESPONSE`]);
+//!   ([`MALFORMED_PROXY_RESPONSE`]). The answer still NAMES its exception class, as every
+//!   server-side fault of a call this plane could not pass on does ([`bad_gateway`]);
 //! * the invocation could not be MADE at all — no Lambda answered it, the `uri` names no
 //!   function (or no version or alias of one) Lambda holds, or the function's policy admits
 //!   no call from this method: there
@@ -851,13 +852,24 @@ fn bounded(bytes: usize) -> Result<(), UnservedIntegration> {
 /// service renders ITSELF, with the space after the member separator
 /// ([`super::serialized_envelope`]), rather than the compact body a gateway response's
 /// default template produces.
+///
+/// It NAMES the exception class it is the wire form of, like every other answer this plane
+/// renders for a server-side fault of a call it could not pass on ([`invocation_failed`], the
+/// `504` of an integration that ran out of time): the class is the generic server fault
+/// ([`super::INTERNAL_SERVER_ERROR_EXCEPTION`]), because what failed is the backend's answer
+/// rather than anything the caller sent. A `502` left without the header is an untyped failure
+/// a client can classify only by the prose of the body, so retry and alarm logic keyed on the
+/// class never fires.
 fn bad_gateway() -> IntegratedResponse {
     IntegratedResponse {
         status: BAD_GATEWAY_STATUS,
         content_type: JSON_CONTENT_TYPE.to_string(),
         // Under the member every refusal of this endpoint carries its sentence in.
         body: super::serialized_envelope(super::MESSAGE_MEMBER, INTEGRATION_FAULT_MESSAGE),
-        headers: BTreeMap::new(),
+        headers: BTreeMap::from([(
+            super::ERROR_TYPE_HEADER.to_string(),
+            vec![super::INTERNAL_SERVER_ERROR_EXCEPTION.to_string()],
+        )]),
     }
 }
 
@@ -2077,6 +2089,80 @@ mod tests {
                 read, *expected,
                 "case {case:?} ({media:?} against {declared:?}): expected {expected}, got \
                  {read}"
+            );
+        }
+    }
+
+    /// RULE: every answer this module renders ITSELF for a server-side fault of a call it
+    /// could not pass on carries the fixed server-fault envelope and NAMES the exception
+    /// class a client classifies a failure by, whatever the status of that answer is.
+    ///
+    /// The rows span the answers of this module that report such a fault — the `502` of a
+    /// backend answer the gateway cannot read and the `500` of an invocation Lambda answered
+    /// with a failure of its own — with the answer of an invocation made for no run at all as
+    /// the control: that is no failure, so it names no class and carries no sentence.
+    #[test]
+    fn every_fault_this_module_answers_names_its_class_and_carries_the_fixed_sentence() {
+        /// One row: the answer, the status it carries, the body it owes and the class it is
+        /// reported under.
+        struct Row {
+            case: &'static str,
+            answered: IntegratedResponse,
+            status: u16,
+            body: &'static str,
+            class: Option<&'static str>,
+        }
+        let envelope = r#"{"message": "Internal server error"}"#;
+        let rows = vec![
+            Row {
+                case: "a function answer the gateway cannot read as a proxy response",
+                answered: bad_gateway(),
+                status: BAD_GATEWAY_STATUS,
+                body: envelope,
+                class: Some(crate::service::invoke::INTERNAL_SERVER_ERROR_EXCEPTION),
+            },
+            Row {
+                case: "an invocation Lambda answered with a failure of its own",
+                answered: invocation_failed(),
+                status: INVOCATION_FAILED_STATUS,
+                body: envelope,
+                class: Some(crate::service::invoke::INTERNAL_SERVER_ERROR_EXCEPTION),
+            },
+            Row {
+                case: "an invocation accepted for no run of the function, which failed nothing",
+                answered: accepted(),
+                status: ACCEPTED_STATUS,
+                body: "",
+                class: None,
+            },
+        ];
+        for row in rows {
+            let text = String::from_utf8(row.answered.body.clone()).unwrap_or_else(|_| {
+                panic!(
+                    "case {:?}: the body must be UTF-8, got {:?}",
+                    row.case, row.answered.body
+                )
+            });
+            assert_eq!(
+                row.answered.status, row.status,
+                "case {:?}: expected HTTP {}, got {} with {text:?}",
+                row.case, row.status, row.answered.status
+            );
+            assert_eq!(
+                text, row.body,
+                "case {:?}: expected the body {:?} byte for byte, got {text:?}",
+                row.case, row.body
+            );
+            let named = row
+                .answered
+                .headers
+                .get(crate::service::invoke::ERROR_TYPE_HEADER)
+                .and_then(|values| values.first())
+                .map(String::as_str);
+            assert_eq!(
+                named, row.class,
+                "case {:?}: expected the class {:?}, got {named:?}",
+                row.case, row.class
             );
         }
     }

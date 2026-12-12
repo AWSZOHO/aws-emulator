@@ -38,6 +38,7 @@ use crate::ops::types::MethodSetting;
 use super::{
     accepts_method_throttle_burst, accepts_method_throttle_rate,
     ComAmazonawsApigatewayBackplanecontrolserviceState as State, ThrottleLimits,
+    UNTHROTTLED_LIMIT,
 };
 
 /// What ONE throttled method of one stage is accounted under: the API, the stage, and the
@@ -77,9 +78,16 @@ pub fn stage_method_throttle_key(
 ///
 /// Either member may carry the sentinel that asks for no throttle at all
 /// ([`super::UNTHROTTLED_LIMIT`], which [`accepts_method_throttle_burst`] and
-/// [`accepts_method_throttle_rate`] admit beside the counts), and a limit that is not
-/// POSITIVE limits nothing — so a method whose settings leave either member unset, or set
-/// either to the sentinel, admits every request.
+/// [`accepts_method_throttle_rate`] admit beside the counts), and that sentinel on either
+/// member is what means the method is metered by no limit of its own — so is an entry that
+/// was never given a throttle, which carries the account-level defaults the operation that
+/// creates one writes ([`crate::ops::update_stage`]) rather than a zero.
+///
+/// Every other value either member takes is a LIMIT, zero included: a rate of no requests per
+/// second and a burst of no requests admit nothing, which is how a stage is closed outright,
+/// and the arithmetic of that is the shared bucket's own (a pair admitting nothing still
+/// admits nothing, [`::service_common::token_bucket`]). Reading a stored zero as "no throttle"
+/// instead would make the one pair that blocks a method the one pair that meters nothing.
 #[must_use]
 pub fn method_setting_limits(setting: &MethodSetting) -> Option<ThrottleLimits> {
     let burst = setting.throttling_burst_limit;
@@ -87,11 +95,15 @@ pub fn method_setting_limits(setting: &MethodSetting) -> Option<ThrottleLimits> 
     if !accepts_method_throttle_burst(burst) || !accepts_method_throttle_rate(rate) {
         return None;
     }
-    let limits = ThrottleLimits {
+    // The sentinel on either member asks for no throttle on the method at all; what the
+    // accepting rules leave beside it is a finite, non-negative count and rate.
+    if burst == UNTHROTTLED_LIMIT || rate == f64::from(UNTHROTTLED_LIMIT) {
+        return None;
+    }
+    Some(ThrottleLimits {
         burst: f64::from(burst),
         rate,
-    };
-    (limits.burst > 0.0 && limits.rate.is_finite() && limits.rate > 0.0).then_some(limits)
+    })
 }
 
 impl State {
@@ -357,25 +369,30 @@ mod tests {
         }
     }
 
-    /// RULE: a method setting's throttle limits something only where both members state a
-    /// positive limit; the sentinel that asks for no throttle, and anything not positive,
-    /// meter nothing.
+    /// RULE: a method setting meters the method by every limit it states, a limit of ZERO
+    /// included — the pair of zeros is what closes a method outright — while the one sentinel
+    /// either member takes meters nothing.
+    ///
+    /// What a metered pair then ADMITS is the shared bucket's arithmetic rather than this
+    /// function's ([`::service_common::token_bucket`]); what is asserted here is the reading of
+    /// the two members.
     #[test]
-    fn a_method_setting_declares_limits_only_where_both_members_bound_something() {
+    fn a_method_setting_meters_every_limit_it_states_and_the_sentinel_meters_nothing() {
         /// One row: what a failing assertion calls it, the two members the setting states,
         /// and the `(burst, rate)` the method is then metered at.
         type Row = (&'static str, i32, f64, Option<(f64, f64)>);
 
         // Rows differ along each member: both positive, each at the unthrottled sentinel,
-        // each at zero, and a fractional rate.
-        let rows: [Row; 7] = [
+        // each at zero, both at zero, and a fractional rate.
+        let rows: [Row; 8] = [
             ("both limits positive", 5, 10.0, Some((5.0, 10.0))),
             ("a burst of one", 1, 1.0, Some((1.0, 1.0))),
             ("a fractional rate", 2, 0.5, Some((2.0, 0.5))),
             ("the unthrottled burst sentinel", -1, 10.0, None),
             ("the unthrottled rate sentinel", 5, -1.0, None),
-            ("a burst of none", 0, 10.0, None),
-            ("a rate of none", 5, 0.0, None),
+            ("a burst of none", 0, 10.0, Some((0.0, 10.0))),
+            ("a rate of none", 5, 0.0, Some((5.0, 0.0))),
+            ("both limits at none, which closes the method", 0, 0.0, Some((0.0, 0.0))),
         ];
         for (case, burst, rate, expected) in rows {
             let setting = MethodSetting {

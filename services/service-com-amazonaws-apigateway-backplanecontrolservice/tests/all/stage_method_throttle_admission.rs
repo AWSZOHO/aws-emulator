@@ -24,9 +24,10 @@
 //!   `message` "Too Many Requests" and `TooManyRequestsException` in the `x-amzn-errortype`
 //!   header a client classifies an answer by — with the integration never performed, so the
 //!   body a served call carries cannot appear on a refusal;
-//! * a method whose settings declare no limit that bounds anything — the sentinel that asks
-//!   for no throttle at all, a limit of none, and a stage carrying no `methodSettings` entry
-//!   for the method — is not metered: every request it serves is answered by the integration.
+//! * a method whose settings declare no limit at all — the sentinel that asks for no throttle
+//!   on either member, and a stage carrying no `methodSettings` entry for the method — is not
+//!   metered: every request it serves is answered by the integration, while a limit of NONE is
+//!   a limit the stage meters by, so a pair whose burst is zero serves nothing at all.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -154,7 +155,7 @@ struct Bucket {
 #[tokio::test]
 async fn a_caller_that_waits_for_each_answer_is_served_what_the_methods_bucket_holds() {
     // Rows differ along the pair the settings state: a burst of one, a wider burst, the
-    // sentinel that asks for no throttle on either member, and a limit of none.
+    // sentinel that asks for no throttle on either member, and a limit of none on each member.
     let rows = [
         Bucket {
             case: "a burst of one",
@@ -193,16 +194,18 @@ async fn a_caller_that_waits_for_each_answer_is_served_what_the_methods_bucket_h
             capacity: None,
         },
         Bucket {
+            // A burst of none holds nothing and serves nothing at once, so the method is
+            // closed: a pair of zeros is how a stage is blocked outright.
             case: "a burst of none",
             rate: "10",
             burst: "0",
-            capacity: None,
+            capacity: Some(0),
         },
         Bucket {
-            case: "a rate of none",
+            case: "both limits at none, which closes the method",
             rate: "0",
-            burst: "10",
-            capacity: None,
+            burst: "0",
+            capacity: Some(0),
         },
     ];
     for row in rows {
