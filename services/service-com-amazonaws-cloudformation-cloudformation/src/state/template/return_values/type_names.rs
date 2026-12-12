@@ -2179,6 +2179,32 @@ pub const EMR_CLUSTER: &str = "AWS::EMR::Cluster";
 /// that service created the server under, not one these naming rules computed.
 pub const TRANSFER_SERVER: &str = "AWS::Transfer::Server";
 
+/// Every `Fn::GetAtt` attribute the four AWS Transfer Family types beside the server publish:
+/// the ARN that service built around the identifier it assigned, and that identifier itself,
+/// which is also what each type's `Ref` returns.
+///
+/// Both of each pair are Transfer Family's: the create takes no identifier and answers the one
+/// it assigned, which is why [`identity_is_service_assigned`] names all four and why the arms
+/// in [`crate::state::provisioner::transfer_resources`] report both off the create's own
+/// answer. The type names and the attribute names themselves live beside those arms, so this
+/// catalogue and they cannot spell the same thing differently.
+pub(super) const TRANSFER_CERTIFICATE_ATTRIBUTES: &[&str] = &[
+    crate::state::provisioner::transfer_resources::ARN_ATTRIBUTE,
+    crate::state::provisioner::transfer_resources::CERTIFICATE_ID_ATTRIBUTE,
+];
+pub(super) const TRANSFER_PROFILE_ATTRIBUTES: &[&str] = &[
+    crate::state::provisioner::transfer_resources::ARN_ATTRIBUTE,
+    crate::state::provisioner::transfer_resources::PROFILE_ID_ATTRIBUTE,
+];
+pub(super) const TRANSFER_WORKFLOW_ATTRIBUTES: &[&str] = &[
+    crate::state::provisioner::transfer_resources::ARN_ATTRIBUTE,
+    crate::state::provisioner::transfer_resources::WORKFLOW_ID_ATTRIBUTE,
+];
+pub(super) const TRANSFER_CONNECTOR_ATTRIBUTES: &[&str] = &[
+    crate::state::provisioner::transfer_resources::ARN_ATTRIBUTE,
+    crate::state::provisioner::transfer_resources::CONNECTOR_ID_ATTRIBUTE,
+];
+
 /// The types of the two kinds of Amazon MSK cluster a stack creates: the Amazon MSK model
 /// carries `awsService.cloudFormationName: MSK`, and the namespace publishes one type per
 /// kind of cluster — a provisioned one, whose brokers the declaration sizes, and a

@@ -61,7 +61,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_transfer_transferservice::state as st;
 
 use crate::harness::{
-    generated_host_key, member_of, Answer, Emulator, ACCOUNT, REGION, ROLE, SETTLE_MARGIN,
+    ecdsa_public_key, generated_rsa_host_key, member_of, Answer, Emulator, ACCOUNT,
+    ECDSA_NISTP256_COORDINATE_BYTES, REGION, ROLE, SETTLE_MARGIN,
 };
 
 /// `Status`'s two documented values ("Returns OK for successful test, or ERROR if the
@@ -122,16 +123,6 @@ fn key_pair() -> KeyPair {
             .to_openssh()
             .expect("the generated key encodes as an OpenSSH public key"),
     }
-}
-
-/// The public half of OpenSSH private key `material`, read back out of the material by
-/// the key-format crate — the key a client connecting to that server is presented with.
-fn public_half(material: &str) -> String {
-    ssh_key::PrivateKey::from_openssh(material)
-        .expect("the test's own key material parses as an OpenSSH private key")
-        .public_key()
-        .to_openssh()
-        .expect("the parsed key encodes as an OpenSSH public key")
 }
 
 /// A Secrets Manager client over the emulator's own in-process callback.
@@ -244,8 +235,11 @@ impl Target {
             .await
             .expect("the emulated S3 creates the bucket the transfer lands in");
 
-        let (host_key_material, _) = generated_host_key();
-        let host_key = public_half(&host_key_material);
+        // The server's host key is an RSA one, which is a kind an SFTP connector may PIN
+        // (`TrustedHostKeys` accepts RSA and ECDSA keys) — so the documented sequence of
+        // probing for the key this server presents and then trusting it is one the
+        // connector writes really admit.
+        let (host_key_material, host_key) = generated_rsa_host_key();
         let server_id = emulator
             .create_server(json!({
                 "Protocols": ["SFTP"],
@@ -415,7 +409,9 @@ async fn testing_a_connector_reports_the_verdict_of_the_connection_it_makes() {
     let wrong_key_secret = target
         .store_secret("aws/transfer/wrong-key", &target.user_name, &stranger.private)
         .await;
-    let other_host_key = key_pair().public;
+    // A readable host key of an accepted kind that is NOT the one this server presents, so
+    // what the row exercises is a MISMATCH rather than a key the write would refuse.
+    let other_host_key = ecdsa_public_key(ECDSA_NISTP256_COORDINATE_BYTES, 0x07);
     // A private key in a PEM container this emulator does not implement (`ssh-keygen`'s
     // own container is `BEGIN OPENSSH PRIVATE KEY`): its correspondence to the user's
     // keys cannot be established either way, which is evidence of nothing about the

@@ -3207,8 +3207,8 @@ enum Characters {
 ///
 /// It is NOT the set [`crate::state::provisioning`] creates in the owning service: the two
 /// questions are independent — a type can have published return values this module knows
-/// and no owning service mounted here (`AWS::Transfer::Workflow`), or an owning service that
-/// creates it and no published return value beyond its name
+/// and no owning service mounted here (`AWS::CloudFront::ResponseHeadersPolicy`), or an
+/// owning service that creates it and no published return value beyond its name
 /// (`AWS::Glue::Job`, whose `Ref` is the job name, which is the default this module already
 /// gives every type).
 pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
@@ -3702,7 +3702,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     SSM_QUICKSETUP_CONFIGURATION_MANAGER,
     STEP_FUNCTIONS_ACTIVITY,
     TRANSFER_SERVER,
-    "AWS::Transfer::Workflow",
+    // The four AWS Transfer Family resources beside the server, each publishing the
+    // identifier that service assigned and the ARN it built around it.
+    crate::state::provisioner::transfer_resources::TRANSFER_CERTIFICATE,
+    crate::state::provisioner::transfer_resources::TRANSFER_PROFILE,
+    crate::state::provisioner::transfer_resources::TRANSFER_WORKFLOW,
+    crate::state::provisioner::transfer_resources::TRANSFER_CONNECTOR,
     // The two Amazon VPC Lattice types, each publishing the ARN its `Ref` returns, the id
     // that service minted, and — for a network, the instants of its clock; for a
     // subscription, the monitored resource that service resolved.

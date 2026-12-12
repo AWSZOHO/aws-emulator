@@ -486,6 +486,22 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         }
         // The AWS Transfer Family types, each identified by the ARN its create answers.
         TRANSFER_SERVER => "Arn",
+        // The four beside it are each identified by the IDENTIFIER that service assigned —
+        // "Ref returns" the `CertificateId`, `ProfileId`, `WorkflowId` or `ConnectorId`,
+        // which is the handle every later call of that service on the resource takes, and
+        // the type publishes it as a read-only attribute of its own.
+        crate::state::provisioner::transfer_resources::TRANSFER_CERTIFICATE => {
+            crate::state::provisioner::transfer_resources::CERTIFICATE_ID_ATTRIBUTE
+        }
+        crate::state::provisioner::transfer_resources::TRANSFER_PROFILE => {
+            crate::state::provisioner::transfer_resources::PROFILE_ID_ATTRIBUTE
+        }
+        crate::state::provisioner::transfer_resources::TRANSFER_WORKFLOW => {
+            crate::state::provisioner::transfer_resources::WORKFLOW_ID_ATTRIBUTE
+        }
+        crate::state::provisioner::transfer_resources::TRANSFER_CONNECTOR => {
+            crate::state::provisioner::transfer_resources::CONNECTOR_ID_ATTRIBUTE
+        }
         // The Amazon EKS association, the Batch environments, queues and job definitions, and
         // a task definition: each one's `Ref` is the ARN its create answered.
         EKS_POD_IDENTITY_ASSOCIATION => "AssociationArn",

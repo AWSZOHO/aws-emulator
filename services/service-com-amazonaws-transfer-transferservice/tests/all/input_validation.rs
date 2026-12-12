@@ -123,10 +123,18 @@ async fn create_and_read_back(emulator: &Emulator, case: &str, request: &Value) 
         member_of(&server, "EndpointType")
     );
     if let Some(details) = request.get("EndpointDetails") {
+        // A DESCRIPTION of a server reports every endpoint member the request set EXCEPT
+        // `SecurityGroupIds`, which "is not populated in DescribeServer responses" (that
+        // member's own documentation) — security groups are read off the VPC endpoint
+        // instead. So the expectation is the submitted document with that member dropped.
+        let mut want = details.clone();
+        if let Some(members) = want.as_object_mut() {
+            members.remove("SecurityGroupIds");
+        }
         assert_eq!(
             member_of(&server, "EndpointDetails"),
-            details,
-            "case {case:?}: expected the stored EndpointDetails to be {details}, got {}",
+            &want,
+            "case {case:?}: expected the stored EndpointDetails to be {want}, got {}",
             member_of(&server, "EndpointDetails")
         );
     }

@@ -764,7 +764,7 @@ async fn a_customization_write_that_lost_the_claim_is_refused_with_one_fixed_tex
 }
 
 // ---------------------------------------------------------------------------
-// 6. A connector Url that names no endpoint the service could reach
+// 6. An AS2 connector Url that names no endpoint the service could reach
 // ---------------------------------------------------------------------------
 
 /// The text the service states for that condition.
@@ -796,16 +796,20 @@ fn sftp_config() -> Value {
     json!({"SftpConfig": {"UserSecretId": "sftp-partner-credentials"}})
 }
 
-/// The `Url` values that name no endpoint the service could ever connect to.
+/// The `Url` values that name no endpoint an AS2 connector could ever connect to.
 ///
 /// The rows differ along WHY the value names none — a host under each top-level domain
 /// the DNS never delegates (`.invalid`, `.test`, `.localhost`, `.local`), a URL carrying
 /// no authority, and a host no DNS name can take the shape of — crossed with the scheme
-/// and the protocol configuration the connector would carry.
+/// the AS2 endpoint is addressed by.
 ///
-/// A value that carries no scheme at all is NOT here: it earns the service's OTHER
-/// sentence, for a `Url` that is nothing but path information, which
-/// `crate::connector_configuration` asserts beside this one.
+/// Every row sends an AS2 configuration, because the RESOLVABILITY of the host is held
+/// against the AS2 endpoint alone: that `Url` is the HTTP address the service posts
+/// messages to. An SFTP connector's `Url` names an SSH host and port a transfer dials when
+/// one is asked for and is written as given, which
+/// `crate::connector_configuration` asserts beside this one. A value that carries no
+/// scheme at all is not here either: it earns the service's OTHER sentence, for a `Url`
+/// that is nothing but path information, which the same suite asserts.
 fn unreachable_urls() -> Vec<UnreachableUrl> {
     vec![
         UnreachableUrl {
@@ -819,24 +823,19 @@ fn unreachable_urls() -> Vec<UnreachableUrl> {
             config: as2_config,
         },
         UnreachableUrl {
-            case: "an SFTP endpoint under .invalid",
-            url: "sftp://files.partner.invalid",
-            config: sftp_config,
+            case: "an AS2 endpoint under the reserved .test",
+            url: "https://as2.partner.test:8443/as2",
+            config: as2_config,
         },
         UnreachableUrl {
-            case: "an SFTP endpoint under the reserved .test",
-            url: "sftp://files.partner.test:2222",
-            config: sftp_config,
+            case: "an AS2 endpoint under the reserved .localhost",
+            url: "https://as2.partner.localhost/as2",
+            config: as2_config,
         },
         UnreachableUrl {
-            case: "an SFTP endpoint under the reserved .localhost",
-            url: "sftp://files.partner.localhost",
-            config: sftp_config,
-        },
-        UnreachableUrl {
-            case: "an SFTP endpoint on the local link",
-            url: "sftp://files.partner.local",
-            config: sftp_config,
+            case: "an AS2 endpoint on the local link",
+            url: "http://as2.partner.local/as2",
+            config: as2_config,
         },
         UnreachableUrl {
             case: "a URL that carries no authority at all",
@@ -845,13 +844,13 @@ fn unreachable_urls() -> Vec<UnreachableUrl> {
         },
         UnreachableUrl {
             case: "a single-label host, which the DNS root holds no address for",
-            url: "sftp://partner",
-            config: sftp_config,
+            url: "https://partner/as2",
+            config: as2_config,
         },
         UnreachableUrl {
             case: "a host whose label ends in a hyphen",
-            url: "sftp://partner-.example.com",
-            config: sftp_config,
+            url: "https://partner-.example.com/as2",
+            config: as2_config,
         },
     ]
 }
@@ -859,8 +858,9 @@ fn unreachable_urls() -> Vec<UnreachableUrl> {
 /// The `Url` values that DO name an endpoint, as the control the rule is bounded by:
 /// delegated host names under every scheme a connector speaks, the documentation domain
 /// `example.com` (which is delegated and resolves, unlike `.invalid`), a host name under
-/// a reserved label that is not the top-level one, and the literals that need no
-/// resolution.
+/// a reserved label that is not the top-level one, the literals that need no resolution,
+/// and the SFTP endpoints whose host the DNS would never answer for — which an SFTP
+/// connector is written with all the same.
 fn reachable_urls() -> Vec<UnreachableUrl> {
     vec![
         UnreachableUrl {
@@ -882,6 +882,22 @@ fn reachable_urls() -> Vec<UnreachableUrl> {
             case: "an SFTP endpoint whose host carries the reserved label below the \
                    top-level one",
             url: "sftp://invalid.partner.example.com",
+            config: sftp_config,
+        },
+        UnreachableUrl {
+            case: "an SFTP endpoint under the reserved .invalid, which an SFTP connector \
+                   is written with",
+            url: "sftp://files.partner.invalid",
+            config: sftp_config,
+        },
+        UnreachableUrl {
+            case: "an SFTP endpoint under the reserved .test, on a port",
+            url: "sftp://files.partner.test:2222",
+            config: sftp_config,
+        },
+        UnreachableUrl {
+            case: "a single-label SFTP host",
+            url: "sftp://partner",
             config: sftp_config,
         },
         UnreachableUrl {
@@ -924,19 +940,19 @@ fn create_request(row: &UnreachableUrl) -> Value {
 async fn a_connector_url_that_names_no_reachable_endpoint_is_refused_with_one_fixed_text() {
     let emulator = Emulator::new();
 
-    // The connector the update rows address, written with an endpoint that does resolve.
-    let stored_url = "sftp://partner.example.com";
-    let created = emulator
-        .call(
-            "CreateConnector",
-            json!({
-                "AccessRole": ROLE,
-                "Url": stored_url,
-                "SftpConfig": {"UserSecretId": "sftp-partner-credentials"},
-            }),
-        )
-        .await;
-    let stored_id = connector_id("SFTP", &created);
+    // The connector the update rows address: an AS2 connector — the configuration whose
+    // endpoint's host the service holds to being resolvable — written with an endpoint that
+    // does resolve.
+    let stored_url = "https://partner.example.com/as2";
+    let mut stored_request = json!({"AccessRole": ROLE, "Url": stored_url});
+    let object = stored_request
+        .as_object_mut()
+        .expect("the request is an object");
+    for (member, value) in as2_config().as_object().expect("a configuration is an object") {
+        object.insert(member.clone(), value.clone());
+    }
+    let created = emulator.call("CreateConnector", stored_request).await;
+    let stored_id = connector_id("AS2", &created);
 
     for row in unreachable_urls() {
         // CreateConnector: nothing is minted for a connector the service would refuse.

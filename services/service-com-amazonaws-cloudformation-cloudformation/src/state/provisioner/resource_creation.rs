@@ -937,6 +937,13 @@ impl Provisioner {
             Self::TransferServer => {
                 create_transfer_server(ctx, region, resource, propagated).await
             }
+            // Each of the four Transfer Family types beside the server publishes a `Tags`
+            // property that its own create takes as the `[{Key, Value}]` list that model's
+            // `Tag` shape spells, so a certificate, profile, workflow or connector a stack
+            // creates carries the tags CloudFormation gives it beside the declared ones.
+            Self::TransferResource(resource_kind) => {
+                transfer_resources::create(ctx, region, resource_kind, resource, propagated).await
+            }
             Self::CodeDeployApplication => {
                 create_codedeploy_application(ctx, region, resource, propagated).await
             }

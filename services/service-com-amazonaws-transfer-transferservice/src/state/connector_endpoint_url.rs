@@ -12,12 +12,17 @@
 //!
 //! `Url` is modelled `len 0..255` with no `@pattern`, so the whole rule is service-side
 //! ([`endpoint_url_defect`]): the value has to be an ABSOLUTE URL — a scheme and an
-//! authority — whose host is an address that can be resolved, i.e. an IP literal or a
-//! DNS name under a delegated top-level domain. Everything the DNS can never answer for
-//! ([`UNRESOLVABLE_TOP_LEVEL_DOMAINS`]) is the one class of unreachable host that is
-//! knowable without resolving anything, which is why it is the whole catalogue: any
-//! other name may have an address, so a connector to it is written and the connection
-//! is attempted when a transfer asks for it.
+//! authority — and, for the AS2 endpoint, one whose host is an address that can be
+//! resolved, i.e. an IP literal or a DNS name under a delegated top-level domain.
+//! Everything the DNS can never answer for ([`UNRESOLVABLE_TOP_LEVEL_DOMAINS`]) is the
+//! one class of unreachable host that is knowable without resolving anything, which is
+//! why it is the whole catalogue: any other name may have an address, so a connector to
+//! it is written and the connection is attempted when a transfer asks for it.
+//!
+//! The host is held to that only for an AS2 connector, whose `Url` is the HTTP address
+//! Transfer Family itself posts messages to and which that service checks. An SFTP
+//! connector's `Url` names an SSH host and port a transfer dials when one is asked for,
+//! and is written as given — both halves are recorded behaviour.
 //!
 //! The service states TWO DISTINCT sentences here, one per condition, and a value earns
 //! the one its own condition names:
@@ -72,18 +77,25 @@ const UNRESOLVABLE_TOP_LEVEL_DOMAINS: [&str; 4] = ["invalid", "test", "localhost
 /// The longest a single DNS label can be (RFC 1035 §2.3.4).
 const MAX_DNS_LABEL_LENGTH: usize = 63;
 
-/// The refusal text a connector `Url` that names no reachable endpoint carries, or
-/// `None` when the value names one.
+/// The refusal text a connector `Url` that names no endpoint the connector could use
+/// carries, or `None` when the value names one.
 ///
-/// A value is an endpoint when it parses as an absolute URL — anything relative carries
+/// EVERY connector's `Url` has to be an absolute URL with a host: anything relative carries
 /// no scheme, so it has no authority to name a host with and is read to its end as path
-/// information ([`URL_CARRIES_PATH_INFORMATION`]) — and its host is an address that can
-/// be resolved: an IP literal, or a DNS name whose labels are well-formed and whose
-/// top-level domain is one the DNS delegates ([`UNRESOLVABLE_TOP_LEVEL_DOMAINS`]). The
-/// parse is the `url` crate's, so the forms accepted are the ones the URL standard
-/// defines rather than a hand-read prefix, and a value it reports as relative is exactly
-/// one that carries no scheme.
-pub fn endpoint_url_defect(url: &str) -> Option<&'static str> {
+/// information ([`URL_CARRIES_PATH_INFORMATION`]), and a URL of a scheme that carries no
+/// host at all names no endpoint ([`URL_NOT_VALID`]). The parse is the `url` crate's, so the
+/// forms accepted are the ones the URL standard defines rather than a hand-read prefix, and
+/// a value it reports as relative is exactly one that carries no scheme.
+///
+/// The HOST is held to being RESOLVABLE only for the AS2 endpoint (`as2` is whether the
+/// connector configures AS2): that `Url` is the HTTP address Transfer Family itself posts
+/// AS2 messages to, and that service checks it — a name whose host could never be resolved
+/// is refused there, while an SFTP connector's endpoint, which is an SSH host and port a
+/// transfer dials when one is asked for, is written as given. Both halves are recorded: an
+/// AS2 connector whose host sits under a top-level domain the DNS never delegates is refused
+/// [`URL_NOT_VALID`], and an SFTP connector whose host sits under that same domain is
+/// created.
+pub fn endpoint_url_defect(url: &str, as2: bool) -> Option<&'static str> {
     let Ok(parsed) = ::url::Url::parse(url) else {
         return Some(URL_CARRIES_PATH_INFORMATION);
     };
@@ -91,7 +103,9 @@ pub fn endpoint_url_defect(url: &str) -> Option<&'static str> {
         // An opaque host — what a URL of a scheme the standard calls "not special"
         // (`sftp:`) carries — reaches this arm whether it spells a name or an address,
         // so the address case is answered here rather than by the arm below.
-        Some(::url::Host::Domain(host)) => (!resolvable_host(host)).then_some(URL_NOT_VALID),
+        Some(::url::Host::Domain(host)) => {
+            (as2 && !resolvable_host(host)).then_some(URL_NOT_VALID)
+        }
         // An IP literal is its own address: there is nothing to resolve.
         Some(::url::Host::Ipv4(_) | ::url::Host::Ipv6(_)) => None,
         None => Some(URL_NOT_VALID),
@@ -103,6 +117,8 @@ pub fn endpoint_url_defect(url: &str) -> Option<&'static str> {
 /// True for an IP literal, and for a DNS name of at least two well-formed labels whose
 /// top-level domain is alphabetic and delegated. The trailing root dot is dropped and
 /// the comparison is case-insensitive, because neither distinguishes two DNS names.
+///
+/// Asked of the AS2 endpoint alone ([`endpoint_url_defect`]).
 fn resolvable_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host.parse::<std::net::IpAddr>().is_ok() {
@@ -135,65 +151,77 @@ fn is_dns_label(label: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A `Url` names an endpoint when it is an absolute URL whose host can be resolved,
-    /// and names none otherwise — with the sentence for the way it fails to: no scheme
-    /// at all, so nothing but path information, or a host that can never be resolved.
+    /// A `Url` names an endpoint when it is an absolute URL with a host — and, for the AS2
+    /// endpoint, one whose host can be resolved — and names none otherwise, with the
+    /// sentence for the way it fails to: no scheme at all, so nothing but path information,
+    /// no host at all, or an AS2 host that can never be resolved.
     ///
     /// The rows span what the rule generalises over: the scheme (the two AS2 schemes and
-    /// the SFTP one), the form of the host (a delegated DNS name, a deep one, a
-    /// punycoded one, an IPv4 and an IPv6 literal), a port and a path or their absence,
-    /// each way a value carries no scheme, each reserved top-level domain the DNS never
-    /// delegates, and both ends of the DNS label-length limit.
+    /// the SFTP one), whether the connector configures AS2 or SFTP, the form of the host (a
+    /// delegated DNS name, a deep one, a punycoded one, an IPv4 and an IPv6 literal), a
+    /// port and a path or their absence, each way a value carries no scheme, each reserved
+    /// top-level domain the DNS never delegates, and both ends of the DNS label-length
+    /// limit.
     #[test]
     fn a_connector_url_names_an_endpoint_only_when_its_host_can_be_resolved() {
         let longest_label = "a".repeat(MAX_DNS_LABEL_LENGTH);
         let over_long_label = "a".repeat(MAX_DNS_LABEL_LENGTH + 1);
-        let cases: Vec<(&str, String, Option<&str>)> = vec![
+        // (case, the value, whether the connector configures AS2, the defect)
+        let cases: Vec<(&str, String, bool, Option<&str>)> = vec![
             // Reachable endpoints: a delegated name, every scheme a connector speaks,
             // and the addresses that need no resolution at all.
-            ("an https AS2 endpoint", "https://partner.example.com/as2".to_string(), None),
-            ("an http AS2 endpoint on a port", "http://partner.example.com:8080/as2".to_string(), None),
-            ("an sftp endpoint", "sftp://partner.example.com".to_string(), None),
-            ("an sftp endpoint on a port", "sftp://partner.example.com:2222".to_string(), None),
-            ("a deep host name", "sftp://s-0123456789abcdef0.server.transfer.us-east-1.amazonaws.com".to_string(), None),
-            ("a host name in another top-level domain", "sftp://files.partner.co.uk".to_string(), None),
-            ("a host name whose case differs", "SFTP://Partner.Example.COM".to_string(), None),
-            ("a host name with the root dot", "sftp://partner.example.com./inbox".to_string(), None),
-            ("a punycoded internationalised host", "https://xn--bcher-kva.example/as2".to_string(), None),
-            ("an IPv4 literal", "sftp://192.0.2.10:22".to_string(), None),
-            ("an IPv6 literal", "sftp://[2001:db8::1]:22".to_string(), None),
-            ("a label at the length limit", format!("sftp://{longest_label}.example.com"), None),
+            ("an https AS2 endpoint", "https://partner.example.com/as2".to_string(), true, None),
+            ("an http AS2 endpoint on a port", "http://partner.example.com:8080/as2".to_string(), true, None),
+            ("an sftp endpoint", "sftp://partner.example.com".to_string(), false, None),
+            ("an sftp endpoint on a port", "sftp://partner.example.com:2222".to_string(), false, None),
+            ("a deep host name", "sftp://s-0123456789abcdef0.server.transfer.us-east-1.amazonaws.com".to_string(), false, None),
+            ("a host name in another top-level domain", "sftp://files.partner.co.uk".to_string(), false, None),
+            ("a host name whose case differs", "SFTP://Partner.Example.COM".to_string(), false, None),
+            ("a host name with the root dot", "sftp://partner.example.com./inbox".to_string(), false, None),
+            ("a punycoded internationalised host", "https://xn--bcher-kva.example/as2".to_string(), true, None),
+            ("an IPv4 literal", "sftp://192.0.2.10:22".to_string(), false, None),
+            ("an IPv6 literal", "sftp://[2001:db8::1]:22".to_string(), false, None),
+            ("a label at the length limit", format!("sftp://{longest_label}.example.com"), false, None),
+            ("an AS2 endpoint at the label length limit", format!("https://{longest_label}.example.com/as2"), true, None),
+            // The SFTP endpoint's host is written as given, whatever the DNS would make
+            // of it: an SFTP connector is created against each of these.
+            ("an sftp host under the reserved .invalid", "sftp://partner.invalid".to_string(), false, None),
+            ("an sftp host under the reserved .test", "sftp://partner.test".to_string(), false, None),
+            ("an sftp host under the reserved .localhost", "sftp://partner.localhost".to_string(), false, None),
+            ("an sftp host on the local link", "sftp://partner.local".to_string(), false, None),
+            ("a single-label sftp host", "sftp://partner".to_string(), false, None),
+            ("an sftp host whose label ends with a hyphen", "sftp://partner-.example.com".to_string(), false, None),
             // No scheme: nothing separates an authority from the rest, so the value is
-            // read to its end as path information.
-            ("a bare host name with no scheme", "ftp.example.com".to_string(), Some(URL_CARRIES_PATH_INFORMATION)),
-            ("a host and a path with no scheme", "partner.example.com/as2".to_string(), Some(URL_CARRIES_PATH_INFORMATION)),
-            ("a scheme-relative reference", "//partner.example.com/as2".to_string(), Some(URL_CARRIES_PATH_INFORMATION)),
-            ("a path only", "/as2".to_string(), Some(URL_CARRIES_PATH_INFORMATION)),
-            ("prose", "the partner's endpoint".to_string(), Some(URL_CARRIES_PATH_INFORMATION)),
-            // A scheme, but no host the service could ever connect to.
-            ("a scheme and nothing else", "sftp:".to_string(), Some(URL_NOT_VALID)),
-            ("a scheme with an empty authority", "sftp://".to_string(), Some(URL_NOT_VALID)),
-            ("a scheme whose URL carries no host", "mailto:partner@example.com".to_string(), Some(URL_NOT_VALID)),
-            ("a file URL, which has no host", "file:///inbox".to_string(), Some(URL_NOT_VALID)),
-            // No endpoint: a host the DNS can never answer for.
-            ("a host under the reserved .invalid", "https://partner.invalid/as2".to_string(), Some(URL_NOT_VALID)),
-            ("a deep host under .invalid", "https://as2.partner.example.invalid/as2".to_string(), Some(URL_NOT_VALID)),
-            ("a host under the reserved .test", "sftp://partner.test".to_string(), Some(URL_NOT_VALID)),
-            ("a host under the reserved .localhost", "sftp://partner.localhost".to_string(), Some(URL_NOT_VALID)),
-            ("a host on the local link", "sftp://partner.local".to_string(), Some(URL_NOT_VALID)),
-            ("the reserved TLD in upper case", "https://PARTNER.INVALID/as2".to_string(), Some(URL_NOT_VALID)),
-            ("the reserved TLD with the root dot", "sftp://partner.invalid.".to_string(), Some(URL_NOT_VALID)),
-            // No endpoint: a host no DNS name can take the shape of.
-            ("a single-label host", "sftp://partner".to_string(), Some(URL_NOT_VALID)),
-            ("a host with an empty label", "sftp://partner..example.com".to_string(), Some(URL_NOT_VALID)),
-            ("a host whose label starts with a hyphen", "sftp://-partner.example.com".to_string(), Some(URL_NOT_VALID)),
-            ("a host whose label ends with a hyphen", "sftp://partner-.example.com".to_string(), Some(URL_NOT_VALID)),
-            ("a host whose top-level domain is numeric", "sftp://partner.123".to_string(), Some(URL_NOT_VALID)),
-            ("a label one past the length limit", format!("sftp://{over_long_label}.example.com"), Some(URL_NOT_VALID)),
+            // read to its end as path information — whichever protocol is configured.
+            ("a bare host name with no scheme", "ftp.example.com".to_string(), false, Some(URL_CARRIES_PATH_INFORMATION)),
+            ("a host and a path with no scheme", "partner.example.com/as2".to_string(), true, Some(URL_CARRIES_PATH_INFORMATION)),
+            ("a scheme-relative reference", "//partner.example.com/as2".to_string(), true, Some(URL_CARRIES_PATH_INFORMATION)),
+            ("a path only", "/as2".to_string(), false, Some(URL_CARRIES_PATH_INFORMATION)),
+            ("prose", "the partner's endpoint".to_string(), false, Some(URL_CARRIES_PATH_INFORMATION)),
+            // A scheme, but no host at all — no endpoint for either protocol.
+            ("a scheme and nothing else", "sftp:".to_string(), false, Some(URL_NOT_VALID)),
+            ("a scheme with an empty authority", "sftp://".to_string(), false, Some(URL_NOT_VALID)),
+            ("a scheme whose URL carries no host", "mailto:partner@example.com".to_string(), true, Some(URL_NOT_VALID)),
+            ("a file URL, which has no host", "file:///inbox".to_string(), false, Some(URL_NOT_VALID)),
+            // No AS2 endpoint: a host the DNS can never answer for.
+            ("an AS2 host under the reserved .invalid", "https://partner.invalid/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("a deep AS2 host under .invalid", "https://as2.partner.example.invalid/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 host under the reserved .test", "https://partner.test/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 host under the reserved .localhost", "https://partner.localhost/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 host on the local link", "https://partner.local/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("the reserved TLD in upper case", "https://PARTNER.INVALID/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("the reserved TLD with the root dot", "https://partner.invalid./as2".to_string(), true, Some(URL_NOT_VALID)),
+            // No AS2 endpoint: a host no DNS name can take the shape of.
+            ("a single-label AS2 host", "https://partner/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 host with an empty label", "https://partner..example.com/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 host whose label starts with a hyphen", "http://-partner.example.com/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 host whose label ends with a hyphen", "http://partner-.example.com/as2".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 host whose top-level domain is numeric", "sftp://partner.123".to_string(), true, Some(URL_NOT_VALID)),
+            ("an AS2 label one past the length limit", format!("https://{over_long_label}.example.com/as2"), true, Some(URL_NOT_VALID)),
         ];
 
-        for (case, url, expected) in &cases {
-            let defect = endpoint_url_defect(url);
+        for (case, url, as2, expected) in &cases {
+            let defect = endpoint_url_defect(url, *as2);
             assert_eq!(
                 defect, *expected,
                 "case {case:?}: expected {url:?} to be judged {expected:?}, got {defect:?}"

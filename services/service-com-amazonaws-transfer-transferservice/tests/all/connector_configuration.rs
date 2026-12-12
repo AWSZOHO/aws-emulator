@@ -1529,9 +1529,9 @@ fn malformed_urls() -> Vec<MalformedUrl> {
             expected: URL_NOT_VALID,
         },
         MalformedUrl {
-            case: "an sftp endpoint under the reserved .test",
-            url: "sftp://partner.test",
-            sftp: true,
+            case: "an AS2 endpoint under the reserved .test",
+            url: "https://partner.test/as2",
+            sftp: false,
             expected: URL_NOT_VALID,
         },
         MalformedUrl {
@@ -1541,21 +1541,33 @@ fn malformed_urls() -> Vec<MalformedUrl> {
             expected: URL_NOT_VALID,
         },
         MalformedUrl {
-            case: "a single-label host, which the DNS root holds no address for",
-            url: "sftp://partner",
-            sftp: true,
+            case: "a single-label AS2 host, which the DNS root holds no address for",
+            url: "https://partner/as2",
+            sftp: false,
             expected: URL_NOT_VALID,
         },
     ]
 }
 
+/// The `Url` values an SFTP connector is written with though the DNS would never answer
+/// for their host: an SFTP connector's `Url` names an SSH host and port a transfer dials
+/// when one is asked for, and the resolvability requirement is the AS2 endpoint's alone
+/// (`crate::service_stated_refusals` carries the AS2 side of the same rule).
+const SFTP_URLS_WRITTEN_AS_GIVEN: &[(&str, &str)] = &[
+    ("an sftp endpoint under the reserved .invalid", "sftp://partner.invalid"),
+    ("an sftp endpoint under the reserved .test", "sftp://partner.test"),
+    ("an sftp endpoint on the local link", "sftp://partner.local"),
+    ("a single-label sftp host", "sftp://partner"),
+];
+
 /// RULE: a connector `Url` that names no endpoint is refused 400
 /// `InvalidRequestException` with the service's sentence for ITS OWN condition — a value
 /// carrying no scheme is nothing but path information, which no connector protocol
-/// addresses its endpoint by, while a value that is a URL whose host could never be
-/// resolved is not a valid one — on every operation that writes a connector, and nothing
-/// is written either way. The same value WITH its scheme is served, and read back
-/// verbatim.
+/// addresses its endpoint by, while an AS2 endpoint that is a URL whose host could never
+/// be resolved is not a valid one — on every operation that writes a connector, and
+/// nothing is written either way. The same value WITH its scheme is served, and read back
+/// verbatim, and an SFTP endpoint's host is written as given whatever the DNS would make
+/// of it.
 ///
 /// The rows are [`malformed_urls`], crossed with the two operations that write a
 /// connector.
@@ -1704,6 +1716,28 @@ async fn a_url_that_names_no_endpoint_earns_the_sentence_for_its_own_condition()
         assert_eq!(
             member_of(&described, "Url").as_str(),
             Some(url),
+            "case {case:?}: expected the Url to be echoed verbatim, got {described}"
+        );
+    }
+
+    // The other side of the rule: an SFTP connector's endpoint is written as given, so
+    // every one of these — each a host the DNS would never answer for, which the AS2 rows
+    // above are refused for — is created and echoed back.
+    for (case, url) in SFTP_URLS_WRITTEN_AS_GIVEN {
+        let connector_id = create_connector(
+            &emulator,
+            case,
+            json!({
+                "AccessRole": ROLE,
+                "Url": url,
+                "SftpConfig": {"UserSecretId": "sftp"},
+            }),
+        )
+        .await;
+        let described = describe_connector(&emulator, case, &connector_id).await;
+        assert_eq!(
+            member_of(&described, "Url").as_str(),
+            Some(*url),
             "case {case:?}: expected the Url to be echoed verbatim, got {described}"
         );
     }

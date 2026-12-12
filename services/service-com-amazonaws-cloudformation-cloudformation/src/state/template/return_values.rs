@@ -289,7 +289,23 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         LAMBDA_ALIAS => &["AliasArn"],
         "AWS::Logs::LogGroup" => &["Arn"],
         TRANSFER_SERVER => &["Arn", "ServerId"],
-        "AWS::Transfer::Workflow" => &["Arn", "WorkflowId"],
+        // The four Transfer Family types beside it, each publishing the ARN that service
+        // built and the identifier it assigned — the same value the type's `Ref` returns.
+        // (A connector's documented `ServiceManagedEgressIpAddresses` is LIST-valued, so it
+        // is not carried, for the reason the head of [`ref_and_get_att::return_values`]
+        // records.)
+        crate::state::provisioner::transfer_resources::TRANSFER_CERTIFICATE => {
+            TRANSFER_CERTIFICATE_ATTRIBUTES
+        }
+        crate::state::provisioner::transfer_resources::TRANSFER_PROFILE => {
+            TRANSFER_PROFILE_ATTRIBUTES
+        }
+        crate::state::provisioner::transfer_resources::TRANSFER_WORKFLOW => {
+            TRANSFER_WORKFLOW_ATTRIBUTES
+        }
+        crate::state::provisioner::transfer_resources::TRANSFER_CONNECTOR => {
+            TRANSFER_CONNECTOR_ATTRIBUTES
+        }
         IAM_ACCESS_KEY => &["SecretAccessKey"],
         "AWS::IAM::Role" => &["Arn"],
         ECR_PUBLIC_REPOSITORY => &["Arn"],
@@ -1650,6 +1666,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // every call that reports one carries.
         || resource_type == RDS_DB_PROXY_TARGET_GROUP
         || resource_type == TRANSFER_SERVER
+        // The four AWS Transfer Family resources beside the server are four more, for the
+        // reason their own arms record ([`crate::state::provisioner::transfer_resources`]):
+        // `ImportCertificate`, `CreateProfile`, `CreateWorkflow` and `CreateConnector` each
+        // take no identifier for the resource they make and answer the one that service
+        // assigned — a `cert-`, `p-`, `w-` or `c-` id — which is what each type's `Ref`
+        // returns and the handle every later call of that service on the resource takes. A
+        // declaration states the certificate's material, the profile's AS2 identifier, the
+        // workflow's steps or the connector's endpoint, never any of those ids.
+        || resource_type == crate::state::provisioner::transfer_resources::TRANSFER_CERTIFICATE
+        || resource_type == crate::state::provisioner::transfer_resources::TRANSFER_PROFILE
+        || resource_type == crate::state::provisioner::transfer_resources::TRANSFER_WORKFLOW
+        || resource_type == crate::state::provisioner::transfer_resources::TRANSFER_CONNECTOR
         // An Amazon MQ broker is one more: `CreateBroker` takes the broker's NAME and
         // answers with the `brokerId` Amazon MQ generated for it, which is the id that
         // type's `Ref` returns and the one every `mq` operation addresses a broker by.

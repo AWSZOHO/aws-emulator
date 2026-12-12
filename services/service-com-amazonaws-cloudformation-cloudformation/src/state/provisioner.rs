@@ -1430,6 +1430,13 @@ pub(super) enum Provisioner {
     ElasticBeanstalkConfigurationTemplate,
     ElasticBeanstalkEnvironment,
     TransferServer,
+    /// The four AWS Transfer Family resources beside the server — the imported
+    /// `AWS::Transfer::Certificate`, the `AWS::Transfer::Profile`, the
+    /// `AWS::Transfer::Workflow` and the `AWS::Transfer::Connector` — whose arms are
+    /// [`transfer_resources`]'s, each created in Transfer Family itself and addressed by
+    /// the identifier that service assigned. The variant carries which of the four the
+    /// declaration is.
+    TransferResource(transfer_resources::Resource),
     CodeDeployApplication,
     CodeDeployDeploymentGroup,
     CodeDeployDeploymentConfig,
@@ -3144,6 +3151,11 @@ impl Provisioner {
             // which this type's `ServerId` attribute carries — its physical id is the
             // server's ARN.
             Self::TransferServer => delete_transfer_server(ctx, region, resource).await,
+            // Each of the four resources beside it is addressed by the identifier Transfer
+            // Family assigned, which is this resource's physical id.
+            Self::TransferResource(resource_kind) => {
+                transfer_resources::delete(ctx, region, resource_kind, physical_resource_id).await
+            }
             Self::CodeDeployApplication => {
                 delete_codedeploy_application(ctx, region, physical_resource_id).await
             }
@@ -4553,6 +4565,14 @@ use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
+/// The AWS TRANSFER FAMILY arms beside the server's: the imported certificate, the AS2
+/// profile, the workflow and the connector an `AWS::Transfer::{Certificate,Profile,Workflow,\
+/// Connector}` declares, each created in the service that owns it so a client's own
+/// `ListCertificates`, `ListProfiles`, `ListWorkflows`, `ListConnectors` and every describe
+/// resolve the identifiers the stack publishes. Visible to the rest of this service's state
+/// because the return-value catalogue, the naming rules and the primary-identifier table each
+/// key an entry for the four types these arms provision.
+pub(in crate::state) mod transfer_resources;
 use inspectorv2_resources::*;
 use chatbot_custom_actions::*;
 /// The CloudHSM cluster arms. Visible to the rest of this service's state because the

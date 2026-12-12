@@ -103,14 +103,15 @@ enum Expected {
     },
 }
 
-/// Whether `value` is an AWS Transfer Family `WorkflowId`: `w-` and 17 characters of
-/// `[a-z0-9]` (Transfer's model: `^w-([a-z0-9]{17})$`, `length 19..19`).
-fn is_transfer_workflow_id(value: &str) -> bool {
-    value.strip_prefix("w-").is_some_and(|id| {
-        id.len() == 17
-            && id
+/// Whether `value` is an identifier of the shape CloudFront assigns one in: `E` and 13 more
+/// characters of the alphabet that service mints one from — decimal digits and uppercase
+/// letters ("for example, E74FTE3AJFJ256A", `CloudFrontOriginAccessIdentity$Id`).
+fn is_cloudfront_assigned_id(value: &str) -> bool {
+    value.strip_prefix('E').is_some_and(|body| {
+        body.chars().count() == 13
+            && body
                 .chars()
-                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+                .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
     })
 }
 
@@ -130,14 +131,6 @@ fn is_minted_uuid(value: &str) -> bool {
 
 fn is_lower_hex(c: char) -> bool {
     c.is_ascii_digit() || ('a'..='f').contains(&c)
-}
-
-/// Whether `value` is the ARN of a Transfer resource of type `kind` whose id satisfies
-/// `id_form` — `arn:aws:transfer:<region>:<account>:<kind>/<id>`.
-fn is_transfer_arn(value: &str, kind: &str, id_form: fn(&str) -> bool) -> bool {
-    value
-        .strip_prefix(&format!("arn:aws:transfer:{REGION}:{ACCOUNT_ID}:{kind}/"))
-        .is_some_and(id_form)
 }
 
 /// An Amazon Bedrock AgentCore identifier splits at its LAST `-` into a label and a
@@ -582,73 +575,46 @@ fn output_cases() -> Vec<OutputCase> {
             ]),
         },
         OutputCase {
-            // The issue's own CloudFormation case now lives in the router's own suite
-            // (see the note on the workflow case below), so what this row carries is the
-            // Lambda pair above and the workflow below.
-            case: "a transfer workflow: a second declared-only service-assigned id",
-            stack_name: "transfer-second-workflow",
+            // The two `AWS::Transfer::Workflow` rows this suite used to carry — and the
+            // `AWS::Transfer::Server` row before them — moved to
+            // `core/router/tests/all/cloudformation_provisions_transfer_resources.rs` and
+            // `core/router/tests/all/cloudformation_provisions_transfer_servers.rs` when
+            // those types gained a provisioner: a stack that declares one now CALLS AWS
+            // Transfer Family, which only a router with both services mounted can serve —
+            // and those suites assert the published identifier against the resource the
+            // service really created, which is stronger than a form check.
+            case: "a cloudfront origin access identity: a declared-only assigned id",
+            stack_name: "cloudfront-access-identity",
             template: concat!(
                 "Resources:\n",
-                "  Flow:\n",
-                "    Type: AWS::Transfer::Workflow\n",
+                "  Identity:\n",
+                "    Type: AWS::CloudFront::CloudFrontOriginAccessIdentity\n",
+                "    Properties:\n",
+                "      CloudFrontOriginAccessIdentityConfig:\n",
+                "        Comment: outputs probe\n",
                 "Outputs:\n",
-                "  WorkflowId:\n",
-                "    Value: !GetAtt Flow.WorkflowId\n",
-                "  WorkflowRef:\n",
-                "    Value: !Ref Flow\n",
+                "  IdentityId:\n",
+                "    Value: !GetAtt Identity.Id\n",
+                "  IdentityRef:\n",
+                "    Value: !Ref Identity\n",
             )
             .to_string(),
             parameters: vec![],
             expected: vec![
                 (
-                    "WorkflowId",
+                    "IdentityId",
                     Expected::Form {
-                        described: "a WorkflowId of the form w- + 17 of [a-z0-9]",
-                        check: is_transfer_workflow_id,
+                        described: "an id of the form E + 13 uppercase base-36 characters",
+                        check: is_cloudfront_assigned_id,
                     },
                 ),
                 (
-                    // "Ref returns the Amazon Resource Name (ARN)" for this type too.
-                    "WorkflowRef",
+                    // "Ref returns the CloudFront origin access identity", which is that
+                    // same id — the type's primary identifier.
+                    "IdentityRef",
                     Expected::Form {
-                        described: "a transfer workflow ARN",
-                        check: |value| is_transfer_arn(value, "workflow", is_transfer_workflow_id),
-                    },
-                ),
-            ],
-        },
-        OutputCase {
-            // The same rule on a type whose owning service this router does not mount:
-            // a workflow id is `w-` + 17 of `[a-z0-9]`, so the FORM differs while the
-            // rule does not. The `AWS::Transfer::Server` case this suite used to carry
-            // moved to `core/router/tests/all/cloudformation_provisions_transfer_servers.rs`
-            // when that type gained a provisioner: a stack that declares it now CALLS
-            // AWS Transfer Family, which only a router with both services mounted can
-            // serve — and that suite asserts the published id against the server the
-            // service really created, which is stronger than a form check.
-            case: "a transfer workflow: its own service-assigned id form",
-            stack_name: "transfer-workflow",
-            template: r#"{"Resources":{"Flow":{"Type":"AWS::Transfer::Workflow",
-                   "Properties":{"Steps":[]}}},
-                 "Outputs":{"WorkflowId":{"Value":{"Fn::GetAtt":["Flow","WorkflowId"]}},
-                   "WorkflowArn":{"Value":{"Fn::GetAtt":["Flow","Arn"]}}}}"#
-                .to_string(),
-            parameters: vec![],
-            expected: vec![
-                (
-                    "WorkflowId",
-                    Expected::Form {
-                        described: "a WorkflowId of the form w- + 17 of [a-z0-9]",
-                        check: is_transfer_workflow_id,
-                    },
-                ),
-                (
-                    "WorkflowArn",
-                    Expected::Form {
-                        described: "a transfer workflow ARN",
-                        check: |value| {
-                            is_transfer_arn(value, "workflow", is_transfer_workflow_id)
-                        },
+                        described: "an id of the form E + 13 uppercase base-36 characters",
+                        check: is_cloudfront_assigned_id,
                     },
                 ),
             ],
@@ -2157,10 +2123,11 @@ async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
     // service this router does not mount is created nowhere, and the id CloudFormation
     // publishes for it is what this rule is about. `AWS::Transfer::Server` was one of
     // them until it gained a provisioner — a stack that declares it now calls AWS
-    // Transfer Family — so its place here is taken by a second `AWS::Transfer::Workflow`,
-    // whose id has the same service-assigned shape, and the provisioned type is asserted
-    // against the service that creates it in
-    // `core/router/tests/all/cloudformation_provisions_transfer_servers.rs`.
+    // Transfer Family — and so were the other four Transfer Family types, the last of
+    // which (`AWS::Transfer::Workflow`) left this table for
+    // `core/router/tests/all/cloudformation_provisions_transfer_resources.rs`. Their place
+    // here is taken by CloudFront's ORIGIN ACCESS IDENTITY, whose id is likewise one that
+    // service assigns, in a different character class from the UUID pair below.
     // `AWS::RUM::AppMonitor` left the table the same way, for
     // `core/router/tests/all/cloudformation_provisions_rum_app_monitors.rs`: the pair of
     // UUID-identified resources here is now CloudFront's response headers policy, which
@@ -2168,9 +2135,15 @@ async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
     let template = concat!(
         "Resources:\n",
         "  First:\n",
-        "    Type: AWS::Transfer::Workflow\n",
+        "    Type: AWS::CloudFront::CloudFrontOriginAccessIdentity\n",
+        "    Properties:\n",
+        "      CloudFrontOriginAccessIdentityConfig:\n",
+        "        Comment: assigned-ids-first\n",
         "  Second:\n",
-        "    Type: AWS::Transfer::Workflow\n",
+        "    Type: AWS::CloudFront::CloudFrontOriginAccessIdentity\n",
+        "    Properties:\n",
+        "      CloudFrontOriginAccessIdentityConfig:\n",
+        "        Comment: assigned-ids-second\n",
         "  Policy:\n",
         "    Type: AWS::CloudFront::ResponseHeadersPolicy\n",
         "    Properties:\n",
@@ -2183,9 +2156,9 @@ async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
         "        Name: assigned-ids-two\n",
         "Outputs:\n",
         "  FirstId:\n",
-        "    Value: !GetAtt First.WorkflowId\n",
+        "    Value: !GetAtt First.Id\n",
         "  SecondId:\n",
-        "    Value: !GetAtt Second.WorkflowId\n",
+        "    Value: !GetAtt Second.Id\n",
         "  PolicyId:\n",
         "    Value: !GetAtt Policy.Id\n",
         "  OtherPolicyId:\n",
@@ -2211,16 +2184,16 @@ async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
     }
     let rows: [IdRow; 4] = [
         IdRow {
-            case: "a transfer workflow",
+            case: "a cloudfront origin access identity",
             key: "FirstId",
-            described: "w- + 17 of [a-z0-9]",
-            check: is_transfer_workflow_id,
+            described: "E + 13 uppercase base-36 characters",
+            check: is_cloudfront_assigned_id,
         },
         IdRow {
-            case: "a second transfer workflow in the same stack",
+            case: "a second origin access identity in the same stack",
             key: "SecondId",
-            described: "w- + 17 of [a-z0-9]",
-            check: is_transfer_workflow_id,
+            described: "E + 13 uppercase base-36 characters",
+            check: is_cloudfront_assigned_id,
         },
         IdRow {
             case: "a cloudfront response headers policy",

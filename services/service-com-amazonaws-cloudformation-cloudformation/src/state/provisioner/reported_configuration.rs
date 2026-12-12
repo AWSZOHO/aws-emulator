@@ -700,6 +700,11 @@ impl Provisioner {
             }
             // Read back by the assigned `ServerId`, like the delete.
             Self::TransferServer => describe_transfer_server(ctx, region, resource).await,
+            // And each of the four beside it by the identifier Transfer Family assigned,
+            // which is this resource's physical id.
+            Self::TransferResource(resource_kind) => {
+                transfer_resources::describe(ctx, region, resource_kind, physical_resource_id).await
+            }
             Self::CodeDeployApplication => {
                 describe_codedeploy_application(ctx, region, physical_resource_id).await
             }

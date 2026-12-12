@@ -207,7 +207,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             certificate: stored.certificate.clone(),
             protocol_details: Some(stored.protocol_details.clone()),
             domain: Some(stored.domain.clone()),
-            endpoint_details: stored.endpoint_details.clone(),
+            // The endpoint settings as this operation REPORTS them, which is not every
+            // member the stored structure carries: `SecurityGroupIds` is not populated in
+            // a description of a server, whatever the server was created or updated with
+            // (see `state::reported_endpoint_details`).
+            endpoint_details: stored
+                .endpoint_details
+                .clone()
+                .map(st::reported_endpoint_details),
             endpoint_type: Some(stored.endpoint_type.clone()),
             host_key_fingerprint: Some(stored.host_key_fingerprint.clone()),
             identity_provider_details: stored.identity_provider_details.clone(),

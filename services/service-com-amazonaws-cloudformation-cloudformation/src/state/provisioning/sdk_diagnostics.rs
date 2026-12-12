@@ -812,6 +812,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // ([`provisioning::step_functions_state_machine`] and
     // [`provisioning::step_functions_versions_and_aliases`]).
     ("states", "Sfn", SdkDiagnostic::Attempts),
+    // AWS Transfer Family's SDK names it `Transfer` — that model's own `sdkId`, which is also
+    // its `awsService.cloudFormationName` and the middle segment of the type names of its
+    // resources (`smithy_query(query="service_info")` on that service's model: `sdkId:
+    // "Transfer"`, `cloudFormationName: Transfer`) — so the name is its signing name
+    // (`transfer`) initial-capped. The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::Transfer::Connector` whose declared
+    // `SftpConfig.TrustedHostKeys` carry a host key algorithm that service does not accept
+    // carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__transfer.deploy-transfer-connector-invalid-trusted-host-key-\
+    // algorithm-rejected`, whose reason reads `Resource handler returned message: "<the
+    // service's sentence> (Service: Transfer, Status Code: 400, Request ID: …) (SDK Attempt
+    // Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The five resource
+    // types this emulator provisions over this signing name are all that service's
+    // ([`crate::state::provisioner::transfer_resources`] and the server arms beside them).
+    (
+        crate::state::provisioner::TRANSFER_SIGNING_NAME,
+        "Transfer",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon VPC Lattice's SDK names it `VpcLattice` — that model's own
     // `awsService.cloudFormationName` (`smithy_query(query="service_info")` on that service's
     // model: `sdkId: "VPC Lattice"`, `cloudFormationName: VpcLattice`), which is the name its

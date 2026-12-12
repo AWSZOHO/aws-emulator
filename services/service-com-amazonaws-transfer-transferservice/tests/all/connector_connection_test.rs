@@ -25,15 +25,19 @@
 //!
 //! The rows differ along what each rule generalises over: which member of the stored
 //! SFTP configuration is missing or unusable, the FORM of the missing value (absent, or
-//! present but blank/empty), the number and ORDER of trusted host keys, the key TYPE
-//! (`ssh-ed25519` and `ssh-rsa`, both encoded here by the OpenSSH key-format crate), the
+//! present but blank/empty), the number and ORDER of trusted host keys, the key TYPE (two
+//! `ecdsa-sha2-nistp*` curves and `ssh-rsa`, the kinds `TrustedHostKeys` accepts, all encoded
+//! here by the OpenSSH key-format crate), the
 //! egress type (service-managed with a URL, VPC Lattice without one), and where the
 //! probe id sits in the id space. The harness (router, request signing) is the shared
 //! [`crate::harness`].
 
 use serde_json::{json, Value};
 
-use crate::harness::{generated_public_key, is_modelled_connector_id, member_of, Emulator, ROLE};
+use crate::harness::{
+    ecdsa_public_key, is_modelled_connector_id, member_of, rsa_public_key, Emulator,
+    ECDSA_NISTP256_COORDINATE_BYTES, ECDSA_NISTP384_COORDINATE_BYTES, ROLE,
+};
 
 /// `Status`'s two documented values: "Returns OK for successful test, or ERROR if the
 /// test fails" (`smithy_query(query="operation",operation="TestConnection")` reports
@@ -113,23 +117,24 @@ async fn describe_connector(emulator: &Emulator, case: &str, connector_id: &str)
     answer.get("Connector").clone()
 }
 
-/// An `ssh-rsa` public key in the `key-type key-body comment` form `ssh-keygen` writes.
+/// Two DISTINCT ECDSA public keys and one `ssh-rsa` key, each assembled by the OpenSSH
+/// key-format crate through the shared builders in [`crate::harness`] — so the strings are
+/// produced by that format's implementation rather than pasted in.
 ///
-/// Assembled from the two integers an `ssh-rsa` key is made of by the OpenSSH
-/// key-format crate itself, so the string is produced by that format's implementation
-/// rather than pasted in — the readable-key rule is about the FORMAT, so the table
-/// carries a second key type beside the generated `ssh-ed25519` ones.
-fn rsa_public_key() -> String {
-    let e = ssh_key::Mpint::from_positive_bytes(&[0x01, 0x00, 0x01])
-        .expect("65537 is a positive integer");
-    let n = ssh_key::Mpint::from_positive_bytes(&[0xc5; 256])
-        .expect("a 2048-bit modulus is a positive integer");
-    ssh_key::PublicKey::new(
-        ssh_key::public::KeyData::Rsa(ssh_key::public::RsaPublicKey { e, n }),
-        "rsa@example",
-    )
-    .to_openssh()
-    .expect("the assembled key encodes as an OpenSSH public key")
+/// The key types are the ones `TrustedHostKeys` accepts ("for the trusted host key, Transfer
+/// Family accepts RSA and ECDSA keys"), on two different curves and with a second key type
+/// beside them, which is what lets the table vary the key TYPE while every row stays a key
+/// the service will hold.
+fn first_ecdsa_key() -> String {
+    ecdsa_public_key(ECDSA_NISTP256_COORDINATE_BYTES, 0x01)
+}
+
+fn second_ecdsa_key() -> String {
+    ecdsa_public_key(ECDSA_NISTP384_COORDINATE_BYTES, 0x02)
+}
+
+fn rsa_key() -> String {
+    rsa_public_key(0xc5)
 }
 
 // ---------------------------------------------------------------------------
@@ -154,14 +159,14 @@ fn rsa_public_key() -> String {
 async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns() {
     let emulator = Emulator::new();
 
-    let ed25519_one = generated_public_key();
-    let ed25519_two = generated_public_key();
-    let rsa = rsa_public_key();
+    let ecdsa_one = first_ecdsa_key();
+    let ecdsa_two = second_ecdsa_key();
+    let rsa = rsa_key();
     // The line `ssh-keyscan` prints: the key, with the HOST NAME in front of it. The
     // model documents that element as one a caller must not paste into
     // `TrustedHostKeys` ("Specify only the <key type> and <body base64>"), so it is not
     // a key this service can read.
-    let keyscan_line = format!("ftp.host.com {ed25519_one}");
+    let keyscan_line = format!("ftp.host.com {ecdsa_one}");
 
     let cases: Vec<(&str, Value, Condition)> = vec![
         (
@@ -169,7 +174,7 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
-                "SftpConfig": {"TrustedHostKeys": [ed25519_one.clone()]},
+                "SftpConfig": {"TrustedHostKeys": [ecdsa_one.clone()]},
             }),
             Condition::NoSecret,
         ),
@@ -225,7 +230,7 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
                 "Url": "sftp://partner.example.com",
                 "SftpConfig": {
                     "UserSecretId": SECRET,
-                    "TrustedHostKeys": [ed25519_one.clone(), "ssh-ed25519 not-base64!!"],
+                    "TrustedHostKeys": [ecdsa_one.clone(), "ssh-ed25519 not-base64!!"],
                 },
             }),
             Condition::UnreadableTrustedHostKey,
@@ -240,21 +245,21 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
                     "UserSecretId": SECRET,
                     "TrustedHostKeys": [
                         "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ==",
-                        ed25519_two.clone(),
+                        ecdsa_two.clone(),
                     ],
                 },
             }),
             Condition::UnreadableTrustedHostKey,
         ),
         (
-            "service-managed SFTP, secret named and ONE readable ssh-ed25519 trusted \
+            "service-managed SFTP, secret named and ONE readable ecdsa trusted \
              host key: nothing stored is at fault",
             json!({
                 "AccessRole": ROLE,
                 "Url": "sftp://partner.example.com",
                 "SftpConfig": {
                     "UserSecretId": SECRET,
-                    "TrustedHostKeys": [ed25519_one.clone()],
+                    "TrustedHostKeys": [ecdsa_one.clone()],
                     "OrderedUserSecretVersionStages": ["AWSCURRENT", "AWSPREVIOUS"],
                 },
             }),
@@ -268,7 +273,7 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
                 "SecurityPolicyName": "TransferSFTPConnectorSecurityPolicy-2024-03",
                 "SftpConfig": {
                     "UserSecretId": SECRET,
-                    "TrustedHostKeys": [rsa.clone(), ed25519_one.clone(), ed25519_two.clone()],
+                    "TrustedHostKeys": [rsa.clone(), ecdsa_one.clone(), ecdsa_two.clone()],
                     "MaxConcurrentConnections": 3,
                 },
             }),
@@ -280,7 +285,7 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
                 "AccessRole": ROLE,
                 "SftpConfig": {
                     "UserSecretId": SECRET,
-                    "TrustedHostKeys": [ed25519_two.clone()],
+                    "TrustedHostKeys": [ecdsa_two.clone()],
                 },
                 "EgressConfig": {
                     "VpcLattice": {"ResourceConfigurationArn": RESOURCE_CONFIGURATION_ARN},
@@ -308,8 +313,8 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
     // key bodies, which are the caller's own data.
     let request_values = [
         SECRET.to_string(),
-        ed25519_one.clone(),
-        ed25519_two.clone(),
+        ecdsa_one.clone(),
+        ecdsa_two.clone(),
         rsa.clone(),
         keyscan_line.clone(),
     ];
@@ -443,7 +448,7 @@ async fn testing_an_sftp_connector_reports_the_verdict_its_configuration_earns()
 async fn a_test_connection_verdict_is_one_line_and_carries_no_troubleshooting_guidance() {
     let emulator = Emulator::new();
 
-    let ed25519 = generated_public_key();
+    let ecdsa = first_ecdsa_key();
 
     // The sentences the member's documentation offers a reader
     // (`smithy_query(query="doc",shape="TestConnectionResponse",member="StatusMessage")`),
@@ -470,12 +475,12 @@ async fn a_test_connection_verdict_is_one_line_and_carries_no_troubleshooting_gu
         ),
         (
             "no UserSecretId member at all",
-            json!({"TrustedHostKeys": [ed25519.clone()]}),
+            json!({"TrustedHostKeys": [ecdsa.clone()]}),
             "No UserSecretId provided.",
         ),
         (
             "UserSecretId present but blank, which names no secret",
-            json!({"UserSecretId": " ", "TrustedHostKeys": [ed25519.clone()]}),
+            json!({"UserSecretId": " ", "TrustedHostKeys": [ecdsa.clone()]}),
             "No UserSecretId provided.",
         ),
     ];
@@ -522,7 +527,7 @@ async fn a_test_connection_verdict_is_one_line_and_carries_no_troubleshooting_gu
         (
             "a configuration with nothing at fault, whose endpoint is no server of this \
              emulator",
-            json!({"UserSecretId": SECRET, "TrustedHostKeys": [ed25519.clone()]}),
+            json!({"UserSecretId": SECRET, "TrustedHostKeys": [ecdsa.clone()]}),
         ),
     ];
 

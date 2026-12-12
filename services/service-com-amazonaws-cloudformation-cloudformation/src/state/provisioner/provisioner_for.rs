@@ -248,6 +248,15 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         }
         ELASTIC_BEANSTALK_ENVIRONMENT => Some(Provisioner::ElasticBeanstalkEnvironment),
         TRANSFER_SERVER => Some(Provisioner::TransferServer),
+        // The four Transfer Family resources beside the server, each created in that service
+        // itself ([`transfer_resources`]); the one set of arms serves every one of them, so
+        // the resource kind travels on the variant.
+        transfer_resources::TRANSFER_CERTIFICATE
+        | transfer_resources::TRANSFER_PROFILE
+        | transfer_resources::TRANSFER_WORKFLOW
+        | transfer_resources::TRANSFER_CONNECTOR => {
+            transfer_resources::resource_of(resource_type).map(Provisioner::TransferResource)
+        }
         CODEDEPLOY_APPLICATION => Some(Provisioner::CodeDeployApplication),
         CODEDEPLOY_DEPLOYMENT_GROUP => Some(Provisioner::CodeDeployDeploymentGroup),
         CODEDEPLOY_DEPLOYMENT_CONFIG => Some(Provisioner::CodeDeployDeploymentConfig),

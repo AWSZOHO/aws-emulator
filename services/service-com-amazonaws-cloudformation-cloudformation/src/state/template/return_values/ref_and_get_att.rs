@@ -65,6 +65,9 @@ mod batch_identities;
 /// the logically air-gapped vault, the audit report plan, the restore testing plan and the
 /// tiering configuration — carried in a file of their own for the same reason.
 mod backup_estate;
+/// The four AWS Transfer Family rows beside the server's, carried in a file of their own for
+/// the same reason.
+mod transfer_identities;
 
 // The names of the AWS Backup types those rows are for, which live beside the arms that
 // provision them, so this catalogue and those arms cannot name the same type differently.
@@ -101,6 +104,9 @@ use crate::state::provisioner::ram_resource_sharing as ram;
 // catalogue computes for one of them and the one those arms address it by cannot be built
 // differently.
 use crate::state::provisioner::cases_resources as cases;
+// The four AWS Transfer Family types' own names, identifier forms, ARN paths and published
+// attributes, which live beside the arms that provision them.
+use crate::state::provisioner::transfer_resources as transfer;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -1184,19 +1190,14 @@ pub(crate) fn return_values(
             attributes.insert("ServerId".to_string(), server_id);
             (arn, attributes)
         }
-        // The same shape one type along: "Ref returns the Amazon Resource Name (ARN)";
-        // Fn::GetAtt: Arn, WorkflowId. Transfer's `WorkflowId` is `w-` + 17 characters of
-        // `[a-z0-9]` (model pattern `^w-([a-z0-9]{17})$`), which hexadecimal satisfies.
-        "AWS::Transfer::Workflow" => {
-            let workflow_id = generated_service_id("w", name, TRANSFER_ID_HEX_DIGITS);
-            let arn = ::emulator_server::emulator_arn(
-                "transfer",
-                region,
-                &format!("workflow/{workflow_id}"),
-            );
-            attributes.insert("Arn".to_string(), arn.clone());
-            attributes.insert("WorkflowId".to_string(), workflow_id);
-            (arn, attributes)
+        // The four AWS Transfer Family resources beside the server ([`transfer_identities`]):
+        // "Ref returns" the identifier that service ASSIGNED each of them, which `Fn::GetAtt`
+        // reads as its own `<Resource>Id` attribute beside the ARN built around it.
+        transfer::TRANSFER_CERTIFICATE
+        | transfer::TRANSFER_PROFILE
+        | transfer::TRANSFER_WORKFLOW
+        | transfer::TRANSFER_CONNECTOR => {
+            transfer_identities::row(resource_type, name, region, attributes)
         }
         // "Ref returns the AWS::IAM::AccessKey resource's access key ID"; Fn::GetAtt:
         // SecretAccessKey — "the secret access key for the specified AWS::IAM::AccessKey

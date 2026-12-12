@@ -973,6 +973,72 @@ pub(crate) fn generated_public_key() -> String {
         .expect("the generated key encodes as an OpenSSH public key")
 }
 
+/// The per-coordinate byte widths of the three curves an `ecdsa-sha2-nistp*` key is drawn
+/// on: the field-element width of each, which is what the uncompressed SEC1 point of that
+/// curve carries twice.
+pub(crate) const ECDSA_NISTP256_COORDINATE_BYTES: usize = 32;
+pub(crate) const ECDSA_NISTP384_COORDINATE_BYTES: usize = 48;
+pub(crate) const ECDSA_NISTP521_COORDINATE_BYTES: usize = 66;
+
+/// An `ecdsa-sha2-nistp*` PUBLIC key, assembled by the OpenSSH key-format crate from the
+/// uncompressed SEC1 point of the curve whose coordinates are `coordinate_bytes` wide, whose
+/// octets are all `fill` — so the string is that format's own encoding rather than a pasted
+/// one, and two different `fill` bytes are two different keys.
+///
+/// The ONE place this crate's suites build an ECDSA public key: the trusted host keys an SFTP
+/// connector pins are RSA or ECDSA keys (`SftpConnectorConfig.TrustedHostKeys`), so several
+/// suites need one.
+pub(crate) fn ecdsa_public_key(coordinate_bytes: usize, fill: u8) -> String {
+    let mut point = vec![0x04u8];
+    point.extend(std::iter::repeat_n(fill, coordinate_bytes * 2));
+    let key = ssh_key::public::EcdsaPublicKey::from_sec1_bytes(&point)
+        .expect("an uncompressed SEC1 point of a published curve width");
+    ssh_key::PublicKey::new(ssh_key::public::KeyData::Ecdsa(key), "")
+        .to_openssh()
+        .expect("the assembled key encodes as an OpenSSH public key")
+}
+
+/// An `ssh-rsa` PUBLIC key in the same form, assembled from the two integers an RSA public
+/// key is made of, whose modulus octets are all `fill`.
+pub(crate) fn rsa_public_key(fill: u8) -> String {
+    let e = ssh_key::Mpint::from_positive_bytes(&[0x01, 0x00, 0x01])
+        .expect("65537 is a positive integer");
+    let n = ssh_key::Mpint::from_positive_bytes(&[fill; 256])
+        .expect("a 2048-bit modulus is a positive integer");
+    ssh_key::PublicKey::new(
+        ssh_key::public::KeyData::Rsa(ssh_key::public::RsaPublicKey { e, n }),
+        "",
+    )
+    .to_openssh()
+    .expect("the assembled key encodes as an OpenSSH public key")
+}
+
+/// ONE real RSA 2048 host key, as `(the PEM material a server is created with, the OpenSSH
+/// public key a client connecting to that server is presented with)`.
+///
+/// The private half is the PKCS#1 PEM `ssh-keygen -t rsa -m PEM` writes, and the public half
+/// is derived HERE from that container's own modulus and exponent — the public key of an RSA
+/// key IS those two numbers — so a suite that needs a server whose host key is of a kind an
+/// SFTP connector may PIN (`TrustedHostKeys` accepts RSA and ECDSA keys) has the exact string
+/// the service reports for it without asking the code under test.
+pub(crate) fn generated_rsa_host_key() -> (String, String) {
+    let (pkcs1_pem, _pkcs8_pem) = generated_rsa_host_key_pems();
+    let (_label, der) =
+        pkcs1::pem::decode_vec(pkcs1_pem.trim().as_bytes()).expect("the PEM container decodes");
+    let rsa =
+        pkcs1::RsaPrivateKey::try_from(der.as_slice()).expect("the PKCS#1 structure decodes");
+    let public = ssh_key::public::RsaPublicKey {
+        e: ssh_key::Mpint::from_positive_bytes(rsa.public_exponent.as_bytes())
+            .expect("the public exponent is a positive integer"),
+        n: ssh_key::Mpint::from_positive_bytes(rsa.modulus.as_bytes())
+            .expect("the modulus is a positive integer"),
+    };
+    let openssh = ssh_key::PublicKey::new(ssh_key::public::KeyData::Rsa(public), "")
+        .to_openssh()
+        .expect("the derived key encodes as an OpenSSH public key");
+    (pkcs1_pem, openssh)
+}
+
 /// The SSH algorithm name of private key MATERIAL, read back out of the material by
 /// the OpenSSH key-format crate — one of the values `DescribedHostKey.Type` documents
 /// (`ssh-rsa`, `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521`).

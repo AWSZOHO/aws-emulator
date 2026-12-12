@@ -71,6 +71,7 @@ pub mod connector_egress_type;
 pub mod connector_endpoint_url;
 pub mod connector_plane;
 pub mod connector_protocol;
+pub mod connector_trusted_host_keys;
 pub mod identity_center;
 pub mod remote_storage;
 pub mod sftp_target;
@@ -93,6 +94,14 @@ pub use connector_endpoint_url::{endpoint_url_defect, URL_CARRIES_PATH_INFORMATI
 /// concern, in [`as2_connector_requirements`], re-exported here beside the other
 /// connector rules the write path reads.
 pub use as2_connector_requirements::as2_configuration_violation;
+
+/// Which host key algorithms a connector's `TrustedHostKeys` may pin, and the refusal for
+/// one outside them: their own concern, in [`connector_trusted_host_keys`], re-exported
+/// here beside the other connector rules the write path reads.
+pub use connector_trusted_host_keys::{
+    trusted_host_key_algorithm_refused, ACCEPTED_TRUSTED_HOST_KEY_ALGORITHMS,
+    INVALID_HOST_KEY_ALGORITHM,
+};
 
 /// How a write resolves the imported certificates its `CertificateIds` REFERENCE, and
 /// the refusal for one that resolves to nothing: their own concern, in
@@ -1270,6 +1279,29 @@ impl Profile {
         if let Some(certificate_ids) = certificate_ids {
             self.certificate_ids = certificate_ids;
         }
+    }
+}
+
+/// The endpoint settings a DESCRIPTION of a server reports, from the ones the server is
+/// configured with.
+///
+/// `EndpointDetails.SecurityGroupIds` is settable on the create and the update of a server
+/// and is kept on the stored server, but a description of one never reports it: "while
+/// `SecurityGroupIds` appears in the response syntax for consistency with `CreateServer`
+/// and `UpdateServer` operations, this field is not populated in `DescribeServer`
+/// responses. Security groups are managed at the VPC endpoint level and can be modified
+/// outside of the Transfer Family service. To retrieve current security group information,
+/// use the EC2 `DescribeVpcEndpoints` API with the `VpcEndpointId` returned in the
+/// response." So the member is DROPPED here — absent rather than reported empty, since an
+/// empty list would claim the endpoint has no security groups — and every other member is
+/// reported as the server holds it.
+///
+/// This is the ONE place that rule is applied, so a server's endpoint settings read the
+/// same whichever description reports them.
+pub fn reported_endpoint_details(configured: EndpointDetails) -> EndpointDetails {
+    EndpointDetails {
+        security_group_ids: None,
+        ..configured
     }
 }
 
@@ -2707,15 +2739,19 @@ impl ConnectorConfig<'_> {
     ///   the remote server endpoint. For VPC Lattice type connectors, the URL must be
     ///   null."
     /// * `Url` is also "the URL of the partner's AS2 or SFTP endpoint" — the address a
-    ///   transfer on this connector connects out to — so a value that names no endpoint
-    ///   the service could reach is refused with the service's own fixed text for the
-    ///   condition the value fails on ([`endpoint_url_defect`]).
+    ///   transfer on this connector connects out to — so a value that is no URL with a
+    ///   host, or an AS2 endpoint whose host the DNS could never answer for, is refused
+    ///   with the service's own fixed text for the condition the value fails on
+    ///   ([`endpoint_url_defect`]).
     /// * `As2Config` is "a structure that contains the parameters for an AS2 connector
     ///   object", and the members that settle how an AS2 message is built carry no
     ///   documented default, so each is required on its own
     ///   ([`as2_configuration_violation`]).
     /// * `MaxConcurrentConnections` states "The maximum values is `5`" — a bound the
     ///   member's `@range` does not carry (see [`MAX_CONCURRENT_CONNECTIONS`]).
+    /// * `TrustedHostKeys` states "for the trusted host key, Transfer Family accepts RSA
+    ///   and ECDSA keys", naming each accepted `<key type>` — so an entry whose key is of
+    ///   any other algorithm is refused ([`connector_trusted_host_keys`]).
     pub fn cross_member_violation(&self) -> Option<String> {
         if let Some(violation) = either_or_violation(
             ("As2Config", self.as2_config.is_some()),
@@ -2749,14 +2785,27 @@ impl ConnectorConfig<'_> {
             _ => {}
         }
 
-        // A `Url` that names an endpoint has to name one the service could reach: the
-        // member is the address a transfer on this connector connects OUT to, so a
-        // value that is no absolute URL, or whose host can never be resolved, is
-        // refused here rather than stored on a connector no transfer can complete. See
+        // The KIND of key the connector would trust comes next, ahead of whether the
+        // endpoint it would connect to can be reached: `TrustedHostKeys` accepts RSA and
+        // ECDSA keys, so a key of any other algorithm is refused with the service's own
+        // fixed sentence for the condition, which is the sentence a declaration carrying
+        // both defects is recorded earning. See [`connector_trusted_host_keys`].
+        if self
+            .sftp_config
+            .is_some_and(trusted_host_key_algorithm_refused)
+        {
+            return Some(INVALID_HOST_KEY_ALGORITHM.to_string());
+        }
+
+        // A `Url` that names an endpoint has to be one the configured protocol can use:
+        // the member is the address a transfer on this connector connects OUT to, so a
+        // value that is no absolute URL or carries no host at all is refused here rather
+        // than stored on a connector no transfer can complete — and an AS2 endpoint's host
+        // has also to be one the DNS could answer for. See
         // [`connector_endpoint_url::endpoint_url_defect`], whose text is the service's
         // own fixed sentence for the condition.
         if let Some(url) = connector_url(self.url) {
-            if let Some(defect) = endpoint_url_defect(&url) {
+            if let Some(defect) = endpoint_url_defect(&url, self.as2_config.is_some()) {
                 return Some(defect.to_string());
             }
         }
