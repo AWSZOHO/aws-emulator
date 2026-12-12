@@ -5,8 +5,9 @@
 //! the STORED record's own `IngestionStreamSummary`, in the id order every listing of this
 //! service pages in — so a row reports the identity and status a read of the same stream
 //! does. `maxResults` bounds the page and `nextToken` resumes after it
-//! ([`crate::state::page`]); a `collectionId` naming no collection is a
-//! `ResourceNotFoundException`. This operation REPORTS: it stores nothing of its own.
+//! ([`crate::state::page`]); a `collectionId` nothing is stored under holds no stream, so it
+//! answers an EMPTY page rather than a refusal. This operation REPORTS: it stores nothing of
+//! its own.
 //!
 //! ## Shape of an operation
 //!
@@ -166,19 +167,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_due_transitions();
 
-        // The listing is of ONE collection's streams, so a `collectionId` this account holds
-        // no collection under addresses no listing at all.
-        if !store.collections.contains_key(&input.collection_id) {
-            return Err(ListIngestionStreamsErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::collection_not_found_message(
-                        &input.collection_id,
-                    )),
-                },
-            )
-            .into());
-        }
-
+        // The same rule the jobs listing follows: a listing REPORTS what is held under the id
+        // the request names, and a collection nothing is stored under holds no stream, so the
+        // page is empty rather than refused.
         let stored = store.ingestion_streams_of(&input.collection_id);
         let page = crate::state::page(stored, input.next_token.as_deref(), input.max_results)
             .map_err(|message| {

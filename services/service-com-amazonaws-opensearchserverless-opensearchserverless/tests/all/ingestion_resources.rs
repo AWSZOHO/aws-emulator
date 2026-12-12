@@ -569,16 +569,6 @@ async fn a_pair_that_addresses_no_ingestion_resource_is_refused() {
             "CancelIngestionJob",
             json!({ "collectionId": &other, "ingestionJobId": &job }),
         ),
-        (
-            "a listing of a collection nothing holds",
-            "ListIngestionStreams",
-            json!({ "collectionId": unheld_collection }),
-        ),
-        (
-            "a job listing of a collection nothing holds",
-            "ListIngestionJobs",
-            json!({ "collectionId": unheld_collection }),
-        ),
     ];
 
     for (case, operation, request) in rows {
@@ -588,6 +578,37 @@ async fn a_pair_that_addresses_no_ingestion_resource_is_refused() {
             (CLIENT_ERROR, "ResourceNotFoundException"),
             "case {case}: expected the request refused as not found, got {status} {code} with \
              {answer}"
+        );
+    }
+
+    // A LISTING is not addressed at a resource: it reports what is held under the id it names,
+    // so a collection nothing is stored under holds no stream and no job and the page is empty.
+    for (case, operation, member) in [
+        (
+            "a stream listing of a collection nothing holds",
+            "ListIngestionStreams",
+            "ingestionStreamSummaries",
+        ),
+        (
+            "a job listing of a collection nothing holds",
+            "ListIngestionJobs",
+            "ingestionJobSummaries",
+        ),
+    ] {
+        let (status, code, answer) = call(
+            &router,
+            operation,
+            json!({ "collectionId": unheld_collection }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected an empty page served, got {status} {code} with {answer}"
+        );
+        assert_eq!(
+            at(&answer, member),
+            &json!([]),
+            "case {case}: expected {member} served empty, got {answer}"
         );
     }
 
