@@ -5,8 +5,15 @@
 //!
 //! RULE: a value that is not a well-formed MPA ARN of the kind its member carries is
 //! refused by the OPERATION, on its modelled error channel — `ValidationException` (400)
-//! carrying the one sentence this service words the malformed-ARN class with
-//! ([`super::invalid_arn`]) — and never by the framework's constraint boundary.
+//! — and never by the framework's constraint boundary.
+//!
+//! WHICH SENTENCE that refusal carries is PER MEMBER, because the text is recorded
+//! behaviour and the recordings show two: a member that ADDRESSES AN APPROVAL TEAM is
+//! answered the standard constraint-violation report, which names the member and the
+//! expression its value had to satisfy ([`malformed_approval_team_arn`]), while every
+//! other ARN-valued member of this service is answered the one fixed sentence it words
+//! the class with ([`super::invalid_arn`]), which names neither. The two have to stay
+//! distinguishable by their text, so neither is stated for the other.
 //!
 //! WHY THE OPERATION AND NOT THE BOUNDARY. Status, error code and sentence are the same
 //! either way, but only a modelled error is serialized through the error SHAPE, so only it
@@ -262,9 +269,9 @@ pub(super) fn idc_instance_partition(arn: &str) -> Option<&str> {
 /// the IAM action `mpa:<action>`.
 ///
 /// 1. The ARN GRAMMAR (`grammar`, the member's own) — a value outside it identifies no
-///    resource at all, so no owner can be read out of it: `ValidationException` (400) with
-///    the one malformed-ARN sentence ([`super::invalid_arn`]), which names neither the
-///    member nor the grammar.
+///    resource at all, so no owner can be read out of it: `ValidationException` (400),
+///    worded by `malformed`, the refusal the member in question is recorded answering (the
+///    module header states which members take which wording).
 /// 2. The ACCOUNT BOUNDARY ([`authorize_resource_arn`]) — an ARN whose account field is
 ///    not the caller's is an AUTHORIZATION decision, read off the ARN itself before
 ///    anything about the resource it names is: `AccessDeniedException` (403).
@@ -276,31 +283,106 @@ pub fn screen_addressed_arn(
     action: &str,
     arn: &str,
     grammar: impl Fn(&str) -> bool,
+    malformed: impl FnOnce() -> ValidationException,
 ) -> Result<(), ResourceArnRefusal> {
     if !grammar(arn) {
-        return Err(ResourceArnRefusal::Invalid(invalid_arn()));
+        return Err(ResourceArnRefusal::Invalid(malformed()));
     }
     authorize_resource_arn(action, arn).map_err(ResourceArnRefusal::Denied)?;
     Ok(())
 }
 
 /// [`screen_addressed_arn`] for a member that addresses an APPROVAL TEAM
-/// ([`is_approval_team_arn`]).
-pub fn screen_approval_team_arn(action: &str, arn: &str) -> Result<(), ResourceArnRefusal> {
-    screen_addressed_arn(action, arn, is_approval_team_arn)
+/// ([`is_approval_team_arn`]), whose grammar violation is reported per member
+/// ([`malformed_approval_team_arn`]).
+///
+/// `member` is the member's name as the MODEL spells it — `Arn` on the five operations
+/// that address a team by that label, `ApprovalTeamArn` on `ListSessions` — because the
+/// report names the member whose value was refused.
+pub fn screen_approval_team_arn(
+    action: &str,
+    member: &str,
+    arn: &str,
+) -> Result<(), ResourceArnRefusal> {
+    screen_addressed_arn(action, arn, is_approval_team_arn, || {
+        malformed_approval_team_arn(member, arn)
+    })
 }
 
-/// [`screen_addressed_arn`] for a member that addresses a SESSION ([`is_session_arn`]).
+/// [`screen_addressed_arn`] for a member that addresses a SESSION ([`is_session_arn`]),
+/// whose grammar violation is the one fixed sentence ([`super::invalid_arn`]).
 ///
 /// Whether a session the ARN names EXISTS is decided afterwards, and is not disclosed:
 /// see [`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`].
 pub fn screen_session_arn(action: &str, arn: &str) -> Result<(), ResourceArnRefusal> {
-    screen_addressed_arn(action, arn, is_session_arn)
+    screen_addressed_arn(action, arn, is_session_arn, invalid_arn)
 }
 
-/// The malformed-ARN refusal ([`super::invalid_arn`], 400) a value carried by a member
-/// documented to hold an ARN earns when it is outside that member's grammar, or `None`
-/// when it is inside it.
+/// The `@pattern` every member that ADDRESSES an approval team declares, through the one
+/// shape all six of them target
+/// (`smithy_query(query="shape",shape="ApprovalTeamArn")`). [`is_approval_team_arn`]
+/// reproduces it as a predicate; this is the text a refusal REPORTS, so the expression a
+/// caller is told to satisfy is the model's own.
+const APPROVAL_TEAM_ARN_PATTERN: &str =
+    "^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+$";
+
+/// The `ValidationException` (400) a value outside [`APPROVAL_TEAM_ARN_PATTERN`] earns on
+/// the member that carried it: the standard constraint-violation report, naming that
+/// member and the expression the value had to satisfy.
+///
+/// `member` is the member's name as the MODEL spells it (`Arn`, or `ApprovalTeamArn` on
+/// `ListSessions`); the report states it in the lowerCamel path a constraint clause is
+/// spelled at, and quotes the value exactly as the request carried it, so a caller sending
+/// several ARN-valued members reads WHICH one was refused and WHY.
+#[must_use]
+pub fn malformed_approval_team_arn(member: &str, arn: &str) -> ValidationException {
+    ValidationException {
+        message: constraint_report(member, arn, APPROVAL_TEAM_ARN_PATTERN),
+    }
+}
+
+/// The report for ONE value outside its member's `@pattern`, held to the bound
+/// `ValidationException$Message` declares ([`super::MAX_EXCEPTION_MESSAGE`]).
+///
+/// Every part of it but the member and the value is the FRAMEWORK's own text — the
+/// envelope and the requirement sentence from `::service_common::validation_message`, the
+/// member path from `::aws_smithy_schema_server::constraints::path` and the expression
+/// without the whole-value anchors Smithy wraps a `@pattern` in
+/// (`::service_common::validation::unanchored`) — so this service cannot word a constraint
+/// differently from the rest of the emulator.
+///
+/// The VALUE is the only part a caller sizes: an addressed ARN runs to 2048 characters
+/// while the message carrying it is `@length(max: 1000)`, so the echo takes what the
+/// report's own prose leaves (`::service_common::validation::echoes_held_within`) and the
+/// member and the expression — what the report exists to state — survive a value too long
+/// to quote whole.
+fn constraint_report(member: &str, value: &str, pattern: &str) -> String {
+    let path = ::aws_smithy_schema_server::constraints::path::member(member);
+    let requirement = ::service_common::validation_message::requirement(
+        ::aws_smithy_schema_server::ViolationKind::Pattern(
+            ::service_common::validation::unanchored(pattern),
+        ),
+    );
+    let report = |echo: &str| {
+        let clause =
+            format!("Value '{echo}' at '{path}' failed to satisfy constraint: {requirement}");
+        match ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause)) {
+            Some(rendered) => rendered,
+            None => clause,
+        }
+    };
+    let held = ::service_common::validation::echoes_held_within(
+        MAX_EXCEPTION_MESSAGE,
+        report("").len(),
+        &[value],
+    );
+    bounded_message(report(held.first().map_or(value, String::as_str)))
+}
+
+/// The one-sentence malformed-ARN refusal ([`super::invalid_arn`], 400) a value carried by
+/// a member documented to hold an ARN earns when it is outside that member's grammar, or
+/// `None` when it is inside it. The members that address an approval team are the one class
+/// worded otherwise ([`malformed_approval_team_arn`]).
 ///
 /// A POLICY-valued member has no account boundary to decide — a policy and its versions
 /// are AWS-owned and global — so the grammar is the whole screen, and it is read before
@@ -349,4 +431,146 @@ where
 #[must_use]
 pub fn malformed_idc_instance_arn(arn: &str) -> Option<ValidationException> {
     malformed_arn(arn, is_idc_instance_arn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_approval_team_arn, APPROVAL_TEAM_ARN_PATTERN, MAX_ADDRESSED_ARN};
+
+    /// RULE: the expression a refusal REPORTS for an approval-team member is the one the
+    /// service screens that member with, so a caller told to satisfy it is told the truth.
+    ///
+    /// The rows are judged twice — by the predicate the handlers screen with
+    /// ([`is_approval_team_arn`]) and by the modelled expression itself, run through the
+    /// engine every `@pattern` of this tree is applied with
+    /// (`::service_common::unapplied_patterns::modelled_pattern_admits`) — and the two must
+    /// agree. They span what the expression generalises over: each field of the ARN in turn
+    /// (prefix, partition, namespace, region, account, resource kind, resource id), the
+    /// character classes each field admits, and the resource kinds of this service's other
+    /// ARNs.
+    #[test]
+    fn the_reported_expression_is_the_grammar_the_service_screens_with() {
+        let rows: [(&str, &str, bool); 16] = [
+            ("the shortest admitted form", "arn:aws:mpa:a:000000000000:approval-team/t", true),
+            (
+                "every class the resource id admits",
+                "arn:aws:mpa:us-east-1:123456789012:approval-team/Team.Alpha_1-9",
+                true,
+            ),
+            (
+                "a partition suffix",
+                "arn:aws-us-gov:mpa:us-gov-west-1:123456789012:approval-team/t",
+                true,
+            ),
+            (
+                "a region of twenty characters, the class maximum",
+                "arn:aws:mpa:12345678901234567890:123456789012:approval-team/t",
+                true,
+            ),
+            ("not an ARN at all", "not-an-arn-at-all", false),
+            ("the prefix alone", "arn", false),
+            (
+                "the prefix in the wrong case",
+                "ARN:aws:mpa:us-east-1:123456789012:approval-team/t",
+                false,
+            ),
+            (
+                "an empty partition",
+                "arn::mpa:us-east-1:123456789012:approval-team/t",
+                false,
+            ),
+            (
+                "a partition outside the aws family",
+                "arn:azure:mpa:us-east-1:123456789012:approval-team/t",
+                false,
+            ),
+            (
+                "another service's namespace",
+                "arn:aws:iam:us-east-1:123456789012:approval-team/t",
+                false,
+            ),
+            (
+                "an upper-case region",
+                "arn:aws:mpa:US-EAST-1:123456789012:approval-team/t",
+                false,
+            ),
+            (
+                "a region of twenty-one characters",
+                "arn:aws:mpa:123456789012345678901:123456789012:approval-team/t",
+                false,
+            ),
+            (
+                "an account of eleven digits",
+                "arn:aws:mpa:us-east-1:00000000000:approval-team/t",
+                false,
+            ),
+            (
+                "a session ARN, another resource kind of this service",
+                "arn:aws:mpa:us-east-1:123456789012:session/t/s-1",
+                false,
+            ),
+            (
+                "an empty resource id",
+                "arn:aws:mpa:us-east-1:123456789012:approval-team/",
+                false,
+            ),
+            (
+                "a resource id carrying a character outside its class",
+                "arn:aws:mpa:us-east-1:123456789012:approval-team/t!",
+                false,
+            ),
+        ];
+
+        for (case, value, admitted) in rows {
+            assert_eq!(
+                is_approval_team_arn(value),
+                admitted,
+                "case {case:?}: the screen judged {value:?} differently from {admitted}"
+            );
+            assert_eq!(
+                ::service_common::unapplied_patterns::modelled_pattern_admits(
+                    APPROVAL_TEAM_ARN_PATTERN,
+                    value
+                ),
+                admitted,
+                "case {case:?}: the reported expression judged {value:?} differently from the \
+                 screen"
+            );
+        }
+    }
+
+    /// The member's `@length` is a bound of its own, beside the expression: a value the
+    /// expression admits is still outside the member's grammar one character past that
+    /// maximum, which is why the screen is not the expression alone.
+    #[test]
+    fn the_length_maximum_bounds_the_grammar_beside_the_expression() {
+        let prefix = "arn:aws:mpa:us-east-1:123456789012:approval-team/";
+        for (case, characters, inside) in [
+            ("at ApprovalTeamArn's maximum", MAX_ADDRESSED_ARN, true),
+            ("one character past it", MAX_ADDRESSED_ARN + 1, false),
+        ] {
+            let value = format!("{prefix}{}", "t".repeat(characters - prefix.len()));
+            assert_eq!(
+                value.chars().count(),
+                characters,
+                "case {case:?}: the row was built {} characters long",
+                value.chars().count()
+            );
+            assert_eq!(
+                is_approval_team_arn(&value),
+                inside,
+                "case {case:?}: a {characters}-character value was judged {}",
+                !inside
+            );
+            // The expression itself says nothing about length, which is the point: both
+            // rows satisfy it.
+            assert!(
+                ::service_common::unapplied_patterns::modelled_pattern_admits(
+                    APPROVAL_TEAM_ARN_PATTERN,
+                    &value
+                ),
+                "case {case:?}: the expression must admit a value of any length"
+            );
+        }
+    }
 }

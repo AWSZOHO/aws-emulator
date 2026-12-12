@@ -14,7 +14,8 @@
 //!
 //! `ApprovalTeamArn` names the team whose sessions are asked for, so this read is
 //! ARN-addressed like every other of this service: a value that is not a well-formed MPA
-//! approval-team ARN is refused 400 with the one malformed-ARN sentence, an ARN outside
+//! approval-team ARN is refused 400 with the constraint violation reported for that
+//! member ([`crate::state::addressed_arn::malformed_approval_team_arn`]), an ARN outside
 //! the caller's account 403, both BEFORE the lookup and in that order
 //! ([`crate::state::addressed_arn::screen_approval_team_arn`]), and one the store does not
 //! hold earns `ResourceNotFoundException` (404) with the one not-found sentence this
@@ -219,13 +220,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both classes the `ApprovalTeamArn` this listing is scoped to can be refused for,
         // in the ONE order this service decides them
         // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
-        // (400, the one sentence this service states for the malformed-ARN class, raised
-        // HERE rather than at the framework's constraint boundary so it reaches the caller
-        // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
-        // BOUNDARY (403, whatever is stored under the ARN, so a client can tell "not
-        // permitted" from "does not exist").
+        // (400, reported for THIS member — the model names it `ApprovalTeamArn` — and
+        // raised HERE rather than at the framework's constraint boundary so it reaches the
+        // caller on the modelled `ValidationException`'s own `Message` member), then the
+        // ACCOUNT BOUNDARY (403, whatever is stored under the ARN, so a client can tell
+        // "not permitted" from "does not exist").
         crate::state::addressed_arn::screen_approval_team_arn(
             Self::NAME,
+            "ApprovalTeamArn",
             &input.approval_team_arn,
         )
         .map_err(|refusal| match refusal {

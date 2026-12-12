@@ -40,8 +40,10 @@
 //! leaves the caller in the state it asked for. That is also what the recorded unit
 //! `mpa.delete-inactive-approval-team-version-nonexistent-is-noop` observes of the real
 //! service. The request's own shape is decided FIRST — a value that is not a well-formed
-//! MPA approval-team ARN is refused with `ValidationException` (400) and the one
-//! malformed-ARN sentence — and then the account boundary, so an ARN outside the caller's
+//! MPA approval-team ARN is refused with `ValidationException` (400) and the constraint
+//! violation reported for that member
+//! ([`crate::state::addressed_arn::malformed_approval_team_arn`]) — and then the account
+//! boundary, so an ARN outside the caller's
 //! own account is refused with `AccessDeniedException` (403) and never reported as
 //! "already absent" (see
 //! [`crate::state::addressed_arn::screen_approval_team_arn`]).
@@ -327,21 +329,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both classes an approval team's `Arn` can be refused for, in the ONE order this
         // service decides them
         // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
-        // (400, the one sentence this service states for the malformed-ARN class, raised
-        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // (400, reported for THIS member — the model names it `Arn` — and raised HERE
+        // rather than at the framework's constraint boundary so it reaches the caller
         // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
         // BOUNDARY (403) — a destructive call on an ARN outside the caller's account is
         // refused rather than reported as "already absent".
-        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, &input.arn).map_err(
-            |refusal| match refusal {
+        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, "Arn", &input.arn)
+            .map_err(|refusal| match refusal {
                 crate::state::ResourceArnRefusal::Invalid(exception) => {
                     DeleteInactiveApprovalTeamVersionErrorModeled::ValidationException(exception)
                 }
                 crate::state::ResourceArnRefusal::Denied(exception) => {
                     DeleteInactiveApprovalTeamVersionErrorModeled::AccessDeniedException(exception)
                 }
-            },
-        )?;
+            })?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteInactiveApprovalTeamVersionError::Modeled(
                 DeleteInactiveApprovalTeamVersionErrorModeled::InternalServerException(

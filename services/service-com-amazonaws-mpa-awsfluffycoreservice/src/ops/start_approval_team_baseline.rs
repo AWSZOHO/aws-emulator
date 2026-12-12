@@ -7,10 +7,14 @@
 //! into being.
 //!
 //! A value that is not a well-formed MPA approval-team ARN is refused with
-//! `ValidationException` (400) and the one malformed-ARN sentence, and an ARN outside the
+//! `ValidationException` (400) and the constraint violation reported for that member
+//! ([`crate::state::addressed_arn::malformed_approval_team_arn`]), and an ARN outside the
 //! caller's own account with `AccessDeniedException` (403), both BEFORE the lookup and in
 //! that order ([`crate::state::addressed_arn::screen_approval_team_arn`]); an ARN inside it
-//! that no stored team carries earns `ResourceNotFoundException` (404); a team that is not
+//! that no stored team carries earns `ResourceNotFoundException` (404) worded for a
+//! resource this request REQUIRES
+//! ([`crate::state::REQUIRED_RESOURCE_NOT_FOUND_MESSAGE`]), the team being what the session
+//! needs rather than what this operation reports; a team that is not
 //! `ACTIVE`, an `ApproverIds` entry that is not an approver of that team, and an approver
 //! who is already asked by an outstanding baseline session of that team
 //! ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::approver_with_pending_baseline_session`])
@@ -166,20 +170,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both classes an approval team's `Arn` can be refused for, in the ONE order this
         // service decides them
         // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
-        // (400, the one sentence this service states for the malformed-ARN class, raised
-        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // (400, reported for THIS member — the model names it `Arn` — and raised HERE
+        // rather than at the framework's constraint boundary so it reaches the caller
         // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
         // BOUNDARY (403, whatever is stored under the ARN).
-        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, &input.arn).map_err(
-            |refusal| match refusal {
+        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, "Arn", &input.arn)
+            .map_err(|refusal| match refusal {
                 crate::state::ResourceArnRefusal::Invalid(exception) => {
                     StartApprovalTeamBaselineErrorModeled::ValidationException(exception)
                 }
                 crate::state::ResourceArnRefusal::Denied(exception) => {
                     StartApprovalTeamBaselineErrorModeled::AccessDeniedException(exception)
                 }
-            },
-        )?;
+            })?;
 
         // The session asks the approvers the request named; a request that names none asks
         // every approver on the team, since `ApproverIds` carries no minimum and a baseline
@@ -225,11 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which borrows the store mutably for the next session id — does not overlap the
         // borrow of the team it is minted for.
         let Some(team) = state.team(&input.arn).cloned() else {
-            // The one message this service answers every resource lookup that resolves
-            // to nothing with (`crate::state::resource_not_found`).
+            // This operation does not REPORT the team it is given: the team is what the
+            // session it mints requires, so the refusal is worded for a resource the
+            // request needs (`crate::state::required_resource_not_found`) rather than with
+            // the sentence the ARN-addressed lookups answer for the same ARN.
             return Err(
                 StartApprovalTeamBaselineErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(),
+                    crate::state::required_resource_not_found(),
                 )
                 .into(),
             );

@@ -25,7 +25,8 @@
 //! live at once.
 //!
 //! * A value that is not a well-formed MPA approval-team ARN is refused with
-//!   `ValidationException` (400) and the one malformed-ARN sentence, and an ARN outside
+//!   `ValidationException` (400) and the constraint violation reported for that member
+//!   ([`crate::state::addressed_arn::malformed_approval_team_arn`]), and an ARN outside
 //!   the caller's own account with `AccessDeniedException` (403), both BEFORE the lookup
 //!   and in that order ([`crate::state::addressed_arn::screen_approval_team_arn`]); an ARN
 //!   inside it that no stored team carries earns `ResourceNotFoundException` (404).
@@ -244,21 +245,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both classes an approval team's `Arn` can be refused for, in the ONE order this
         // service decides them
         // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
-        // (400, the one sentence this service states for the malformed-ARN class, raised
-        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // (400, reported for THIS member — the model names it `Arn` — and raised HERE
+        // rather than at the framework's constraint boundary so it reaches the caller
         // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
         // BOUNDARY (403, whatever is stored under the ARN, so a client never reads "the
         // team is gone" for a team it simply cannot reach).
-        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, &input.arn).map_err(
-            |refusal| match refusal {
+        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, "Arn", &input.arn)
+            .map_err(|refusal| match refusal {
                 crate::state::ResourceArnRefusal::Invalid(exception) => {
                     UpdateApprovalTeamErrorModeled::ValidationException(exception)
                 }
                 crate::state::ResourceArnRefusal::Denied(exception) => {
                     UpdateApprovalTeamErrorModeled::AccessDeniedException(exception)
                 }
-            },
-        )?;
+            })?;
 
         // Both refusals an `Approvers` list earns from its OWN CONTENT, decided here —
         // beside the ARN grammar above and before this store is reached — so a request the

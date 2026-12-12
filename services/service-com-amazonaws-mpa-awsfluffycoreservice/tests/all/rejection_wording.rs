@@ -26,19 +26,22 @@
 //!    `TagResource`) vary the tag count from none to one past the per-resource maximum
 //!    to show existence is decided before the quota.
 //!
-//! 3. **The malformed-ARN constant.** A value that is not a well-formed MPA ARN is
-//!    refused with 400 `ValidationException` carrying [`state::INVALID_ARN_MESSAGE`],
-//!    on every member that carries an ARN — whether the model declares that member's
-//!    ARN grammar as a `@pattern` or leaves it to this service. Either way the operation
-//!    that takes the member raises the refusal
-//!    ([`state::addressed_arn`], [`state::screen_resource_arn`]), so the sentence reaches
-//!    the client on `ValidationException`'s own `@required` `Message` member, and it names
-//!    neither the member nor the grammar — which is what distinguishes it from the
-//!    framework's per-member constraint report. The rows cross every ARN-carrying member
-//!    of this service with values outside its grammar, and run each member's published
-//!    length bound and one character past it — in the unit a modelled `@length` measures
-//!    a string in, CHARACTERS, so a value whose characters stay inside the bound is
-//!    accepted however many BYTES those characters take.
+//! 3. **The malformed-ARN refusal, worded per member.** A value that is not a
+//!    well-formed MPA ARN is refused with 400 `ValidationException` on every member that
+//!    carries an ARN — whether the model declares that member's ARN grammar as a
+//!    `@pattern` or leaves it to this service. Either way the operation that takes the
+//!    member raises the refusal ([`state::addressed_arn`],
+//!    [`state::screen_resource_arn`]), so the text reaches the client on
+//!    `ValidationException`'s own `@required` `Message` member. WHICH text is the member's
+//!    own: the six members that ADDRESS AN APPROVAL TEAM report the constraint violation,
+//!    naming the member and the expression its value had to satisfy
+//!    ([`state::addressed_arn::malformed_approval_team_arn`]), while every other
+//!    ARN-valued member answers the one fixed sentence [`state::INVALID_ARN_MESSAGE`],
+//!    which names neither. The rows cross every ARN-carrying member of this service with
+//!    values outside its grammar, and run each member's published length bound and one
+//!    character past it — in the unit a modelled `@length` measures a string in,
+//!    CHARACTERS, so a value whose characters stay inside the bound is accepted however
+//!    many BYTES those characters take.
 //!
 //! Every request goes over the wire through the `MultiServiceRouter` the harness in
 //! `approval_team_lifecycle.rs` mounts, so the route, the URI bindings, the JSON
@@ -743,6 +746,109 @@ impl ArnMember {
             | Self::GetResourcePolicy => None,
         }
     }
+
+    /// The member's wire name as a constraint clause states it (lowerCamel), for the
+    /// members whose pattern violation is REPORTED per member — the six that address an
+    /// approval team — and `None` for every member this service refuses with its one
+    /// fixed sentence.
+    fn reported_member(self) -> Option<&'static str> {
+        match self {
+            Self::GetApprovalTeam
+            | Self::UpdateApprovalTeam
+            | Self::StartActiveApprovalTeamDeletion
+            | Self::DeleteInactiveApprovalTeamVersion
+            | Self::StartApprovalTeamBaseline => Some("arn"),
+            Self::ListSessions => Some("approvalTeamArn"),
+            Self::GetSession
+            | Self::CancelSession
+            | Self::GetPolicyVersion
+            | Self::ListPolicyVersions
+            | Self::TagResource
+            | Self::UntagResource
+            | Self::ListTagsForResource
+            | Self::GetResourcePolicy => None,
+        }
+    }
+}
+
+/// What AWS's constraint report opens with when ONE violation is reported.
+const REPORT_ENVELOPE: &str = "1 validation error detected: ";
+
+/// `ApprovalTeamArn`'s `@pattern` as a report STATES it: the expression the model declares
+/// without the `^` / `$` pair Smithy wraps a whole-value match in.
+const REPORTED_TEAM_PATTERN: &str =
+    "arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+";
+
+/// The malformed-ARN refusal `member` states for `value`, as a CLIENT reads it: 400,
+/// `ValidationException`, and the text on the member the model declares.
+///
+/// `ValidationException` declares exactly one member — `Message`, `@required`,
+/// `@length(max: 1000)`, with no `jsonName`
+/// (`smithy_query(query="shape",shape="ValidationException")`) — so on this service's
+/// `restJson1` protocol the text goes on the wire under `Message`. A body that spells it
+/// any other way leaves that required member unset, and an SDK deserializing the error
+/// against the modelled shape reads no message at all; so the absence of any other
+/// spelling is asserted too.
+///
+/// WHICH text is the member's own ([`ArnMember::reported_member`]): the constraint report
+/// for a member that addresses an approval team, this service's one fixed sentence
+/// otherwise. A report quotes the rejected value, so one whose value is longer than the
+/// `Message` carrying it is held to that bound — and then the report's two FIXED halves
+/// are asserted rather than the whole.
+fn assert_malformed_arn_refusal(
+    case: &str,
+    member: ArnMember,
+    value: &str,
+    status: u16,
+    body: &Value,
+) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with {body:?}"
+    );
+    assert_eq!(
+        error_code(body),
+        "ValidationException",
+        "case {case:?}: wrong error code in {body:?}"
+    );
+    let actual = text(body, "Message");
+    match member.reported_member() {
+        None => assert_eq!(
+            actual,
+            state::INVALID_ARN_MESSAGE,
+            "case {case:?}: wrong malformed-ARN message in {body:?}"
+        ),
+        Some(path) => {
+            let tail = format!(
+                "at '{path}' failed to satisfy constraint: Member must satisfy regular \
+                 expression pattern: {REPORTED_TEAM_PATTERN}"
+            );
+            let whole = format!("{REPORT_ENVELOPE}Value '{value}' {tail}");
+            if whole.len() <= state::MAX_EXCEPTION_MESSAGE {
+                assert_eq!(
+                    actual, whole,
+                    "case {case:?}: wrong constraint report in {body:?}"
+                );
+            } else {
+                assert!(
+                    actual.starts_with(&format!("{REPORT_ENVELOPE}Value '"))
+                        && actual.ends_with(&tail),
+                    "case {case:?}: the held report lost a fixed half: {actual:?}"
+                );
+                assert!(
+                    actual.len() <= state::MAX_EXCEPTION_MESSAGE,
+                    "case {case:?}: the report is {} bytes, past the bound Message declares: \
+                     {actual:?}",
+                    actual.len()
+                );
+            }
+        }
+    }
+    assert!(
+        body.get("message").is_none(),
+        "case {case:?}: the refusal carries a message member the model does not declare, \
+         so the modelled one is absent: {body:?}"
+    );
 }
 
 /// Call the operation `member` belongs to, with `arn` in that member.
@@ -865,7 +971,7 @@ fn values_that_are_not_arns() -> Vec<(&'static str, String)> {
 }
 
 /// Rule 3, part one: a value that is not an ARN at all earns 400 `ValidationException`
-/// with this service's one malformed-ARN message, on every member that carries an ARN.
+/// with the malformed-ARN text its member states, on every member that carries an ARN.
 #[tokio::test]
 async fn a_value_that_is_not_an_arn_is_the_malformed_arn_refusal_on_every_member() {
     let harness = Harness::new();
@@ -875,30 +981,19 @@ async fn a_value_that_is_not_an_arn_is_the_malformed_arn_refusal_on_every_member
         for (row, value) in values_that_are_not_arns() {
             let case = format!("{member:?} / {row}");
             let (status, body) = call_with_arn(&harness, member, &value).await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400, got {status} with {body:?}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "ValidationException",
-                "case {case:?}: wrong error code in {body:?}"
-            );
-            // The message is the service's constant: it names neither the member nor the
-            // grammar, and echoes nothing the request carried.
-            assert_eq!(
-                message(&body),
-                state::INVALID_ARN_MESSAGE,
-                "case {case:?}: wrong malformed-ARN message in {body:?}"
-            );
-            answers.insert((status, error_code(&body), message(&body)));
+            assert_malformed_arn_refusal(&case, member, &value, status, &body);
+            if member.reported_member().is_none() {
+                answers.insert((status, error_code(&body), message(&body)));
+            }
         }
     }
 
+    // On the members this service states its one FIXED sentence for, the answer is that
+    // sentence whichever member was called and whatever value it was given.
     assert_eq!(
         answers.len(),
         1,
-        "the malformed-ARN answer varied with the member or the value: {answers:?}"
+        "the fixed malformed-ARN answer varied with the member or the value: {answers:?}"
     );
 }
 
@@ -995,20 +1090,7 @@ async fn an_arn_outside_the_members_modelled_grammar_is_the_malformed_arn_refusa
             "case {case:?}: this row is only about members whose ARN grammar the model declares"
         );
         let (status, body) = call_with_arn(&harness, member, &value).await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with {body:?}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "ValidationException",
-            "case {case:?}: wrong error code in {body:?}"
-        );
-        assert_eq!(
-            message(&body),
-            state::INVALID_ARN_MESSAGE,
-            "case {case:?}: wrong malformed-ARN message in {body:?}"
-        );
+        assert_malformed_arn_refusal(&case, member, &value, status, &body);
     }
 }
 
@@ -1103,8 +1185,11 @@ async fn create_identity_source(harness: &Harness, instance_arn: &str) -> (u16, 
         .await
 }
 
-/// The malformed-ARN refusal as a CLIENT reads it: 400, `ValidationException`, and the
-/// one sentence on the member the model declares.
+/// The one-sentence malformed-ARN refusal as a CLIENT reads it: 400,
+/// `ValidationException`, and [`state::INVALID_ARN_MESSAGE`] on the member the model
+/// declares — for the ARNs a request carries in its BODY, which are members of that class.
+/// [`assert_malformed_arn_refusal`] is the same assertion for a member whose wording
+/// depends on which class it belongs to.
 ///
 /// `ValidationException` declares exactly one member — `Message`, `@required`,
 /// `@length(max: 1000)`, with no `jsonName`
@@ -1136,22 +1221,25 @@ fn assert_modelled_malformed_arn(case: &str, status: u16, body: &Value) {
 }
 
 /// The answer to a value INSIDE its member's grammar, whatever else the service then says
-/// about it: it is not the malformed-ARN refusal.
+/// about it: it is neither wording of the malformed-ARN refusal.
 fn assert_not_malformed_arn(case: &str, status: u16, body: &Value) {
+    let message = message(body);
     assert!(
-        !(status == 400 && message(body) == state::INVALID_ARN_MESSAGE),
+        !(status == 400
+            && (message == state::INVALID_ARN_MESSAGE || message.starts_with(REPORT_ENVELOPE))),
         "case {case:?}: a value inside its member's grammar was refused as malformed: \
          {status} with {body:?}"
     );
 }
 
-/// Rule 3, part three: the sentence reaches the client on the MODELLED member, on every
-/// member of this service that carries an ARN.
+/// Rule 3, part three: the text reaches the client on the MODELLED member, on every
+/// member of this service that carries an ARN — whichever of the two wordings that member
+/// states.
 ///
 /// The rows cross every ARN-carrying member — the twelve a request puts in a URI label
 /// ([`ARN_MEMBERS`]) and the two it carries in its body (`PolicyReference$PolicyArn` and
 /// `IamIdentityCenter$InstanceArn`) — with values that are no ARN at all, so the whole
-/// class is driven through one and the same answer.
+/// class is driven through the same member.
 #[tokio::test]
 async fn the_malformed_arn_refusal_publishes_its_message_on_the_modelled_member() {
     let harness = Harness::new();
@@ -1160,7 +1248,7 @@ async fn the_malformed_arn_refusal_publishes_its_message_on_the_modelled_member(
         for (row, value) in values_that_are_not_arns() {
             let case = format!("{member:?} / {row}");
             let (status, body) = call_with_arn(&harness, member, &value).await;
-            assert_modelled_malformed_arn(&case, status, &body);
+            assert_malformed_arn_refusal(&case, member, &value, status, &body);
         }
     }
 
@@ -1325,7 +1413,7 @@ async fn an_arn_at_its_members_length_maximum_is_accepted_and_one_past_it_is_ref
         if inside {
             assert_not_malformed_arn(&case, status, &body);
         } else {
-            assert_modelled_malformed_arn(&case, status, &body);
+            assert_malformed_arn_refusal(&case, member, &value, status, &body);
         }
     }
 
@@ -1550,7 +1638,7 @@ async fn an_arn_inside_its_members_character_length_bound_is_accepted_whatever_i
         if inside {
             assert_not_malformed_arn(&case, status, &body);
         } else {
-            assert_modelled_malformed_arn(&case, status, &body);
+            assert_malformed_arn_refusal(&case, member, &value, status, &body);
         }
     }
 

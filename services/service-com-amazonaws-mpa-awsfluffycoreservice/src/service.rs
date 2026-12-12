@@ -212,8 +212,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // PERMITTED caller's bad request.
         //
         // This service rewords NOTHING here, and the malformed Amazon Resource
-        // Name — the one class it does state a fixed sentence for
-        // ([`crate::state::INVALID_ARN_MESSAGE`]) — is deliberately not reworded
+        // Name — the one class it does state its own text for
+        // ([`crate::state::INVALID_ARN_MESSAGE`] for most members, the
+        // per-member constraint report
+        // [`crate::state::addressed_arn::malformed_approval_team_arn`] for the
+        // ones that address an approval team) — is deliberately not reworded
         // here either, because this seam cannot publish it where the model says
         // it goes. A refusal this seam words is rendered by the protocol's
         // pre-handler envelope, which writes the message under a key of its own

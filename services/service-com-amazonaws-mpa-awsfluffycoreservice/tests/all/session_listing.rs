@@ -21,8 +21,9 @@
 //!   empty string, which states no question any more than leaving the member out does.
 //! * the ARN-addressed boundary every read of this service shares: an ARN outside the
 //!   caller's account is refused 403 BEFORE the lookup, a team this store does not hold
-//!   is 404 with the one not-found sentence, and a value that is not a well-formed MPA
-//!   ARN is refused 400 with `state::INVALID_ARN_MESSAGE`.
+//!   is 404 with the one not-found sentence, and a value outside `ApprovalTeamArn`'s
+//!   `@pattern` is refused 400 with the constraint violation reported for the
+//!   `approvalTeamArn` member.
 //! * a read changes nothing: two identical listings agree.
 //!
 //! The tables span the class each rule generalises over (session count, page size, which
@@ -1104,7 +1105,8 @@ async fn the_team_arn_earns_the_account_existence_or_form_answer() {
     }
 
     // `ApprovalTeamArn` carries the modelled ARN pattern, so a value of another form is
-    // refused as malformed — with the one sentence this service states for the class.
+    // refused as malformed — reported as the constraint violation of THIS member, naming
+    // it and the expression its value had to satisfy.
     for (case, arn) in [
         ("not an ARN at all", "not-an-arn-at-all".to_string()),
         (
@@ -1132,7 +1134,12 @@ async fn the_team_arn_earns_the_account_existence_or_form_answer() {
         );
         assert_eq!(
             message(&body),
-            state::INVALID_ARN_MESSAGE,
+            format!(
+                "1 validation error detected: Value '{arn}' at 'approvalTeamArn' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 arn:aws(-[^:]+)?:mpa:[a-z0-9-]{{1,20}}:[0-9]{{12}}:approval-team/\
+                 [a-zA-Z0-9._-]+"
+            ),
             "case {case:?}: wrong refusal wording in {body:?}"
         );
     }

@@ -233,6 +233,10 @@
 //! * [`resource_not_found`] — the one message every ARN-addressed resource lookup in
 //!   this service answers with ([`RESOURCE_NOT_FOUND_MESSAGE`]), for the resources whose
 //!   existence it does report.
+//! * [`required_resource_not_found`] — the message an operation whose work REQUIRES a
+//!   resource answers when that resource is not recorded
+//!   ([`REQUIRED_RESOURCE_NOT_FOUND_MESSAGE`]), which the recordings keep distinct from
+//!   the sentence above.
 //! * [`access_denied`] / [`ACCESS_DENIED_MESSAGE`] — the one message a lookup whose
 //!   resource's existence this service does NOT disclose is refused with.
 //! * [`tagged_resource_not_found`] — the tag family's not-found, whose message IS the
@@ -243,6 +247,10 @@
 //!   [`screen_resource_arn`] for `ResourceArn`, and through [`addressed_arn`] for every
 //!   member whose grammar the model does declare. [`addressed_arn`] says why that class is
 //!   never left to the framework's constraint boundary.
+//! * [`addressed_arn::malformed_approval_team_arn`] — the refusal the members that ADDRESS
+//!   AN APPROVAL TEAM answer a value outside their `@pattern` with instead: the standard
+//!   constraint-violation report, naming the member and the expression its value had to
+//!   satisfy.
 //! * [`invalid_identity_source_arn`] / [`INVALID_IDENTITY_SOURCE_ARN_MESSAGE`] — the one
 //!   message the two operations ADDRESSED BY an identity source's ARN refuse a value that
 //!   addresses none with ([`addresses_identity_source`], raised in the order
@@ -4597,11 +4605,40 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource does not ex
 /// The `ResourceNotFoundException` an ARN-addressed lookup answers with when nothing is
 /// recorded under the ARN it was given: 404, and [`RESOURCE_NOT_FOUND_MESSAGE`].
 ///
-/// The tag family is the one exception — see [`tagged_resource_not_found`].
+/// The tag family is one exception — see [`tagged_resource_not_found`] — and an operation
+/// that REQUIRES a resource it does not report on the other
+/// ([`required_resource_not_found`]).
 #[must_use]
 pub fn resource_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
+
+/// The message an operation answers when a resource the REQUEST NEEDS, rather than the one
+/// it reports on, does not exist.
+///
+/// `ResourceNotFoundException$Message` is `@required` with `@length(max: 1000)` and the
+/// model fixes no text for it, so the rule is RECORDED behaviour: it distinguishes "a
+/// resource this request needs does not exist" from "the resource you addressed does not
+/// exist" ([`RESOURCE_NOT_FOUND_MESSAGE`]), which is what the ARN-addressed lookups answer
+/// for the very same ARN. Like that one it is wholly FIXED text: no part of it comes from
+/// the request, the ARN is not echoed and the member is not named.
+pub const REQUIRED_RESOURCE_NOT_FOUND_MESSAGE: &str =
+    "A resource required to fulfill this request does not exist.";
+
+/// The `ResourceNotFoundException` (404) an operation whose work REQUIRES a resource
+/// answers when that resource is not recorded: [`REQUIRED_RESOURCE_NOT_FOUND_MESSAGE`].
+///
+/// Raised by `StartApprovalTeamBaseline`, whose `Arn` names the team a session is minted
+/// FOR rather than a resource it reports: it is a prerequisite of the write, and that
+/// operation is recorded wording it so. An operation that merely LOOKS a resource up —
+/// `GetApprovalTeam`, `ListSessions`, `StartActiveApprovalTeamDeletion`,
+/// `ListPolicyVersions`, `GetResourcePolicy` — answers [`resource_not_found`] instead.
+#[must_use]
+pub fn required_resource_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: REQUIRED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
 }
 
@@ -4620,15 +4657,17 @@ pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundExceptio
     }
 }
 
-/// The one message this service refuses a malformed Amazon Resource Name with.
+/// The one message this service refuses a malformed Amazon Resource Name with on the
+/// members whose recorded refusal names neither the member nor the grammar.
 ///
 /// `ValidationException$Message` is `@required` and the model fixes no text for it, so
 /// the rule is RECORDED behaviour: a value that is not a well-formed MPA ARN is refused
-/// with 400 `ValidationException` and this one sentence, on every member that carries an
-/// ARN (`CancelSession$SessionArn` and `GetPolicyVersion$PolicyVersionArn` as much as the
-/// `ResourceArn` of the tag family, `GetResourcePolicy` and `ListResourcePolicies`). It
-/// names neither the member nor the grammar: the malformed-ARN class is one service-level
-/// rule, not a per-member constraint report.
+/// with 400 `ValidationException` and this one sentence on `CancelSession$SessionArn` and
+/// `GetPolicyVersion$PolicyVersionArn` as much as on the `ResourceArn` of the tag family,
+/// `GetResourcePolicy` and `ListResourcePolicies`. The members that ADDRESS AN APPROVAL
+/// TEAM are the one class recorded otherwise — they report the constraint violation per
+/// member ([`addressed_arn::malformed_approval_team_arn`]) — so the sentence is this
+/// service's wording for the rest of the class rather than for all of it.
 pub const INVALID_ARN_MESSAGE: &str = "Invalid Resource Arn";
 
 /// The `ValidationException` (400) a member that should carry an ARN and does not is
