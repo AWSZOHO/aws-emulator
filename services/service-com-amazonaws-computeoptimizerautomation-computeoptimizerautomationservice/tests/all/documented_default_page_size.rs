@@ -190,11 +190,15 @@ fn member_account_ids(n: usize) -> Vec<String> {
 ///
 /// A test PRECONDITION written where the Organizations control plane writes it —
 /// the root and the OUs are records THAT service owns, which this one only reads
-/// (`state::OrganizationHierarchy`) — so this suite needs no second service
-/// mounted to give `ListOrganizationalUnits` a hierarchy to report. The OU ids,
-/// paths and ARNs are minted by that store's own writers, so the fixture
-/// describes a hierarchy `CreateOrganizationalUnit` could have produced.
-fn seed_organization_with_units(
+/// (`state::OrganizationHierarchy`) — so a suite needs no second service mounted
+/// to give `ListOrganizationalUnits` a hierarchy to report. The OU ids, paths and
+/// ARNs are minted by that store's own writers, so the fixture describes a
+/// hierarchy `CreateOrganizationalUnit` could have produced.
+///
+/// `pub(crate)` so the page-token suites seed the same hierarchy through this one
+/// writer rather than growing a copy of it
+/// ([`crate::shared_page_walk::emulator_with_a_fixture`]).
+pub(crate) fn seed_organization_with_units(
     engine: &Arc<engine::InMemoryEngine>,
     units: usize,
 ) -> Vec<String> {

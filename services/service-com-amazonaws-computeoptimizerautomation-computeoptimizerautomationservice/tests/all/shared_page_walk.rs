@@ -19,9 +19,11 @@
 //! listing that walked its own pages differently from its siblings fails here.
 //!
 //! The inventory the listings report over — Compute Optimizer's own analysis
-//! output, the enrollment of other accounts, and automation events — is not
-//! minted by any operation of this API, so it is seeded through the writers the
-//! sibling suites own; the automation rules are created over the wire.
+//! output, the enrollment of other accounts, automation events, and the
+//! organization hierarchy the organization listings read — is not minted by any
+//! operation of this API, so it is seeded through the writers the sibling suites
+//! own; the automation rules and the organization enrollment configurations are
+//! created over the wire.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::ops::types::RecommendedAction;
@@ -33,6 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::account_association::seed_enrollment;
 use crate::automation_events::{now_secs, seed as seed_events, stored_event};
 use crate::automation_rule_lifecycle::{call_ok, emulator_with_engine, is_next_token, minimal_rule};
+use crate::documented_default_page_size::seed_organization_with_units;
 use crate::recommended_actions::{record, stored as stored_action};
 
 /// The two `RecommendedActionType` values the model declares
@@ -63,6 +66,20 @@ const RULES: usize = 4;
 
 /// How many steps the fixture's first event carries.
 const STEPS: usize = 5;
+
+/// How many organizational units the fixture creates under the organization
+/// root, each carrying an organization enrollment configuration of its own. The
+/// nodes `ListOrganizationalUnits` pages are the root and these, so both
+/// organization listings are left more than one item and their walks span more
+/// than one page.
+const ORGANIZATIONAL_UNITS: usize = 3;
+
+/// The `OrganizationRuleMode` each seeded organization enrollment configuration
+/// carries (`smithy_query(query="shape",shape="OrganizationRuleMode")`): the one
+/// the fixture's member accounts already stand in, so the configurations give
+/// the organization listings something to report without moving any other
+/// listing's rows.
+const CONFIGURED_RULE_MODE: &str = state::ORGANIZATION_RULE_MODE_ANY_ALLOWED;
 
 /// A page size above every total the fixture leaves, and inside the smallest
 /// `maxResults` range this service models (`range(min: 1, max: 100)`), so one
@@ -124,10 +141,10 @@ fn step(index: usize) -> StoredStep {
 
 /// One paginated listing: the operation, the request that selects everything it
 /// reports, and the output member its page lands in.
-struct Listing {
-    operation: &'static str,
-    request: Value,
-    items: &'static str,
+pub(crate) struct Listing {
+    pub(crate) operation: &'static str,
+    pub(crate) request: Value,
+    pub(crate) items: &'static str,
 }
 
 /// The request both preview operations report the whole seeded inventory for.
@@ -145,9 +162,14 @@ fn preview_request() -> Value {
 
 /// Every paginated operation of this service: the four that page a filtered
 /// sequence of stored items, the three that page the groups a summary computed,
-/// the preview that pages a selected inventory, and the one that pages an
-/// event's steps.
-fn listings(event_id: &str) -> Vec<Listing> {
+/// the preview that pages a selected inventory, the one that pages an event's
+/// steps, and the two that page the organization — its nodes and the
+/// configurations stored on them.
+///
+/// The table is the model's own census of `@paginated` operations
+/// (`crate::paginated_operation_census` pins that), so a listing cannot escape
+/// the walk below by being absent from it.
+pub(crate) fn listings(event_id: &str) -> Vec<Listing> {
     vec![
         Listing {
             operation: "ListAccounts",
@@ -194,6 +216,16 @@ fn listings(event_id: &str) -> Vec<Listing> {
             request: json!({"eventId": event_id}),
             items: "automationEventSteps",
         },
+        Listing {
+            operation: "ListOrganizationalUnits",
+            request: json!({}),
+            items: "organizationalUnits",
+        },
+        Listing {
+            operation: "ListOrganizationEnrollmentConfigurations",
+            request: json!({}),
+            items: "organizationEnrollmentConfigurations",
+        },
     ]
 }
 
@@ -236,6 +268,23 @@ fn token_of(body: &Value, case: &str) -> Option<String> {
 /// report, and the id of the one event that carries steps.
 pub(crate) async fn emulator_with_a_fixture() -> (MultiServiceRouter, String) {
     let (router, engine) = emulator_with_engine();
+
+    // The organization the two organization listings report over: its root and
+    // the OUs beneath it are records the Organizations control plane owns, and
+    // the configuration on each OU is written over the wire, through the
+    // operation that owns it.
+    for unit_id in seed_organization_with_units(&engine, ORGANIZATIONAL_UNITS) {
+        call_ok(
+            &router,
+            "PutOrganizationEnrollmentConfiguration",
+            &json!({
+                "target": {"organizationalUnitId": unit_id},
+                "organizationRuleMode": CONFIGURED_RULE_MODE,
+            }),
+            "seed-configurations",
+        )
+        .await;
+    }
 
     for account_id in member_account_ids(MEMBER_ACCOUNTS) {
         seed_enrollment(

@@ -37,7 +37,11 @@ use super::enrollment_gate::{
 
 /// This service's model, as the crate ships it: the one statement of which
 /// operations exist.
-const MODEL: &str = include_str!(
+///
+/// `pub(crate)` so a suite that asserts a table against the model reads the same
+/// shipped bytes rather than embedding a second copy of them
+/// ([`crate::paginated_operation_census`]).
+pub(crate) const MODEL: &str = include_str!(
     "../../smithy-model/com-amazonaws-computeoptimizerautomation-computeoptimizerautomationservice.json"
 );
 
@@ -55,7 +59,10 @@ const OU: &str = "ou-abcd-33333333";
 
 /// Every operation the model's service shape binds, by the name the wire
 /// addresses it under, in ascending order.
-fn modelled_operations() -> Vec<String> {
+///
+/// `pub(crate)` so a suite that asserts a census of SOME of these against the
+/// model reads the bound operations through this one reader.
+pub(crate) fn modelled_operations() -> Vec<String> {
     let model: Value = serde_json::from_str(MODEL).expect("this service's model parses as JSON");
     let shapes = model["shapes"]
         .as_object()

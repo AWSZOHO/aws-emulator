@@ -128,8 +128,10 @@ async fn start_event(
 /// taken for a DIFFERENT query)`.
 ///
 /// The operations are the ones the model marks `@paginated`
-/// (`smithy_query(query="digest")`); `ListAccounts` takes no query at all, so a
-/// token not taken for its own walk is the same refusal as one it never issued.
+/// (`smithy_query(query="digest")`), all eleven of them, which
+/// [`crate::paginated_operation_census`] asserts this table against rather than
+/// against a sentence here; `ListAccounts` takes no query at all, so a token not
+/// taken for its own walk is the same refusal as one it never issued.
 pub(crate) fn paginated_operations(event_id: &str) -> Vec<(&'static str, Value, &'static str)> {
     let preview_selection = json!({
         "ruleType": "AccountRule",
@@ -180,6 +182,16 @@ pub(crate) fn paginated_operations(event_id: &str) -> Vec<(&'static str, Value, 
             "ListRecommendedActionSummaries",
             json!({}),
             "Member must be a token returned for the same filters",
+        ),
+        (
+            "ListOrganizationalUnits",
+            json!({}),
+            "Member must be a token returned for the same organizational unit ids",
+        ),
+        (
+            "ListOrganizationEnrollmentConfigurations",
+            json!({}),
+            "Member must be a token returned for the same target type",
         ),
     ]
 }
@@ -360,8 +372,9 @@ const UNDECODABLE_TOKENS: [&str; 6] = [
 
 /// The member each paginated operation reports its page in, as that operation's
 /// `@paginated(items: …)` names it
-/// (`smithy_query(query="operation",operation="ListAccounts,ListAutomationEvents,ListAutomationEventSteps,ListAutomationEventSummaries,ListAutomationRules,ListAutomationRulePreview,ListAutomationRulePreviewSummaries,ListRecommendedActions,ListRecommendedActionSummaries")`).
-const PAGE_ITEMS: [(&str, &str); 9] = [
+/// (`smithy_query(query="operation",operation="ListAccounts,ListAutomationEvents,ListAutomationEventSteps,ListAutomationEventSummaries,ListAutomationRules,ListAutomationRulePreview,ListAutomationRulePreviewSummaries,ListRecommendedActions,ListRecommendedActionSummaries,ListOrganizationalUnits,ListOrganizationEnrollmentConfigurations")`),
+/// asserted against the model itself in [`crate::paginated_operation_census`].
+pub(crate) const PAGE_ITEMS: [(&str, &str); 11] = [
     ("ListAccounts", "accounts"),
     ("ListAutomationEvents", "automationEvents"),
     ("ListAutomationEventSteps", "automationEventSteps"),
@@ -371,6 +384,11 @@ const PAGE_ITEMS: [(&str, &str); 9] = [
     ("ListAutomationRulePreviewSummaries", "previewResultSummaries"),
     ("ListRecommendedActions", "recommendedActions"),
     ("ListRecommendedActionSummaries", "recommendedActionSummaries"),
+    ("ListOrganizationalUnits", "organizationalUnits"),
+    (
+        "ListOrganizationEnrollmentConfigurations",
+        "organizationEnrollmentConfigurations",
+    ),
 ];
 
 /// The listings that report ONE aggregate row per selection, so their walk ends
@@ -406,7 +424,7 @@ fn page_items_member(operation: &str) -> &'static str {
 ///
 /// Driven on the rule itself over a table of token forms and offsets, so the
 /// three outcomes are pinned where they are decided rather than only through the
-/// nine handlers that map them to their own wording.
+/// eleven handlers that map them to their own wording.
 #[test]
 fn the_shared_page_entry_rule_answers_one_outcome_per_token_form() {
     // Two fingerprints this service really mints, differing only in the
@@ -460,7 +478,7 @@ fn the_shared_page_entry_rule_answers_one_outcome_per_token_form() {
 }
 
 /// Every paginated operation of this service enters its walk through that one
-/// rule, each supplying only its own wording: over the wire, on all nine, a
+/// rule, each supplying only its own wording: over the wire, on all eleven, a
 /// request with no token is served from the beginning, a token that does not
 /// decode is refused as one this operation never issued, a cursor taken for
 /// another query is refused with this operation's own requirement, and the

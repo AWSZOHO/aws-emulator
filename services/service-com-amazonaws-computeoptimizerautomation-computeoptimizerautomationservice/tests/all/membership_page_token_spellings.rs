@@ -17,13 +17,14 @@
 //!
 //! The table spans the class rather than one request: the member re-spelled (a
 //! preview's `recommendedActionTypes`, its `organizationScope.accountIds`, the
-//! filter list of each filtered listing), the kind of re-spelling (a permuted
-//! list, a repeated entry, reordered filters, a filter spelled twice) and the
-//! operation it is driven through — every paginated listing that takes such a
-//! member, the ones whose pages are the selected items and the ones that reduce
-//! them to one summary row alike. Each row is driven the way a client drives it:
-//! an awsJson1_0 `POST /` through the same [`MultiServiceRouter`] the emulator
-//! binary mounts.
+//! filter list of each filtered listing, the `organizationalUnitIds` the
+//! organization hierarchy listing selects by), the kind of re-spelling (a
+//! permuted list, a repeated entry, reordered filters, a filter spelled twice)
+//! and the operation it is driven through — every paginated listing that takes
+//! such a member, the ones whose pages are the selected items and the ones that
+//! reduce them to one summary row alike. Each row is driven the way a client
+//! drives it: an awsJson1_0 `POST /` through the same [`MultiServiceRouter`] the
+//! emulator binary mounts.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::state::caller_account_id;
@@ -42,6 +43,14 @@ const SNAPSHOT_AND_DELETE: &str = "SnapshotAndDeleteUnattachedEbsVolume";
 /// The model's only `ResourceType` value
 /// (`smithy_query(query="shape",shape="ResourceType")`).
 const EBS_VOLUME: &str = "EbsVolume";
+
+/// The listing whose membership-read member is a list of RESOURCE ids rather
+/// than of values a filter compares, as `(operation, the output member its page
+/// lands in)`: `organizationalUnitIds` is "the organizational unit (OU) or
+/// organization root IDs to return"
+/// (`smithy_query(query="doc",shape="ListOrganizationalUnitsRequest",member="organizationalUnitIds")`),
+/// read by membership against the hierarchy's own order.
+const ORGANIZATIONAL_UNITS: (&str, &str) = ("ListOrganizationalUnits", "organizationalUnits");
 
 /// Every paginated preview operation, as `(operation, the output member its page
 /// lands in)`. Both are driven for every preview row, so the two cannot drift
@@ -555,6 +564,190 @@ async fn a_token_taken_for_a_different_selection_is_still_refused() {
         .expect("the fixture enrolls at least one member account");
 
     for (selections, operation, issuing, other) in different_selections(&member_account) {
+        let case = format!("{operation}: {selections}");
+        let case = case.as_str();
+        let mut first = issuing.clone();
+        first["maxResults"] = json!(ONE_ITEM);
+        let first_page = call_ok(&router, operation, &first, case).await;
+        let token = token_of(&first_page, case).unwrap_or_else(|| {
+            panic!("case {case:?}: the first page must carry a token, got {first_page}")
+        });
+
+        let mut presented = other.clone();
+        presented["maxResults"] = json!(ONE_ITEM);
+        let message = assert_token_refused(
+            &router,
+            operation,
+            &presented,
+            &token,
+            token_requirement(operation),
+            case,
+        )
+        .await;
+        assert!(
+            !message.contains(&token),
+            "case {case:?}: the refusal must not echo the rejected token, got {message:?}"
+        );
+
+        // The same token on the selection that issued it is served, so the
+        // refusal above is the selection check and not a blanket rejection.
+        let mut resumed = first.clone();
+        resumed["nextToken"] = json!(token);
+        let (status, body) = call(&router, operation, &resumed).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the issuing selection must resume with its own token, got {status} and \
+             {body}"
+        );
+    }
+}
+
+/// A `ListOrganizationalUnits` request naming no `organizationalUnitIds`.
+fn every_node() -> Value {
+    json!({})
+}
+
+/// A `ListOrganizationalUnits` request selecting `ids`.
+fn selected_nodes(ids: &[String]) -> Value {
+    json!({ "organizationalUnitIds": ids })
+}
+
+/// The node ids the hierarchy listing reports, in the order it reports them.
+async fn reported_node_ids(router: &MultiServiceRouter, case: &str) -> Vec<String> {
+    let (operation, items) = ORGANIZATIONAL_UNITS;
+    whole_selection(router, operation, items, &every_node(), case)
+        .await
+        .iter()
+        .map(|node| {
+            node.get("organizationalUnitId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The same membership rule where the re-spelled member is a list of RESOURCE
+/// ids: `organizationalUnitIds` selects the nodes whose id is among them, in the
+/// hierarchy's own order, so permuting that list or repeating an entry names ONE
+/// selection and continues ONE walk.
+///
+/// The spellings span the kinds the table above spans for the other listings — a
+/// permuted list, a repeated entry, and both at once — over the whole selection
+/// and over a narrower one, so the rule is asserted on more than the request the
+/// fixture happens to make largest.
+#[tokio::test]
+async fn one_organizational_unit_selection_spelled_two_ways_continues_one_page_walk() {
+    let (router, _) = emulator_with_a_fixture().await;
+    let (operation, items) = ORGANIZATIONAL_UNITS;
+    let nodes = reported_node_ids(&router, operation).await;
+    assert!(
+        nodes.len() > 2,
+        "case {operation:?}: the fixture must leave this listing more than two nodes, so a \
+         narrower selection still spans more than one page, got {nodes:?}"
+    );
+    let narrower: Vec<String> = nodes[1..].to_vec();
+
+    // (case, one spelling of a selection, another spelling of the same one)
+    let mut rows: Vec<(String, Value, Value)> = Vec::new();
+    for (selection, which) in [(nodes.clone(), "every node"), (narrower, "some of the nodes")] {
+        let reversed: Vec<String> = selection.iter().rev().cloned().collect();
+        let repeated: Vec<String> = selection
+            .iter()
+            .rev()
+            .chain(selection.first())
+            .cloned()
+            .collect();
+        rows.push((
+            format!("{which}, the ids permuted"),
+            selected_nodes(&selection),
+            selected_nodes(&reversed),
+        ));
+        rows.push((
+            format!("{which}, an id repeated in a permuted list"),
+            selected_nodes(&selection),
+            selected_nodes(&repeated),
+        ));
+    }
+
+    for (spellings, one, other) in rows {
+        // Both directions: either spelling may be the one that minted the token
+        // the other resumes with.
+        for (first, resumed_with) in [(&one, &other), (&other, &one)] {
+            let case = format!("{operation}: {spellings}");
+            let case = case.as_str();
+            let expected = whole_selection(&router, operation, items, first, case).await;
+            assert!(
+                expected.len() > 1,
+                "case {case:?}: the selection must hold more than one node, so its first page \
+                 carries a token, got {expected:?}"
+            );
+            let also_expected =
+                whole_selection(&router, operation, items, resumed_with, case).await;
+            assert_eq!(
+                also_expected, expected,
+                "case {case:?}: the two spellings must select the same nodes; expected \
+                 {expected:?}, got {also_expected:?}"
+            );
+
+            let served =
+                walk_resuming_with(&router, operation, items, first, resumed_with, case).await;
+            assert_eq!(
+                served, expected,
+                "case {case:?}: a walk that switches spelling after its first page must serve the \
+                 selection exactly once, in order; expected {expected:?}, got {served:?}"
+            );
+        }
+    }
+}
+
+/// A token taken for a selection of NODES that really is different is refused
+/// with this listing's own requirement and without echoing the token, while the
+/// selection that issued it resumes with it.
+///
+/// The rows span the ways such a selection differs: a node dropped from it, a
+/// node added to it, and the whole hierarchy against a selection of part of it.
+#[tokio::test]
+async fn a_token_taken_for_a_different_organizational_unit_selection_is_refused() {
+    let (router, _) = emulator_with_a_fixture().await;
+    let (operation, _) = ORGANIZATIONAL_UNITS;
+    let nodes = reported_node_ids(&router, operation).await;
+    assert!(
+        nodes.len() > 2,
+        "case {operation:?}: the fixture must leave this listing more than two nodes, got {nodes:?}"
+    );
+
+    // (case, the request a token is taken under, the request it is then
+    // presented to)
+    //
+    // A request naming no ids is a different selection from one naming every
+    // node there is right now, not another spelling of it: the first reports
+    // whatever the hierarchy holds, including a node created after the token was
+    // minted, while the second reports the nodes it names and no other.
+    let rows: Vec<(String, Value, Value)> = vec![
+        (
+            "a node dropped from the selection".to_string(),
+            selected_nodes(&nodes),
+            selected_nodes(&nodes[1..]),
+        ),
+        (
+            "a node added to the selection".to_string(),
+            selected_nodes(&nodes[1..]),
+            selected_nodes(&nodes),
+        ),
+        (
+            "every node against a selection of some".to_string(),
+            every_node(),
+            selected_nodes(&nodes[1..]),
+        ),
+        (
+            "a selection of some against every node".to_string(),
+            selected_nodes(&nodes[1..]),
+            every_node(),
+        ),
+    ];
+
+    for (selections, issuing, other) in rows {
         let case = format!("{operation}: {selections}");
         let case = case.as_str();
         let mut first = issuing.clone();

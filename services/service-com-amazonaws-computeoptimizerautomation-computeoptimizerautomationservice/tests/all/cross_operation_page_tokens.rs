@@ -4,7 +4,7 @@
 //! query it was taken with.
 //!
 //! Every paginated operation of this service
-//! (`smithy_query(query="digest")` marks nine of them `@paginated`) mints an
+//! (`smithy_query(query="digest")` marks eleven of them `@paginated`) mints an
 //! opaque `nextToken` that carries a fingerprint of the walk it resumes, and
 //! accepts a token only when that fingerprint is the one it would itself have
 //! minted. The operation is part of that fingerprint, so a token one listing
@@ -48,6 +48,11 @@ const SNAPSHOT_AND_DELETE: &str = "SnapshotAndDeleteUnattachedEbsVolume";
 /// The other `RecommendedActionType` the model declares
 /// (`smithy_query(query="shape",shape="RecommendedActionType")`).
 const UPGRADE: &str = "UpgradeEbsVolumeType";
+
+/// The `OrganizationTargetType` the fixture's stored configurations carry
+/// (`smithy_query(query="shape",shape="OrganizationTargetType")`): the target
+/// type a configuration on an OU or the organization root has.
+const ORGANIZATIONAL_UNIT_TARGET_TYPE: &str = "OrganizationalUnit";
 
 /// The page size that makes a listing with anything to report mint a token.
 const SMALLEST_PAGE: i32 = 1;
@@ -154,12 +159,13 @@ fn token_for(fingerprint: &str) -> String {
 /// The query members each listing of the table pages under, spanning the shapes
 /// of query this service's listings have: none at all, a filter list (absent and
 /// present), a filter list with a time window, the id of the single resource
-/// whose children are paged, and the derived selection of a rule preview.
+/// whose children are paged, the derived selection of a rule preview, the set of
+/// node ids a selection names, and a target type.
 ///
 /// Every paginated operation of the service has a row
-/// (`the_fingerprint_table_names_every_paginated_operation` pins that), so the
-/// fingerprint rule is asserted on all of them and not only on the listings whose
-/// query is a filter list.
+/// (`the_fingerprint_table_names_every_paginated_operation` pins that against
+/// the model itself), so the fingerprint rule is asserted on all of them and not
+/// only on the listings whose query is a filter list.
 fn fingerprint_rows(event_id: &str) -> Vec<Row> {
     let rule_filters = vec![Filter {
         name: "Status".to_string(),
@@ -262,7 +268,7 @@ fn fingerprint_rows(event_id: &str) -> Vec<Row> {
             "recommended-action-summaries-unfiltered",
             "ListRecommendedActionSummaries",
             json!({}),
-            &(Vec::<RecommendedActionFilter>::new(), no_units),
+            &(Vec::<RecommendedActionFilter>::new(), no_units.clone()),
         ),
         Row::with_operation_bound(
             "preview-of-one-action-type",
@@ -277,6 +283,30 @@ fn fingerprint_rows(event_id: &str) -> Vec<Row> {
             preview_request,
             &preview_selection,
             preview_bound("ListAutomationRulePreviewSummaries"),
+        ),
+        // The organization listings: one pages the hierarchy's nodes under the
+        // SET of ids a request selects (`crate::state::canonical_membership` of
+        // `organizationalUnitIds`, which a request naming none leaves absent),
+        // the other pages the stored configurations under the one target type
+        // its query carries — absent and present, because that member is what
+        // separates two walks of it.
+        Row::new(
+            "organizational-units",
+            "ListOrganizationalUnits",
+            json!({}),
+            &no_units,
+        ),
+        Row::new(
+            "organization-enrollment-configurations",
+            "ListOrganizationEnrollmentConfigurations",
+            json!({}),
+            &None::<String>,
+        ),
+        Row::new(
+            "organization-enrollment-configurations-of-one-target-type",
+            "ListOrganizationEnrollmentConfigurations",
+            json!({"targetType": ORGANIZATIONAL_UNIT_TARGET_TYPE}),
+            &Some(ORGANIZATIONAL_UNIT_TARGET_TYPE.to_string()),
         ),
     ]
 }
@@ -444,6 +474,11 @@ fn listings_over_one_query_are_separated_by_the_issuing_operation() {
 /// so each one's token check is asserted to need the issuing operation in the
 /// fingerprint — a listing added later, or one that went back to binding its
 /// query alone, cannot escape the cases above by being absent from the table.
+///
+/// The operations are read from the MODEL's own `@paginated` census
+/// ([`crate::paginated_operation_census::modelled_paginated_operations`]) rather
+/// than from another table of this crate, so a listing absent from every table
+/// here is what fails.
 #[test]
 fn the_fingerprint_table_names_every_paginated_operation() {
     // An event id of the modelled `EventId` form (`^[0-9A-Za-z]{16}$`): the
@@ -451,7 +486,7 @@ fn the_fingerprint_table_names_every_paginated_operation() {
     const AN_EVENT_ID: &str = "Ev0000000000000b";
     let rows = fingerprint_rows(AN_EVENT_ID);
 
-    for (operation, _, _) in paginated_operations(AN_EVENT_ID) {
+    for (operation, _) in crate::paginated_operation_census::modelled_paginated_operations() {
         assert!(
             rows.iter().any(|row| row.operation == operation),
             "case {operation:?}: every paginated operation needs a fingerprint row, and the table \
