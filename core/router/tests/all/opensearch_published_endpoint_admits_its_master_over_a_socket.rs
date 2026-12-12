@@ -33,11 +33,9 @@
 //! the cross-service target. Every call travels the wire: the control plane through the
 //! router's front door, each with a real SigV4 signature, and the data plane through a real
 //! TLS connection to the `host:port` this emulator serves the domain at, which is the one thing
-//! calling the handler directly cannot show. `DomainStatus$Endpoint` itself publishes the host
-//! NAME that socket answers for and carries no port (`ServiceUrl` is a DNS host name), so the
-//! port the core assigned is read off the domain's own record
-//! ([`served_domain_authority`]) — the way a client in this process reaches a plane whose
-//! published member is a name.
+//! calling the handler directly cannot show. That address is what `DomainStatus$Endpoint`
+//! itself publishes, and it is read off the domain's own record here
+//! ([`served_domain_authority`]) so a case compares the published member against it.
 //!
 //! Every wait is for a CONDITION and never for a span: the domain is read again until it
 //! publishes an address it is done processing or a generous deadline passes, so nothing here
@@ -102,8 +100,8 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 /// The `host:port` this emulator SERVES `domain`'s data plane at: the address of the listener
 /// the core opened for the domain, read out of the shared engine's own store.
 ///
-/// `DomainStatus$Endpoint` publishes a host NAME and carries no port, so a client that opens a
-/// real connection reads the port the core assigned here. `pub(crate)` so the sibling suite
+/// It is what `DomainStatus$Endpoint` publishes, and so the address a client that opens a real
+/// connection dials. `pub(crate)` so the sibling suite
 /// that dials a domain's data plane reads it through this one spelling rather than keeping a
 /// second copy.
 pub(crate) fn served_domain_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
@@ -763,17 +761,22 @@ async fn the_published_endpoint_serves_its_master_whichever_credential_signs_the
     let mut served_addresses: Vec<String> = Vec::new();
     for row in &rows {
         let endpoint = published_domain(&router, &published, row.domain, &row.master).await;
-        // What a client is handed is a NAME: `ServiceUrl` is a DNS host name, so the value
-        // carries no port and never a host of AWS's that resolves nowhere near this process.
-        assert!(
-            !endpoint.contains("amazonaws.com")
-                && !endpoint.contains(':')
-                && endpoint.contains('.'),
-            "case {:?}: expected the host name this emulator answers for, got {endpoint:?}",
+        // The `host:port` that address is SERVED at, which is what a real socket is opened to.
+        let served = served_domain_authority(&engine, row.domain);
+        // What a client is handed is an address it can OPEN A CONNECTION to: the address this
+        // emulator serves that domain at, never a host of AWS's that resolves nowhere near
+        // this process.
+        assert_eq!(
+            endpoint, served,
+            "case {:?}: expected the address this emulator serves the domain at, got \
+             {endpoint:?}",
             row.case
         );
-        // The `host:port` that name is ANSWERED at, which is what a real socket is opened to.
-        let served = served_domain_authority(&engine, row.domain);
+        assert!(
+            !endpoint.contains("amazonaws.com"),
+            "case {:?}: a host Amazon Web Services serves is never published, got {endpoint:?}",
+            row.case
+        );
         for shape in &REQUEST_SHAPES {
             // A fresh index per request shape, so the writes of one shape are not the repeats
             // of another's: what is under test is the admission, not an index's own conflict.

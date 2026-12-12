@@ -94,7 +94,9 @@ impl Row {
     /// The `Item` member this row's slot must carry: the map it projected to wherever that map
     /// holds a pair, and no member at all wherever the read came to none.
     fn member(&self) -> Option<&Value> {
-        self.reported.as_ref()
+        self.reported
+            .as_ref()
+            .filter(|projected| projected.as_object().is_some_and(|pairs| !pairs.is_empty()))
     }
 }
 

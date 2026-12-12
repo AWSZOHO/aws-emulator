@@ -4,14 +4,14 @@
 //!
 //! `DomainStatus$Endpoint` is "the domain-specific endpoint used to submit index, search, and
 //! data upload requests to the domain": not a label a caller reads back, but the endpoint a
-//! client is CONFIGURED with. AWS publishes a bare HOST NAME there — no scheme, no port and no
-//! path — so a client takes that value as a name: it resolves it, it signs it, it hands it to
-//! an OpenSearch client as `hosts=[{'host': <endpoint>, …}]`, and it points a `CNAME` at it.
-//! What this emulator publishes instead is the address a client of it can really open a
-//! connection to ([`super::Domain::published_endpoint`]), and the name AWS's own labels form
-//! over the zone this emulator may announce in ([`super::Domain::announced_host`]) is ANSWERED
-//! beside it — here, and at the front door, which resolves a request by the host it carries
-//! ([`crate::service::domain_rest`]).
+//! client is CONFIGURED with — it resolves it, it dials it, it hands it to an OpenSearch client
+//! as `hosts=[{'host': <endpoint>, …}]`. AWS publishes a host name there because every AWS
+//! client resolves AWS's own zones; a name this emulator minted in a zone of its own resolves
+//! to nothing on the machine a client runs on, so what is published here is the ADDRESS this
+//! module opens for the domain ([`super::Domain::published_endpoint`]), and the name AWS gives
+//! the endpoint and the one this emulator announces beside it
+//! ([`super::published_domain_host`]) are served too, host-style, at the front door
+//! ([`crate::service::domain_rest`]) for a client that does resolve them.
 //!
 //! A domain gets a listener of ITS OWN, opened through the core
 //! (`engine.listeners().tcp(..)`, which owns the socket, the bind interface, the TLS, the
@@ -19,10 +19,10 @@
 //! the domain and the whole path of a request stays the client's. The HTTP/1.1 the client then
 //! speaks on that connection is framed by the `hyper` server on the decrypted stream
 //! ([`http_wire`]), which is what lets this address ADMIT the requests a client sends it
-//! concurrently — a bulk load from several threads — rather than shedding them. The address
-//! the core assigned it is a SECOND address the same surface answers at, beside the one the
-//! control plane publishes, and it is read off the domain's record
-//! ([`super::Domain::plane_authority`]) by a caller in this process that opens a connection.
+//! concurrently — a bulk load from several threads — rather than shedding them. The port the
+//! core assigned it is part of the address a client dials, so it is part of the published
+//! member, and it is read off the domain's record ([`super::Domain::plane_authority`]) by
+//! every reader of it.
 //!
 //! The handle lives in
 //! [`super::ComAmazonawsOpensearchAmazonopensearchserviceState::domain_planes`] under the
@@ -37,8 +37,9 @@
 //! diverge in what they serve.
 //!
 //! An emulator that can open no listener at all (a host driving it on a runtime with no IO)
-//! leaves the domain with no socket of its own, and the name it publishes keeps being answered
-//! at the front door, so a domain is never left reporting an endpoint nothing serves.
+//! leaves the domain with no socket of its own, and what it publishes is then the front door's
+//! own address with the domain named in its path, so a domain is never left reporting an
+//! endpoint nothing serves.
 //!
 //! # Who answers at the endpoint
 //!

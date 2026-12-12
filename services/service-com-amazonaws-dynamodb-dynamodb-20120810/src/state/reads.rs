@@ -103,3 +103,71 @@ pub fn selected_item_response_item(projected: Option<Item>) -> Option<Item> {
     projected
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AttributeValue;
+
+    /// A map of `count` name-value pairs, so a case states how many pairs a read came to rather
+    /// than one fixed item.
+    fn pairs(count: usize) -> Item {
+        (0..count)
+            .map(|at| (format!("attr{at}"), AttributeValue::S(format!("v{at}"))))
+            .collect()
+    }
+
+    /// The names a reported map holds, sorted — what a case compares, because an
+    /// `AttributeValue` is a union the model declares no equality on.
+    fn names(reported: Option<&Item>) -> Option<Vec<String>> {
+        reported.map(|pairs| {
+            let mut names: Vec<String> = pairs.keys().cloned().collect();
+            names.sort();
+            names
+        })
+    }
+
+    /// RULE: what a single-item read reports of an addressed item and what a `TransactGetItems`
+    /// slot carries differ on exactly one condition — the map with NOTHING in it. The single-item
+    /// reader reports that map, because its member says whether the key held an item; a slot of
+    /// that envelope carries its member only where the get came to at least one
+    /// PAIR, because what the envelope states of a slot with nothing to report is about the
+    /// object.
+    ///
+    /// The cases span what the rule generalises over: a key that held no item, an item that
+    /// projected to no pair, and items that projected to one pair and to several.
+    #[test]
+    fn a_transactional_slot_carries_its_member_only_for_a_read_that_came_to_a_pair() {
+        // (case, how many pairs the single-item read came to, whether the slot carries a member)
+        let cases: [(&str, Option<usize>, bool); 4] = [
+            ("a key that held no item", None, false),
+            (
+                "an item whose projection named no location of it",
+                Some(0),
+                false,
+            ),
+            ("an item that projected one pair", Some(1), true),
+            ("an item that projected several pairs", Some(4), true),
+        ];
+        for (case, came_to, carries) in cases {
+            let reported = came_to.map(pairs);
+            let slot = item_response_item(reported.clone());
+            let expected = carries.then(|| reported.clone().unwrap_or_default());
+            assert_eq!(
+                names(slot.as_ref()),
+                names(expected.as_ref()),
+                "case {case:?}: expected the slot to carry {:?}, got {:?}",
+                names(expected.as_ref()),
+                names(slot.as_ref())
+            );
+            // The single-item reader's own member is the map as it stands, which is the half of
+            // the pair of rules this one is read against.
+            assert_eq!(
+                names(reported_item(reported.clone(), None).as_ref()),
+                names(reported.as_ref()),
+                "case {case:?}: a single-item read reports the map it was handed, got {:?}",
+                names(reported.as_ref())
+            );
+        }
+    }
+}
+

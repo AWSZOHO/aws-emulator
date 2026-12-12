@@ -327,8 +327,9 @@ async fn a_slot_reports_what_the_single_item_read_of_its_key_reports() {
     for row in rows() {
         let held = holds_an_item(&router, &row).await;
         let reference = single_item_member(&router, &row).await;
-        // The reference reader states the two facts apart: a key that holds no item reports no
-        // member, and a projection that named nothing of an item it found reports the empty map.
+        // The reference reader states what the read came to: a key that holds no item reports no
+        // member at all, and a projection that named nothing of an item it found reports the map
+        // with nothing in it — which this envelope reports alike, as the slot with no member.
         assert_eq!(
             reference.is_some(),
             held,

@@ -467,19 +467,22 @@ async fn published_domain(
         let reported = read["DomainStatus"].clone();
         let endpoint = reported["Endpoint"].as_str().unwrap_or_default().to_string();
         if reported["Processing"].as_bool() == Some(false) && !endpoint.is_empty() {
-            // What a client is handed is a NAME: `ServiceUrl` is a DNS host name, so the value
-            // carries no port and never a host of AWS's that resolves nowhere near this
-            // process. The connection below is opened to the `host:port` this emulator answers
-            // that name at.
-            assert!(
-                !endpoint.contains("amazonaws.com")
-                    && !endpoint.contains(':')
-                    && endpoint.contains('.'),
-                "case DescribeDomain({domain:?}): expected the host name this emulator answers \
-                 for, got {endpoint:?}"
-            );
-            return crate::opensearch_published_endpoint_admits_its_master_over_a_socket::
+            // What a client is handed is an address it OPENS A CONNECTION to: the `host:port`
+            // this emulator serves that one domain at, never a host of AWS's that resolves
+            // nowhere near this process. The connection below is opened to that very value.
+            let served = crate::opensearch_published_endpoint_admits_its_master_over_a_socket::
                 served_domain_authority(engine, domain);
+            assert_eq!(
+                endpoint, served,
+                "case DescribeDomain({domain:?}): expected the address this emulator serves the \
+                 domain at, got {endpoint:?}"
+            );
+            assert!(
+                !endpoint.contains("amazonaws.com"),
+                "case DescribeDomain({domain:?}): a host Amazon Web Services serves is never \
+                 published, got {endpoint:?}"
+            );
+            return served;
         }
         assert!(
             Instant::now() < giving_up_at,

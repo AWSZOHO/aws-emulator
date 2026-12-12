@@ -55,12 +55,12 @@ pub struct Domain {
     /// The `host:port` of the LISTENER this emulator opened for this domain's own data plane
     /// ([`domain_plane`]), and `None` for a domain no listener could be opened for.
     ///
-    /// It is where this emulator SERVES the domain's data plane beside its front door: a
-    /// request opened there arrives on the domain's own socket, and the whole path of it stays
-    /// the client's ([`crate::service::domain_rest`]). What the control plane publishes is the
-    /// front door's own address with the domain named in its path
-    /// ([`Self::published_endpoint`]), which is the one address every reader of this record can
-    /// report whether or not a socket could be opened for the domain.
+    /// It is what the control plane PUBLISHES for the domain's public endpoint
+    /// ([`Self::published_endpoint`]): a request opened there arrives on the domain's own
+    /// socket, so the ADDRESS identifies the domain and the whole path of a request stays the
+    /// client's ([`crate::service::domain_rest`]). A domain no socket could be opened for falls
+    /// back to the front door's own address with the domain named in its path, so every reader
+    /// of this record reports an address a client can reach either way.
     pub plane_authority: Option<String>,
     /// The opaque id the hosts of a VPC-access domain's endpoints carry, minted once
     /// for the domain when it comes to hold `VPCOptions` and `None` while it holds
@@ -1159,17 +1159,24 @@ impl Domain {
     /// `DomainStatus$Endpoint`, "the domain-specific endpoint used to submit index, search,
     /// and data upload requests to the domain".
     ///
-    /// It is the address a client of this emulator can REACH the domain at
-    /// ([`published_domain_address`]), because a client builds its index, search and bulk
-    /// requests on the value it was handed and opens a connection to it. The host AWS names
+    /// It is the address a client of this emulator can REACH the domain at, because a client
+    /// builds its index, search and bulk requests on the value it was handed and opens a
+    /// connection to it: the `host:port` of the listener this emulator opened for THIS domain
+    /// ([`Self::plane_authority`]), which is an address of this machine, answers this domain's
+    /// whole REST surface at its root, and names one domain per address. The host AWS names
     /// this endpoint by ([`Self::endpoint`]) and the name this emulator announces beside it
-    /// ([`Self::announced_host`]) resolve to nothing this process listens on, so publishing
-    /// either would announce a data plane no client could reach, while the control plane
-    /// reported the domain as up.
+    /// ([`Self::announced_host`]) resolve to nothing a client's own resolver answers with a
+    /// port this process listens on, so publishing either would announce a data plane no client
+    /// could reach while the control plane reported the domain as up.
     ///
-    /// A record that never recorded an emulator endpoint falls back to that announced name
-    /// rather than to a path naming no host at all.
+    /// A domain no listener could be opened for publishes the front door's own address with the
+    /// domain named in the reserved path ([`published_domain_address`]) — still an address this
+    /// emulator answers that domain at — and a record that never recorded an emulator endpoint
+    /// either falls back to the announced name rather than to a path naming no host at all.
     pub fn published_endpoint(&self) -> String {
+        if let Some(authority) = self.plane_authority.clone() {
+            return authority;
+        }
         if self.published_at.is_empty() {
             return self.announced_host();
         }

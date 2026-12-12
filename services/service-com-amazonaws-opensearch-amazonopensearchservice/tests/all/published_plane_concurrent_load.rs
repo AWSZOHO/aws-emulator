@@ -12,11 +12,9 @@
 //! bulk ingest pipeline does — so the only answer a request may get instead is the engine's own
 //! JSON envelope, never a body belonging to no protocol.**
 //!
-//! `DomainStatus$Endpoint` itself publishes the address this emulator answers the domain at
-//! through its front door
-//! ([`super::published_domain_address::addresses_the_domains_plane`]), so the port of the
-//! domain's own socket is read off the domain's record — the way a client inside this
-//! process reaches the second address the same surface answers at.
+//! `DomainStatus$Endpoint` itself publishes the `host:port` of the domain's own socket
+//! ([`super::published_domain_address::addresses_the_domains_plane`]), which is read off the
+//! domain's record here — the address a client opens its connections to.
 //!
 //! The burst is deliberately WIDER than the number of request bodies the address reads at once
 //! (`emulator_server::listener_caps::MAX_HTTP_INFLIGHT`), so the case drives the admission
@@ -176,12 +174,12 @@ async fn concurrent_bulk_batches_on_the_published_address_are_all_served() {
     settled_domain(&emulator, DOMAIN).await;
     let published = published_endpoint(&emulator, DOMAIN, DOMAIN).await;
     assert!(
-        addresses_the_domains_plane(&published, DOMAIN),
+        addresses_the_domains_plane(&emulator, &published, DOMAIN),
         "case \"the published endpoint\": expected the address this emulator answers the domain \
          at, got {published:?}"
     );
-    // The `host:port` of the domain's OWN listener, a second address the same surface answers
-    // at, which is what a client in this process opens a connection to.
+    // That same `host:port` of the domain's OWN listener, which is what a client opens a
+    // connection to.
     let address = served_authority(&emulator, DOMAIN);
 
     // ONE request first, on its own connection: the address answers HTTP on the wire at all,

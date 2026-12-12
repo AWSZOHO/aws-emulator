@@ -189,9 +189,9 @@ impl Started {
     /// AUTHORITY of the published value is the host the request carries and signs and whatever
     /// the value carries after it is the prefix of the request path.
     ///
-    /// That authority is this emulator's own front door, which is what makes the published
-    /// value an address a client can really open a connection to; the front door resolves the
-    /// request to the domain its path names.
+    /// That authority is DIALLED as given — a real TLS connection to the `host:port` the
+    /// published value names, which is what makes it an address a client can really open a
+    /// connection to.
     fn at_endpoint(
         &self,
         endpoint: &str,
@@ -210,7 +210,7 @@ impl Started {
             &[]
         };
         let (status, text) = self.call(Sent {
-            authority: &self.front_door(),
+            authority: host,
             host,
             signing_name: "es",
             method,
@@ -383,20 +383,24 @@ fn a_deployed_audited_domain_is_usable_on_a_started_emulator() {
     );
 
     // The published value is an ADDRESS a client of this emulator can open a connection to:
-    // this process's own front door with the reserved path that names the domain behind it,
-    // and it serves the cluster's own banner for the domain the stack created.
-    let (published_authority, published_path) = endpoint
-        .split_once('/')
-        .unwrap_or_else(|| panic!("the deployment must publish a reachable address, got \
-                                  {endpoint:?}"));
-    assert_eq!(
-        published_authority,
-        started.front_door(),
-        "the deployment must publish this emulator's own endpoint, got {endpoint:?}"
-    );
+    // the `host:port` this process serves that one domain at, dialled as given, and it serves
+    // the cluster's own banner for the domain the stack created.
+    let (published_authority, published_path) = match endpoint.split_once('/') {
+        Some((authority, path)) => (authority, path),
+        None => (endpoint.as_str(), ""),
+    };
     assert!(
-        published_path.ends_with(domain.as_str()),
-        "the published address must name the domain in its path, got {endpoint:?}"
+        published_path.is_empty(),
+        "the deployment must publish an authority a client dials as given, got {endpoint:?}"
+    );
+    let published_port = published_authority
+        .rsplit_once(':')
+        .and_then(|(host, port)| port.parse::<u16>().ok().map(|port| (host, port)));
+    assert!(
+        published_port.is_some_and(|(host, port)| host == "127.0.0.1" && port != started.port()),
+        "the deployment must publish a port this emulator opened for the domain on its own \
+         loopback interface, got {endpoint:?} beside the front door {:?}",
+        started.front_door()
     );
     let (status, banner) = started.at_endpoint(&endpoint, "GET", "/", None);
     assert_eq!(

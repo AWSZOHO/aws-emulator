@@ -467,10 +467,10 @@ async fn a_domain_publishes_its_endpoint_host_and_the_software_its_engine_runs()
         let endpoint = status["Endpoint"].as_str().unwrap_or_else(|| {
             panic!("case {case:?}: expected an Endpoint, got {:?}", status["Endpoint"])
         });
-        // The address this emulator answers the domain at: this process's own endpoint with
-        // the reserved path that names this service's data plane and the domain behind it.
+        // The address this emulator answers the domain at: the `host:port` of the listener it
+        // opened for that one domain.
         assert!(
-            addresses_the_domains_plane(endpoint, &name),
+            addresses_the_domains_plane(&emulator, endpoint, &name),
             "case {case:?}: expected the address this emulator serves the domain's data \
              plane at, got {endpoint:?}"
         );

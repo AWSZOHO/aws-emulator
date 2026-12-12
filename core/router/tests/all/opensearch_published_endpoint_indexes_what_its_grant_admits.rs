@@ -344,7 +344,8 @@ async fn create_domain(router: &MultiServiceRouter, domain: &str, policy: &str) 
 }
 
 /// Wait until the control plane reports `domain` created with nothing in flight — the
-/// condition a client polls for — and answer the address it publishes for its data plane.
+/// condition a client polls for — and answer the address it publishes for its data plane: the
+/// `host:port` this emulator serves that one domain at, which a client dials as given.
 async fn published_endpoint(router: &MultiServiceRouter, domain: &str) -> String {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
@@ -353,11 +354,19 @@ async fn published_endpoint(router: &MultiServiceRouter, domain: &str) -> String
         if status["Created"].as_bool() == Some(true) && status["Processing"].as_bool() == Some(false)
         {
             let endpoint = status["Endpoint"].as_str().unwrap_or_default().to_string();
+            let (authority, path) = match endpoint.find('/') {
+                Some(end) => (&endpoint[..end], &endpoint[end..]),
+                None => (endpoint.as_str(), ""),
+            };
             assert!(
-                !endpoint.is_empty() && endpoint.ends_with(&format!("/{domain}")),
+                !endpoint.is_empty()
+                    && path.is_empty()
+                    && authority.rsplit(':').next().is_some_and(|port| {
+                        !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                    && !endpoint.contains("amazonaws.com"),
                 "setup DescribeDomain({domain:?}): expected the address the domain's data plane \
-                 answers on once it is up — this emulator's own endpoint with the domain named \
-                 in its path — got {}",
+                 answers on once it is up — the host:port this emulator serves it at — got {}",
                 read.summary()
             );
             return endpoint;

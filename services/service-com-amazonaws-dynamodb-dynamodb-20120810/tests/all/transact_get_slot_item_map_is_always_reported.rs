@@ -237,11 +237,11 @@ async fn every_slot_reports_the_item_map_its_own_get_came_to() {
 async fn every_position_and_count_reports_its_own_slot() {
     let router = seeded().await;
 
-    // A slot that retrieved nothing beside one that did, in every position of a two- and a
+    // A slot that came to no pair beside one that did, in every position of a two- and a
     // three-element transaction: each addresses its own key, because "Transaction requests cannot
     // include multiple operations on one item".
     let beside = Row {
-        case: "the neighbour, which retrieves its pair",
+        case: "the neighbour, which comes to its pair",
         table: SOLO,
         key: solo_key("beside"),
         projection: Some("note"),
@@ -250,7 +250,7 @@ async fn every_position_and_count_reports_its_own_slot() {
     // A second neighbour under its own key, so the three-element arrangement addresses three
     // distinct items.
     let beyond = Row {
-        case: "the second neighbour, which retrieves its pair",
+        case: "the second neighbour, which comes to its pair",
         table: SOLO,
         key: solo_key("beyond"),
         projection: Some("note"),

@@ -177,7 +177,7 @@ async fn each_domain_publishes_an_address_its_own_surface_answers_at() {
 
     for (domain, address) in &addresses {
         assert!(
-            addresses_the_domains_plane(address, domain),
+            addresses_the_domains_plane(&emulator, address, domain),
             "case {domain:?}: expected the address this emulator answers the domain at, got \
              {address:?}"
         );

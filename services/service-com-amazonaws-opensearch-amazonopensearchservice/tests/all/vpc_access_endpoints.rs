@@ -31,7 +31,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     ENDPOINTS_KEY_VPC, ENDPOINTS_KEY_VPC_DUALSTACK,
 };
 
-use super::domain_lifecycle::{Emulator, SETTLE_WAIT};
+use super::domain_lifecycle::{settled_domain, Emulator};
 
 /// The Region every request of this suite is signed for, and so the one the hosts a
 /// domain publishes name.
@@ -214,7 +214,13 @@ fn host_id(host: &str, tail: &str, case: &str) -> String {
 /// the same reason the key-set assertion below sorts. The hosts are answered in key
 /// order so a caller comparing two reads compares their CONTENTS and not the order one
 /// serialization happened to put them in.
-fn assert_rule(status: &Value, row: &Row, name: &str, case: &str) -> Vec<(String, String)> {
+fn assert_rule(
+    emulator: &Emulator,
+    status: &Value,
+    row: &Row,
+    name: &str,
+    case: &str,
+) -> Vec<(String, String)> {
     let mut published = endpoints(status, case);
     published.sort();
     let mut keys: Vec<&str> = published.iter().map(|(key, _)| key.as_str()).collect();
@@ -228,14 +234,14 @@ fn assert_rule(status: &Value, row: &Row, name: &str, case: &str) -> Vec<(String
 
     if row.endpoints_keys.is_empty() {
         // A domain reached on a public endpoint publishes that address and no map. The value
-        // is the ADDRESS this emulator answers the domain at: this process's own endpoint with
-        // the reserved path that names this service's data plane and the domain behind it,
-        // because a client opens a connection to what it was handed.
+        // is the ADDRESS this emulator answers the domain at: the `host:port` of the listener
+        // it opened for that one domain, because a client opens a connection to what it was
+        // handed.
         let endpoint = status["Endpoint"].as_str().unwrap_or_else(|| {
             panic!("case {case:?}: expected a public Endpoint, got {:?}", status["Endpoint"])
         });
         assert!(
-            super::published_domain_address::addresses_the_domains_plane(endpoint, name),
+            super::published_domain_address::addresses_the_domains_plane(emulator, endpoint, name),
             "case {case:?}: expected the address this emulator answers the domain's data \
              plane at, got {endpoint:?}"
         );
@@ -332,9 +338,10 @@ async fn a_domain_publishes_the_hosts_its_access_mode_gives_it() {
             created.status, created.body
         );
         // A domain is still being provisioned when the create answers, so it publishes no
-        // address yet; the hosts its access mode gives it appear once it is up.
+        // address yet; the hosts its access mode gives it appear once it is up, which is the
+        // CONDITION this waits for rather than a span.
         assert_no_published_address(&created.body["DomainStatus"], case);
-        tokio::time::sleep(SETTLE_WAIT).await;
+        settled_domain(&emulator, &name).await;
 
         let read = emulator.describe(&name).await;
         assert_eq!(
@@ -342,12 +349,12 @@ async fn a_domain_publishes_the_hosts_its_access_mode_gives_it() {
             "case {case:?}: expected 200 from DescribeDomain, got {} with {:?}",
             read.status, read.body
         );
-        let minted = assert_rule(&read.body["DomainStatus"], row, &name, case);
+        let minted = assert_rule(&emulator, &read.body["DomainStatus"], row, &name, case);
 
         // A read does not change what the next caller sees: the hosts a domain publishes
         // are the same on every later read.
         let settled = emulator.describe(&name).await;
-        let settled = assert_rule(&settled.body["DomainStatus"], row, &name, case);
+        let settled = assert_rule(&emulator, &settled.body["DomainStatus"], row, &name, case);
         assert_eq!(
             settled, minted,
             "case {case:?}: the hosts a domain publishes are stable across reads: {minted:?} \
@@ -397,9 +404,11 @@ async fn moving_a_domain_into_a_vpc_moves_where_its_hosts_are_published() {
         public.case, created.status, created.body
     );
     assert_no_published_address(&created.body["DomainStatus"], public.case);
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // Waits for the CONDITION a client polls for — the domain reporting itself created with
+    // nothing in flight — rather than for the provisioning span.
+    settled_domain(&emulator, name).await;
     let up = emulator.describe(name).await;
-    assert_rule(&up.body["DomainStatus"], &public, name, public.case);
+    assert_rule(&emulator, &up.body["DomainStatus"], &public, name, public.case);
 
     let vpc_options = json!({
         "SubnetIds": ["subnet-00000000000000009"],
@@ -421,6 +430,7 @@ async fn moving_a_domain_into_a_vpc_moves_where_its_hosts_are_published() {
     );
     let after_dry = emulator.describe(name).await;
     assert_rule(
+        &emulator,
         &after_dry.body["DomainStatus"],
         &public,
         name,
@@ -436,8 +446,10 @@ async fn moving_a_domain_into_a_vpc_moves_where_its_hosts_are_published() {
         in_vpc.case, applied.status, applied.body
     );
     let read = emulator.describe(name).await;
-    let moved = assert_rule(&read.body["DomainStatus"], &in_vpc, name, in_vpc.case);
-    tokio::time::sleep(SETTLE_WAIT).await;
+    let moved = assert_rule(&emulator, &read.body["DomainStatus"], &in_vpc, name, in_vpc.case);
+    // The change the update started settles on the same condition, polled rather than slept
+    // through.
+    settled_domain(&emulator, name).await;
 
     // A later change to something else leaves the hosts the domain published where
     // they were: the id is minted once for the domain, not per call.
@@ -451,6 +463,7 @@ async fn moving_a_domain_into_a_vpc_moves_where_its_hosts_are_published() {
     );
     let read = emulator.describe(name).await;
     let still = assert_rule(
+        &emulator,
         &read.body["DomainStatus"],
         &in_vpc,
         name,

@@ -13,7 +13,7 @@
 //! no item. The single-item
 //! reader states what each read came TO in its own member ("If there is
 //! no matching item, GetItem does not return any data and there will be no Item element in the
-//! response"), so it is the reference the map in every slot is held to.
+//! response"), so it is the reference the pairs in every slot are held to.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that

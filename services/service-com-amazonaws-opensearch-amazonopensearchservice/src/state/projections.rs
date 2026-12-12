@@ -369,8 +369,8 @@ pub const DOMAIN_ENDPOINT_LABEL: &str = "search";
 /// whatever address it was dialled at. It is NOT what the control plane publishes: that name
 /// sits in a zone AWS serves, so a client of this emulator handed it would resolve it nowhere
 /// near this process or, worse, at genuine OpenSearch Service infrastructure. What is
-/// published is the same labels over the zone this emulator answers in
-/// ([`published_domain_host`]).
+/// published is the address this emulator SERVES the domain at — the `host:port` of the
+/// listener it opened for that one domain ([`crate::state::Domain::published_endpoint`]).
 pub fn domain_endpoint(domain_name: &str, suffix: &str, region: &str) -> String {
     format!("{DOMAIN_ENDPOINT_LABEL}-{domain_name}-{suffix}.{region}.{ARN_NAMESPACE}.amazonaws.com")
 }
@@ -382,10 +382,11 @@ pub fn domain_endpoint(domain_name: &str, suffix: &str, region: &str) -> String 
 /// It is a NAME and nothing else — no port, no path — and it is NOT what the control plane
 /// publishes: a name resolves to nothing this process listens on for a client that was handed
 /// it, so what `DomainStatus$Endpoint` carries is the address this emulator serves the domain
-/// at ([`published_domain_address`]). This name is answered beside that address, for a client
+/// at ([`crate::state::Domain::published_endpoint`]). This name is answered beside that
+/// address, for a client
 /// that does resolve it to the interface the core bound ([`crate::service::domain_rest`] takes
 /// the host-style claim), and it is the name recorded as answered by this service for an
-/// in-process caller handed it ([`crate::state::domain_plane`]).
+/// in-process caller handed it (see [`crate::state::domain_plane`]).
 ///
 /// The ZONE is this emulator's own ([`service_common::data_plane_addressing::\
 /// announced_zone_of_authority`], the tree's one reading of which zone a service may announce
@@ -406,9 +407,10 @@ pub fn published_domain_host(endpoint_label: &str, region: &str, zone: &str) -> 
     )
 }
 
-/// The ADDRESS `DomainStatus$Endpoint` publishes for a domain's data plane: the endpoint THIS
-/// emulator answers its whole surface at, with the reserved path that names this service's
-/// data plane and the domain behind it (`<host>:<port>/_aws/es/<domain-name>`).
+/// The ADDRESS `DomainStatus$Endpoint` publishes for a domain this emulator could open NO
+/// listener of its own for: the endpoint THIS emulator answers its whole surface at, with the
+/// reserved path that names this service's data plane and the domain behind it
+/// (`<host>:<port>/_aws/es/<domain-name>`).
 ///
 /// The member is "the domain-specific endpoint used to submit index, search, and data upload
 /// requests to the domain", so a CLIENT builds its requests on the value it was handed and
@@ -417,8 +419,10 @@ pub fn published_domain_host(endpoint_label: &str, region: &str, zone: &str) -> 
 /// names in ([`published_domain_host`]) — resolves to nothing this process listens on: no
 /// resolver on the machine a client runs on answers it with a port this emulator bound, so a
 /// client that does exactly what the API tells it to cannot reach the domain at all. What a
-/// client can reach is the endpoint this process serves, which is why the domain is named in
-/// the PATH — the addressing `service_common::data_plane_addressing` states for every data
+/// client can reach is the socket this emulator opened for the domain
+/// ([`crate::state::Domain::published_endpoint`]), and where no socket could be opened, the
+/// endpoint this process serves its whole surface at — which is why the domain is named in the
+/// PATH here: the addressing `service_common::data_plane_addressing` states for every data
 /// plane of this emulator and [`crate::service::domain_rest`] resolves, and the one the
 /// sibling front door for this same plane publishes
 /// (`service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::\

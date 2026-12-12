@@ -5,8 +5,8 @@
 //!
 //! RULE, one level above the recorded case: **the member that publishes the endpoint a client
 //! SENDS its index, search and data-upload requests to carries an address that client can open
-//! a connection to on this emulator — this process's own `host[:port]` with the reserved path
-//! that names this service's data plane and the domain behind it — and that address is
+//! a connection to on this emulator — the `host:port` of the listener this emulator opened for
+//! that one domain — and that address is
 //! ANSWERED by the domain it names. A host published BESIDE it, for an address of the domain
 //! AWS gives a name of its own (`$EndpointV2` and every host of `$Endpoints`), carries that
 //! name: a DNS HOST NAME, two or more dotted labels with no port, no path and no address
@@ -197,12 +197,11 @@ async fn every_published_endpoint_is_an_address_a_client_of_this_emulator_reache
 
         for (member, host) in &published {
             if member == "Endpoint" {
-                // The PUBLISHED public endpoint: the address THIS emulator answers its whole
-                // surface at, with the reserved path that names this service's data plane and
-                // the domain behind it, because a client opens a connection to the value it
+                // The PUBLISHED public endpoint: the `host:port` of the listener this emulator
+                // opened for the domain, because a client opens a connection to the value it
                 // was handed.
                 assert!(
-                    addresses_the_domains_plane(host, row.domain),
+                    addresses_the_domains_plane(&emulator, host, row.domain),
                     "case {case:?}: expected the address this emulator answers the domain at, \
                      got {host:?}"
                 );

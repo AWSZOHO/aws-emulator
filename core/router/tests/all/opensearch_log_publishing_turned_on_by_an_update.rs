@@ -609,17 +609,18 @@ async fn publishing_turned_on_by_an_update_delivers_each_log_type_to_its_own_gro
         .as_str()
         .expect("the settled domain publishes an address")
         .to_string();
-    // The published value is the host NAME this emulator answers for and carries no port, so
-    // the rows below open their real connections to the `host:port` it is SERVED at.
-    assert!(
-        !endpoint.contains(':') && endpoint.contains('.'),
-        "case \"the settled domain\": expected the host name this emulator answers for, got \
-         {endpoint:?}"
-    );
-    let endpoint =
+    // The published value is the `host:port` this emulator SERVES the domain at, which is what
+    // the rows below open their real connections to.
+    let served =
         crate::opensearch_published_endpoint_admits_its_master_over_a_socket::served_domain_authority(
             &engine, DOMAIN,
         );
+    assert_eq!(
+        endpoint, served,
+        "case \"the settled domain\": expected the address this emulator serves the domain at, \
+         got {endpoint:?}"
+    );
+    let endpoint = served;
 
     // Turning publishing on: one call, naming each log type's own destination by the BARE
     // group ARN.

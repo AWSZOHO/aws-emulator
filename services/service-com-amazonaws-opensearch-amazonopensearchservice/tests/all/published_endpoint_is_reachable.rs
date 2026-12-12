@@ -4,8 +4,8 @@
 //!
 //! RULE, one level above the recorded case: **the member a control plane publishes as the
 //! endpoint a client submits data-plane requests to carries an address that client can open a
-//! connection to on this emulator — this process's own `host[:port]` with the reserved path
-//! that names the service's data plane and the resource behind it — and the request a client
+//! connection to on this emulator — the `host:port` of the listener this emulator opened for
+//! that one resource — and the request a client
 //! sends to exactly that value, with nothing added and nothing resolved, is answered by that
 //! resource. A name a resolver on the client's machine answers with no port this emulator
 //! bound is never published: a client that does exactly what
@@ -16,8 +16,8 @@
 //! What a case here asserts is that the published value is USED: every request below is built
 //! from the value the control plane handed it, split the way a client splits a base address it
 //! appends a path to ([`super::published_domain_address::split_address`]) — never from the
-//! domain's name, its ARN or the `host:port` of the listener the emulator opened beside the
-//! front door. A published value that named nothing this process answers could not pass a row.
+//! domain's name or its ARN. A published value that named nothing this process answers could
+//! not pass a row.
 //!
 //! The rows span what the rule generalises over: the engine the domain runs (an OpenSearch
 //! release and a legacy Elasticsearch one), the domain name across its modelled length
@@ -71,8 +71,8 @@ fn create_body(row: &Row) -> Value {
     })
 }
 
-/// RULE: the address `DomainStatus$Endpoint` publishes is this emulator's own endpoint with
-/// the domain named in the reserved path, and every request a client sends to that very value
+/// RULE: the address `DomainStatus$Endpoint` publishes is the `host:port` of the listener this
+/// emulator opened for the domain, and every request a client sends to that very value
 /// is answered by that domain.
 #[tokio::test]
 async fn the_published_endpoint_is_an_address_this_emulator_answers_the_domain_at() {
@@ -96,12 +96,11 @@ async fn the_published_endpoint_is_an_address_this_emulator_answers_the_domain_a
         settled_domain(&emulator, row.domain).await;
         let address = published_endpoint(&emulator, row.domain, case).await;
 
-        // The FORM: this emulator's own endpoint with the reserved path naming this service's
-        // data plane and the domain behind it — an address a client opens a connection to,
-        // and never a name a resolver on the client's machine answers with no port this
-        // process bound.
+        // The FORM: the `host:port` of the listener this emulator opened for the domain — an
+        // address a client opens a connection to, and never a name a resolver on the client's
+        // machine answers with no port this process bound.
         assert!(
-            addresses_the_domains_plane(&address, row.domain),
+            addresses_the_domains_plane(&emulator, &address, row.domain),
             "case {case:?}: expected the address this emulator answers the domain at, got \
              {address:?}"
         );
@@ -112,11 +111,11 @@ async fn the_published_endpoint_is_an_address_this_emulator_answers_the_domain_a
             "case {case:?}: a zone Amazon Web Services serves is never published, got \
              {address:?}"
         );
-        assert_ne!(
+        assert_eq!(
             split_address(&address).1,
             "",
-            "case {case:?}: expected the published address to name the domain in its path, got \
-             {address:?}"
+            "case {case:?}: expected the published address to be an authority a client dials as \
+             given, got {address:?}"
         );
 
         // And it is USED: every request below is built from that value alone.

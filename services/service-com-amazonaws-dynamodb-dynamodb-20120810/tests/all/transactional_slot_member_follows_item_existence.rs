@@ -272,7 +272,7 @@ fn assert_member_follows_the_rule(
     );
     if present {
         let pairs = members["Item"].as_object().unwrap_or_else(|| {
-            panic!("case {case}: the Item member holds the map the read projected to, got {slot}")
+            panic!("case {case}: the Item member holds the pairs the read came to, got {slot}")
         });
         assert_eq!(
             !pairs.is_empty(),
