@@ -8,8 +8,9 @@ use super::*;
 ///
 /// SOURCE: the recorded default-quota listing of the `frauddetector` service code, which
 /// states the `QuotaCode` each quota is published under, the name AWS words it with, its
-/// limit and its adjustability, in the order that listing publishes them. This service
-/// publishes every one of these planes as a quota that cannot be raised.
+/// limit, the unit it is measured in and its adjustability, in the order that listing
+/// publishes them. This service publishes every one of these planes as a quota that cannot
+/// be raised.
 ///
 /// Every row is published under the `L-` code AWS mints for it. The other quotas that
 /// listing carries — the ones under a code whose published name and limit no source
@@ -33,5 +34,12 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
         fixed_plane("L-4CB84A5D", "Rules per account", 5000.0),
         // The TRAINING plane: how many model trainings run at once.
         fixed_plane("L-9729D5BB", "Total concurrent training jobs", 3.0),
+        // The account's MODEL plane, and the two planes this service publishes as a SIZE
+        // rather than a count: the training data a model may take in, and the payload of
+        // one prediction request. A size plane is published in the unit it is measured in
+        // rather than the countable `None` the rest of this catalog carries.
+        fixed_plane("L-A499790A", "Models per account", 50.0),
+        fixed_plane("L-FD6E2577", "Training data size", 5.0).unit("Gigabytes"),
+        fixed_plane("L-B866C3AA", "Size of GetPrediction requests", 256.0).unit("Kilobytes"),
     ]
 }

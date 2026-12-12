@@ -337,6 +337,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // default-quota listing of `emr-containers` carries on its throttle rows.
     ("emr-containers", "EMR Containers"),
     ("events", "EventBridge"),
+    // `AWS/Usage` publishes the vCPU counts of the two AWS Fargate capacity models under
+    // the service's own one-word display name, which is the dimension value AWS's published
+    // usage-metric query for those quotas names.
+    ("fargate", "Fargate"),
     // `AWS/Usage` publishes Amazon Data Firehose's API call counts under the service's
     // current display name, which the recorded default-quota listing of `firehose`
     // carries on every metered rate row — not the former "Kinesis Data Firehose"

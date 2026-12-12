@@ -3576,6 +3576,9 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         // with a catalog of its own, listed under the bare feature name the
         // integrated-service inventory reports for it.
         service("ec2-ipam", "IPAM", ec2_ipam_quotas()),
+        // The FAST LAUNCH plane of EC2, a service code of its own beside `ec2` that
+        // publishes its own pre-provisioning concurrency quota.
+        service("ec2fastlaunch", "EC2 Fast Launch", ec2fastlaunch_quotas()),
         service(
             "ecr",
             "Amazon Elastic Container Registry (Amazon ECR)",
@@ -3645,6 +3648,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon CloudWatch Evidently",
             evidently_quotas(),
         ),
+        service("evs", "Amazon Elastic VMware Service", evs_quotas()),
         service("fargate", "AWS Fargate", fargate_quotas()),
         service(
             "firehose",

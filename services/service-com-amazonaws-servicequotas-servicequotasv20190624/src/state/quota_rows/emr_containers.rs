@@ -55,5 +55,24 @@ pub(in crate::state) fn emr_containers_quotas() -> Vec<QuotaRow> {
         api_throttle("L-A95AA2BC", "DeleteVirtualCluster", "rate", 1.0),
         api_throttle("L-752AC3ED", "CancelJobRun", "burst", 25.0),
         api_throttle("L-6DDC2BC3", "DescribeSecurityConfiguration", "burst", 25.0),
+        // Three more SUSTAINED rates of the same class, each published under the code that
+        // listing states its operation and (for two of the three) its rate for: the
+        // managed-endpoint read, and the two JOB-RUN operations.
+        api_throttle("L-BA261527", "DescribeManagedEndpoint", "rate", 5.0),
+        api_throttle("L-64915D20", "CancelJobRun", "rate", JOB_RUN_RATE),
+        // The job-SUBMISSION rate. Its own published figure is not among the data available
+        // here, so the row carries the rate this service publishes the sustained plane of
+        // its SIBLING job-run operation at ([`JOB_RUN_RATE`], the sourced figure of the
+        // job-run cancellation beside it) rather than a number chosen here, and it is
+        // replaced the moment its own figure can be sourced (see the module header).
+        api_throttle("L-7A243F80", "StartJobRun", "rate", JOB_RUN_RATE),
     ]
 }
+
+/// The calls of one JOB-RUN operation this service serves per second on the sustained plane.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this same
+/// figure for the sustained rate of the job-run CANCELLATION, and for the sustained rate of
+/// the virtual-cluster deletion beside it — so it is the figure the class is published at
+/// rather than one row's own limit.
+const JOB_RUN_RATE: f64 = 1.0;

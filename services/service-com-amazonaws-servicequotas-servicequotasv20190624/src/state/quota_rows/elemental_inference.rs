@@ -55,5 +55,10 @@ pub(in crate::state) fn elemental_inference_quotas() -> Vec<QuotaRow> {
             .unit(ELEMENTAL_INFERENCE_COUNT_UNIT),
         burst_request_rate("L-311DEE9A", "PutMedia", 5.0),
         burst_request_rate("L-F477E895", "DeleteFeed", 30.0),
+        // The feed DISASSOCIATION and the METADATA read: two more operations of the same
+        // burst class, each published under the code that listing states its name, unit,
+        // adjustability and burst allowance for.
+        burst_request_rate("L-E456C39C", "DisassociateFeed", 30.0),
+        burst_request_rate("L-AEBDDE2A", "GetMetadata", 5.0),
     ]
 }

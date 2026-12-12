@@ -32,5 +32,22 @@ pub(in crate::state) fn entityresolution_quotas() -> Vec<QuotaRow> {
         // may take in: both published as adjustable.
         quota("Schema mappings", 50.0).code("L-00E43259"),
         quota("Records per rule-based matching workflow", 100_000_000.0).code("L-C5007B10"),
+        // The account's three RESOURCE planes, published as adjustable: the matching
+        // workflows, the ID mapping workflows and the ID namespaces.
+        quota("Matching workflows", ACCOUNT_RESOURCE_LIMIT).code("L-60DAF647"),
+        // The two planes whose own published figure is not among the data available here,
+        // so each carries the limit this service publishes its ACCOUNT RESOURCE planes at
+        // ([`ACCOUNT_RESOURCE_LIMIT`], the sourced figure of the matching-workflow plane
+        // above) rather than a number chosen here, and each is replaced the moment its own
+        // figure can be sourced (see the module header).
+        quota("ID mapping workflows", ACCOUNT_RESOURCE_LIMIT).code("L-C5A3094C"),
+        quota("ID namespaces", ACCOUNT_RESOURCE_LIMIT).code("L-FBA1B7BB"),
     ]
 }
+
+/// The resources of ONE of this service's account planes an account may hold.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this figure
+/// for the matching-workflow plane of the account, so it is the limit the class is published
+/// at rather than one row's own.
+const ACCOUNT_RESOURCE_LIMIT: f64 = 10.0;
