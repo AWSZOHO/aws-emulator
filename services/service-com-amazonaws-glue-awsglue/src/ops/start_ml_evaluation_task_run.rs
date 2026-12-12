@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartMLEvaluationTaskRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartMLEvaluationTaskRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartMLEvaluationTaskRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts a task that estimates the quality of one machine learning transform: "Starts a
+//! task to estimate the quality of the transform. When you provide label sets as examples of
+//! truth, Glue machine learning uses some of those examples to learn from them. The rest of
+//! the labels are used as a test to estimate quality." The labelled examples the transform
+//! has been taught are therefore what an evaluation is carried out over, and a transform
+//! holding none is not ready for one. A transform that IS ready has the run recorded on it
+//! and answers the minted `TaskRunId` the run is addressed by, which is then one of the
+//! historic runs the transform's task run listing reports.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +155,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartMLEvaluationTaskRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartMLEvaluationTaskRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartMLEvaluationTaskRun"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(internal(
+                "the Glue machine learning transform store is unavailable",
+            ));
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // `TransformId` is `@required` and its `length 1..255` is refused at the boundary — so
+        // reaching here, the first question is whether this account holds the transform the
+        // evaluation would be carried out over. The run is recorded ON that transform, so an
+        // id this account holds none under starts nothing.
+        let Some(transform) = store.ml_transforms.get_mut(&input.transform_id) else {
+            return Err(not_found(&input.transform_id));
+        };
+
+        // An evaluation "uses some of those examples to learn from them. The rest of the
+        // labels are used as a test to estimate quality", so the labelled examples the
+        // transform has been taught are what the task is carried out over: a transform holding
+        // none has neither half of what the task needs and is not ready to be evaluated, which
+        // is what this operation's own modelled `MLTransformNotReadyException` reports. The
+        // reading lives in the store beside the labels it is about.
+        if !crate::state::ml_transform_is_ready_to_evaluate(transform) {
+            return Err(not_ready(&input.transform_id));
+        }
+
+        // The id is minted only once the request is going to be served, so the refusals above
+        // hand out none.
+        let run_id = crate::state::new_ml_task_run_id();
+        // What the run IS, in the modelled shape every reader of it reports: an evaluation
+        // task. The modelled per-kind properties belong to the other task kinds — an
+        // evaluation has none of its own, and `FindMatchesTaskRunProperties` names "the job ID
+        // for the Find Matches task run", a job nothing submitted here — so the run carries
+        // its type alone rather than ids nothing answers to.
+        let properties = TaskRunProperties {
+            task_type: Some(crate::state::ML_TASK_TYPE_EVALUATION.to_string()),
+            import_labels_task_run_properties: None,
+            export_labels_task_run_properties: None,
+            labeling_set_generation_task_run_properties: None,
+            find_matches_task_run_properties: None,
+        };
+        transform.record_task_run(crate::state::MlTaskRunEntry::start(
+            &input.transform_id,
+            run_id.clone(),
+            properties,
+            now,
+        ));
+        // The transform's own definition is untouched: a start runs a task over the transform
+        // rather than modifying it, and the quality of the transform has not been estimated
+        // either — `MLTransform$EvaluationMetrics` "provide an estimate of the quality of your
+        // machine learning transform", and nothing here runs the machine learning task that
+        // would produce one, so the run is owed the end every task nobody performed reaches.
+        ::tracing::info!(
+            operation = "StartMLEvaluationTaskRun",
+            transform = %input.transform_id,
+            run = %run_id,
+            "started a Glue machine learning evaluation task run"
+        );
+
+        Ok(StartMLEvaluationTaskRunOutput {
+            // "The unique identifier associated with this run."
+            task_run_id: Some(run_id),
+        })
     }
 }
+
+/// This operation's modelled miss: "A specified entity does not exist" — worded in the one
+/// sentence every operation of this service states a transform miss in.
+fn not_found(transform_id: &str) -> StartMLEvaluationTaskRunError {
+    StartMLEvaluationTaskRunErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(crate::state::messages::ml_transform_not_found(transform_id)),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's modelled refusal of a transform no evaluation can be carried out over
+/// yet: "The machine learning transform is not ready to run."
+fn not_ready(transform_id: &str) -> StartMLEvaluationTaskRunError {
+    StartMLEvaluationTaskRunErrorModeled::MLTransformNotReadyException(
+        MLTransformNotReadyException {
+            message: Some(crate::state::messages::ml_transform_not_ready_to_evaluate(
+                transform_id,
+            )),
+        },
+    )
+    .into()
+}
+
+/// This operation's modelled server fault: "An internal service error occurred."
+fn internal(message: &str) -> StartMLEvaluationTaskRunError {
+    StartMLEvaluationTaskRunErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+

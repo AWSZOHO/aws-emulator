@@ -2744,6 +2744,25 @@ pub fn ml_task_run_not_found(task_run_id: &str, transform_id: &str) -> String {
     )
 }
 
+/// `StartMLEvaluationTaskRun` against a transform that holds no labels
+/// ([`super::ml_transform_is_ready_to_evaluate`]): an evaluation learns from some of the
+/// labelled examples and tests the transform against the rest, so a transform nobody has
+/// taught has neither half of what the task needs.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `MLTransformNotReadyException`, "the machine learning transform is not ready to run", and
+/// no task run started — and the sentence names the whole address of the transform the way
+/// this surface's other per-transform templates do ([`ml_transform_not_found`]), then the
+/// condition that is not met. It echoes nothing else of the request, so one wording answers
+/// every unlabelled transform.
+pub fn ml_transform_not_ready_to_evaluate(transform_id: &str) -> String {
+    format!(
+        "MLTransform in account {} with handle {transform_id} has no labels and is not ready \
+         to be evaluated",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// The label file path a label task run names (`StartImportLabelsTaskRun$InputS3Path`,
 /// `StartExportLabelsTaskRun$OutputS3Path`) when it is no Amazon S3 path at all: the
 /// labels travel in an object, so a value naming no bucket names nowhere to read them from

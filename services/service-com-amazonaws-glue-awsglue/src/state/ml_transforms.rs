@@ -623,6 +623,26 @@ pub const ML_TASK_TYPE_IMPORT_LABELS: &str = "IMPORT_LABELS";
 /// data for a particular transform").
 pub const ML_TASK_TYPE_EXPORT_LABELS: &str = "EXPORT_LABELS";
 
+/// The `TaskType` of a run `StartMLEvaluationTaskRun` starts: of the same modelled enum, the
+/// one that names evaluating the transform ("Starts a task to estimate the quality of the
+/// transform", whose stats a later read of the run reports).
+pub const ML_TASK_TYPE_EVALUATION: &str = "EVALUATION";
+
+/// Whether a machine learning transform can be EVALUATED, i.e. whether it holds the labelled
+/// examples an evaluation is carried out over.
+///
+/// "When you provide label sets as examples of truth, Glue machine learning uses some of
+/// those examples to learn from them. The rest of the labels are used as a test to estimate
+/// quality" (`StartMLEvaluationTaskRun`) — so the labels the transform has been taught are
+/// both halves of what an evaluation needs, and a transform holding none has nothing to learn
+/// from and nothing to test against. Read off the label SET rather than off the stored
+/// `Status`, because importing a label file is what teaches a transform here
+/// ([`MlTransformEntry::import_labels`]) and that is the state an evaluation consumes.
+#[must_use]
+pub fn ml_transform_is_ready_to_evaluate(transform: &MlTransformEntry) -> bool {
+    !transform.labels.is_empty()
+}
+
 /// The `TaskStatusType` a task run is recorded in by the call that starts it: of the
 /// modelled enum (`STARTING | RUNNING | STOPPING | STOPPED | SUCCEEDED | FAILED |
 /// TIMEOUT`), the one that says the run has been accepted and no task has begun yet.
