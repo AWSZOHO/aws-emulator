@@ -193,10 +193,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        // The version number the wire can carry is bounded (`HarnessVersion`, pattern
-        // `^([1-9][0-9]{0,4})$`), so repeated updates meet the modelled quota rather than
-        // publishing a version no response could report.
-        if record.version >= crate::state::MAX_HARNESS_VERSION {
+        // The versions one harness keeps are bounded, and so is the version number the
+        // wire can carry (`HarnessVersion`, pattern `^([1-9][0-9]{0,4})$`), so repeated
+        // updates meet the modelled quota rather than publishing a version no response
+        // could report or growing this record forever.
+        if record.versions.len() >= crate::state::MAX_VERSIONS_PER_HARNESS
+            || record.version >= crate::state::MAX_HARNESS_VERSION
+        {
             return Err(UpdateHarnessErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
                     message: Some(crate::state::harness_version_quota_met(&input.harness_id)),
@@ -271,6 +274,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.transient_status = crate::state::STATUS_UPDATING.to_string();
         record.settled_status = crate::state::STATUS_READY.to_string();
         record.settles_at = now + crate::state::HARNESS_SETTLE_DELAY;
+        // The configuration this update stored is PUBLISHED as the harness's next
+        // version, so the version it supersedes stays readable at its own number and
+        // every endpoint pinned to that number keeps serving it.
+        record.publish_version();
         let output = UpdateHarnessOutput {
             harness: record.harness(now),
         };

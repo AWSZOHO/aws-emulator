@@ -15,11 +15,17 @@ use super::*;
 /// response could report.
 pub const MAX_HARNESS_VERSION: u32 = 99_999;
 
-/// How this service words that ceiling being met, in `UpdateHarness`'s modelled
+/// How this service words a version ceiling being met, in `UpdateHarness`'s modelled
 /// `ServiceQuotaExceededException`: the harness the request named and the ceiling it is at,
 /// in the form every ceiling of this service is reported in.
+///
+/// The ceiling named is the one on the versions a harness KEEPS
+/// ([`MAX_VERSIONS_PER_HARNESS`]), which is met long before the number the wire can carry
+/// ([`MAX_HARNESS_VERSION`]) is.
 pub fn harness_version_quota_met(harness_id: &str) -> String {
-    format!("harness {harness_id} has published the maximum of {MAX_HARNESS_VERSION} versions")
+    format!(
+        "harness {harness_id} already holds the maximum of {MAX_VERSIONS_PER_HARNESS} versions"
+    )
 }
 
 /// The modelled conflict a change asked of a harness ENDPOINT that is not settled earns:

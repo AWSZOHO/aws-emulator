@@ -140,13 +140,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         };
         let record = store.harnesses.get(&input.harness_id).ok_or_else(not_found)?;
-        // A `harnessVersion` no stored version matches is as absent as an unknown id.
-        if !record.holds_version(input.harness_version.as_deref()) {
-            return Err(not_found().into());
-        }
+        // `harnessVersion` pins the read to one of the versions the harness has
+        // published, which is reported as that publish stored it; a number no
+        // version was published for is as absent as an unknown id.
+        let harness = record
+            .harness_at(input.harness_version.as_deref(), now)
+            .ok_or_else(not_found)?;
 
-        Ok(GetHarnessOutput {
-            harness: record.harness(now),
-        })
+        Ok(GetHarnessOutput { harness })
     }
 }

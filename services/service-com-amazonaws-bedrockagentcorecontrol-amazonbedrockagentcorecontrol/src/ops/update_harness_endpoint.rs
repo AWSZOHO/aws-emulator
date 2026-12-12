@@ -208,18 +208,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let harness_name = harness.harness_name.clone();
 
         // `targetVersion` names the harness version the endpoint serves invocations from, so
-        // it has to be a version the harness actually holds; one it does not is as absent as
-        // an unknown harness, which is how every read of this service resolves a version
-        // nothing was published for. Resolved BEFORE the endpoint's own in-flight state is
-        // gated on: what the request REFERENCES is not a question about the endpoint.
-        if !harness.holds_version(input.target_version.as_deref()) {
-            return Err(UpdateHarnessEndpointErrorModeled::ResourceNotFoundException(
-                crate::state::harness_not_found(&input.harness_id),
-            )
-            .into());
-        }
-        let target_version = harness.version;
-        let harness_settles_at = harness.settles_at;
+        // it has to be one the harness has published; a number nothing was published for is
+        // refused as the request member it is, in the sentence the create of an endpoint
+        // refuses one in. Resolved BEFORE the endpoint's own in-flight state is gated on:
+        // what the request REFERENCES is not a question about the endpoint.
+        let target_version = harness
+            .resolve_version(input.target_version.as_deref())
+            .ok_or_else(|| {
+                UpdateHarnessEndpointErrorModeled::ValidationException(
+                    crate::state::harness_version_not_found(
+                        input.target_version.as_deref().unwrap_or_default(),
+                        &input.harness_id,
+                    ),
+                )
+            })?;
+        let target_version_settles_at = harness.version_settles_at(target_version);
 
         let endpoint = harness
             .endpoints
@@ -253,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint.transient_status = crate::state::STATUS_UPDATING.to_string();
             endpoint.settled_status = crate::state::STATUS_READY.to_string();
             endpoint.settles_at =
-                harness_settles_at.max(now) + crate::state::HARNESS_ENDPOINT_SETTLE_DELAY;
+                target_version_settles_at.max(now) + crate::state::HARNESS_ENDPOINT_SETTLE_DELAY;
         }
         endpoint.updated_at = now;
         let output = UpdateHarnessEndpointOutput {

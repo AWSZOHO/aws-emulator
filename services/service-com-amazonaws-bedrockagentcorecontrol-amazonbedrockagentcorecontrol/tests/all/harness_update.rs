@@ -23,7 +23,9 @@
 //!    that window is the modelled `ConflictException` (409) naming the endpoint and the
 //!    status, with nothing written.
 //! 4. WHAT IS NOT THERE. A harness this account does not hold, and an endpoint name a held
-//!    harness does not carry, are each the modelled `ResourceNotFoundException` (404).
+//!    harness does not carry, are each the modelled `ResourceNotFoundException` (404), while a
+//!    `targetVersion` the harness never published is the modelled `ValidationException` (400)
+//!    naming the version and the harness: the harness is there, only that version is not.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -500,9 +502,9 @@ async fn an_endpoint_update_is_in_flight_until_the_clock_owes_it_ready() {
     );
 }
 
-/// RULE 4: a harness this account does not hold, a version it never published, and an
-/// endpoint name a held harness does not carry are each the modelled 404 — and nothing is
-/// written.
+/// RULE 4: a harness this account does not hold and an endpoint name a held harness does not
+/// carry are each the modelled 404, a version the harness never published is the modelled
+/// 400 naming it — and nothing is written.
 #[tokio::test]
 async fn an_update_of_something_that_is_not_there_is_the_modelled_404() {
     let case = "updates addressing what is not there";
@@ -531,10 +533,6 @@ async fn an_update_of_something_that_is_not_there_is_the_modelled_404() {
             "UpdateHarnessEndpoint on an endpoint the harness does not carry",
             update_endpoint(&router, &id, "absent", &json!({"description": "x"})).await,
         ),
-        (
-            "UpdateHarnessEndpoint naming a version the harness never published",
-            update_endpoint(&router, &id, "live", &json!({"targetVersion": "99999"})).await,
-        ),
     ];
 
     for (row, answer) in rows {
@@ -547,6 +545,26 @@ async fn an_update_of_something_that_is_not_there_is_the_modelled_404() {
             answer.body
         );
     }
+
+    // A `targetVersion` the harness never published is a member of the REQUEST naming a
+    // version that is not there, while the harness itself is: the modelled 400, naming the
+    // version asked for and the harness it was asked of.
+    let unpublished = update_endpoint(&router, &id, "live", &json!({"targetVersion": "99999"})).await;
+    let row = "UpdateHarnessEndpoint naming a version the harness never published";
+    assert_eq!(
+        (unpublished.status, unpublished.code.as_str()),
+        (400, "ValidationException"),
+        "case {row:?}: expected the modelled 400, got {} {:?} with {}",
+        unpublished.status,
+        unpublished.code,
+        unpublished.body
+    );
+    assert_eq!(
+        unpublished.body["message"],
+        json!(format!("Version 99999 not found for harness {id}.")),
+        "case {row:?}: the refusal names the version and the harness, got {}",
+        unpublished.body
+    );
 
     // The stored harness and its endpoint are untouched by every refusal above.
     let harness = read(&router, &id).await;

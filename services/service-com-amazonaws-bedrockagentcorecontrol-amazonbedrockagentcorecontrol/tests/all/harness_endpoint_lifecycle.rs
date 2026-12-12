@@ -15,8 +15,9 @@
 //! * the endpoint is addressed ONLY through its harness: a harness this account does not
 //!   hold, an endpoint that harness does not hold, and another harness's endpoint are each
 //!   the modelled `404 ResourceNotFoundException`; one name per harness, so a repeat is the
-//!   modelled `409 ConflictException`; and a `targetVersion` the harness does not hold names
-//!   no stored version, which is as absent as an unknown harness;
+//!   the modelled `409 ConflictException`; and a `targetVersion` the harness never published
+//!   names no version it can serve, which is the modelled `400 ValidationException` naming
+//!   that version and the harness;
 //! * the harness is not destroyed while it still holds endpoints: `DeleteHarness` is the
 //!   modelled `409 ConflictException` until every endpoint is deleted, and the identical
 //!   call then succeeds.
@@ -480,14 +481,14 @@ async fn an_endpoint_is_addressed_only_through_its_harness() {
 }
 
 /// One endpoint per name on one harness, and one version per endpoint: a repeated name is
-/// the modelled conflict, and a `targetVersion` the harness does not hold names no stored
-/// version.
+/// the modelled conflict, and a `targetVersion` the harness never published is the modelled
+/// validation failure naming that version.
 ///
 /// The rows differ along the version asked for: the one the harness holds, the next one
 /// nothing published, the highest `HarnessVersion`'s pattern admits, and one past it (which
 /// the modelled pattern itself refuses).
 #[tokio::test]
-async fn a_repeated_name_conflicts_and_an_unheld_version_is_absent() {
+async fn a_repeated_name_conflicts_and_an_unpublished_version_is_refused() {
     let router = router();
     let harness_id = create_harness(&router, "uniqueEndpointHarness").await;
 
@@ -532,12 +533,17 @@ async fn a_repeated_name_conflicts_and_an_unheld_version_is_absent() {
     // (case, targetVersion, the status owed, the errortype owed)
     let rows: Vec<(&str, String, u16, &str)> = vec![
         ("the version the harness holds", FIRST_VERSION.to_string(), 201, ""),
-        ("the next version, which nothing published", "2".to_string(), 404, "ResourceNotFoundException"),
+        (
+            "the next version, which nothing published",
+            "2".to_string(),
+            400,
+            "ValidationException",
+        ),
         (
             "the highest version HarnessVersion admits",
             "99999".to_string(),
-            404,
-            "ResourceNotFoundException",
+            400,
+            "ValidationException",
         ),
         (
             "one past that bound, which the @pattern itself refuses",
@@ -563,6 +569,18 @@ async fn a_repeated_name_conflicts_and_an_unheld_version_is_absent() {
             answer.error_type,
             answer.body
         );
+        // A version the grammar admits but the harness never published is refused in the
+        // sentence that names it; one the grammar itself refuses never reaches the handler.
+        if status == 400 && target_version.len() <= 5 {
+            assert_eq!(
+                at(&answer.body, "/message"),
+                json!(format!(
+                    "Version {target_version} not found for harness {harness_id}."
+                )),
+                "case {case:?}: the refusal names the version and the harness, got {}",
+                answer.body
+            );
+        }
     }
 }
 

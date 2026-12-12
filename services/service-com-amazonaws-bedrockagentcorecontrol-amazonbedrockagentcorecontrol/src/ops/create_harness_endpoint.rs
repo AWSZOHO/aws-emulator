@@ -196,16 +196,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // `targetVersion` names the harness version the endpoint serves invocations
-        // from, so it has to be a version the harness actually holds; one it does not is
-        // as absent as an unknown harness, which is how every read of this service
-        // resolves a version nothing was published for. Absent, the endpoint points at
-        // the version the harness holds now.
-        if !harness.holds_version(input.target_version.as_deref()) {
-            return Err(CreateHarnessEndpointErrorModeled::ResourceNotFoundException(
-                crate::state::harness_not_found(&input.harness_id),
-            )
-            .into());
-        }
+        // from, so it has to be one the harness has published; a number nothing was
+        // published for is refused as the request member it is — the harness exists,
+        // only the version it was asked to point at does not. Absent, the endpoint
+        // points at the version the harness holds now.
+        let target_version = harness
+            .resolve_version(input.target_version.as_deref())
+            .ok_or_else(|| {
+                CreateHarnessEndpointErrorModeled::ValidationException(
+                    crate::state::harness_version_not_found(
+                        input.target_version.as_deref().unwrap_or_default(),
+                        &input.harness_id,
+                    ),
+                )
+            })?;
 
         // One endpoint per name on one harness — the name is what the endpoint's route
         // and its ARN address it by — so a repeated name is a conflict, not a second
@@ -239,7 +243,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             endpoint_name: input.endpoint_name.clone(),
             description: input.description,
-            target_version: harness.version,
+            // The version the endpoint serves invocations from: the one the request
+            // pinned it to, or the version the harness holds now when it named none.
+            target_version,
             // Nothing is served behind the name until the endpoint finishes
             // transitioning onto the version it points at.
             live_version: None,
@@ -250,10 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // members `HarnessStatus` does, so the two resources share these constants.
             transient_status: crate::state::STATUS_CREATING.to_string(),
             settled_status: crate::state::STATUS_READY.to_string(),
-            // The endpoint serves invocations of the harness, so it cannot be ready
-            // before the harness it fronts is: its own span runs from the harness's
-            // settle instant when that is still ahead.
-            settles_at: harness.settles_at.max(now) + crate::state::HARNESS_ENDPOINT_SETTLE_DELAY,
+            // The endpoint serves invocations of ONE version of the harness, so it
+            // cannot be ready before that version is: its own span runs from that
+            // version's settle instant when that is still ahead.
+            settles_at: harness.version_settles_at(target_version).max(now)
+                + crate::state::HARNESS_ENDPOINT_SETTLE_DELAY,
             tags: crate::state::sorted_map(input.tags),
         };
         let output = CreateHarnessEndpointOutput {

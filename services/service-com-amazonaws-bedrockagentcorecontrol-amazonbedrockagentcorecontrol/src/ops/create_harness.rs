@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let harness_id = store.mint_harness_id(&input.harness_name, now);
-        let record = crate::state::HarnessRecord {
+        let mut record = crate::state::HarnessRecord {
             harness_arn: crate::state::harness_arn(&region, &harness_id),
             harness_name: input.harness_name.clone(),
             created_at: now,
@@ -251,7 +251,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A harness is created with no endpoints: only
             // `CreateHarnessEndpoint` adds one.
             endpoints: ::std::collections::BTreeMap::new(),
+            // Filled by the publish below, which is what makes the version this
+            // create publishes readable at its own number once a later update has
+            // moved the harness on.
+            versions: ::std::collections::BTreeMap::new(),
         };
+        // This create PUBLISHES the harness's first version, so the configuration
+        // it just stored is kept as that version.
+        record.publish_version();
         let output = CreateHarnessOutput {
             harness: record.harness(now),
         };

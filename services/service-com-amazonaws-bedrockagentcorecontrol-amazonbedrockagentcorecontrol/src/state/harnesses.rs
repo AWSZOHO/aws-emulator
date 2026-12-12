@@ -27,9 +27,20 @@ pub const MAX_HARNESSES: usize = 1_000;
 pub const HARNESS_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
 /// The version a created harness carries. `HarnessVersion` is
-/// `^([1-9][0-9]{0,4})$`, so versions start at 1; only `UpdateHarness` publishes
-/// another one, and it is not implemented, so a stored harness is at version 1.
+/// `^([1-9][0-9]{0,4})$`, so versions start at 1; each accepted `UpdateHarness`
+/// publishes the next one, and every version published stays readable at its own
+/// number ([`HarnessRecord::versions`]).
 pub const FIRST_HARNESS_VERSION: u32 = 1;
+
+/// How many versions ONE harness will keep.
+///
+/// `UpdateHarness` models `ServiceQuotaExceededException` (HTTP 402) for
+/// exceeding the real service's quota. The number is NOT a fidelity claim about
+/// that quota: it is the emulator's own ceiling, set generously so no realistic
+/// workflow meets it, so that a caller looping on update cannot grow this
+/// process's memory without bound — each published version is retained, since a
+/// read pinned to it has to answer from what that publish stored.
+pub const MAX_VERSIONS_PER_HARNESS: usize = 1_000;
 
 /// How many endpoints ONE harness will hold.
 ///
@@ -106,6 +117,34 @@ pub fn harness_endpoint_not_found(endpoint_name: &str, harness_id: &str) -> Reso
 /// the resource that already holds it.
 pub fn harness_endpoint_name_taken(endpoint_name: &str, harness_id: &str) -> String {
     format!("an endpoint named {endpoint_name} already exists on harness {harness_id}")
+}
+
+/// The modelled refusal a request that NAMES a harness version the harness has
+/// not published earns: the version the request asked for and the harness it was
+/// asked of.
+///
+/// A version is named as a request MEMBER here — an endpoint's `targetVersion`,
+/// which pins the version the endpoint serves invocations from — so what the
+/// service reports is a request it cannot satisfy rather than a harness it cannot
+/// find: the harness is there, only the version it was asked to point at is not,
+/// which is why this is the modelled `ValidationException` (HTTP 400) and not
+/// [`harness_not_found`] (HTTP 404). The sentence is fixed around its two
+/// variable parts: the version number as the request spelled it
+/// (`HarnessVersion`, pattern `^([1-9][0-9]{0,4})$`, so the digits the caller
+/// sent) and the harness id from the request path.
+///
+/// `reason` says a field failed validation — the refused value IS a member of the
+/// request — and there is no `fieldList`: no constraint the shape declares was
+/// broken, the value simply names no published version.
+///
+/// Shared by the create and the update of an endpoint, so one unknown version
+/// cannot be refused in two sentences.
+pub fn harness_version_not_found(version: &str, harness_id: &str) -> ValidationException {
+    ValidationException {
+        message: format!("Version {version} not found for harness {harness_id}."),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
 }
 
 /// The name ONE hook of a harness is identified by, whichever point of the agent
@@ -238,6 +277,14 @@ pub struct HarnessRecord {
     /// held here rather than in a map of its own: a harness and its endpoints
     /// cannot drift apart, and deleting the harness takes them with it.
     pub endpoints: BTreeMap<String, HarnessEndpointRecord>,
+    /// Every version this harness has PUBLISHED, keyed by version number: the
+    /// create publishes [`FIRST_HARNESS_VERSION`] and each accepted update the
+    /// next. A version is kept because a caller can still address it — a read
+    /// pinned with `harnessVersion`, an endpoint pinned with `targetVersion` —
+    /// long after another version became the current one, and what such a call
+    /// must answer from is the configuration that publish stored, not the
+    /// configuration the harness holds now.
+    pub versions: BTreeMap<u32, HarnessVersionSnapshot>,
 }
 
 impl HarnessRecord {
@@ -257,15 +304,71 @@ impl HarnessRecord {
         self.version.to_string()
     }
 
-    /// Whether a `harnessVersion` query value names the version this harness
-    /// holds. `None` asks for the latest, which it always holds; an unparseable
-    /// or unknown version names no stored version, which the caller answers with
-    /// `ResourceNotFoundException`.
-    pub fn holds_version(&self, requested: Option<&str>) -> bool {
+    /// The version number a `harnessVersion` or `targetVersion` value names, or
+    /// `None` when this harness has published no such version.
+    ///
+    /// `None` requested asks for the version the harness holds NOW, which it
+    /// always has. A number is resolved against the versions this harness
+    /// PUBLISHED, so a version superseded by a later update is still a version
+    /// the caller can name; an unparseable number, or one nothing was published
+    /// for, resolves to nothing.
+    pub fn resolve_version(&self, requested: Option<&str>) -> Option<u32> {
         match requested {
-            None => true,
-            Some(raw) => raw.parse::<u32>().is_ok_and(|version| version == self.version),
+            None => Some(self.version),
+            Some(raw) => raw
+                .parse::<u32>()
+                .ok()
+                .filter(|version| *version == self.version || self.versions.contains_key(version)),
         }
+    }
+
+    /// This harness AT the version a request named, at `now`, or `None` when it
+    /// published no such version.
+    ///
+    /// The version the harness holds now is reported from the record itself, so a
+    /// pinned read of it and an unpinned one cannot disagree; an earlier version
+    /// is reported from what the publish of that version stored
+    /// ([`HarnessVersionSnapshot`]), which is what makes a prior version readable
+    /// after the configuration moved on.
+    pub fn harness_at(&self, requested: Option<&str>, now: SystemTime) -> Option<Harness> {
+        let version = self.resolve_version(requested)?;
+        if version == self.version {
+            return Some(self.harness(now));
+        }
+        Some(self.versions.get(&version)?.harness(now))
+    }
+
+    /// Keep the configuration this harness holds now as the version it has just
+    /// published.
+    ///
+    /// Called by the create and by each accepted update, right after the record
+    /// carries the version's own number, configuration and clock-owed transition:
+    /// the snapshot is rendered from THIS record, so a version read later cannot
+    /// report anything the publish of that version did not.
+    pub fn publish_version(&mut self) {
+        let snapshot = HarnessVersionSnapshot {
+            version: self.version,
+            published: self.harness_with_status(self.settled_status.clone()),
+            transient_status: self.transient_status.clone(),
+            settled_status: self.settled_status.clone(),
+            settles_at: self.settles_at,
+        };
+        self.versions.insert(self.version, snapshot);
+    }
+
+    /// The instant the version numbered `version` is itself ready.
+    ///
+    /// An endpoint fronts ONE version of the harness, so what it has to wait for
+    /// before it can serve invocations is that version becoming ready — not
+    /// whatever the harness is doing now. A number this harness published nothing
+    /// for has no instant of its own, so the harness's own answers for it.
+    pub fn version_settles_at(&self, version: u32) -> SystemTime {
+        if version == self.version {
+            return self.settles_at;
+        }
+        self.versions
+            .get(&version)
+            .map_or(self.settles_at, |snapshot| snapshot.settles_at)
     }
 
     /// This harness's `HarnessVersionSummary` for the version it holds, as a
@@ -318,10 +421,25 @@ impl HarnessRecord {
     /// stored harness holds exactly the version in [`Self::version`] — the
     /// listing reports the versions this record persists rather than a range of
     /// numbers nothing was ever stored for.
+    /// A harness gains one version per publish: a create publishes
+    /// [`FIRST_HARNESS_VERSION`] and each accepted update the next, so the
+    /// listing reports the versions this record persists rather than a range of
+    /// numbers nothing was ever stored for. The version the harness holds now is
+    /// reported from the record itself, every earlier one from what its publish
+    /// stored.
     pub fn version_summaries(&self, now: SystemTime) -> BTreeMap<String, HarnessVersionSummary> {
-        [(harness_version_key(self.version), self.version_summary(now))]
-            .into_iter()
-            .collect()
+        let mut summaries: BTreeMap<String, HarnessVersionSummary> = self
+            .versions
+            .values()
+            .map(|snapshot| {
+                (
+                    harness_version_key(snapshot.version),
+                    snapshot.version_summary(now),
+                )
+            })
+            .collect();
+        summaries.insert(harness_version_key(self.version), self.version_summary(now));
+        summaries
     }
 
     /// This harness as every harness operation reports it, at `now`.
@@ -365,6 +483,74 @@ impl HarnessRecord {
             max_tokens: self.max_tokens,
             timeout_seconds: self.timeout_seconds,
             // Reported only for a harness in a failed status; one this emulator
+            // drives reaches READY, which has no failure.
+            failure_reason: None,
+        }
+    }
+}
+
+/// One version a harness PUBLISHED: the harness exactly as that publish left it,
+/// with the transition the clock owed it.
+///
+/// A published version never changes — only a new publish moves the harness on —
+/// so a version is kept as the `Harness` structure that publish reported rather
+/// than as a second copy of every configuration member: a read pinned to a
+/// version cannot then drift from what the publish of that version answered, and
+/// a member added to the resource is carried by both without being listed twice.
+/// The STATUS is the one exception: it is the clock's, so it is resolved at read
+/// time from the transition stored here, exactly as [`HarnessRecord`] resolves
+/// its own.
+#[derive(Debug, Clone)]
+pub struct HarnessVersionSnapshot {
+    /// The version number this snapshot is the harness at.
+    pub version: u32,
+    /// The harness as the publish of this version reported it. Its `status`
+    /// member is replaced on every read by the one [`Self::status_at`] resolves,
+    /// so the value stored in it is never the one reported.
+    published: Harness,
+    /// The status until [`settles_at`](Self::settles_at) passes.
+    pub transient_status: String,
+    /// The status from [`settles_at`](Self::settles_at) onwards.
+    pub settled_status: String,
+    /// The instant the transient status is owed its transition. Stored, never
+    /// slept on: a read materialises the transition the clock already made due.
+    pub settles_at: SystemTime,
+}
+
+impl HarnessVersionSnapshot {
+    /// The status this version reports at `now`: the transient one until the
+    /// transition the clock owed its publish comes due, the settled one
+    /// afterwards.
+    pub fn status_at(&self, now: SystemTime) -> &str {
+        if now < self.settles_at {
+            &self.transient_status
+        } else {
+            &self.settled_status
+        }
+    }
+
+    /// This version as a read pinned to it reports the harness at `now`.
+    pub fn harness(&self, now: SystemTime) -> Harness {
+        Harness {
+            status: self.status_at(now).to_string(),
+            ..self.published.clone()
+        }
+    }
+
+    /// This version's `HarnessVersionSummary`, as a listing of versions reports
+    /// it at `now`. Rendered from the same snapshot [`Self::harness`] reads, so a
+    /// summary and a pinned read cannot disagree on the identity, the version or
+    /// the status of one version.
+    pub fn version_summary(&self, now: SystemTime) -> HarnessVersionSummary {
+        HarnessVersionSummary {
+            harness_id: self.published.harness_id.clone(),
+            harness_name: self.published.harness_name.clone(),
+            arn: self.published.arn.clone(),
+            harness_version: self.version.to_string(),
+            status: self.status_at(now).to_string(),
+            created_at: self.published.created_at,
+            updated_at: self.published.updated_at,
+            // Reported only for a version in a failed status; one this emulator
             // drives reaches READY, which has no failure.
             failure_reason: None,
         }
