@@ -64,7 +64,11 @@ fn provider_arn(name: &str) -> String {
 
 /// The error shape an answer names in its `x-amzn-errortype` header, with any namespace a
 /// renderer qualified it with and any URL a renderer appended dropped.
-fn errortype(answer: &Answer) -> String {
+///
+/// `pub(crate)` so the suite that pins the envelope of a FUNCTION write placed on a capacity
+/// provider (`crate::capacity_provider_placement_refusal_envelope`) reads the header the same
+/// way this one does.
+pub(crate) fn errortype(answer: &Answer) -> String {
     let raw = answer.header("x-amzn-errortype").unwrap_or_default();
     let named = raw.split(':').next().unwrap_or_default();
     match named.rsplit_once('#') {

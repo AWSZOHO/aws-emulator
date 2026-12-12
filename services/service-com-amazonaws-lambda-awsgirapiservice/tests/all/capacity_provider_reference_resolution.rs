@@ -69,7 +69,7 @@ fn function_arn(name: &str) -> String {
 /// The `CapacityProviderConfig` member that makes a function a Managed Instances one: the
 /// model's `CapacityProviderConfig` carries exactly one
 /// `LambdaManagedInstancesCapacityProviderConfig`, whose `CapacityProviderArn` is required.
-fn capacity_provider_config(reference: &str) -> Value {
+pub(crate) fn capacity_provider_config(reference: &str) -> Value {
     json!({
         "LambdaManagedInstancesCapacityProviderConfig": { "CapacityProviderArn": reference },
     })
@@ -117,7 +117,11 @@ async fn delete_provider(router: &MultiServiceRouter, name: &str) {
 
 /// `CreateFunction` for `name`, naming `reference` as its capacity provider when the row
 /// states one.
-async fn create_managed_function(
+///
+/// `pub(crate)` so the sibling suite that pins the whole REFUSAL ENVELOPE of such a write
+/// (`crate::capacity_provider_placement_refusal_envelope`) drives the same request rather
+/// than a copy of it that could disagree with this one.
+pub(crate) async fn create_managed_function(
     router: &MultiServiceRouter,
     name: &str,
     reference: Option<&str>,
@@ -136,7 +140,9 @@ async fn create_managed_function(
 }
 
 /// `UpdateFunctionConfiguration` on `name`, asking for the capacity provider `reference`.
-async fn update_capacity_provider(
+///
+/// `pub(crate)` for the same reason as [`create_managed_function`].
+pub(crate) async fn update_capacity_provider(
     router: &MultiServiceRouter,
     name: &str,
     reference: &str,
@@ -207,7 +213,7 @@ fn assert_absent_provider(case: &str, operation: &str, answer: &Answer, referenc
 }
 
 /// Which provider a row's reference is built from.
-enum Held {
+pub(crate) enum Held {
     /// A provider created in this account and Region.
     Created,
     /// A provider created and then deleted, so the account holds it no longer.
@@ -217,18 +223,21 @@ enum Held {
 }
 
 /// One row: the reference a write offers, how it is built, and whether it resolves.
-struct Row {
-    case: &'static str,
-    held: Held,
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
+    pub(crate) held: Held,
     /// The reference, built from the provider the row names.
-    reference: fn(&str) -> String,
-    resolves: bool,
+    pub(crate) reference: fn(&str) -> String,
+    pub(crate) resolves: bool,
 }
 
 /// The rows. Between them they cover a provider this account holds, one it never held, one
 /// it held and deleted, and references naming the right provider name in another Region,
 /// another account and another partition.
-fn rows() -> Vec<Row> {
+///
+/// `pub(crate)` so the envelope suite named on [`create_managed_function`] judges the same
+/// set of references this one does: the class the rule generalises over is stated once.
+pub(crate) fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a provider this account holds",
@@ -275,7 +284,9 @@ fn rows() -> Vec<Row> {
 
 /// The provider a row's reference is built from, standing it up (and tearing it down) as
 /// the row asks.
-async fn given_provider(router: &MultiServiceRouter, held: &Held) -> &'static str {
+///
+/// `pub(crate)` for the same reason as [`rows`].
+pub(crate) async fn given_provider(router: &MultiServiceRouter, held: &Held) -> &'static str {
     match held {
         Held::Created => {
             create_provider(router, HELD).await;
