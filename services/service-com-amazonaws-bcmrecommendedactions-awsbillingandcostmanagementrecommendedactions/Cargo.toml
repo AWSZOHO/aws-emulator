@@ -49,5 +49,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
+[dev-dependencies]
+# Compresses a request body, so the suite that pins a refusal against the
+# transport coding its request travelled under can send the same call gzipped.
+flate2 = "1"
+
 [lints]
 workspace = true

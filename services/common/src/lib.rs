@@ -798,6 +798,11 @@ pub mod json_wire_values;
 /// answers such a body with its own modelled refusal rather than letting the string
 /// decoder's diagnostic reach the wire.
 pub mod json_text_encoding;
+/// The ONE reading of the BYTES a request's body carries once the content codings it
+/// travelled under are undone — the bytes the protocol's own reader sees — for every layer
+/// that reads the same body a second time outside that reader, so what such a layer states
+/// follows from the request rather than from how its body travelled.
+pub mod transport_decoded_body;
 /// The ONE evaluation of a caller-supplied JSON path that has to name a SINGLE value,
 /// for every service whose API takes such a path as a string — bounded to a reference
 /// path, so what it costs is its segment count rather than the size of the document.

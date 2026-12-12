@@ -21,6 +21,11 @@
 //! carried are refused with the same strings, and a refusal names at most the shared
 //! number of members ([`service_common::validation::MAX_VIOLATIONS`]), asserted here
 //! against the shared crate rather than against a number restated in this file.
+//!
+//! And it pins that none of that depends on the TRANSPORT: `content-encoding` says
+//! how a body travelled and not what it says, so the same call sent with its body
+//! compressed is answered exactly as it is sent uncompressed — the refusal's class,
+//! its message and the members its `fieldList` names included.
 
 use std::sync::Arc;
 
@@ -78,14 +83,25 @@ impl Emulator {
     /// `ListRecommendedActions` with `body` as the payload BYTES, reporting the
     /// status, the announced media type and the parsed payload.
     async fn list_bytes(&self, body: &str) -> (u16, String, Value) {
-        let request = http::Request::builder()
+        self.list_encoded(body.as_bytes().to_vec(), None).await
+    }
+
+    /// The same call with `body` as the bytes that TRAVEL, stating `encoding` as the
+    /// content coding they travelled under when one is given — what an SDK with
+    /// request compression enabled sends.
+    async fn list_encoded(&self, body: Vec<u8>, encoding: Option<&str>) -> (u16, String, Value) {
+        let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
             .header("host", "bcm-recommended-actions.us-east-1.amazonaws.com")
             .header("content-type", "application/x-amz-json-1.0")
             .header("x-amz-target", TARGET)
-            .header("authorization", AUTHORIZATION)
-            .body(bytes::Bytes::from(body.as_bytes().to_vec()))
+            .header("authorization", AUTHORIZATION);
+        if let Some(encoding) = encoding {
+            builder = builder.header("content-encoding", encoding);
+        }
+        let request = builder
+            .body(bytes::Bytes::from(body))
             .expect("build the request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
@@ -454,6 +470,120 @@ async fn a_readable_input_is_still_served() {
         assert!(
             payload.get("recommendedActions").is_some(),
             "case {case:?}: expected a reported page, got {payload}"
+        );
+    }
+}
+
+/// `payload` as a gzip stream: the body an SDK that compresses a request sends, with
+/// `content-encoding: gzip` stating the coding it travelled under.
+fn gzipped(payload: &str) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    writer
+        .write_all(payload.as_bytes())
+        .expect("the stream is written");
+    writer.finish().expect("the stream is finished")
+}
+
+#[tokio::test]
+async fn a_request_is_answered_the_same_whichever_coding_its_body_travelled_under() {
+    let emulator = Emulator::new();
+
+    // Every body this suite reasons about, under both codings: the refusals that name
+    // a member, the refusals that name none, the values that are read and refused, and
+    // the inputs that are served. `content-encoding` says how the body TRAVELLED and
+    // not what it says, so the whole answer — status, announced media type and payload,
+    // the `fieldList` entries included — must be the one the same body gets
+    // uncompressed.
+    let bodies: Vec<(&str, String)> = unreadable_cases()
+        .into_iter()
+        .map(|case| (case.case, case.body.to_string()))
+        .chain(
+            [
+                // A body with no member to name.
+                ("an array", "[1, 2]"),
+                ("text that is not JSON", "not json at all"),
+                // A value that IS read, and refused for what it says.
+                ("maxResults below the published range", r#"{"maxResults": 0}"#),
+                (
+                    "an action key outside the published set",
+                    r#"{"filter": {"actions": [
+                        {"key": "NOT_A_REAL_FILTER_KEY", "matchOption": "EQUALS", "values": ["BUDGETS"]}
+                    ]}}"#,
+                ),
+                // Inputs that are served.
+                ("an empty object", "{}"),
+                ("the highest page size", r#"{"maxResults": 1000}"#),
+                (
+                    "a filter",
+                    r#"{"filter": {"actions": [
+                        {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["CRITICAL"]}
+                    ]}}"#,
+                ),
+            ]
+            .map(|(case, body)| (case, body.to_string())),
+        )
+        .collect();
+
+    for (case, body) in bodies {
+        let plain = emulator.list_encoded(body.as_bytes().to_vec(), None).await;
+        // The coding is stated the way a client states it, and the suite spans the
+        // spellings a content coding travels in: the token alone, and among a list.
+        for coding in ["gzip", "identity, gzip"] {
+            let compressed = emulator.list_encoded(gzipped(&body), Some(coding)).await;
+            assert_eq!(
+                compressed, plain,
+                "case {case:?} under {coding:?}: expected the answer the same body gets \
+                 uncompressed, {plain:?}, got {compressed:?}"
+            );
+        }
+        // The other direction of the same rule: a body that travelled UNCOMPRESSED while
+        // naming a coding is answered from the document it carries too. The answer follows
+        // what the request says, never the header describing how it travelled.
+        let as_it_is = emulator
+            .list_encoded(body.as_bytes().to_vec(), Some("GZIP"))
+            .await;
+        assert_eq!(
+            as_it_is, plain,
+            "case {case:?} sent as it is under a stated coding: expected the answer the same \
+             body gets with no coding stated, {plain:?}, got {as_it_is:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_gzipped_body_the_service_cannot_read_still_names_the_member_it_choked_on() {
+    let emulator = Emulator::new();
+
+    // The half of the rule a client sees: the refusal of a compressed body names the
+    // member whose value could not be read, exactly as the refusal of the same body
+    // sent uncompressed does. Asserted here as well as against the uncompressed answer
+    // above, so a refusal that lost its member names for BOTH codings would not pass.
+    for UnreadableCase {
+        case,
+        body,
+        members,
+    } in unreadable_cases()
+    {
+        let (status, media_type, payload) =
+            emulator.list_encoded(gzipped(body), Some("gzip")).await;
+        assert_refusal(case, status, &media_type, &payload);
+
+        let stated = reason(case, &payload);
+        assert_eq!(
+            stated, "cannotParse",
+            "case {case:?}: expected reason cannotParse for a value the service could not \
+             read, got {stated:?} in {payload}"
+        );
+
+        let mut expected: Vec<String> = members.iter().map(|name| (*name).to_string()).collect();
+        expected.sort();
+        let named = field_names(case, &payload);
+        assert_eq!(
+            named, expected,
+            "case {case:?}: expected the refusal of the gzipped body to name {expected:?}, \
+             got {named:?} in {payload}"
         );
     }
 }

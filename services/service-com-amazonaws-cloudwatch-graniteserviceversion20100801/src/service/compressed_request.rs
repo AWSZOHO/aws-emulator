@@ -17,6 +17,13 @@
 //! the same request carrying its INFLATED body, so the routing key, the members and every
 //! refusal below are read by the protocol's own reader from the bytes the client composed,
 //! and nothing about an uncompressed call changes.
+//!
+//! WHICH coding a body travelled under, and the bounded inflation of it, are the tree's own
+//! shared reading of a content coding (`service_common::transport_decoded_body`), so this
+//! front door cannot disagree with any other layer about what a compressed body is. The
+//! STRICT reading of the header is the one asked here, because this is the layer that UNDOES
+//! a coding the client declared: a value naming some other coding is left alone rather than
+//! inflated. The ceiling is this service's own (see [`MAX_INFLATED_BYTES`]).
 
 use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_types::body::SdkBody;
@@ -25,7 +32,6 @@ use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Servic
 /// The header a client states its body's compression in, and the coding this front door
 /// undoes — the only one `PutMetricData`'s request compression declares.
 const CONTENT_ENCODING_HEADER: &str = "content-encoding";
-const GZIP: &str = "gzip";
 
 /// The header stating the length of the body, which an inflated body no longer has.
 const CONTENT_LENGTH_HEADER: &str = "content-length";
@@ -41,15 +47,13 @@ const MAX_INFLATED_BYTES: usize = crate::ops::put_metric_data::MAX_REQUEST_BYTES
 /// Whether `req` states that its body is gzipped.
 ///
 /// `Content-Encoding` is a list of the codings applied to the body, so the token is looked for
-/// among them, without regard to case as a coding name is matched.
+/// among them, without regard to case as a coding name is matched — the tree's own strict
+/// reading of that header (`service_common::transport_decoded_body::names_gzip`), asked of
+/// every value the request carries.
 fn declares_gzip(req: &RtRequest) -> bool {
     req.headers()
-        .get(CONTENT_ENCODING_HEADER)
-        .is_some_and(|value| {
-            value
-                .split(',')
-                .any(|coding| coding.trim().eq_ignore_ascii_case(GZIP))
-        })
+        .get_all(CONTENT_ENCODING_HEADER)
+        .any(::service_common::transport_decoded_body::names_gzip)
 }
 
 /// The same request carrying its body INFLATED, or `None` for a request whose body is not
@@ -58,23 +62,15 @@ fn declares_gzip(req: &RtRequest) -> bool {
 /// The inflated request no longer states the coding or the length of the compressed body it
 /// arrived as, because neither describes the body it now carries.
 pub(super) fn inflated(req: &RtRequest) -> Option<RtRequest> {
-    use ::std::io::Read as _;
-
     if !declares_gzip(req) {
         return None;
     }
     let body = req.body().bytes()?;
-    // One byte past the bound is read, so a body AT the bound is read whole and a larger one
-    // is told apart from it rather than silently truncated.
-    let ceiling = u64::try_from(MAX_INFLATED_BYTES).unwrap_or(u64::MAX);
-    let mut inflated: Vec<u8> = Vec::new();
-    ::flate2::read::GzDecoder::new(body)
-        .take(ceiling.saturating_add(1))
-        .read_to_end(&mut inflated)
-        .ok()?;
-    if inflated.len() > MAX_INFLATED_BYTES {
-        return None;
-    }
+    // Inflated within the bound above by the tree's own bounded inflation, which reads one
+    // byte past the ceiling so a body AT it is read whole and a larger one is told apart from
+    // it rather than silently truncated.
+    let inflated =
+        ::service_common::transport_decoded_body::inflated_within(body, MAX_INFLATED_BYTES)?;
     let mut served = RtRequest::new(SdkBody::from(inflated));
     served.set_uri(req.uri()).ok()?;
     served.set_method(req.method()).ok()?;

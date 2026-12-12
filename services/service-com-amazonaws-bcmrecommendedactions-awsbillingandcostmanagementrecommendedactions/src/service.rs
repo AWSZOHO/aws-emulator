@@ -216,16 +216,25 @@ impl<Eng: Send + Sync + 'static> ModelledValidation<Eng> {
     /// An empty answer is the honest one for a body with no member to name — one that
     /// is not an object, or does not parse as JSON at all — and the model allows it:
     /// `fieldList` is optional where `reason` is not.
+    ///
+    /// The body is read here the way the read that FAILED read it: through the shared
+    /// reading of a request's body with the content codings it TRAVELLED under undone
+    /// ([`service_common::transport_decoded_body`]), which is the body
+    /// `deserialize_input` above hands the codec. `content-encoding` says how the body
+    /// travelled rather than what it says, so a reader here that took the bytes as they
+    /// arrived would read a compressed body as if the compressed bytes were the document,
+    /// name no member of it, and leave the DETAIL of this refusal following from the
+    /// transport coding instead of from the request.
     fn unreadable_members(
         protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Vec<crate::ops::list_recommended_actions::UnreadableMember> {
         let schema = Self::input_schema();
-        let Some(body) = req.body().bytes() else {
+        let Some(body) = service_common::transport_decoded_body::decoded(req) else {
             return Vec::new();
         };
         let Ok(serde_json::Value::Object(members)) =
-            serde_json::from_slice::<serde_json::Value>(body)
+            serde_json::from_slice::<serde_json::Value>(&body)
         else {
             return Vec::new();
         };

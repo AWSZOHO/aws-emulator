@@ -12559,6 +12559,7 @@ dependencies = [
  "aws-smithy-types",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "hex",
  "http",
  "serde_json",
