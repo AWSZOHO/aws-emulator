@@ -92,6 +92,20 @@ async fn an_untouched_account_is_answered_an_empty_document() {
     }
 }
 
+/// One ISO-8601 instant written at a FIXED fractional resolution, so two stamps a renderer
+/// wrote at different resolutions — one whose sub-second part carries its trailing zeros and
+/// one whose does not — are ordered as the instants they are rather than as text.
+///
+/// Nine digits is the finest sub-second part such a stamp carries, so padding to it changes no
+/// instant and makes the comparison below exact at every resolution.
+fn at_one_resolution(stamp: &str) -> String {
+    let (seconds, fraction) = match stamp.split_once('.') {
+        Some((seconds, rest)) => (seconds, rest.trim_end_matches('Z')),
+        None => (stamp.trim_end_matches('Z'), ""),
+    };
+    format!("{seconds}.{fraction:0<9}Z")
+}
+
 /// RULE: the read reports the name the last write set, with the instant of that write, and
 /// keeps reporting it until another write replaces it.
 #[tokio::test]
@@ -129,10 +143,10 @@ async fn the_written_calling_name_is_what_every_later_read_reports() {
 
         // Each write is reported under its OWN instant, so the value belongs to the write
         // rather than to the read: a later write's stamp is at or after the earlier one's,
-        // which for ISO-8601 at one resolution is also their string order.
+        // compared at one resolution ([`at_one_resolution`]) so the order is the instants'.
         if let Some(earlier) = previous {
             assert!(
-                stamped >= earlier,
+                at_one_resolution(&stamped) >= at_one_resolution(&earlier),
                 "case {case:?}: expected an update instant at or after the previous write's \
                  ({earlier}), got {stamped}"
             );

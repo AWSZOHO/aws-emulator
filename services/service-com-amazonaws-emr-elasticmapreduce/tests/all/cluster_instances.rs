@@ -180,16 +180,35 @@ pub(crate) async fn launch(
     subnet_id: &str,
     instances: Value,
 ) -> String {
+    launch_with(emulator, name, subnet_id, instances, json!({})).await
+}
+
+/// A cluster launched with `instances` in `subnet_id` and the further top-level `RunJobFlow`
+/// members `members` states — the release the launch names, the placement groups it asks
+/// Amazon EMR to create — answering its id.
+///
+/// `pub(crate)` so a sibling suite launching a shape of its own states it through this one
+/// request builder rather than its own copy of it.
+pub(crate) async fn launch_with(
+    emulator: &Emulator,
+    name: &str,
+    subnet_id: &str,
+    instances: Value,
+    members: Value,
+) -> String {
     let mut instances = instances;
     instances["Ec2SubnetId"] = json!(subnet_id);
     instances["KeepJobFlowAliveWhenNoSteps"] = json!(true);
-    let request = json!({
+    let mut request = json!({
         "Name": name,
         "ReleaseLabel": RELEASE_LABEL,
         "JobFlowRole": INSTANCE_PROFILE,
         "ServiceRole": SERVICE_ROLE,
         "Instances": instances,
     });
+    for (member, value) in members.as_object().cloned().unwrap_or_default() {
+        request[member] = value;
+    }
     emr(&emulator.router, "RunJobFlow", request).await["JobFlowId"]
         .as_str()
         .expect("RunJobFlow answers a JobFlowId")

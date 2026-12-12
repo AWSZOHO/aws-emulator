@@ -25,6 +25,11 @@
 //!   capacity added up to `ComputeLimits$MaximumCapacityUnits` — in the policy's own unit type
 //!   and no further than `$MaximumCoreCapacityUnits` for the core part — and its primary
 //!   collection is never scaled.
+//!
+//! Every cluster here is launched through the harness's own request builder
+//! (`cluster_instances::launch_with`, aliased `launch_cluster` below): it states the release,
+//! the roles and the subnet every launch of this crate's suites carries, and leaves the
+//! cluster up with no step still to run, so every case reads a live cluster.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -32,50 +37,15 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use crate::cluster_instances::{
-    described_in_ec2, ec2_ids, emr, emulator, list_instances, subnet, Emulator, POLL_INTERVAL,
-    WAIT_DEADLINE,
+    described_in_ec2, ec2_ids, emr, emulator, launch_with as launch_cluster, list_instances,
+    subnet, Emulator, POLL_INTERVAL, WAIT_DEADLINE,
 };
-
-/// The release every launch here names, and the roles it runs as — the same facts the
-/// harness suite launches its clusters with.
-const RELEASE_LABEL: &str = "emr-7.9.0";
-const INSTANCE_PROFILE: &str = "EMR_EC2_DefaultRole";
-const SERVICE_ROLE: &str = "EMR_DefaultRole";
 
 /// The instance type every collection below is provisioned as, and the vCPU cores one
 /// instance of it carries — `<family>.xlarge` is 4 vCPUs on every published Amazon EC2 size
 /// ladder (`ListSupportedInstanceTypes`, `SupportedInstanceType$VCpu`).
 const INSTANCE_TYPE: &str = "m5.xlarge";
 const INSTANCE_VCPU: i64 = 4;
-
-/// A cluster launched with `instances` in `subnet_id`, carrying the top-level members
-/// `extra` names beside them, answering its id.
-async fn launch_cluster(
-    emulator: &Emulator,
-    name: &str,
-    subnet_id: &str,
-    instances: Value,
-    extra: Value,
-) -> String {
-    let mut instances = instances;
-    instances["Ec2SubnetId"] = json!(subnet_id);
-    // The cluster stays up with no step still to run, so every case reads a live cluster.
-    instances["KeepJobFlowAliveWhenNoSteps"] = json!(true);
-    let mut request = json!({
-        "Name": name,
-        "ReleaseLabel": RELEASE_LABEL,
-        "JobFlowRole": INSTANCE_PROFILE,
-        "ServiceRole": SERVICE_ROLE,
-        "Instances": instances,
-    });
-    for (member, value) in extra.as_object().cloned().unwrap_or_default() {
-        request[member] = value;
-    }
-    emr(&emulator.router, "RunJobFlow", request).await["JobFlowId"]
-        .as_str()
-        .expect("RunJobFlow answers a JobFlowId")
-        .to_string()
-}
 
 /// One instance group configuration: `role` provisioned as `count` instances of
 /// [`INSTANCE_TYPE`], with the `EbsConfiguration` `ebs` names.
