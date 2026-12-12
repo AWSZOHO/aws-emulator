@@ -83,15 +83,17 @@ pub fn registry_host_in(region: &str) -> String {
 }
 
 /// The authority this registry publishes a repository of the registry this account owns in
-/// `region` at: the ADDRESS of the socket the core opened for that registry, read out of the
-/// engine's own record of it.
+/// `region` at: that registry's own documented NAME over the address of the socket the core
+/// opened for it, read out of the engine's own record of it.
 ///
 /// `Repository$repositoryUri` is read by splitting it on the first `/`: a container client takes
-/// what is ahead of that `/` as the registry and DIALS it, so that half of the value is an
-/// address this emulator answers on ([`assert_published_registry_authority`]), never the registry
+/// what is ahead of that `/` as the registry, reads which account's and which Region's registry
+/// it is out of its labels, and DIALS it — so that half of the value carries this registry's own
+/// labels over a zone that resolves to the interface this emulator answers on
+/// ([`assert_published_registry_authority`]), never the registry
 /// host AWS serves ([`registry_host_in`], which resolves at Amazon ECR rather than anywhere near
 /// this process) and never another name no resolver on this machine answers. WHICH registry
-/// holds the repository is the registry that ADDRESS serves — one socket per registry, which
+/// holds the repository is also the registry that ADDRESS serves — one socket per registry, which
 /// [`registry_region_served_at`] reads back — and is reported beside the value by
 /// `Repository$registryId` and `Repository$repositoryArn`. The URL a `docker login` is pointed
 /// at is a different value, the address this emulator answered the caller at
@@ -131,14 +133,36 @@ pub fn registry_region_served_at(
     ecr::state::registry_region_served_at(&**engine, authority)
 }
 
-/// RULE: the authority a repository is published at is an ADDRESS this emulator answers that
-/// registry's registry API at, dialable as it stands — a host of the interface the core binds its
-/// listeners on, the port that socket answers on, no scheme, no path, and never a name in a zone
-/// AWS serves its own endpoints in nor any other name a client would have to resolve.
+/// The `host:port` of the SOCKET this emulator serves the registry of `region` on — the address
+/// the published authority's labels are written over ([`published_registry_authority`]), read out
+/// of the engine's own record of it.
+///
+/// For a suite that holds the TRANSPORT half of a published value: the socket is a `host:port` of
+/// the interface the core binds its listeners on, and the name published over it resolves to that
+/// same interface.
+pub fn registry_socket_address(engine: &Arc<engine::InMemoryEngine>, region: &str) -> String {
+    use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
+
+    let state = ecr::state::service_state(&**engine).expect("the ecr store is reachable");
+    let guard = state.lock();
+    guard
+        .registry_sockets
+        .get(region)
+        .map(|socket| socket.published().to_string())
+        .unwrap_or_else(|| panic!("the registry of {region} must be served on a socket"))
+}
+
+/// RULE: the authority a repository is published at is one this emulator ANSWERS AT and a client
+/// can open a connection to as it stands — a host of the interface the core binds its listeners
+/// on, by the tree's one reading of that question (an address of that interface, or a name RFC
+/// 6761 reserves under the loopback zone, which is where this registry writes its own labels),
+/// the port the socket serving that registry answers on, no scheme, no path, and never a name in
+/// a zone AWS serves its own endpoints in.
 ///
 /// Asserted here, once, because every suite that reads a published repository URI reads the
-/// same authority out of it. WHICH registry holds the repository is the registry that address
-/// SERVES ([`registry_region_served_at`]), and is reported beside the value by the members
+/// same authority out of it. WHICH registry holds the repository is said by that authority's own
+/// labels and by the registry the address they are written over SERVES
+/// ([`registry_region_served_at`]), and is reported beside the value by the members
 /// modelled for that identity as well — `Repository$registryId` and `Repository$repositoryArn` —
 /// which is what the suites reading those assert.
 pub fn assert_published_registry_authority(case: &str, authority: &str) {

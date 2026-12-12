@@ -15,19 +15,22 @@
 //! client resolves and reaches that registry at.
 //!
 //! What is PUBLISHED has the very LAYOUT AWS publishes — an authority, one `/`, and then
-//! EXACTLY the repository's own name, no scheme and no segment in between — with the ADDRESS of
-//! the socket opened for that registry in place of AWS's own DNS name
-//! ([`RegistrySocket::published`],
-//! `service_common::data_plane_addressing::published_listener_authority`). The address is what
-//! makes the value one a client can DIAL, because an address of the interface the core binds its
-//! listeners on needs no name resolved at all and this socket answers a request that arrives
-//! there, while the name AWS publishes resolves nowhere near this process. Nothing is written
+//! EXACTLY the repository's own name, no scheme and no segment in between — and the very LABELS
+//! AWS publishes in that authority: this registry's own documented name, written over the ZONE
+//! and the PORT of the socket opened for that registry ([`RegistrySocket::name`],
+//! [`published_registry_name`]) in place of the zone AWS serves its own registries in. The
+//! labels are what a client READS; the zone and the port are what make the value one a client
+//! can DIAL — the name is written in the zone RFC 6761 reserves for the loopback interface the
+//! core binds its listeners on, which a resolver answers with that interface, and this socket
+//! answers a request addressed to it ([`addresses_a_published_registry`]), while the name AWS
+//! publishes resolves nowhere near this process. Nothing is written
 //! between the authority and the name, because a client composes a container reference by
 //! appending a tag or a digest to the value and a registry client asks the authority it dialled
 //! for exactly the path that follows it.
 //!
-//! WHICH registry holds the repository is therefore recovered from the ADDRESS rather than from a
-//! label of the value: the address serves ONE registry — one socket per Region
+//! WHICH registry holds the repository is therefore recovered from the value's own LABELS
+//! ([`super::registry_host_parts`]) and from the ADDRESS they are written over: that address
+//! serves ONE registry — one socket per Region
 //! ([`ensure_registry_socket`]) — so a request that arrives there is answered for that registry
 //! ([`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`](super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at),
 //! [`registry_region_served_at`], which is the reading another service resolves a reference
@@ -42,7 +45,7 @@
 //! Nor is anything a CALLER stated: a `Host` header is the client's own claim about where it
 //! dialled.
 //!
-//! What is published is an address this emulator ANSWERS AT. The socket below is the transport:
+//! What is published is a name this emulator ANSWERS AT. The socket below is the transport:
 //! it is opened through the core, and every spelling of it — the socket's own `host:port` and the
 //! registry's own name over it — is recorded as a plane this emulator serves
 //! ([`::service_common::dialable_data_planes`], [`::service_common::published_data_planes`]), so
@@ -123,15 +126,17 @@ pub struct RegistrySocket {
     /// The `host:port` the core reports this socket as dialable at — the transport this
     /// registry's registry API is served over.
     address: String,
-    /// The authority every repository of this registry is PUBLISHED at: this socket's own
-    /// `host:port`, in the spelling the caller that provisioned it can open a connection to
-    /// (`service_common::data_plane_addressing::published_listener_authority`).
+    /// This socket's own `host:port`, in the spelling the caller that provisioned it can open a
+    /// connection to (`service_common::data_plane_addressing::published_listener_authority`) —
+    /// the ADDRESS this registry's published name is written over ([`published_registry_name`]),
+    /// which answers for this registry as well
+    /// (`super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`).
     published: String,
     /// This registry's own documented NAME — the owning account's registry id, the fixed `dkr`
     /// and `ecr` labels and the Region, over the zone this emulator may announce a name of its
-    /// own in ([`published_registry_name`]). SERVED at this socket and dialable by a client of
-    /// this process that resolves it, never announced: no resolver outside this process answers
-    /// it.
+    /// own in ([`published_registry_name`]). The authority every repository of this registry is
+    /// PUBLISHED at: SERVED at this socket, dialable by a client of this process that resolves
+    /// it, and written in the zone RFC 6761 reserves for the interface the core bound.
     name: String,
     /// The socket itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
@@ -160,55 +165,67 @@ impl RegistrySocket {
     }
 
     /// The `host:port` a client that provisioned this socket dials it by: the socket's own
-    /// address in that caller's spelling, which is the ADDRESS this registry's own name is
-    /// written over ([`published_registry_name`]).
+    /// address in that caller's spelling, which is the ADDRESS this registry's own published
+    /// name is written over ([`published_registry_name`], [`Self::name`]).
     pub fn published(&self) -> &str {
         &self.published
     }
 
     /// The authority every repository of this registry is PUBLISHED at: this registry's own
     /// documented name over the address this socket answers it at
-    /// ([`published_registry_name`]), which this socket also serves.
+    /// ([`published_registry_name`]), which this socket also serves
+    /// ([`addresses_a_published_registry`]).
     pub fn name(&self) -> &str {
         &self.name
     }
 }
 
 /// The AUTHORITY every repository of the registry this account owns in `region` is PUBLISHED
-/// at: the ADDRESS this emulator answers that registry at — the host the core bound the socket
-/// serving it on, with that socket's port ([`ensure_registry_socket`]).
+/// at: that registry's own documented NAME — the owning account's registry id, the fixed `dkr`
+/// and `ecr` labels and the Region — written over the zone and the port of the ADDRESS this
+/// emulator answers that registry at ([`published_registry_name`] over
+/// [`ensure_registry_socket`]).
 ///
-/// A published authority is DIALLED as it stands: a container client splits
-/// `Repository$repositoryUri` on the first `/` and opens a connection to what is ahead of it,
-/// so the authority of the value is an address this emulator accepts a connection at
-/// ([`addresses_a_published_registry`], [`::service_common::dialable_data_planes`]) rather than
-/// a name — no host this emulator answers on can carry a registry's documented labels, and a
-/// name composed out of them resolves to nothing here, while a name in the zone AWS serves its
-/// own registries in resolves at genuine Amazon ECR and would send the next push out of the
-/// emulated environment carrying the credential its `docker login` was issued with.
+/// A published authority is both READ and DIALLED, and this value is one value for both halves:
+///
+/// * its LABELS say which account's and which Region's registry holds the repository, which is
+///   what every consumer that derives a task-definition image, a policy condition or a
+///   cross-account check from `Repository$repositoryUri` reads back out of it
+///   ([`super::registry_host_parts`], the one reading of such a host);
+/// * its ZONE and PORT name the socket serving that registry, so a client that splits the value
+///   on the first `/` and opens a connection to what is ahead of it reaches this registry: the
+///   name is served at that socket ([`addresses_a_published_registry`]), recorded as a plane
+///   this emulator answers at ([`::service_common::dialable_data_planes`]) and written in the
+///   zone RFC 6761 reserves for the loopback interface the core binds its listeners on, which a
+///   resolver answers with that interface
+///   (`service_common::data_plane_addressing::announced_zone_of_authority`). The zone AWS serves
+///   its OWN registries in is never announced: a name there resolves at genuine Amazon ECR and
+///   would send the next push out of the emulated environment carrying the credential its
+///   `docker login` was issued with.
 ///
 /// It is the WHOLE of what precedes the repository's own name, as AWS's own layout is
 /// (`<registry>/<repositoryName>`): nothing is written between the two, so a client appending a
 /// tag or a digest to the value reaches the repository it names and the path this address is
 /// asked for is exactly that repository's name.
 ///
-/// WHICH registry holds the repository is recovered from this ADDRESS, which serves that
-/// registry and no other ([`registry_region_served_at`],
-/// `super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`) — so
-/// everything deriving a task-definition image, a policy condition or a cross-account check
-/// from the value resolves the registry it was published by — and beside the value, on the very
-/// response that carries it, by the members modelled for that identity
-/// (`Repository$registryId`, and `Repository$repositoryArn`, which names the Region).
+/// WHICH registry holds the repository is therefore recovered from the value's own labels, and
+/// from the socket it is written over, which serves that registry and no other
+/// ([`registry_region_served_at`],
+/// `super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`) — and it
+/// is reported beside the value as well, on the very response that carries it, by the members
+/// modelled for that identity (`Repository$registryId`, and `Repository$repositoryArn`, which
+/// names the Region).
 ///
-/// The value is READ OFF the socket's own record ([`RegistrySocket::published`], written by
-/// [`ensure_registry_socket`]), so what is announced is exactly the address that socket answers
-/// at and an in-process client opens a connection to — an announced address can never drift
-/// from an answered one.
+/// The value is READ OFF the socket's own record ([`RegistrySocket::name`], written by
+/// [`ensure_registry_socket`]), so what is announced is exactly the name that socket answers at
+/// and an in-process client opens a connection to — an announced address can never drift from an
+/// answered one.
 ///
 /// An engine that vends no listener at all leaves a registry with no socket of its own, and then
-/// what is published is the endpoint the CALLER reached this emulator on
-/// ([`super::announced_registry_endpoint`]) as it stands: that is the one address such a caller
-/// is known to reach, and the front door serves this same `/v2` plane there.
+/// the same labels are written over the endpoint the CALLER reached this emulator on
+/// ([`super::announced_registry_endpoint`]): that is the one address such a caller is known to
+/// reach, and the front door serves this same `/v2` plane there, for any host a request arrives
+/// with (`crate::service`).
 pub async fn published_registry_authority<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsEcrAmazonec2containerregistryV20150921State>,
@@ -217,7 +234,7 @@ pub async fn published_registry_authority<Eng: Send + Sync + 'static>(
 ) -> String {
     match ensure_registry_socket(engine, state, ctx, region).await {
         Some(published) => published,
-        None => super::announced_registry_endpoint(ctx),
+        None => published_registry_name(&super::announced_registry_endpoint(ctx), region),
     }
 }
 
@@ -226,11 +243,15 @@ pub async fn published_registry_authority<Eng: Send + Sync + 'static>(
 /// (`service_common::data_plane_addressing::authority_names_a_bound_socket`), re-exported here
 /// because this crate is the one a reader of a published registry authority already holds.
 ///
-/// It is the form [`published_registry_authority`] answers with
-/// ([`::service_common::data_plane_addressing::published_listener_authority`]), so a consumer
-/// that has to tell whether a value it was handed is an address this emulator ANSWERS at reads
-/// it rather than re-deriving which hosts and ports name a socket of this process — a reading
-/// that drifts the moment the core binds a spelling one copy has not been taught.
+/// It is the form the socket itself answers at
+/// ([`RegistrySocket::published`], [`::service_common::data_plane_addressing::published_listener_authority`]),
+/// which is one of the spellings that address a registry of this emulator — the authority
+/// [`published_registry_authority`] announces writes this registry's own labels over its zone
+/// and port ([`published_registry_name`]), and is read by the reading of a loopback-interface
+/// host (`service_common::data_plane_addressing::names_the_loopback_interface`). A consumer that
+/// has to tell whether a value it was handed is an address this emulator ANSWERS at reads these
+/// rather than re-deriving which hosts and ports name a socket of this process — a reading that
+/// drifts the moment the core binds a spelling one copy has not been taught.
 pub use ::service_common::data_plane_addressing::authority_names_a_bound_socket;
 
 /// The NAME this emulator serves the registry of `region` under, written over `endpoint` — an
@@ -327,10 +348,11 @@ pub fn registry_region_served_at<Eng: Send + Sync + 'static>(
 /// publishes and which the front door serves the same plane at.
 pub const MAX_PUBLISHED_REGISTRY_SOCKETS: usize = 64;
 
-/// The authority the registry of `region` is published at, opening the socket that serves it
+/// The authority the registry of `region` is published at — that registry's own name over the
+/// address the socket serving it answers at ([`published_registry_name`]) — opening that socket
 /// when it has none yet, or `None` for an engine that vends no listener at all and for a
-/// Region past [`MAX_PUBLISHED_REGISTRY_SOCKETS`] — cases in which the caller publishes the
-/// endpoint it reached this emulator on instead.
+/// Region past [`MAX_PUBLISHED_REGISTRY_SOCKETS`] — cases in which the caller writes the same
+/// labels over the endpoint it reached this emulator on instead.
 ///
 /// Idempotent: the first socket and the authority recorded with it are kept, so a published
 /// authority never changes under a client holding a URI composed on it. The store guard is taken
@@ -420,17 +442,18 @@ pub async fn ensure_registry_socket<Eng: Send + Sync + 'static>(
                 &plane,
             )
         });
+    let published_at = name.clone();
     store.registry_sockets.insert(
         region,
         RegistrySocket {
             address,
-            published: authority.clone(),
+            published: authority,
             name,
             _listener: listener,
             _dialable: dialable,
         },
     );
-    Some(authority)
+    Some(published_at)
 }
 
 /// Serves one registry's published address: every request addressing the registry API is handed

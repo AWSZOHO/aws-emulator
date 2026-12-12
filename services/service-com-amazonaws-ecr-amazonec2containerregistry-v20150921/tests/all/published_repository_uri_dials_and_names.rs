@@ -3,11 +3,12 @@
 //! The two things `Repository$repositoryUri` has to be AT ONCE: an address a client reaches
 //! this registry at, and a value that resolves to the registry holding the repository.
 //!
-//! The rule under test: **a URI this service publishes for a client to dial is addressed at an
-//! address this emulator ANSWERS ON — the `host:port` of the socket serving that registry, whose
-//! host names no registry and no zone at all — followed by EXACTLY the repository's own name,
+//! The rule under test: **a URI this service publishes for a client to dial carries an authority
+//! this emulator ANSWERS ON — this registry's own documented labels, written over the zone and
+//! the port of the socket serving that registry — followed by EXACTLY the repository's own name,
 //! which is AWS's own `<registry>/<repositoryName>` layout; the registry holding the repository
-//! is the one that address SERVES, one socket per registry.**
+//! is the one those labels NAME, which is also the one that address SERVES, one socket per
+//! registry.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -16,9 +17,10 @@
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations": a container client splits the value on the first `/`,
 //! OPENS A CONNECTION to what is ahead of that `/` and asks it for the path. So the authority has
-//! to be an address something answers at — a NAME this emulator composed out of a registry's
-//! labels resolves to nothing on the machine the client runs on, whatever zone is written after
-//! them, and a name in a zone AWS serves resolves at genuine Amazon ECR — while the path stays
+//! to be reachable as well as readable — the registry's labels are therefore written over the
+//! zone RFC 6761 reserves for the loopback interface the core binds its listeners on, which a
+//! resolver answers with that interface, and never over a zone AWS serves, which resolves at
+//! genuine Amazon ECR — while the path stays
 //! exactly the repository's own name, because that is what a client appending a tag, a digest or
 //! a `/v2` route to the value sends.
 //!
@@ -26,10 +28,11 @@
 //! (`crate::repository_uri_on_every_repository_shaped_response`), hold the whole layout
 //! (`crate::published_repository_uri_is_an_address_and_a_name`) and dial it
 //! (`crate::published_repository_address_is_dialable`), is the PAIR held together on one value:
-//! the authority is asserted to name no registry and no zone — the form of the host, not only
-//! that something answers there — while the registry holding the repository is recovered from
-//! that address by this service's own reading of it, and the row then dials the authority and
-//! pulls what the push stored through the whole published value.
+//! the authority is asserted to NAME this account's registry in the Region holding the
+//! repository — the form of the host, not only that something answers there — and to be a host
+//! of the interface the core bound, while the registry holding the repository is recovered from
+//! that same authority by this service's own reading of it, and the row then dials the authority
+//! and pulls what the push stored through the whole published value.
 //!
 //! The rows differ along what the rule generalises over: the Region — and so the partition —
 //! whose registry holds the repository, the repository-name forms `RepositoryName`'s pattern
@@ -118,9 +121,10 @@ async fn given_image(
     manifest
 }
 
-/// RULE: the authority a repository is published at is an address this emulator answers on and
-/// names no registry, while the path is exactly the repository's own name — one value a client
-/// dials and asks, whatever address the emulator itself is served at.
+/// RULE: the authority a repository is published at names this account's registry in the Region
+/// holding it and is a host this emulator answers on, while the path is exactly the
+/// repository's own name — one value a client dials and asks, whatever address the emulator
+/// itself is served at.
 #[tokio::test]
 async fn a_published_uri_is_dialed_as_an_address_and_asked_for_the_repository_name() {
     for (served_case, served_base) in SERVED_BASES {
@@ -153,25 +157,31 @@ async fn a_published_uri_is_dialed_as_an_address_and_asked_for_the_repository_na
                      {uri:?}, got {path:?}"
                 );
 
-                // The AUTHORITY is an address, so it names no registry: a host carrying a
-                // registry's labels is a name no client on this machine resolves, whatever zone
-                // follows them — which is the form this rule exists to keep out of the value.
+                // The AUTHORITY is READ as well as dialled: its labels name the account whose
+                // registry holds the repository and that registry's Region, which is what every
+                // consumer deriving an image, a policy condition or a cross-account check from
+                // the value reads back out of it.
                 let host = ::service_common::data_plane_addressing::host_only(&authority);
                 let named = ecr::state::registry_host_parts(host);
+                let labels = named.map(|parts| (parts.registry_id, parts.region));
+                assert_eq!(
+                    labels,
+                    Some((crate::wire::REGISTRY_ID, region)),
+                    "case {case:?}: expected the authority of {uri:?} to name this account's \
+                     registry in {region:?}, got the host {host:?}, which names {named:?}"
+                );
+                // ...and it is REACHED without resolving a name somebody else serves: the labels
+                // are written over the zone the loopback interface the core bound answers, which
+                // is the half that makes the value dialable as it stands.
                 assert!(
-                    named.is_none(),
-                    "case {case:?}: expected the authority of {uri:?} to be an address naming no \
-                     registry, got the host {host:?}, which names {named:?}"
+                    ::service_common::data_plane_addressing::names_the_loopback_interface(host),
+                    "case {case:?}: expected the registry's labels over a zone that resolves to \
+                     the interface the core binds its listeners on, got {host:?}"
                 );
                 assert!(
-                    !host.contains(".dkr.ecr."),
-                    "case {case:?}: expected no registry labels in the host dialled, got {host:?}"
-                );
-                assert!(
-                    ::service_common::data_plane_addressing::names_the_loopback_interface(host)
-                        && host.parse::<::std::net::IpAddr>().is_ok(),
-                    "case {case:?}: expected the address of the interface the core binds its \
-                     listeners on, which needs no name resolved at all, got {host:?}"
+                    !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host),
+                    "case {case:?}: expected no zone Amazon Web Services serves in the host \
+                     dialled, got {host:?}"
                 );
 
                 // The IDENTITY of the registry holding the repository is the registry this

@@ -3096,19 +3096,6 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
 }
 
 impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
-    /// The `host:port` this emulator answers the registry of `region` at — the socket opened
-    /// for it, in the spelling the caller that provisioned it dials — or `None` for a registry
-    /// that has no socket of its own.
-    ///
-    /// The ADDRESS the registry's own published name is written over
-    /// ([`Self::registry_name`]); the one reading of the record
-    /// (`state/registry_socket.rs` writes it).
-    pub fn registry_authority(&self, region: &str) -> Option<&str> {
-        self.registry_sockets
-            .get(region)
-            .map(registry_socket::RegistrySocket::published)
-    }
-
     /// The authority every repository of the registry of `region` is PUBLISHED at — the value
     /// `Repository$repositoryUri` carries ahead of the repository's own name — or `None` for a
     /// registry that has no socket of its own.
@@ -3118,8 +3105,13 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// answers it at ([`registry_socket::published_registry_name`]), so the labels a client
     /// READS and the address it DIALS are one value. The ONE reading of the record, so what a
     /// repository is published at is read off the same entry by every operation that reports
-    /// one.
-    pub fn registry_name(&self, region: &str) -> Option<&str> {
+    /// one, and by every consumer of a published value in another crate.
+    ///
+    /// The `host:port` of the socket itself is held beside it
+    /// ([`registry_socket::RegistrySocket::published`]) and answers for the same registry
+    /// ([`Self::region_served_at`]), so a client that dialled the address rather than the name
+    /// reaches it too.
+    pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.registry_sockets
             .get(region)
             .map(registry_socket::RegistrySocket::name)

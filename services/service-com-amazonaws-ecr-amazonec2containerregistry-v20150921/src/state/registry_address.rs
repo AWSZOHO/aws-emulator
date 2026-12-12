@@ -19,15 +19,15 @@
 //! client joining a container reference to a registry decides on.
 //!
 //! What is published keeps that LAYOUT whole — an authority, one `/`, and then exactly the
-//! repository's own name ([`repository_uri`]) — with the ADDRESS this emulator answers that
-//! registry at in place of AWS's own DNS name: the host the core bound the socket serving that
-//! registry on, with that socket's port
-//! (`super::registry_socket::published_registry_authority`). The authority is what a client
-//! DIALS, so it is an address of this emulator rather than a name: no host this emulator answers
-//! on can carry a registry's labels, and a name composed out of them resolves to nothing here,
-//! while the zone AWS serves a registry in is never announced ([`registry_host`]) because
-//! announcing it would send the next push out of the emulated environment carrying the credential
-//! its `docker login` was issued with. Nothing is written BETWEEN the authority and the name: the
+//! repository's own name ([`repository_uri`]) — and keeps the LABELS AWS writes ahead of the
+//! zone: the registry's own name over the ZONE and PORT this emulator answers that registry at
+//! (`super::registry_socket::published_registry_name`), in place of AWS's own zone. The
+//! authority is what a client DIALS as well as what it reads, so the labels are written over a
+//! zone that leads back to the interface the core bound — the loopback zone RFC 6761 reserves
+//! together with every name under it — while the zone AWS serves a registry in is never
+//! announced ([`registry_host`]), because announcing it would send the next push out of the
+//! emulated environment carrying the credential its `docker login` was issued with. Nothing is
+//! written BETWEEN the authority and the name: the
 //! path a registry is asked for is the repository's name as AWS publishes it, which is what a
 //! client appending a tag, a digest or a `/v2` path to the value sends.
 //!
@@ -36,7 +36,8 @@
 //! [`::service_common::dialable_data_planes`]), so a client holding nothing but it — and a
 //! reference a client wrote by hand in the spelling AWS publishes — reaches this registry.
 //!
-//! Which registry holds the repository is read off the ADDRESS the name is written after: each
+//! Which registry holds the repository is read off the value's own LABELS
+//! ([`registry_host_parts`]) and off the ADDRESS they are written over: each
 //! registry answers at a socket of its OWN, so a request arriving at one is answered for that
 //! registry
 //! (`super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`), and a
@@ -76,10 +77,11 @@
 //! # Which address a client reaches the registry by
 //!
 //! TWO values, each answering its own question, and each minted by ONE reading. A repository's
-//! URI is the ADDRESS of the socket serving its registry
-//! (`super::registry_socket::published_registry_authority`) followed by the repository's own name
-//! ([`repository_uri`]), because a client DIALS that address and asks it for that name, and the
-//! registry holding the repository is the one that address serves. The URL a
+//! URI is the NAME of the registry holding it, written over the address of the socket serving
+//! that registry (`super::registry_socket::published_registry_name`), followed by the
+//! repository's own name
+//! ([`repository_uri`]), because a client DIALS that authority and asks it for that name, and
+//! reads the registry's own account and Region out of its labels. The URL a
 //! `docker login` is pointed at is the address this emulator answered that caller at behind a
 //! scheme ([`registry_login_url`] over [`announced_registry_endpoint`]), port included, because
 //! that one is dialled as it was handed over by a client that has not read a repository yet.
@@ -224,11 +226,11 @@ pub fn dialled_registry_region(authority: &str) -> Option<String> {
 /// publishes the member in carries none, and no segment between the two, as AWS's own
 /// `<registry>/<repositoryName>` layout has none.
 ///
-/// `authority` is the ADDRESS this emulator answers the repository's own registry at
+/// `authority` is the AUTHORITY this emulator publishes the repository's own registry at
 /// (`super::registry_socket::published_registry_authority`, passed in by
 /// `super::Repo::to_repository`). So the value a client splits on the first `/` reaches the
-/// registry holding the repository as it stands, and which registry that is comes off the
-/// address itself, which serves that one registry
+/// registry holding the repository as it stands, and which registry that is comes off its own
+/// labels and off the address they are written over, which serves that one registry
 /// (`super::registry_socket::registry_region_served_at`).
 ///
 /// The path is EXACTLY the repository name, so a client composes a tag, a digest or a
