@@ -45,3 +45,47 @@ Model evidence: smithy_query(query="service_info") -> protocols [restXml], authS
 3. Observe step task#8: a GET /2013-04-01/hostedzone/{Id} for the zone created earlier in the fixture. AWS answers 200 with the full GetHostedZoneResponse envelope; the emulator answers 403 with no GetHostedZoneResponse.
 4. Compare task#8's raw request with the accepted reads task#5, task#9 and task#10 of the same fixture to identify which credential presentation it uses (query-string/presigned SigV4 vs Authorization header) and whether any header value carries non-ASCII ISO-8859-1 bytes; that difference is what the authentication layer is rejecting.
 5. The step is fixed when that request is admitted and answered 200 with the GetHostedZoneResponse envelope (HostedZone incl. Config/ResourceRecordSetCount/Features, DelegationSet.NameServers, HostedZoneDeletionProtectionEnabled). The body members themselves are tracked by the two open GetHostedZone projection issues; this issue is about the request no longer being refused.
+
+## Resolution
+
+FIXED, on the rule that a SigV4 signature is verified over the canonical request its sender
+signed — each signed header's value trimmed, with every interior run of white space folded into
+one space, and every OTHER byte of it as the request put it on the wire, a byte outside ASCII
+included (AWS General Reference, *Create a canonical request*; a header field value is a byte
+string, RFC 2616, *Message Headers*).
+
+The step's request is header-signed and carries an ISO-8859-1 header value, which it names in
+`SignedHeaders`. The emulator's central verifier re-signs through the SDK signer, which is handed
+each signed value as TEXT (`vendor/server/src/request_authentication.rs::header_values` keeps
+only a value `HeaderValue::to_str` yields, i.e. visible ASCII), so that header drops out of the
+canonical request it rebuilds and no such request can ever verify. That tree is read-only, so the
+endpoint verifies this one class of request itself, exactly as
+`service-com-amazonaws-s3-amazons3` already does:
+
+* `services/common/src/sigv4_sent_bytes.rs` — the tree's one reading of the rule: the note of what
+  a request's headers CARRIED (recorded from the one seam a service is handed the request as it
+  arrived), the canonical request built over those bytes, and the signature recomputed with the
+  SDK signer's own key schedule. It judges ONLY a request whose signature it can reproduce (the
+  key pair the process published), whose signed values two readers canonicalise differently, and
+  whose signing instant it may be served at; everything else keeps the signature boundary's own
+  answer, so no caller that boundary would refuse is admitted for any other reason.
+  `service-com-amazonaws-s3-amazons3`, which had the first copy of that construction, now reads
+  it from there too (`src/service/sigv4.rs`, `src/service/sigv4_verification.rs`,
+  `src/service/sent_header_bytes.rs`), keeping only what is its endpoint's: which path encoding
+  its endpoint rules select, the bounds its refusal diagnostics are cut to, where it reads the
+  host of a rewritten request from, which payload hash its family signs, and its own documents.
+* `src/service/sigv4_verification.rs` + `src/service/sent_header_bytes.rs` — where this endpoint
+  records the note (`can_handle`) and the verdict (`override_operation`), read by the two seams
+  that state how a request is authenticated (`ErrorEnvelope::auth_schemes` and
+  `Route53Definition::routing_table` in `src/service/envelope.rs`).
+* `tests/all/signed_header_bytes_as_sent.rs` drives the rule end to end with request
+  authentication ON, over a table spanning the value's bytes (ASCII, ISO-8859-1 octets, bytes
+  outside UTF-8, UTF-8 outside ASCII, interior tab, folded space runs), the number of such
+  headers, both SigV4 presentations, three operations and a body-carrying write — with the
+  boundary beside it: a signature over another reading of the value, a forged signature value and
+  a key id this emulator never issued are each still refused 403. Two more tests pin the fold
+  against a canonical request written out by hand, and the verdict against 24 concurrent
+  dispatches on a multi-threaded runtime, half of which must be refused.
+
+Wire keys `route53|GetHostedZone|2xx->4xx|{status,$.GetHostedZoneResponse}` replay clean; all 11
+steps of the fixture now pass.

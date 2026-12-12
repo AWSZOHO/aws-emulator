@@ -84,6 +84,15 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The signature the `signed_header_bytes_as_sent` suite puts on each request it sends: the SDK
+# signer's own key schedule and signature function, so what that suite signs with is what a
+# client's signer computes. The suite builds the canonical request itself because a value
+# outside UTF-8 cannot be handed to the signer at all, which is the defect it pins.
+aws-sigv4 = { workspace = true }
+# The same suite states a presigned request's query parameters percent-encoded over the
+# unreserved characters SigV4's `UriEncode` keeps, through the maintained codec rather than a
+# table written out in the test.
+percent-encoding = "2"
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
 automod = { workspace = true }
 # The bounded generator the traffic-policy not-found suite draws its `(Id, Version)`

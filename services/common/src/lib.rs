@@ -394,6 +394,10 @@ pub mod awsjson_fault_status;
 /// SigV4's two presentations — and AWS's fixed sentence for one that presents none, which is
 /// a different failure class from a credential that is presented and not accepted.
 pub mod sigv4_presentation;
+/// The ONE verification of a SigV4 signature taken over the BYTES a request's signed headers
+/// arrived with — the class of request whose canonical form the emulator's own verifier, which
+/// is handed each value as text, cannot build as its sender did.
+pub mod sigv4_sent_bytes;
 /// The ONE refusal of a request presenting a long-term access key the account holds and will
 /// not accept — one whose stored `Status` it has moved off `Active` — stated in each
 /// service's own unknown-credential vocabulary, before any operation runs.

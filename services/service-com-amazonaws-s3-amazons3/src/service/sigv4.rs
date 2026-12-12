@@ -107,10 +107,6 @@ const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 /// addressed to rather than a header this emulator can read back from a rewritten request.
 const HOST_HEADER: &str = "host";
 
-/// The query parameter a presigned URL carries its signature in — the one field of the
-/// query that the signature cannot cover, and so the one left out of the canonical request.
-const SIGNATURE_PARAMETER: &str = "X-Amz-Signature";
-
 /// The error code AWS answers a request whose access key id DOES resolve but whose
 /// signature does not verify under that credential's secret: the credential was found, so
 /// the caller is known; what failed is the signature.
@@ -738,135 +734,50 @@ fn payload_hash(request: &Request, presigned: bool) -> String {
 /// wire path and encodes it once over this set), which is what makes the canonical request
 /// this module reports the one the compared signature was taken over rather than a second
 /// reading of it.
+///
+/// WHICH of the two encodings a signing name uses is the only part of the canonical URI that is
+/// this endpoint's; the encoding itself is the tree's
+/// ([`::service_common::sigv4_sent_bytes::canonical_uri`]).
 fn canonical_uri(path: &str) -> String {
-    if path.is_empty() {
-        return "/".to_string();
-    }
-    let decoded: Vec<u8> = ::percent_encoding::percent_decode_str(path).collect();
-    ::percent_encoding::percent_encode(&decoded, PATH_ENCODE_SET).to_string()
+    ::service_common::sigv4_sent_bytes::canonical_uri(
+        path,
+        ::service_common::sigv4_sent_bytes::PathEncoding::EncodedOnce,
+    )
 }
-
-/// SigV4's `UriEncode` keeps only the unreserved characters, plus `/` in a path.
-const PATH_ENCODE_SET: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
-    .remove(b'/')
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
-
-/// The same set for a query parameter's name and value, where `/` is encoded like any other
-/// reserved character.
-const QUERY_ENCODE_SET: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
 
 /// The canonical form of a request's query string: every parameter but the signature itself,
 /// each name and value percent-encoded, sorted by name and then by value, and joined with
 /// `&` — a parameter with no value keeping its `=` (AWS General Reference, *Create a
 /// canonical request*).
-fn canonical_query(query: &str) -> String {
-    let mut pairs: Vec<(String, String)> = query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (percent_decoded(name), percent_decoded(value))
-        })
-        .filter(|(name, _)| name != SIGNATURE_PARAMETER)
-        .map(|(name, value)| (query_encoded(&name), query_encoded(&value)))
-        .collect();
-    pairs.sort();
-    pairs
-        .iter()
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect::<Vec<String>>()
-        .join("&")
-}
+///
+/// The tree's one construction of it ([`::service_common::sigv4_sent_bytes::canonical_query`]),
+/// read here rather than kept as a second copy.
+use ::service_common::sigv4_sent_bytes::canonical_query;
 
 /// The canonical form of the headers a request signed: `<lowercase name>:<value>` per line,
-/// sorted by name, each value in its canonical form ([`canonical_value`]). At most
-/// [`MAX_SIGNED_HEADERS`] lines, which is what [`signed_header_values`] bounds the set to.
+/// sorted by name, each value in its canonical form
+/// ([`::service_common::sigv4_sent_bytes::canonical_value`]), over the BYTES each header
+/// arrived with. At most [`MAX_SIGNED_HEADERS`] lines, which is what [`signed_header_values`]
+/// bounds the set to.
 ///
-/// Built as BYTES, because a header value is a byte string and a signature covers what that
-/// string spells: a value outside UTF-8 is written into the block as it arrived rather than
-/// re-encoded or dropped.
-fn canonical_headers(headers: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut lines: Vec<Vec<u8>> = headers
-        .iter()
-        .map(|(name, value)| {
-            let mut line = name.clone().into_bytes();
-            line.push(b':');
-            line.extend_from_slice(&canonical_value(value));
-            line.push(b'\n');
-            line
-        })
-        .collect();
-    lines.sort();
-    lines.concat()
-}
-
-/// `value` as SigV4 states a signed header's value in the canonical request: "trimmed of
-/// excess white space before and after, with sequential spaces converted into a single space"
-/// (AWS General Reference, *Create a canonical request*).
-///
-/// The white space the sentence is about is every whitespace byte a field value may carry —
-/// SPACE and the horizontal tab — so an interior run of them, a tab among them, is one space
-/// in the canonical request, and a value that is nothing but whitespace trims to nothing at
-/// all. Every OTHER byte of the value stands as the request sent it, a byte outside ASCII
-/// included, because the canonicalisation is a rule about the white space around and inside
-/// a value and not an encoding of it. The value itself is untouched by this: what a write
-/// stores and a read reports is the value as sent, the fold being a property of the
-/// signature alone.
-fn canonical_value(value: &[u8]) -> Vec<u8> {
-    let trimmed = {
-        let start = value
-            .iter()
-            .position(|byte| !byte.is_ascii_whitespace())
-            .unwrap_or(value.len());
-        let end = value
-            .iter()
-            .rposition(|byte| !byte.is_ascii_whitespace())
-            .map_or(start, |last| last + 1);
-        &value[start..end]
-    };
-    let mut folded: Vec<u8> = Vec::with_capacity(trimmed.len());
-    for byte in trimmed.iter().copied() {
-        match byte.is_ascii_whitespace() {
-            true if folded.last() == Some(&b' ') => continue,
-            true => folded.push(b' '),
-            false => folded.push(byte),
-        }
-    }
-    folded
-}
+/// Both are the tree's one construction of them, read here rather than kept as a second copy.
+use ::service_common::sigv4_sent_bytes::{canonical_headers, canonical_value};
 
 /// `text` percent-decoded — a signed query carries encoded separators inside its values.
 ///
 /// `pub(super)`: the wire layer decodes the path and the query of the address a request
 /// names through this one reader ([`super::wire::addressed_object`]), rather than keeping a
-/// second copy of the decode.
-pub(super) fn percent_decoded(text: &str) -> String {
-    ::percent_encoding::percent_decode_str(text)
-        .decode_utf8_lossy()
-        .into_owned()
-}
-
-/// `text` percent-encoded the way SigV4 encodes a query parameter.
-fn query_encoded(text: &str) -> String {
-    ::percent_encoding::percent_encode(text.as_bytes(), QUERY_ENCODE_SET).to_string()
-}
+/// second copy of the decode. The decode itself is the tree's
+/// ([`::service_common::sigv4_sent_bytes::percent_decoded`]).
+pub(super) use ::service_common::sigv4_sent_bytes::percent_decoded;
 
 /// The hex SHA-256 of `bytes`, which is how SigV4 writes every hash it carries.
 ///
 /// `pub(super)`: the verification this service performs over a signed request digests its
 /// payload through this one reading ([`super::sigv4_verification`]), so the digest a refusal
-/// states and the digest a comparison is made against cannot drift apart.
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    use ::sha2::Digest;
-    ::hex::encode(::sha2::Sha256::digest(bytes))
-}
+/// states and the digest a comparison is made against cannot drift apart. The digest itself is
+/// the tree's ([`::service_common::sigv4_sent_bytes::sha256_hex`]).
+pub(super) use ::service_common::sigv4_sent_bytes::sha256_hex;
 
 /// `text`'s bytes as the space-separated hex pairs AWS answers them in, which is what lets a
 /// caller see the exact bytes the service hashed — the whitespace and the line endings
@@ -888,14 +799,9 @@ fn hex_bytes(text: &str) -> String {
 }
 
 /// A value the SigV4 `Authorization` header states, such as the `Credential` that names the
-/// signing scope.
-fn authorization_field(header: &str, name: &str) -> Option<String> {
-    let fields = header.strip_prefix(SIGV4_ALGORITHM)?.trim_start();
-    fields
-        .split(',')
-        .find_map(|field| field.trim().strip_prefix(name)?.strip_prefix('='))
-        .map(str::to_string)
-}
+/// signing scope — the tree's one reading of that header
+/// ([`::service_common::sigv4_sent_bytes::authorization_field`]).
+use ::service_common::sigv4_sent_bytes::authorization_field;
 
 /// The value of the query parameter `name`, percent-decoded — a presigned URL encodes the
 /// separators of the values it carries.

@@ -76,6 +76,15 @@ pub mod xml_schema;
 /// the offending value.
 pub mod tag_resource_id;
 
+/// Whether THIS endpoint authenticated the request it is serving, by verifying the signature
+/// over the bytes its signed headers arrived with — the one class of request whose canonical
+/// form the emulator's own verifier cannot build as the sender did.
+pub mod sigv4_verification;
+
+/// WHERE this endpoint records what the headers of the request it is serving carried: the bytes
+/// a SigV4 signature covers, which the runtime-API copy of a request cannot carry.
+pub mod sent_header_bytes;
+
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
@@ -227,6 +236,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
+        // The ONE seam this service is handed the request AS IT ARRIVED. What its headers
+        // CARRIED is recorded here, because a signature covers the bytes they carried and the
+        // runtime-API copy of the request holds its headers as text; and the verdict about
+        // whether this endpoint authenticated the request itself is cleared, so no decision is
+        // taken on a value another request recorded (see [`sigv4_verification`] and the shared
+        // reading it delegates to).
+        sent_header_bytes::remember(parts);
+        sigv4_verification::forget();
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
@@ -252,9 +269,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // table does NOT resolve is left alone, so naming no modelled operation is still
         // refused in front of the service — in the entry's own envelope, which
         // `envelope::Route53Definition` finishes the same way.
-        self.entry
-            .routes(req)
-            .then_some(&self.envelope as &dyn ErasedOperation)
+        let claimed = self.entry.routes(req);
+        // And what this endpoint checks about a SigV4-SIGNED request that the layer underneath
+        // cannot: the canonical form of a signed header's value, over the BYTES the header
+        // arrived with. That layer is handed each value as TEXT, so a value carrying a byte
+        // outside ASCII drops out of the canonical request it rebuilds and a correctly signed
+        // request can never verify there. Only a request whose signature could be RECOMPUTED,
+        // and whose signed values two readers canonicalise differently, is judged; everything
+        // else keeps the answer the signature boundary gives it. The verdict is read by the
+        // seams that state how the request is authenticated (`auth_schemes` and
+        // [`envelope::Route53Definition::routing_table`]). See [`sigv4_verification`].
+        if claimed {
+            sigv4_verification::judge(req, self.entry.identity().signing_name());
+        }
+        claimed.then_some(&self.envelope as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -155,6 +155,19 @@ pub struct Route53Definition<Eng: Send + Sync + 'static> {
     entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
         crate::ServiceDefinition<Eng>,
     >,
+    /// A table naming NO operation, answered while this endpoint is serving a request whose
+    /// signature it verified ITSELF ([`super::sigv4_verification`]).
+    ///
+    /// What the framework reads this table for, between selecting the service and running the
+    /// operation, is the AUTH SCHEMES of the modelled operation the request's routing key
+    /// names: those schemes are what its own verifier re-signs the request under, and for this
+    /// one class of request that verifier reads a signed header's value differently from the
+    /// sender. Naming no operation leaves the statement of how the request is authenticated to
+    /// the operation this service's routing seam resolved for it
+    /// ([`ErrorEnvelope::auth_schemes`]), which is the seam that holds the verdict. Every
+    /// other request gets the generated table unchanged, so a wrong signature is still
+    /// refused for the signature.
+    verified_here: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> Route53Definition<Eng> {
@@ -172,6 +185,7 @@ impl<Eng: Send + Sync + 'static> Route53Definition<Eng> {
                 crate::ServiceDefinition::new(engine),
                 super::authentication_refusal::STATED,
             ),
+            verified_here: OperationRoutingTable::new(),
         }
     }
 
@@ -197,7 +211,16 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
     }
 
     fn routing_table(&self) -> &OperationRoutingTable {
-        self.entry.routing_table()
+        // The generated table, except while this endpoint is serving a request whose signature
+        // it verified ITSELF, when it names no operation (see [`Self::verified_here`]). The
+        // framework's own fallback LOOKUP through this table is never reached: every request
+        // this service serves is resolved by `Service::override_operation`, and the seam that
+        // runs the modelled operation ([`ErrorEnvelope::run`]) forgets the verdict before it
+        // reads the table.
+        match crate::service::sigv4_verification::verified_here() {
+            true => &self.verified_here,
+            false => self.entry.routing_table(),
+        }
     }
 
     fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
@@ -269,6 +292,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // The admission decision has been taken by the time an operation runs: the
+            // framework read it before it dispatched. So the verdict this service recorded
+            // about the request's own signature is FORGOTTEN here, at the far end of the one
+            // dispatch that recorded it — nothing from now on may be decided on it, and the
+            // modelled operation below is read from the generated routing table rather than
+            // from the table that names none ([`Route53Definition::routing_table`]).
+            crate::service::sigv4_verification::forget();
             // The generated deserialize -> validate -> handle -> serialize walk, run
             // exactly as the router would have run it. A request that names no modelled
             // operation never reaches here: the service claims only the ones its routing
@@ -298,6 +328,21 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
                 crate::service::tag_resource_id::serving(req, op.run(svc, req, ctx)).await,
             ))
         })
+    }
+
+    /// NO scheme for a request whose signature THIS ENDPOINT verified itself, and the modelled
+    /// operation's own schemes for every other request.
+    ///
+    /// The framework reads an operation's schemes to decide which registered authenticator
+    /// verifies the request. For the one class of request whose canonical form two readers can
+    /// build differently — a signed header value carrying a byte outside ASCII, which the
+    /// emulator's own verifier is handed as text and therefore drops — this endpoint has
+    /// already recomputed the signature over the bytes the request sent and matched it
+    /// ([`super::sigv4_verification`]), so what admitted the caller is that signature rather
+    /// than nothing. Every other request keeps the model's SigV4 and is verified exactly as
+    /// before: the note this reads is only ever set for a request whose signature matched.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        crate::service::sigv4_verification::verified_here().then_some(&[])
     }
 }
 

@@ -349,29 +349,30 @@ fn compared_digests(req: &RtRequest, declared: &str) -> Option<(String, String)>
 /// emulator signs with; the secrets of the credentials an operation created live in the
 /// framework's store, which hands none of them back. The same reading the other presentation
 /// this service authenticates is judged by ([`super::legacy_query_credential`], whose module
-/// docs state the same boundary).
+/// docs state the same boundary), and the tree's one lookup of it
+/// ([`::service_common::sigv4_sent_bytes::published_secret`]).
 fn resolvable_secret(access_key_id: &str) -> Option<String> {
-    let published =
-        ::emulator_server::request_authentication::SigV4Authenticator::minted_credentials()?;
-    (published.access_key_id == access_key_id).then(|| published.secret_access_key.clone())
+    ::service_common::sigv4_sent_bytes::published_secret(access_key_id)
 }
 
 /// The signature `string_to_sign` has under `secret` for the credential scope `scope` at
 /// `signed_at`: the SDK signer's own key schedule and signature, so what this surface
-/// recomputes is what a client's signer computed rather than a second derivation of it.
+/// recomputes is what a client's signer computed rather than a second derivation of it — the
+/// tree's one computation of it
+/// ([`::service_common::sigv4_sent_bytes::signature_over`]).
 fn signature_over(
     secret: &str,
     scope: &::emulator_server::SigV4Scope,
     signed_at: SystemTime,
     string_to_sign: &str,
 ) -> String {
-    let key = ::aws_sigv4::sign::v4::generate_signing_key(
+    ::service_common::sigv4_sent_bytes::signature_over(
         secret,
-        signed_at,
         &scope.region,
         &scope.service,
-    );
-    ::aws_sigv4::sign::v4::calculate_signature(key, string_to_sign.as_bytes())
+        signed_at,
+        string_to_sign,
+    )
 }
 
 /// The `<Message>` of the digest refusal's document, named the way every other error
