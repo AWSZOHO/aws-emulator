@@ -123,6 +123,24 @@ async fn create_blueprint(router: &MultiServiceRouter, case: &str, name: &str) -
     string_at(blueprint, "blueprintArn", case)
 }
 
+/// `CreateDataAutomationLibrary` -> the `libraryArn` it minted, so a library filter can
+/// name a library that really exists. Per its modelled `@http`
+/// `{method: PUT, uri: /data-automation-libraries/, code: 201}`.
+async fn create_library(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let (status, payload) = call(
+        router,
+        "PUT",
+        "/data-automation-libraries/",
+        &json!({ "libraryName": name }),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected CreateDataAutomationLibrary 201, got {status} with {payload:?}"
+    );
+    string_at(&payload, "libraryArn", case)
+}
+
 /// The `projects` page of an answered listing, or a panic naming the case: the member
 /// is modelled `required`, so it is present even when nothing matched.
 fn page_of(payload: &Value, case: &str) -> Vec<Value> {
@@ -691,13 +709,14 @@ async fn the_blueprint_filter_selects_the_projects_that_reference_that_blueprint
 async fn the_library_filter_selects_the_projects_that_reference_that_library() {
     let router = emulator();
 
-    // Library ARNs of the modelled form
-    // `^arn:aws(|-cn|-iso|-iso-[a-z]|-us-gov):bedrock:[a-zA-Z0-9-]*:[0-9]{12}:data-automation-library/[a-zA-Z0-9-]{12,36}$`
-    // (source: `smithy_query(shape="DataAutomationLibraryItem")`).
-    let first = "arn:aws:bedrock:us-east-1:123456789012:data-automation-library/library-one0";
-    let second = "arn:aws:bedrock:eu-west-2:210987654321:data-automation-library/library-two-0123456789";
+    // The libraries the filters name are libraries this store really holds: a
+    // `libraryArn` of the modelled form that names no library of the store is refused
+    // rather than narrowing (`project_listing_library_filter.rs` pins that), so every
+    // ARN below is one `CreateDataAutomationLibrary` minted.
+    let first = create_library(&router, "first", "listing_filter_library_one").await;
+    let second = create_library(&router, "second", "listing_filter_library_two").await;
     let unreferenced =
-        "arn:aws:bedrock:us-east-1:123456789012:data-automation-library/library-three";
+        create_library(&router, "unreferenced", "listing_filter_library_three").await;
 
     let with_first = create_project(
         &router,

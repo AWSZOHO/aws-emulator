@@ -191,8 +191,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
-        // A read: it only projects what is already stored.
-        let store = state.lock();
+        // A read: it projects what is already stored, having first materialised the
+        // library removals the clock has already made due — that write is owed at the
+        // same instant whether or not anybody called (`crate::state::library_deletion`).
+        let mut store = state.lock();
+        // ONE clock read for the whole call, so every reference this listing resolves is
+        // resolved as of one instant.
+        let now = ::std::time::SystemTime::now();
 
         // `blueprintFilter` narrows the listing to the projects that reference one
         // blueprint, so a filter naming a blueprint this store can tell does not
@@ -218,11 +223,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `libraryFilter` narrows the listing the same way, to the projects whose
-        // stored library configuration references one Data Automation library. This
-        // emulator stores no library RESOURCE yet, so absence of the library here is
-        // no evidence that it does not exist and the filter only narrows.
+        // `libraryFilter` narrows the listing the same way, to the projects whose stored
+        // library configuration references one Data Automation library — so it names a
+        // library resource the same way the blueprint filter names a blueprint, and is
+        // resolved against the libraries this store holds AS OF NOW: an ARN no library of
+        // this store is held under references a resource that is not there, which is this
+        // operation's modeled 404 with the service's fixed sentence for an unresolved
+        // library, never a page that answers as if the filter had simply matched nothing.
+        // The lookup goes through `live_library`, the crate's single "does this library
+        // exist as of now" question, so a library whose delete has settled resolves to
+        // nothing here exactly as it does on every other path, while one whose delete is
+        // still in flight resolves and only narrows.
         let library_filter = input.library_filter.as_ref();
+        if let Some(filter) = library_filter {
+            if store.live_library(&filter.library_arn, now).is_none() {
+                return Err(
+                    ListDataAutomationProjectsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(
+                                crate::state::LIBRARY_ARN_NOT_FOUND_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
 
         let cursor = match input.next_token.as_deref() {
             None => None,
