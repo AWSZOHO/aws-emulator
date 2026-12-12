@@ -486,6 +486,24 @@ impl Session {
         }
     }
 
+    /// This session as a listing of ONE WORKER's sessions reports it.
+    ///
+    /// Every member is the stored session's, built where the session is stored so a listing
+    /// and a read of the session itself cannot drift apart: the session's own id, the queue
+    /// and the job it runs for, when it started, where its lifecycle stands, and — only once
+    /// they hold — when it ended and the lifecycle it was asked to reach.
+    pub fn worker_summary(&self) -> crate::ops::types::WorkerSessionSummary {
+        crate::ops::types::WorkerSessionSummary {
+            session_id: self.session_id.clone(),
+            queue_id: self.queue_id.clone(),
+            job_id: self.job_id.clone(),
+            started_at: crate::state::timestamp(self.started_at),
+            lifecycle_status: self.lifecycle_status.clone(),
+            ended_at: self.ended_at.map(crate::state::timestamp),
+            target_lifecycle_status: self.target_lifecycle_status.clone(),
+        }
+    }
+
     /// The ids of the actions this session is still waiting on, which is what a
     /// cancellation names.
     pub fn unfinished_action_ids(&self) -> Vec<String> {
@@ -541,6 +559,36 @@ impl crate::state::ComAmazonawsDeadlineDeadlineState {
                     .find(|action| action.session_action_id == session_action_id)
                     .map(|action| (session, action))
             })
+    }
+
+    /// Every session `worker_id` of `farm_id`/`fleet_id` has ever been handed, wherever in
+    /// that farm it hangs: oldest first with the session's own id breaking a tie, so paging
+    /// over them is stable.
+    ///
+    /// A session is one worker working on one job of one queue (see [`Session`]), and it is
+    /// stored under that job — so the sessions of one worker are gathered by walking the
+    /// farm's jobs rather than looked up on the worker. Both the worker's own id and the
+    /// fleet the session was assigned under are matched, because a worker is reached only
+    /// through its own fleet's path: a worker of another fleet is a different worker.
+    /// `None` when this emulator holds no such farm.
+    pub fn worker_sessions_in_fleet(
+        &self,
+        farm_id: &str,
+        fleet_id: &str,
+        worker_id: &str,
+    ) -> Option<Vec<&Session>> {
+        let mut sessions: Vec<&Session> = self
+            .farm(farm_id)?
+            .queues
+            .values()
+            .flat_map(|queue| queue.jobs.values())
+            .flat_map(|job| job.sessions.values())
+            .filter(|session| session.worker_id == worker_id && session.fleet_id == fleet_id)
+            .collect();
+        sessions.sort_by(|left, right| {
+            (left.started_at, &left.session_id).cmp(&(right.started_at, &right.session_id))
+        });
+        Some(sessions)
     }
 
     /// Whether the scheduler is holding `worker_id` on work of `queue_id` right now: the
