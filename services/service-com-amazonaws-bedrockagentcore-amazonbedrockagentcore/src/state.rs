@@ -2678,52 +2678,107 @@ pub fn mint_code_interpreter_session_id(seq: u64) -> String {
     mint_alphanumeric_session_id(seq)
 }
 
-/// Encode an opaque `nextToken` for `kind` resuming at `offset`.
+/// Where a `nextToken` resumes a walk: the ROW the page before it ended on, named by its
+/// own identity, and how many rows that walk had reported by then.
+///
+/// A listing's rows are a LIVE list — another request can add one or take one away between
+/// two pages of one walk — so a position in it is only stable if it names a row rather than
+/// a count: counting from the start of a newest-first list moves every later row along as
+/// soon as one is added in front of it, which reports a row twice or not at all. The row's
+/// identity is therefore what a resume looks for, and [`PageCursor::reported`] is only the
+/// fallback for a cursor whose row has since left the list ([`paginate_with`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageCursor {
+    /// How many rows the walk had reported when this token was issued, which is the
+    /// position the row below itself held: where the list continues once that row has left
+    /// it.
+    pub reported: usize,
+    /// The identity of the LAST row the page before this one reported, which the resume
+    /// continues after.
+    pub row: String,
+}
+
+/// Encode an opaque `nextToken` for `kind` resuming after the row `row` names, which is the
+/// `reported`-th row of the list as it then stood.
 ///
 /// The token is base64 (`aws_smithy_types::base64`, the codec the protocols already
-/// use) over `"<kind>:<offset>"`: opaque to a caller, and tied to the list it came
+/// use) over `"<kind>:<reported>:<row>"`: opaque to a caller, and tied to the list it came
 /// from, so a token minted by one listing cannot silently resume another. `kind` is the
 /// listing it belongs to — the operation's own, bound to the selection the page was
 /// computed over ([`page_scope`]) — so a caller that changes what it asked for between
 /// pages presents a token of another kind, which that operation refuses rather than
-/// resuming at an offset into a list it never described. An offset past the end of the
-/// list is a page with nothing on it and no further token, which is what a caller resuming
-/// a list that has since shrunk should see.
-pub fn encode_next_token(kind: &str, offset: usize) -> String {
-    ::aws_smithy_types::base64::encode(format!("{kind}:{offset}"))
+/// resuming inside a list it never described. A cursor naming a row the list no longer
+/// holds, past what it still holds, is a page with nothing on it and no further token,
+/// which is what a caller resuming a list that has since shrunk should see.
+pub fn encode_next_token(kind: &str, reported: usize, row: &str) -> String {
+    ::aws_smithy_types::base64::encode(format!("{kind}:{reported}:{row}"))
 }
 
 /// Decode a `nextToken` minted by [`encode_next_token`] for `kind`, or `None` when
 /// it is not one — a token this operation never issued, or one issued for another
 /// selection — which a handler answers with the refusal its own surface publishes
 /// ([`page_tokens`]).
-pub fn decode_next_token(kind: &str, token: &str) -> Option<usize> {
+pub fn decode_next_token(kind: &str, token: &str) -> Option<PageCursor> {
     let raw = ::aws_smithy_types::base64::decode(token).ok()?;
     let text = String::from_utf8(raw).ok()?;
-    let offset = text.strip_prefix(kind)?.strip_prefix(':')?;
-    offset.parse::<usize>().ok()
+    // The row's identity is the REST of the value, so a row named with a `:` in it still
+    // reads back whole.
+    let (reported, row) = text
+        .strip_prefix(kind)?
+        .strip_prefix(':')?
+        .split_once(':')?;
+    Some(PageCursor {
+        reported: reported.parse::<usize>().ok()?,
+        row: row.to_string(),
+    })
 }
 
-/// One page of `items`, starting at `offset`, plus the `nextToken` that resumes
-/// after it (`None` on the last page).
+/// One page of `items` — the list in the listing's own total order — resuming after
+/// `cursor`, plus the `nextToken` that resumes after this page (`None` on the last page).
+///
+/// `row_id` names a row's identity inside that list, which is what a cursor carries: a
+/// resume continues after the row the cursor names, wherever that row now sits, so rows
+/// added to or taken from the list between two pages of one walk cannot shift the rows
+/// after it. A cursor whose own row has LEFT the list resumes at the position that row
+/// itself held — the row that took its place is the next one to report — which is the
+/// closest position still known for it.
 ///
 /// `render` runs ONLY on the items of the page, so a response never materialises
 /// more records than the page it returns, however many the store holds.
 pub fn paginate_with<T, U>(
     items: &[T],
     kind: &str,
-    offset: usize,
+    cursor: Option<&PageCursor>,
     max_results: usize,
-    render: impl FnMut(&T) -> U,
+    row_id: impl Fn(&T) -> String,
+    mut render: impl FnMut(&T) -> U,
 ) -> (Vec<U>, Option<String>) {
+    let start = match cursor {
+        None => 0,
+        Some(cursor) => items
+            .iter()
+            .position(|item| row_id(item) == cursor.row)
+            .map_or_else(
+                || cursor.reported.saturating_sub(1).min(items.len()),
+                |at| at + 1,
+            ),
+    };
     let page: Vec<U> = items
         .iter()
-        .skip(offset)
+        .skip(start)
         .take(max_results)
-        .map(render)
+        .map(&mut render)
         .collect();
-    let next_offset = offset.saturating_add(page.len());
-    let next_token = (next_offset < items.len()).then(|| encode_next_token(kind, next_offset));
+    let reported = start.saturating_add(page.len());
+    // A further token only while rows remain after this page, and it names the LAST row
+    // this page reported — the row the next page resumes after.
+    let next_token = match (
+        items.get(reported),
+        reported.checked_sub(1).and_then(|at| items.get(at)),
+    ) {
+        (Some(_), Some(last)) => Some(encode_next_token(kind, reported, &row_id(last))),
+        _ => None,
+    };
     (page, next_token)
 }
 

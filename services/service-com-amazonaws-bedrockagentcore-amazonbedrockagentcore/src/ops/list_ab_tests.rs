@@ -181,15 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                ListABTestsErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(
+                || {
+                    ListABTestsErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
+                        reason: "CannotParse".to_string(),
+                        field_list: None,
+                    })
+                },
+            )?),
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
@@ -204,12 +206,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         let tests = store.ab_tests_newest_first();
         // Rendered page-first: only the summaries of this page are built, however many
-        // tests the store holds.
+        // tests the store holds. The page resumes after the TEST the token names, so a test
+        // created while a walk is in progress shifts none of the tests it has yet to report.
         let (ab_tests, next_token) = crate::state::paginate_with(
             &tests,
             PAGE_KIND,
-            offset,
+            cursor.as_ref(),
             max_results,
+            |test| test.ab_test_id.clone(),
             |test| test.summary(now),
         );
 

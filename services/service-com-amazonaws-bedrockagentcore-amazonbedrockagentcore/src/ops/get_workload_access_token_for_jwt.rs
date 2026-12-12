@@ -219,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The user this call acts on behalf of is the subject of the token it presents, and
         // a token this plane cannot accept mints nothing: the refusal carries the sentence
         // of its own class.
-        let user_id = crate::state::user_of_presented_token(&input.user_token, issued_at)
+        let user_id = crate::state::user_of_presented_token(&*self.engine, &input.user_token, issued_at)
             .map_err(|refusal| {
                 GetWorkloadAccessTokenForJWTErrorModeled::UnauthorizedException(
                     UnauthorizedException {

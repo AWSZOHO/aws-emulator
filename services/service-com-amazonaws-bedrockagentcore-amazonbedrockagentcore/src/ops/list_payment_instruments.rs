@@ -208,15 +208,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.user_id.as_deref().unwrap_or_default(),
             ],
         );
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
-                ListPaymentInstrumentsErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::PAYMENT_PAGE_TOKEN_MESSAGE.to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    ListPaymentInstrumentsErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::PAYMENT_PAGE_TOKEN_MESSAGE.to_string(),
+                        reason: "CannotParse".to_string(),
+                        field_list: None,
+                    })
+                },
+            )?),
         };
         let max_results = input
             .max_results
@@ -231,12 +233,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.user_id.as_deref(),
         );
         // Rendered page-first: only the summaries of this page are built, however many
-        // instruments the manager owns.
+        // instruments the manager owns. The page resumes after the INSTRUMENT the token
+        // names, so one created while a walk is in progress shifts none of those it has yet
+        // to report.
         let (payment_instruments, next_token) = crate::state::paginate_with(
             &instruments,
             &page_kind,
-            offset,
+            cursor.as_ref(),
             max_results,
+            |instrument| instrument.payment_instrument_id.clone(),
             |instrument| instrument.summary(now),
         );
 

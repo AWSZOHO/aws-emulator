@@ -197,8 +197,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
 
         // The page this listing issues a token for is the one it computed over THIS
-        // manager and THIS user, so the token is bound to them rather than resuming at an
-        // offset into somebody else's sessions.
+        // manager and THIS user, so the token is bound to them rather than resuming inside
+        // somebody else's sessions.
         let page_kind = crate::state::page_scope(
             PAGE_KIND,
             &[
@@ -206,15 +206,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.user_id.as_deref().unwrap_or_default(),
             ],
         );
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
-                ListPaymentSessionsErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::PAYMENT_PAGE_TOKEN_MESSAGE.to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    ListPaymentSessionsErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::PAYMENT_PAGE_TOKEN_MESSAGE.to_string(),
+                        reason: "CannotParse".to_string(),
+                        field_list: None,
+                    })
+                },
+            )?),
         };
         let max_results = input
             .max_results
@@ -225,12 +227,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let sessions = store
             .payment_sessions_newest_first(&input.payment_manager_arn, input.user_id.as_deref());
         // Rendered page-first: only the summaries of this page are built, however many
-        // sessions the manager owns.
+        // sessions the manager owns. The page resumes after the SESSION the token names, so
+        // one opened while a walk is in progress shifts none of those it has yet to report.
         let (payment_sessions, next_token) = crate::state::paginate_with(
             &sessions,
             &page_kind,
-            offset,
+            cursor.as_ref(),
             max_results,
+            |session| session.payment_session_id.clone(),
             |session| session.summary(),
         );
 

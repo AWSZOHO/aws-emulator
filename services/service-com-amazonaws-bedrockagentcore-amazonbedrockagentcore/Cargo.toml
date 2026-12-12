@@ -146,6 +146,13 @@ evalexpr = { version = "11.3", default-features = false }
 # either here (src/state/harness_invocation.rs). The sibling Bedrock Agent Runtime
 # emulator's `InvokeAgent` reaches it the same way. Only its `state` accessors are used.
 service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice = { workspace = true }
+# The Amazon Cognito user-pool service, which is the OIDC issuer this emulator SERVES: a
+# `userToken` presented to the identity plane is usually a token one of its pools minted, and
+# a pool holds the key set its tokens verify against in its own store in this same engine, so
+# the signature on such a token is CHECKED against the issuer that produced it rather than
+# taken on trust (src/state/presented_user_tokens.rs). Only its `state` accessor is used, and
+# only PUBLIC key parameters are read.
+service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

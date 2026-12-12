@@ -15,9 +15,10 @@
 //! 2. The FILTER, when a request carries one, keeps the jobs whose status at this instant is
 //!    the one asked for — read off the clock like every other report of a job's status, so a
 //!    filtered listing agrees with what a read of the same job says.
-//! 3. The PAGE is at most `maxResults` summaries from the offset the `nextToken` resumes at,
+//! 3. The PAGE is at most `maxResults` summaries from the job the `nextToken` resumes after,
 //!    with a token of its own only while jobs remain after it, so a walk terminates on a
-//!    page carrying none.
+//!    page carrying none. The token names that job rather than a count, so a job started
+//!    between two pages of one walk shifts nothing the walk has still to report.
 //!
 //! ## Input
 //!
@@ -185,15 +186,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                ListRecommendationsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(
+                || {
+                    ListRecommendationsErrorModeled::ValidationException(ValidationException {
+                        message: "nextToken is not a token this operation issued".to_string(),
+                        reason: "CannotParse".to_string(),
+                        field_list: None,
+                    })
+                },
+            )?),
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic total
         // rather than restating that refusal.
@@ -218,11 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
         // Rendered page-first: only the summaries of this page are built, however many jobs
-        // the store holds.
-        let (recommendation_summaries, next_token) =
-            crate::state::paginate_with(&jobs, PAGE_KIND, offset, max_results, |job| {
-                job.summary(now)
-            });
+        // the store holds. The page resumes after the JOB the token names, so a job started
+        // while a walk is in progress cannot shift the jobs the walk has yet to report.
+        let (recommendation_summaries, next_token) = crate::state::paginate_with(
+            &jobs,
+            PAGE_KIND,
+            cursor.as_ref(),
+            max_results,
+            |job| job.recommendation_id.clone(),
+            |job| job.summary(now),
+        );
 
         Ok(ListRecommendationsOutput {
             recommendation_summaries,

@@ -280,13 +280,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             PAGE_KIND,
             &scope.iter().map(String::as_str).collect::<Vec<&str>>(),
         );
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
-                RetrieveMemoryRecordsErrorModeled::InvalidInputException(InvalidInputException {
-                    message: crate::state::MEMORY_RECORD_PAGE_TOKEN_MESSAGE.to_string(),
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    RetrieveMemoryRecordsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: crate::state::MEMORY_RECORD_PAGE_TOKEN_MESSAGE.to_string(),
+                        },
+                    )
+                },
+            )?),
         };
 
         // The QUERY is the caller's, and the ranking reads the container's records against
@@ -357,11 +361,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
         // Rendered page-first: only the records of this page are cloned into the response,
-        // however many the ranking holds.
-        let (memory_record_summaries, next_token) =
-            crate::state::paginate_with(&ranked, &page_kind, offset, page_size, |scored| {
-                scored.to_summary()
-            });
+        // however many the ranking holds. The page resumes after the RECORD the token names,
+        // so a record the ranking gains between two pages shifts none of those it has yet to
+        // report.
+        let (memory_record_summaries, next_token) = crate::state::paginate_with(
+            &ranked,
+            &page_kind,
+            cursor.as_ref(),
+            page_size,
+            |scored| scored.record.memory_record_id.clone(),
+            |scored| scored.to_summary(),
+        );
 
         Ok(RetrieveMemoryRecordsOutput {
             memory_record_summaries,

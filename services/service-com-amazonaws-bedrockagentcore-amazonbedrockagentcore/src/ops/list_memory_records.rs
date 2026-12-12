@@ -261,13 +261,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             PAGE_KIND,
             &scope.iter().map(String::as_str).collect::<Vec<&str>>(),
         );
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
-                ListMemoryRecordsErrorModeled::InvalidInputException(InvalidInputException {
-                    message: crate::state::MEMORY_RECORD_PAGE_TOKEN_MESSAGE.to_string(),
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    ListMemoryRecordsErrorModeled::InvalidInputException(InvalidInputException {
+                        message: crate::state::MEMORY_RECORD_PAGE_TOKEN_MESSAGE.to_string(),
+                    })
+                },
+            )?),
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
@@ -323,11 +325,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let selected = store.selected_memory_records(&input.memory_id, &selection);
         // Rendered page-first: only the records of this page are cloned into the response,
-        // however many the container holds.
-        let (memory_record_summaries, next_token) =
-            crate::state::paginate_with(&selected, &page_kind, offset, max_results, |record| {
-                record.to_summary()
-            });
+        // however many the container holds. The page resumes after the RECORD the token
+        // names, so a record written while a walk is in progress shifts none of those it has
+        // yet to report.
+        let (memory_record_summaries, next_token) = crate::state::paginate_with(
+            &selected,
+            &page_kind,
+            cursor.as_ref(),
+            max_results,
+            |record| record.memory_record_id.clone(),
+            |record| record.to_summary(),
+        );
 
         Ok(ListMemoryRecordsOutput {
             memory_record_summaries,

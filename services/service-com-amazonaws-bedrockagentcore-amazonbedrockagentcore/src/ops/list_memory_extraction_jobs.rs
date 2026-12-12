@@ -197,15 +197,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 filter.status.as_deref().unwrap_or_default(),
             ],
         );
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
-                ListMemoryExtractionJobsErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    ListMemoryExtractionJobsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
+                            reason: "CannotParse".to_string(),
+                            field_list: None,
+                        },
+                    )
+                },
+            )?),
         };
         // `@range(1..50)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
@@ -267,8 +271,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             jobs.retain(|job| keeps(filter, job));
         }
 
-        let (jobs, next_token) =
-            crate::state::paginate_with(&jobs, &page_kind, offset, max_results, Clone::clone);
+        // The page resumes after the unit of work the token names, so a unit that comes due
+        // while a walk is in progress shifts none of those it has yet to report.
+        let (jobs, next_token) = crate::state::paginate_with(
+            &jobs,
+            &page_kind,
+            cursor.as_ref(),
+            max_results,
+            |job| job.job_id.clone(),
+            Clone::clone,
+        );
 
         Ok(ListMemoryExtractionJobsOutput { jobs, next_token })
     }

@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         // Which user the confirmation acts for, which is what the session is bound to.
-        let user_id = user_of(&input.user_identifier, now)?;
+        let user_id = user_of(&*self.engine, &input.user_identifier, now)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
         let mut store = state.lock();
@@ -222,14 +222,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// plane cannot accept confirms nothing and is refused with the modelled
 /// `UnauthorizedException` — "thrown when the JWT bearer token is invalid or not found" — in
 /// the sentence of its own class, exactly as on the mint of this plane that is handed one.
-fn user_of(
+fn user_of<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
     identifier: &UserIdentifier,
     now: ::std::time::SystemTime,
 ) -> Result<String, CompleteResourceTokenAuthError> {
     match identifier {
         UserIdentifier::userId(user_id) => Ok(user_id.clone()),
         UserIdentifier::userToken(user_token) => {
-            crate::state::user_of_presented_token(user_token, now).map_err(|refusal| {
+            crate::state::user_of_presented_token(engine, user_token, now).map_err(|refusal| {
                 CompleteResourceTokenAuthErrorModeled::UnauthorizedException(
                     UnauthorizedException {
                         message: Some(refusal.message().to_string()),

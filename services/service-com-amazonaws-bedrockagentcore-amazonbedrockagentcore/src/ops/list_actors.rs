@@ -189,13 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             PAGE_KIND,
             &[&crate::state::normalize_memory_id(&input.memory_id)],
         );
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
-                ListActorsErrorModeled::InvalidInputException(InvalidInputException {
-                    message: crate::state::MEMORY_INDEX_PAGE_TOKEN_MESSAGE.to_string(),
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    ListActorsErrorModeled::InvalidInputException(InvalidInputException {
+                        message: crate::state::MEMORY_INDEX_PAGE_TOKEN_MESSAGE.to_string(),
+                    })
+                },
+            )?),
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
@@ -251,12 +253,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         actor_ids.sort_unstable();
 
         // Rendered page-first: only the summaries of this page are built, however many
-        // actors the container holds.
+        // actors the container holds. The page resumes after the ACTOR the token names, so
+        // an actor that comes into being while a walk is in progress shifts none of those
+        // it has yet to report.
         let (actor_summaries, next_token) = crate::state::paginate_with(
             &actor_ids,
             &page_kind,
-            offset,
+            cursor.as_ref(),
             max_results,
+            |actor_id| (*actor_id).to_string(),
             |actor_id| ActorSummary {
                 actor_id: (*actor_id).to_string(),
             },

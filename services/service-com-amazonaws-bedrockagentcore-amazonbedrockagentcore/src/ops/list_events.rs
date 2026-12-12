@@ -346,11 +346,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let criteria = filter_scope(input.filter.as_ref());
         let criteria: Vec<&str> = criteria.iter().map(String::as_str).collect();
-        let offset = match input.next_token.as_deref() {
-            None => 0,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
             Some(token) => {
                 match crate::state::presented_page_token(&page_kind, &criteria, token) {
-                    crate::state::PresentedPageToken::Resumes(offset) => offset,
+                    crate::state::PresentedPageToken::Resumes(cursor) => Some(cursor),
                     crate::state::PresentedPageToken::OtherCriteria => {
                         return Err(ListEventsErrorModeled::ValidationException(
                             ValidationException {
@@ -473,12 +473,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Rendered page-first: only the events of this page are cloned into the
         // response, however many the session holds. The token it issues is coded under the
-        // same kind-and-criteria pairing a presented one was read against.
+        // same kind-and-criteria pairing a presented one was read against, and names the
+        // EVENT this page ended on, so an event written while a walk is in progress shifts
+        // none of the events it has yet to report.
         let (events, next_token) = crate::state::paginate_with(
             &selected,
             &crate::state::criteria_page_kind(&page_kind, &criteria),
-            offset,
+            cursor.as_ref(),
             max_results,
+            |event| event.event_id.clone(),
             |event| event.to_event(input.include_payloads),
         );
 

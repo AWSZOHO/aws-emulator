@@ -226,15 +226,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.status.as_deref().unwrap_or_default(),
             ],
         );
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
-                ListBrowserSessionsErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
+                || {
+                    ListBrowserSessionsErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
+                        reason: "CannotParse".to_string(),
+                        field_list: None,
+                    })
+                },
+            )?),
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
@@ -262,12 +264,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
         // Rendered page-first: only the summaries of this page are built, however many
-        // sessions the browser holds.
+        // sessions the browser holds. The page resumes after the SESSION the token names, so
+        // a session started while a walk is in progress shifts none of those it has yet to
+        // report.
         let (items, next_token) = crate::state::paginate_with(
             &sessions,
             &page_kind,
-            offset,
+            cursor.as_ref(),
             max_results,
+            |session| session.session_id.clone(),
             |session| session.summary(now),
         );
 

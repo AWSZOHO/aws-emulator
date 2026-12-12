@@ -9,7 +9,7 @@
 //! service hands out carries the position AND the listing it was computed over: the resource
 //! the page was read from and the criteria that selected it ([`page_scope`]). A token
 //! replayed against another selection — a different metadata filter, another session, another
-//! container — resumes nothing, because the offset it carries indexes a list that was never
+//! container — resumes nothing, because the row it names sits in a list that was never
 //! described; it is refused rather than served from a page computed for something else.
 //!
 //! The binding is done by composing the token's KIND
@@ -92,10 +92,10 @@ pub fn page_scope(kind: &str, scope: &[&str]) -> String {
 /// it issued for other criteria — needs the criteria to be a part of the token it can READ
 /// back rather than one folded into the kind, which is what [`encode_criteria_next_token`]
 /// writes and this reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresentedPageToken {
-    /// A token this listing issued for THESE criteria: resume at this offset.
-    Resumes(usize),
+    /// A token this listing issued for THESE criteria: resume after the row it names.
+    Resumes(super::PageCursor),
     /// A token this listing issued, for other criteria than the request now states.
     OtherCriteria,
     /// No token this listing issued at all.
@@ -116,8 +116,8 @@ pub fn criteria_page_kind(kind: &str, criteria: &[&str]) -> String {
 /// What `token` is to the listing `kind` over `criteria` ([`PresentedPageToken`]).
 #[must_use]
 pub fn presented_page_token(kind: &str, criteria: &[&str], token: &str) -> PresentedPageToken {
-    if let Some(offset) = super::decode_next_token(&criteria_page_kind(kind, criteria), token) {
-        return PresentedPageToken::Resumes(offset);
+    if let Some(cursor) = super::decode_next_token(&criteria_page_kind(kind, criteria), token) {
+        return PresentedPageToken::Resumes(cursor);
     }
     // A token of this listing carries the kind and then ONE criteria segment, whatever the
     // criteria were; a token that decodes under the kind alone was issued by this listing
@@ -128,18 +128,31 @@ pub fn presented_page_token(kind: &str, criteria: &[&str], token: &str) -> Prese
     let Ok(text) = String::from_utf8(raw) else {
         return PresentedPageToken::Unissued;
     };
+    // Past the kind and its criteria segment, a cursor of this listing carries the count it
+    // had reported and then the row it ended on.
+    let names_a_row = |rest: &str| {
+        rest.split_once(':')
+            .and_then(|(_criteria, cursor)| cursor.split_once(':'))
+            .is_some_and(|(reported, _row)| reported.parse::<usize>().is_ok())
+    };
     match text.strip_prefix(kind).and_then(|rest| rest.strip_prefix('#')) {
-        Some(rest) if rest.rsplit_once(':').is_some_and(|(_, offset)| offset.parse::<usize>().is_ok()) => {
-            PresentedPageToken::OtherCriteria
-        }
+        Some(rest) if names_a_row(rest) => PresentedPageToken::OtherCriteria,
         _ => PresentedPageToken::Unissued,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{decode_next_token, encode_next_token};
+    use super::super::{decode_next_token, encode_next_token, PageCursor};
     use super::*;
+
+    /// The cursor a row named `row` at position `reported` resumes after.
+    fn cursor(reported: usize, row: &str) -> PageCursor {
+        PageCursor {
+            reported,
+            row: row.to_string(),
+        }
+    }
 
     /// RULE: a token is accepted only under the very scope that issued it; every other
     /// scope — one differing in the resource, in one criterion, or in the ORDER two
@@ -147,11 +160,11 @@ mod tests {
     #[test]
     fn a_token_decodes_only_under_the_scope_that_issued_it() {
         let issued = page_scope("events", &["mem-1", "actor-1", "session-1", "topic=glaze"]);
-        let token = encode_next_token(&issued, 7);
+        let token = encode_next_token(&issued, 7, "row-7");
         assert_eq!(
             decode_next_token(&issued, &token),
-            Some(7),
-            "expected the issuing scope to resume at 7, got {:?}",
+            Some(cursor(7, "row-7")),
+            "expected the issuing scope to resume after its seventh row, got {:?}",
             decode_next_token(&issued, &token)
         );
 
@@ -192,14 +205,14 @@ mod tests {
     #[test]
     fn a_token_of_other_criteria_is_told_from_one_never_issued() {
         let kind = page_scope("events", &["mem-1", "actor-1", "session-1"]);
-        let token = encode_next_token(&criteria_page_kind(&kind, &["topic=glaze"]), 7);
+        let token = encode_next_token(&criteria_page_kind(&kind, &["topic=glaze"]), 7, "row-7");
 
         // (case, the criteria the request now states, what the token is to it)
         let rows = [
             (
                 "the criteria that issued it",
                 vec!["topic=glaze"],
-                PresentedPageToken::Resumes(7),
+                PresentedPageToken::Resumes(cursor(7, "row-7")),
             ),
             (
                 "another criterion",
@@ -228,6 +241,7 @@ mod tests {
                         &["topic=glaze"],
                     ),
                     7,
+                    "row-7",
                 ),
             ),
             (
@@ -238,6 +252,7 @@ mod tests {
                         &["topic=glaze"],
                     ),
                     7,
+                    "row-7",
                 ),
             ),
         ];

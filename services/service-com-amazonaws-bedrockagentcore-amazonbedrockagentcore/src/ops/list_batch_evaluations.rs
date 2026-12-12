@@ -191,15 +191,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                ListBatchEvaluationsErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(
+                || {
+                    ListBatchEvaluationsErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::EVALUATION_PAGE_TOKEN_MESSAGE.to_string(),
+                        reason: "CannotParse".to_string(),
+                        field_list: None,
+                    })
+                },
+            )?),
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
@@ -214,11 +216,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         let jobs = store.batch_evaluations_newest_first();
         // Rendered page-first: only the summaries of this page are built, however many
-        // jobs the store holds.
-        let (batch_evaluations, next_token) =
-            crate::state::paginate_with(&jobs, PAGE_KIND, offset, max_results, |job| {
-                job.summary(now)
-            });
+        // jobs the store holds. The page resumes after the JOB the token names, so a job
+        // started while a walk is in progress shifts none of the jobs it has yet to report.
+        let (batch_evaluations, next_token) = crate::state::paginate_with(
+            &jobs,
+            PAGE_KIND,
+            cursor.as_ref(),
+            max_results,
+            |job| job.batch_evaluation_id.clone(),
+            |job| job.summary(now),
+        );
 
         Ok(ListBatchEvaluationsOutput {
             batch_evaluations,
