@@ -5,21 +5,25 @@
 //! was applied)"
 //! (`smithy_query(query="doc",shape="ParameterInlinePolicy",member="PolicyStatus")`).
 //!
-//! The rule under test, one level more general than any single policy document: the status
-//! follows the instant the policy's OWN attributes state its action falls due at — the
-//! `Timestamp` an expiration states, that timestamp less the lead an expiration notification
-//! states, the last write plus the period a no-change notification states — because every
-//! part of that instant is a span the CALLER asked for and keeps the value asked for. So a
-//! policy whose stated instant the clock has not reached is reported as not yet enforced
-//! however long ago the write that stored it was, and only one whose stated instant has
-//! passed is reported as applied. Each policy of a document is resolved on its own instant,
-//! so two notifications before one expiration can be read in two different statuses.
+//! The rule under test, one level more general than any single policy document: the status a
+//! read reports for a policy says whether that policy's own ACTION has been carried out by
+//! the instant of the read — pending while the service still owes the action, applied once it
+//! has performed it. A notification's action is the policy-action event alone, published
+//! within the span this emulator compresses an announcement into, so a notification whose
+//! event has gone out reads as applied however far ahead the lead it announced still is; an
+//! expiration's action is the deletion of the parameter at the `Timestamp` it states, which
+//! keeps that instant, so an expiration still ahead reads as pending. Each policy of a
+//! document is resolved on its own action, so several policies on one parameter can be read
+//! in different statuses.
 //!
 //! The suite is a TABLE whose rows differ along what the rule generalises over: the policy
 //! type, the UNIT and the COUNT a span is stated in, the form the count is stated in (JSON
 //! text and JSON number), how many policies one document carries, and WHERE the clock stands
-//! relative to the stated instant — at the write, well past the write but before the stated
-//! instant, and past the stated instant.
+//! relative to the action — an expiration far ahead of it, an expiration a read has reached,
+//! and notifications read an hour, half a day and two days after the write that announced
+//! them. The status of a policy whose action is still owed at the instant of the read is
+//! driven, with an explicit clock, by the unit table in
+//! `src/state/parameter_policies.rs`.
 //!
 //! Every call goes through the front door a client uses — `POST /` with
 //! `X-Amz-Target: AmazonSSM.<Operation>` and an `awsJson1_1` body, dispatched by the
@@ -201,36 +205,34 @@ struct Row {
     expected: Vec<(&'static str, &'static str)>,
 }
 
-/// RULE: the `PolicyStatus` a read reports follows the instant the policy itself STATES —
-/// pending while the clock has not reached it, finished once it has — and not the span the
-/// emulator compresses a notification's announcement into, so a policy whose lead or period is
-/// stated in days or hours is still pending an hour, a day or two days after the write that
-/// stored it.
+/// RULE: the `PolicyStatus` a read reports follows whether the policy's own ACTION has been
+/// carried out — pending while the service still owes it, finished once it has been performed.
+/// A notification's action is its announcement, made within the span this emulator compresses
+/// it into, so a notification is read as applied an hour, half a day or two days after the
+/// write however far ahead the lead or period it announced is; an expiration's action is the
+/// deletion at the instant it states, so one still ahead is read as pending.
 #[tokio::test]
-async fn a_policy_is_pending_until_the_instant_it_states_and_finished_after_it() {
+async fn a_policy_reports_applied_once_its_own_action_has_been_carried_out() {
     let (router, engine) = router_with_engine();
 
     let rows: Vec<Row> = vec![
         Row {
-            case: "an expiration a hundred days out with a lead of one day, read at the write",
-            name: "/PolicyStatus/far-at-the-write",
+            // An expiration alone: its action is the deletion at the instant it states, which
+            // is not compressed, so it is still owed a day after the write.
+            case: "an expiration a hundred days out, read a day after the write",
+            name: "/PolicyStatus/expiration-alone",
             document: json!([
                 { "Type": "Expiration", "Version": "1.0",
                   "Attributes": { "Timestamp": stated_instant(100 * DAY) } },
-                { "Type": "ExpirationNotification", "Version": "1.0",
-                  "Attributes": { "Before": "1", "Unit": "Days" } },
             ]),
-            aged: Duration::ZERO,
-            expected: vec![
-                ("Expiration", PENDING),
-                ("ExpirationNotification", PENDING),
-            ],
+            aged: DAY,
+            expected: vec![("Expiration", PENDING)],
         },
         Row {
-            // The row the compressed announcement span used to decide: an hour after the
-            // write, a lead of a day before an expiration a hundred days out has NOT been
-            // applied.
-            case: "the same document read an hour after the write",
+            // The row the issue was filed about: the notification announced itself within the
+            // span of the write, so an hour on it is applied while the expiration it warns
+            // about is still owed.
+            case: "a lead of one day before an expiration a hundred days out, an hour on",
             name: "/PolicyStatus/far-an-hour-on",
             document: json!([
                 { "Type": "Expiration", "Version": "1.0",
@@ -241,7 +243,7 @@ async fn a_policy_is_pending_until_the_instant_it_states_and_finished_after_it()
             aged: HOUR,
             expected: vec![
                 ("Expiration", PENDING),
-                ("ExpirationNotification", PENDING),
+                ("ExpirationNotification", FINISHED),
             ],
         },
         Row {
@@ -257,7 +259,7 @@ async fn a_policy_is_pending_until_the_instant_it_states_and_finished_after_it()
             aged: 2 * DAY,
             expected: vec![
                 ("Expiration", PENDING),
-                ("ExpirationNotification", PENDING),
+                ("ExpirationNotification", FINISHED),
             ],
         },
         Row {
@@ -279,8 +281,9 @@ async fn a_policy_is_pending_until_the_instant_it_states_and_finished_after_it()
             ],
         },
         Row {
-            // Two notifications about ONE expiration, each resolved on its own instant.
-            case: "two leads before one expiration, one passed and one still ahead",
+            // Two notifications about ONE expiration: both announced themselves, so both are
+            // applied while the expiration they warn about is still owed.
+            case: "two leads before one expiration, each announced",
             name: "/PolicyStatus/two-leads",
             document: json!([
                 { "Type": "Expiration", "Version": "1.0",
@@ -290,14 +293,16 @@ async fn a_policy_is_pending_until_the_instant_it_states_and_finished_after_it()
                 { "Type": "ExpirationNotification", "Version": "1.0",
                   "Attributes": { "Before": "20", "Unit": "Days" } },
             ]),
-            aged: Duration::ZERO,
+            aged: 12 * HOUR,
             expected: vec![
                 ("Expiration", PENDING),
-                ("ExpirationNotification", PENDING),
+                ("ExpirationNotification", FINISHED),
                 ("ExpirationNotification", FINISHED),
             ],
         },
         Row {
+            // The period a no-change notification states is still ahead, but its action — the
+            // announcement — was made within the span of the write.
             case: "a no-change period of two days, read an hour after the write",
             name: "/PolicyStatus/no-change-ahead",
             document: json!([
@@ -305,11 +310,11 @@ async fn a_policy_is_pending_until_the_instant_it_states_and_finished_after_it()
                   "Attributes": { "After": "2", "Unit": "Days" } },
             ]),
             aged: HOUR,
-            expected: vec![("NoChangeNotification", PENDING)],
+            expected: vec![("NoChangeNotification", FINISHED)],
         },
         Row {
-            // The period IS measured from the write, so moving the write back past it is what
-            // brings this one's own instant due.
+            // The same period read past the instant it states as well: the announcement, which
+            // is the whole of this policy's action, has been made either way.
             case: "a no-change period of two days, read three days after the write",
             name: "/PolicyStatus/no-change-elapsed",
             document: json!([

@@ -973,4 +973,168 @@ mod tests {
             );
         }
     }
+
+    /// One row of [`a_policy_reports_applied_only_once_its_action_has_been_performed`]: the
+    /// case, the policy document, when the parameter was last written, the instant the read
+    /// reports as of, and the `(PolicyType, PolicyStatus)` that read reports in document
+    /// order.
+    type StatusRow = (
+        &'static str,
+        String,
+        SystemTime,
+        SystemTime,
+        Vec<(&'static str, &'static str)>,
+    );
+
+    /// RULE: the status a read reports for a stored policy says whether that policy's own
+    /// ACTION has been carried out by the instant of the read — pending while this store
+    /// still owes the action, applied once it has performed it ([`due_actions`] fixes both
+    /// instants) — so the status and the policy-action event the performance publishes are
+    /// one fact about one policy.
+    ///
+    /// The rows differ along what the rule generalises over: the policy types, the COUNT and
+    /// the UNIT a span is stated in, the form the count is stated in, how many policies one
+    /// document carries, and where the read stands relative to the instant each policy's
+    /// action is performed at — inside the announcement span, at it, long past it, and past
+    /// the expiration's own instant.
+    #[test]
+    fn a_policy_reports_applied_only_once_its_action_has_been_performed() {
+        let day = 24 * 60 * 60;
+        let hour = 60 * 60;
+        let pending = super::super::POLICY_STATUS_PENDING;
+        let finished = super::super::POLICY_STATUS_FINISHED;
+        let rows: Vec<StatusRow> = vec![
+            (
+                "inside the announcement span, nothing has acted yet",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}}]"#,
+                    stated(100 * day)
+                ),
+                epoch(0),
+                epoch(0) + Duration::from_secs(1),
+                vec![("Expiration", pending), ("ExpirationNotification", pending)],
+            ),
+            (
+                "at the instant the announcement is made",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}}]"#,
+                    stated(100 * day)
+                ),
+                epoch(0),
+                epoch(0) + ANNOUNCE_WITHIN,
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                ],
+            ),
+            (
+                "an hour on, a day's lead before an expiration a hundred days out",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}}]"#,
+                    stated(100 * day)
+                ),
+                epoch(0),
+                epoch(hour),
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                ],
+            ),
+            (
+                "a lead of six hours stated as a JSON number, read two days on",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":6,"Unit":"Hours"}}}}]"#,
+                    stated(10 * day)
+                ),
+                epoch(0),
+                epoch(2 * day),
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                ],
+            ),
+            (
+                "two leads before one expiration, each announced",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"20","Unit":"Days"}}}}]"#,
+                    stated(30 * day)
+                ),
+                epoch(0),
+                epoch(hour),
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                    ("ExpirationNotification", finished),
+                ],
+            ),
+            (
+                "an expiration whose own instant the read has passed",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}}]"#,
+                    stated(10 * day)
+                ),
+                epoch(0),
+                epoch(11 * day),
+                vec![("Expiration", finished)],
+            ),
+            (
+                "a no-change period of two days, read inside the announcement span",
+                r#"[{"Type":"NoChangeNotification","Attributes":{"After":"2","Unit":"Days"}}]"#
+                    .to_string(),
+                epoch(10 * day),
+                epoch(10 * day) + Duration::from_secs(1),
+                vec![("NoChangeNotification", pending)],
+            ),
+            (
+                "a no-change period of six hours, read an hour after the write",
+                r#"[{"Type":"NoChangeNotification","Attributes":{"After":6,"Unit":"Hours"}}]"#
+                    .to_string(),
+                epoch(10 * day),
+                epoch(10 * day + hour),
+                vec![("NoChangeNotification", finished)],
+            ),
+            (
+                "a notification stating no instant this reading can place, read long after",
+                r#"[{"Type":"ExpirationNotification","Attributes":{"Before":"1","Unit":"Days"}}]"#
+                    .to_string(),
+                epoch(0),
+                epoch(100 * day),
+                vec![("ExpirationNotification", pending)],
+            ),
+            (
+                "no policy document at all",
+                String::new(),
+                epoch(0),
+                epoch(100 * day),
+                Vec::new(),
+            ),
+        ];
+
+        for (case, document, last_modified, now, expected) in rows {
+            let reported: Vec<(String, String)> =
+                super::super::inline_policies(Some(document.as_str()), last_modified, now)
+                    .into_iter()
+                    .map(|policy| {
+                        (
+                            policy.policy_type.unwrap_or_default(),
+                            policy.policy_status.unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+            let wanted: Vec<(String, String)> = expected
+                .into_iter()
+                .map(|(policy_type, status)| (policy_type.to_string(), status.to_string()))
+                .collect();
+            assert_eq!(
+                reported, wanted,
+                "case {case:?}: expected {wanted:?}, got {reported:?}"
+            );
+        }
+    }
 }

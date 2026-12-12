@@ -2,16 +2,16 @@
 
 //! What a client reads AFTER an expiration notification has announced itself: the parameters are
 //! all still there, and a metadata read BOUNDED into pages reports every one of them, each with
-//! the status the instant its own policy states has brought it to.
+//! the status its own policy's action has reached.
 //!
 //! The RULE pinned here: **a parameter policy that notifies ahead of an expiration is acted on by
 //! the clock for every parameter carrying one, whatever lead it states and in whichever unit, and
 //! each action is announced once on the account's default EventBridge bus under the `detail-type`
 //! of a policy action at an instant before the expiration it warns about — leaving the parameter
 //! exactly as it stands. The metadata read then reports that parameter with each policy in the
-//! status the instant THAT policy states has brought it to — `Pending` while the instant is still
-//! ahead of the clock, whether or not the envelope has already been delivered, `Finished` once it
-//! has passed — over however
+//! status THAT policy's own action has reached — `Finished` for the notification whose
+//! announcement has been made, `Pending` for the expiration whose deletion is still owed — over
+//! however
 //! many pages the read is bounded into: each page holds at most the `MaxResults` it was bounded
 //! by, each parameter is reported exactly once across the walk, and the walk ENDS — the page that
 //! exhausts the store hands out no `NextToken`.**
@@ -442,26 +442,22 @@ fn account_of(case: &str, arn: &str) -> String {
 }
 
 /// One row of [`notified_parameters_report_their_statuses_across_every_page_size`]: the case, the
-/// parameter's name, the lead its notification states as `(count, unit)`, how far ahead the
-/// expiration it warns about stands, and the `PolicyStatus` every read of the notification then
-/// reports — decided by the instant the notification itself STATES (the expiration less its
-/// lead), not by the announcement this emulator makes within its own span of the write.
-type Row = (
-    &'static str,
-    &'static str,
-    (u32, &'static str),
-    Duration,
-    &'static str,
-);
+/// parameter's name, the lead its notification states as `(count, unit)`, and how far ahead the
+/// expiration it warns about stands.
+///
+/// The notification's own status is not a per-row value: every row's envelope is waited for, so
+/// every row's notification has had its action carried out by the time the walks read it.
+type Row = (&'static str, &'static str, (u32, &'static str), Duration);
 
 /// RULE: every parameter carrying an expiration notification has that notification acted on by
 /// the clock and announced once on the default bus — [`EVENT_SOURCE`], [`POLICY_ACTION`], the
 /// parameter's own ARN and account, its name, the type it was stored as, the notification's text
 /// as written and the [`SUCCESS`] of an action carried out — at an instant before the expiration
 /// it warns about, leaving the parameter readable. The metadata read then reports that parameter
-/// with each of its policies in the status the instant THAT policy states has brought it to —
-/// [`POLICY_PENDING`] while that instant is still ahead of the clock, [`POLICY_FINISHED`] once it
-/// has passed — and it reports it under EVERY page bound: a page holds at most the
+/// with each of its policies in the status THAT policy's own action has reached —
+/// [`POLICY_FINISHED`] for the notification that has announced itself, [`POLICY_PENDING`] for the
+/// expiration whose deletion is still owed — and it reports it under EVERY page bound: a page
+/// holds at most the
 /// `MaxResults` it was given, each parameter is reported exactly once across the walk, the walk
 /// ends, and the set it reports is the same whichever bound it was walked under.
 ///
@@ -480,42 +476,38 @@ async fn notified_parameters_report_their_statuses_across_every_page_size() {
             "/policy-pages/one-hour-lead",
             (1, "Hours"),
             Duration::from_secs(HOUR + 120),
-            POLICY_PENDING,
         ),
         (
             "the same lead stated in days, two minutes short of the expiration",
             "/policy-pages/one-day-lead",
             (1, "Days"),
             Duration::from_secs(24 * HOUR + 120),
-            POLICY_PENDING,
         ),
         (
             "a lead of six hours, against an expiration a week away",
             "/policy-pages/six-hour-lead",
             (6, "Hours"),
             Duration::from_secs(7 * 24 * HOUR),
-            POLICY_PENDING,
         ),
         (
             "a lead of two days, against an expiration a month away",
             "/policy-pages/two-day-lead",
             (2, "Days"),
             Duration::from_secs(30 * 24 * HOUR),
-            POLICY_PENDING,
         ),
         (
             // A lead longer than what is left of the parameter's life: the instant it states is
-            // BEHIND the clock, so this is the notification that really has been applied.
+            // BEHIND the clock, so the announcement is made at that instant rather than within
+            // this emulator's span of the write.
             "a lead of one hour, against an expiration two minutes away",
             "/policy-pages/lead-already-due",
             (1, "Hours"),
             Duration::from_secs(120),
-            POLICY_FINISHED,
         ),
     ];
     let case = "five advanced-tier parameters, each notifying ahead of its own expiration";
     let router = build_router();
-    let names: Vec<&str> = rows.iter().map(|(_, name, _, _, _)| *name).collect();
+    let names: Vec<&str> = rows.iter().map(|(_, name, _, _)| *name).collect();
     let queue = given_rule_queue(
         &router,
         case,
@@ -530,8 +522,8 @@ async fn notified_parameters_report_their_statuses_across_every_page_size() {
 
     // What each parameter was written with, kept so every assertion below is made against the
     // document the put stored rather than against a document rebuilt from the event.
-    let mut written: Vec<(String, &'static str, Value, Value, &'static str)> = Vec::new();
-    for (row, name, (count, unit), expires_in, reports) in rows {
+    let mut written: Vec<(String, &'static str, Value, Value)> = Vec::new();
+    for (row, name, (count, unit), expires_in) in rows {
         let case = format!("{case} — {row}");
         let notification = json!({
             "Type": EXPIRATION_NOTIFICATION,
@@ -556,7 +548,7 @@ async fn notified_parameters_report_their_statuses_across_every_page_size() {
             }),
         )
         .await;
-        written.push((case, name, notification, expiration, reports));
+        written.push((case, name, notification, expiration));
     }
 
     // Every parameter's own notification, waited for by the NAME it must carry: one rule, one
@@ -572,7 +564,7 @@ async fn notified_parameters_report_their_statuses_across_every_page_size() {
     })
     .await;
 
-    for (row_case, name, notification, expiration, _) in &written {
+    for (row_case, name, notification, expiration) in &written {
         let case = row_case.as_str();
         let announced: Vec<&Value> = envelopes
             .iter()
@@ -664,9 +656,9 @@ async fn notified_parameters_report_their_statuses_across_every_page_size() {
 
     // And the PAGINATED metadata read reports every one of them, whatever bound it
     // is walked under: the published bounds of `MaxResults`, a bound in between that cuts the
-    // parameters into pages, and no bound at all. Each parameter's expected statuses are its
-    // own: the expiration is still ahead of the clock, and the notification is reported on the
-    // instant IT states.
+    // parameters into pages, and no bound at all. Each parameter's expected statuses follow each
+    // policy's own action: the notification announced itself, so it is applied, while the
+    // expiration's deletion is still owed.
     let bounds: [(&str, Option<u32>); 4] = [
         ("a page of one, the smallest bound the read admits", Some(1)),
         ("a page of three, which cuts the five into two pages", Some(3)),
@@ -675,12 +667,15 @@ async fn notified_parameters_report_their_statuses_across_every_page_size() {
     ];
     let wanted: BTreeMap<&str, Vec<(String, String)>> = written
         .iter()
-        .map(|(_, name, _, _, reports)| {
+        .map(|(_, name, _, _)| {
             (
                 *name,
                 vec![
                     (EXPIRATION.to_string(), POLICY_PENDING.to_string()),
-                    (EXPIRATION_NOTIFICATION.to_string(), (*reports).to_string()),
+                    (
+                        EXPIRATION_NOTIFICATION.to_string(),
+                        POLICY_FINISHED.to_string(),
+                    ),
                 ],
             )
         })
