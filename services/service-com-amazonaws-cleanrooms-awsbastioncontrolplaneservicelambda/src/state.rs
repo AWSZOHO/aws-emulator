@@ -93,7 +93,8 @@ use crate::ops::types::{
     MembershipQueryComputePaymentConfig, MembershipSummary,
     MembershipSyntheticDataGenerationPaymentConfig, PaymentConfiguration, PrivacyBudgetTemplate,
     PrivacyBudgetTemplateParametersInput, PrivacyBudgetTemplateParametersOutput,
-    PrivacyBudgetTemplateSummary, ProtectedQuery, ProtectedQueryDistributeOutputConfigurationLocation,
+    PrivacyBudgetTemplateSummary, ProtectedJob, ProtectedQuery,
+    ProtectedQueryDistributeOutputConfigurationLocation,
     ProtectedQueryOutputConfiguration, ProtectedQueryResultConfiguration,
     ProtectedQueryS3OutputConfiguration, ProtectedQueryStatistics,
     QueryComputePaymentConfig, ResourceNotFoundException, Schema, SchemaStatusDetail,
@@ -117,6 +118,11 @@ pub use protected_query_run::*;
 /// namespace each one references — resolved where that namespace lives.
 mod id_namespace_associations;
 pub use id_namespace_associations::*;
+
+/// The protected jobs a membership holds, and the summary a listing reports each one
+/// through — derived from that one stored job.
+mod protected_jobs;
+pub use protected_jobs::*;
 
 /// The analysis templates of a COLLABORATION: the stored templates its members created,
 /// projected onto the collaboration-scoped shape and addressed by ARN.
@@ -914,6 +920,19 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     pub protected_queries: HashMap<String, ProtectedQueryRecord>,
     /// Protected query ids in start order — the order a listing pages in.
     pub protected_query_order: Vec<String>,
+    /// Protected jobs by `ProtectedJob.id`.
+    ///
+    /// The modelled shape is stored as-is, like [`Membership`]: every one of its members
+    /// is absolute, so a read reports it without deriving anything, and the summary a
+    /// listing reports is a projection of this one record
+    /// ([`CleanRoomsState::protected_job_summary`]) rather than a second copy of it. The
+    /// membership that started a job is on the record itself (`ProtectedJob$membershipId`),
+    /// which is what scopes a listing to one membership.
+    pub protected_jobs: HashMap<String, ProtectedJob>,
+    /// Protected job ids in start order. A listing reports them MOST RECENT FIRST
+    /// (`ListProtectedJobs` "lists protected jobs, sorted by most recent job"), which is
+    /// this order reversed — see [`CleanRoomsState::protected_jobs_of_membership`].
+    pub protected_job_order: Vec<String>,
     /// Collaboration change requests by `CollaborationChangeRequest.id`.
     ///
     /// The modelled shape is stored as-is, like [`Membership`]: every one of its members
