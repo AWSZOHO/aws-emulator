@@ -19,8 +19,10 @@
 //!    CodeBuild deliver there reports nothing and runs nothing, because every step after this
 //!    one reports what it did into that stream;
 //! 1. the variables the build environment is given are resolved, which for a variable naming
-//!    a value another service holds is a call to that service ([`super::build_secrets`]) — a
-//!    build whose environment cannot be given them runs nothing at all;
+//!    a value another service holds is a call to that service ([`super::build_secrets`],
+//!    [`super::build_parameters`]) — a build whose environment cannot be given them runs
+//!    nothing at all, and a value one of them resolved to is withheld from the log the build
+//!    delivers ([`super::build_secrets::masked_records`]);
 //! 2. the source archive is downloaded and unpacked into the working tree, and the cached
 //!    paths are restored into it ([`super::build_source`], [`super::build_cache`]);
 //! 3. the buildspec's phases run over that tree ([`super::run_commands`]), with the TOOLS the
@@ -478,6 +480,9 @@ async fn perform<Eng: Send + Sync + 'static>(
             .extend(build_cache::restore(callback, region, &cache, project_name).await);
     }
 
+    // What the environment resolved, kept for the delivery below: a value another service
+    // holds is withheld from the build's log, whatever a command of the build wrote.
+    let resolved_variables = seed.resolved_variables.clone();
     let run = match performed_commands(callback, region, claimed, seed).await {
         Some(run) => run,
         None => {
@@ -500,9 +505,12 @@ async fn perform<Eng: Send + Sync + 'static>(
     // What the commands wrote, and what the agent says about the phases they ran in, goes
     // where the build says its output goes — before anything else is decided about the
     // build: the log is how a client reads WHY a build ended as it did, including a build
-    // that ended at the phase that just failed.
+    // that ended at the phase that just failed. A value the environment RESOLVED is withheld
+    // from what is delivered, however a command of the build came to write it
+    // ([`build_secrets::masked_records`]).
     let mut records = run.written.clone();
     records.extend(agent_lines(&run.phases));
+    let records = build_secrets::masked_records(&resolved_variables, &records);
     deliver_log(callback, region, &claimed.build, &records).await;
 
     // The report runs the buildspec declared are read from the result files the commands

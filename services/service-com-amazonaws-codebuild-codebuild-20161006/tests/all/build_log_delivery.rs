@@ -210,6 +210,22 @@ pub(crate) async fn role_stating(
         status, 200,
         "CreateRole {name:?}: expected the role to be persisted, got {status}: {created}"
     );
+    put_role_policy(router, name, statements).await;
+    format!(
+        "arn:aws:iam::{}:role/{name}",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// The name of the ONE inline policy a role created here carries, so a rewrite replaces what was
+/// in force rather than adding a second document beside it.
+const POLICY_NAME: &str = "build-permissions";
+
+/// Put `statements` in force as that one inline policy of the role `name`.
+///
+/// `pub(crate)`: how a suite changes ONLY the permissions in force on a build's role, which is
+/// the differential a suite about an authorization decision rests on.
+pub(crate) async fn put_role_policy(router: &MultiServiceRouter, name: &str, statements: Value) {
     let document = json!({
         "Version": "2012-10-17",
         "Statement": statements,
@@ -220,7 +236,7 @@ pub(crate) async fn role_stating(
         "PutRolePolicy",
         &[
             ("RoleName", name),
-            ("PolicyName", "build-permissions"),
+            ("PolicyName", POLICY_NAME),
             ("PolicyDocument", &document),
         ],
     )
@@ -229,10 +245,6 @@ pub(crate) async fn role_stating(
         status, 200,
         "PutRolePolicy {name:?}: expected the policy to be persisted, got {status}: {attached}"
     );
-    format!(
-        "arn:aws:iam::{}:role/{name}",
-        engine::EMULATOR_ACCOUNT_ID
-    )
 }
 
 /// Start a build of `project` and look again until the transition the clock owes it has

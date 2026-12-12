@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The build environment's variables that name a value ANOTHER service holds: what a
-//! `SECRETS_MANAGER` environment variable is worth inside the build.
+//! The build environment's variables that name a value ANOTHER service holds: which variables
+//! those are, and what a `SECRETS_MANAGER` environment variable is worth inside the build.
 //!
 //! # The rule this module implements
 //!
@@ -33,13 +33,14 @@
 //! store, so `BatchGetProjects` and `BatchGetBuilds` keep reporting the typed reference the
 //! caller gave, and no value reaches a response or a log.
 //!
-//! A variable of type `PARAMETER_STORE` is left as it was — the session sets nothing for it —
-//! because the service that owns a parameter has no retrieval-on-behalf-of-a-role gate in this
-//! emulator yet: substituting it would report a value without the grant that entitles the role
-//! to it.
+//! A variable of type `PARAMETER_STORE` names a value the SAME way, in the store of another
+//! service again, so the pass below resolves it in the same step and under the same role; what
+//! such a variable is worth, and which service answers for it, is
+//! [`super::build_parameters`]'s. Every other type IS its own value
+//! ([`super::buildspec::PLAINTEXT_VARIABLE_TYPE`]) and names nothing to resolve.
 //!
-//! LOCK ORDER: the gate below takes the Secrets Manager store's lock (which takes the IAM
-//! store's) and the read is a call to another service, so this is called with NO guard of this
+//! LOCK ORDER: the gates below take the owning service's store lock (which takes the IAM
+//! store's) and each read is a call to another service, so this is called with NO guard of this
 //! service's store held — the contract [`super::build_run`] already keeps for every step of a
 //! build's run.
 
@@ -48,6 +49,7 @@ use std::collections::BTreeMap;
 use ::service_com_amazonaws_secretsmanager_secretsmanager::state::secret_retrieval;
 use ::smithy_server_runtime::EmbeddedEmulator;
 
+use super::build_parameters::{self, PARAMETER_STORE_VARIABLE_TYPE};
 use super::build_source::client_error;
 use crate::ops::types::{Build, PhaseContext};
 
@@ -152,25 +154,103 @@ pub enum ResolvedEnvironment {
     Refused(PhaseContext),
 }
 
-/// Resolve every `SECRETS_MANAGER` variable of `build`'s environment, as the project's service
-/// role, before any command of the build runs.
+/// What a build's log carries where a value the environment RESOLVED would otherwise appear.
+///
+/// A value a typed variable references is held by another service precisely so that it is not
+/// in the clear here, so the build's log carries this in its place however a command of the
+/// build came to write it — CodeBuild's own rendering of a value it withholds from a log.
+pub const RESOLVED_VALUE_MASK: &str = "***";
+
+/// `records` — the lines of one build's log — with every value the environment resolved for that
+/// build replaced by [`RESOLVED_VALUE_MASK`].
+///
+/// # The rule this implements
+///
+/// A variable of a type that names another service's value is given the build so that the
+/// build's own commands can USE it, and a command can write what it was given: the value would
+/// then reach the log group the build delivers to, where it outlives the build and is readable by
+/// anybody the log is readable by. So the value is withheld from the log wherever it appears in
+/// it — the delivered record, not what the command computed — which is what lets a build read a
+/// configuration or a credential out of another service's store without publishing it.
+///
+/// The LONGEST values are masked first, so a value that contains another is withheld whole
+/// rather than in pieces, and a variable the environment resolved to the EMPTY string selects no
+/// text to withhold at all.
+#[must_use]
+pub fn masked_records(resolved: &BTreeMap<String, String>, records: &[String]) -> Vec<String> {
+    let mut values: Vec<&String> = resolved.values().filter(|value| !value.is_empty()).collect();
+    if values.is_empty() {
+        return records.to_vec();
+    }
+    values.sort_by_key(|value| ::std::cmp::Reverse(value.len()));
+    records
+        .iter()
+        .map(|record| {
+            let mut masked = record.clone();
+            for value in &values {
+                if masked.contains(value.as_str()) {
+                    masked = masked.replace(value.as_str(), RESOLVED_VALUE_MASK);
+                }
+            }
+            masked
+        })
+        .collect()
+}
+
+/// WHICH store a variable's value names, for a variable whose value is a reference rather than
+/// the value itself.
+///
+/// The `EnvironmentVariableType` values that name another service's value, which is every value
+/// of that enum but [`super::buildspec::PLAINTEXT_VARIABLE_TYPE`]
+/// (`smithy_query(query="shape", shape="EnvironmentVariableType")`: `PARAMETER_STORE`,
+/// `PLAINTEXT`, `SECRETS_MANAGER`). A type the model does not state is no reference either: it
+/// names no store to resolve it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReferencedStore {
+    /// The value is held by Systems Manager Parameter Store ([`super::build_parameters`]).
+    ParameterStore,
+    /// The value is held by Secrets Manager (this module).
+    SecretsManager,
+}
+
+impl ReferencedStore {
+    /// The store a variable of type `kind` references, and `None` for a type whose value IS the
+    /// value the build sees.
+    fn of(kind: &str) -> Option<Self> {
+        match kind {
+            PARAMETER_STORE_VARIABLE_TYPE => Some(Self::ParameterStore),
+            SECRETS_MANAGER_VARIABLE_TYPE => Some(Self::SecretsManager),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve every variable of `build`'s environment whose value names another service's value, as
+/// the project's service role, before any command of the build runs.
+///
+/// One pass over the environment, because one build is provisioned once: each reference is
+/// retrieved from the store its own type names — a secret here, a parameter in
+/// [`super::build_parameters`] — and the FIRST one that cannot be retrieved is a build
+/// environment that cannot be provisioned, whatever store it named.
 ///
 /// Called with no guard of this service's store held (see the module docs). `region` is the
-/// Region the build is running in, which is where its secrets are looked for.
+/// Region the build is running in, which is where the values it references are looked for.
 pub async fn resolve_environment<Eng: Send + Sync + 'static>(
     callback: &EmbeddedEmulator,
     engine: &Eng,
     region: &str,
     build: &Build,
 ) -> ResolvedEnvironment {
-    let referenced: Vec<(String, String)> = build
+    let referenced: Vec<(ReferencedStore, String, String)> = build
         .environment
         .as_ref()
         .and_then(|environment| environment.environment_variables.as_deref())
         .unwrap_or_default()
         .iter()
-        .filter(|variable| variable.r#type.as_deref() == Some(SECRETS_MANAGER_VARIABLE_TYPE))
-        .map(|variable| (variable.name.clone(), variable.value.clone()))
+        .filter_map(|variable| {
+            let store = ReferencedStore::of(variable.r#type.as_deref()?)?;
+            Some((store, variable.name.clone(), variable.value.clone()))
+        })
         .collect();
     let mut resolved = BTreeMap::new();
     if referenced.is_empty() {
@@ -182,46 +262,76 @@ pub async fn resolve_environment<Eng: Send + Sync + 'static>(
         ::tracing::warn!(
             referenced = referenced.len(),
             limit = MAX_RESOLVED_VARIABLES,
-            "this build's environment references more secrets than this emulator resolves for \
-             one build, so the build is not provisioned"
+            "this build's environment references more values held by other services than this \
+             emulator resolves for one build, so the build is not provisioned"
         );
         return ResolvedEnvironment::Refused(client_error(&too_many_references_message()));
     }
+    // As WHOM this build acts, which is one answer for every store it reads from.
     let session_arn = build
         .service_role
         .as_deref()
         .zip(build.id.as_deref())
         .and_then(|(role_arn, build_id)| role_session_arn(role_arn, build_id));
-    let principal = build
-        .service_role
-        .as_deref()
-        .map(|role_arn| secret_retrieval::RetrievalPrincipal {
-            role_arn,
-            session_arn: session_arn.as_deref(),
-        });
-    for (name, reference) in referenced {
-        let Some(parsed) = SecretReference::parse(&reference) else {
-            return ResolvedEnvironment::Refused(client_error(&no_secret_named_message(&name)));
+    let role_arn = build.service_role.as_deref();
+    for (store, name, reference) in referenced {
+        let retrieved = match store {
+            ReferencedStore::ParameterStore => {
+                build_parameters::resolved_parameter(
+                    callback,
+                    engine,
+                    region,
+                    role_arn,
+                    session_arn.as_deref(),
+                    &name,
+                    &reference,
+                )
+                .await
+            }
+            ReferencedStore::SecretsManager => {
+                let principal = role_arn.map(|role_arn| secret_retrieval::RetrievalPrincipal {
+                    role_arn,
+                    session_arn: session_arn.as_deref(),
+                });
+                resolved_secret(callback, engine, region, principal, &name, &reference).await
+            }
         };
-        // WHETHER the role may read it, and whether there is a value to read, are the owning
-        // service's answers.
-        if let Err(refusal) =
-            secret_retrieval::serve_secret_retrieval(engine, region, &parsed.secret_id, principal)
-        {
-            return ResolvedEnvironment::Refused(client_error(&refusal_message(&refusal)));
-        }
-        match retrieved_value(callback, region, &parsed).await {
-            Some(value) => {
+        match retrieved {
+            Ok(value) => {
                 resolved.insert(name, value);
             }
-            None => {
-                return ResolvedEnvironment::Refused(client_error(&unresolved_secret_message(
-                    &parsed,
-                )))
-            }
+            Err(message) => return ResolvedEnvironment::Refused(client_error(&message)),
         }
     }
     ResolvedEnvironment::Resolved(resolved)
+}
+
+/// The VALUE the variable `name` holds inside the build, read as `principal` from the secret
+/// `reference` names in `region` — the Secrets Manager half of [`resolve_environment`].
+///
+/// `Err` carries the sentence the phase that provisions the build environment reports instead of
+/// running the build.
+async fn resolved_secret<Eng: Send + Sync + 'static>(
+    callback: &EmbeddedEmulator,
+    engine: &Eng,
+    region: &str,
+    principal: Option<secret_retrieval::RetrievalPrincipal<'_>>,
+    name: &str,
+    reference: &str,
+) -> Result<String, String> {
+    let Some(parsed) = SecretReference::parse(reference) else {
+        return Err(no_secret_named_message(name));
+    };
+    // WHETHER the role may read it, and whether there is a value to read, are the owning
+    // service's answers.
+    if let Err(refusal) =
+        secret_retrieval::serve_secret_retrieval(engine, region, &parsed.secret_id, principal)
+    {
+        return Err(refusal_message(&refusal));
+    }
+    retrieved_value(callback, region, &parsed)
+        .await
+        .ok_or_else(|| unresolved_secret_message(&parsed))
 }
 
 /// The ARN of the SESSION a build ACTS IN: CodeBuild assumes the project's service role for
@@ -293,11 +403,13 @@ fn no_secret_named_message(name: &str) -> String {
     )
 }
 
-/// See [`no_secret_named_message`].
+/// See [`no_secret_named_message`]: the ceiling is over every variable that names a value
+/// another service holds, whichever store each one names, because each is one retrieval the
+/// build is provisioned by.
 fn too_many_references_message() -> String {
     format!(
-        "A build environment may reference at most {MAX_RESOLVED_VARIABLES} values of type \
-         {SECRETS_MANAGER_VARIABLE_TYPE}"
+        "A build environment may reference at most {MAX_RESOLVED_VARIABLES} values held by \
+         another service"
     )
 }
 
@@ -408,6 +520,87 @@ fn secrets_manager_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a value the environment resolved is withheld from the lines the build's log
+    /// carries, wherever it appears in them, and nothing else in those lines is touched.
+    ///
+    /// The rows differ along what the rule generalises over: whether the value appears alone, in
+    /// the middle of a line, more than once, more than one value in one line, a value that
+    /// CONTAINS another, a value resolved to the empty string, and a build that resolved none at
+    /// all.
+    #[test]
+    fn a_resolved_value_is_withheld_from_the_delivered_log() {
+        let resolved = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect()
+        };
+        // (case, what the environment resolved, the lines the commands wrote, the lines
+        // delivered)
+        type Row = (
+            &'static str,
+            BTreeMap<String, String>,
+            Vec<&'static str>,
+            Vec<String>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "a line that is the value alone",
+                resolved(&[("TOKEN", "a-resolved-value")]),
+                vec!["a-resolved-value"],
+                vec![RESOLVED_VALUE_MASK.to_string()],
+            ),
+            (
+                "the value inside a line",
+                resolved(&[("TOKEN", "a-resolved-value")]),
+                vec!["TOKEN=a-resolved-value is in place"],
+                vec![format!("TOKEN={RESOLVED_VALUE_MASK} is in place")],
+            ),
+            (
+                "the value twice in one line",
+                resolved(&[("TOKEN", "a-resolved-value")]),
+                vec!["a-resolved-value and a-resolved-value"],
+                vec![format!("{RESOLVED_VALUE_MASK} and {RESOLVED_VALUE_MASK}")],
+            ),
+            (
+                "two values in one line",
+                resolved(&[("ONE", "first-value"), ("TWO", "second-value")]),
+                vec!["first-value then second-value"],
+                vec![format!(
+                    "{RESOLVED_VALUE_MASK} then {RESOLVED_VALUE_MASK}"
+                )],
+            ),
+            (
+                // The longer value is withheld whole rather than leaving the rest of it in the
+                // clear beside a mask of the shorter one.
+                "a value that contains another",
+                resolved(&[("SHORT", "value"), ("LONG", "a-longer-value")]),
+                vec!["a-longer-value"],
+                vec![RESOLVED_VALUE_MASK.to_string()],
+            ),
+            (
+                "a value resolved to the empty string",
+                resolved(&[("EMPTY", "")]),
+                vec!["nothing to withhold here"],
+                vec!["nothing to withhold here".to_string()],
+            ),
+            (
+                "a build that resolved no value at all",
+                BTreeMap::new(),
+                vec!["the line as written"],
+                vec!["the line as written".to_string()],
+            ),
+        ];
+        for (case, resolved, written, expected) in rows {
+            let written: Vec<String> = written.iter().map(|line| (*line).to_string()).collect();
+            let delivered = masked_records(&resolved, &written);
+            assert_eq!(
+                delivered, expected,
+                "case {case:?}: expected {expected:?}, got {delivered:?}"
+            );
+        }
+    }
 
     /// RULE: a `SECRETS_MANAGER` value parses into the secret it names and the selectors
     /// written after it, whether the secret is named by name or by ARN.

@@ -73,6 +73,9 @@ mod build_image;
 mod build_logs;
 /// The CloudWatch metrics a build that ENDED publishes about itself.
 pub mod build_metrics;
+/// What a build's `PARAMETER_STORE` environment variable is worth inside the build: the
+/// parameter the build's own role reads before its first command runs.
+mod build_parameters;
 /// WHEN a build leaves the queue, what it occupies while it runs, and what it reports
 /// while it is still running.
 mod build_queue;
@@ -128,6 +131,7 @@ pub use build_events::*;
 pub use build_image::*;
 pub use build_logs::*;
 pub use build_metrics::{publish_completed_builds, CompletedBuild};
+pub use build_parameters::*;
 pub use build_queue::*;
 pub use build_reports::*;
 pub use build_run::*;

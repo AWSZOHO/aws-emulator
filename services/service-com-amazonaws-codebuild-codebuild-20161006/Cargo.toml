@@ -65,6 +65,15 @@ md-5 = "0.10"
 # answered by the service that owns them rather than by a copy kept here. No cycle: that
 # crate does not depend on this one.
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
+# AWS Systems Manager, for the same verdicts on the OTHER half of that environment: a
+# `PARAMETER_STORE` variable references a parameter of that store, so whether the project's
+# service role may retrieve it, whether this endpoint holds a value to retrieve, and whether
+# the KMS key a `SecureString` is sealed under would open it for that role are answered by that
+# service's own gate (`crate::state::build_parameters` ->
+# `…ssm…::state::parameter_retrieval::serve_parameter_retrieval`). The VALUE is read through
+# that service's own `GetParameter` over the in-process callback, so what the build's shell
+# sees is what a client reads back from it. No cycle: that crate does not depend on this one.
+service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # The CloudWatch store holds the `AWS/CodeBuild` series this service publishes about the
 # builds it ran (`state::build_metrics`): the datapoints are appended to the very store
 # `GetMetricStatistics` and `ListMetrics` read, because CloudWatch refuses a publish into an
