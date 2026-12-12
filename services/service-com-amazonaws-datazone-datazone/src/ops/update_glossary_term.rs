@@ -295,9 +295,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }) {
                 return Err(UpdateGlossaryTermErrorModeled::ConflictException(
                     ConflictException {
-                        message: format!(
-                            "Glossary term {} already uses this name in glossary {}",
-                            clash.id, target_glossary
+                        message: crate::state::name_conflict_message(
+                            crate::state::API_TYPE_NAME_GLOSSARY_TERM,
+                            &clash.id,
                         ),
                     },
                 )
@@ -369,9 +369,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(relations) = requested_relations {
             term.term_relations = relations;
         }
-        // The update is what sets `updatedBy`/`updatedAt`, which `GetGlossaryTerm`
-        // reports as absent until something updates the term. The operation is
-        // `@idempotent` and takes no token: a repeat of the same patch reaches the same
+        // The update moves `updatedBy`/`updatedAt` on to this caller and this instant;
+        // the create already set them, because creating the term is its first write. The
+        // operation is `@idempotent` and takes no token: a repeat of the same patch
+        // reaches the same
         // stored state, so there is no second resource for a retry to leave behind.
         term.updated_by = Some(principal);
         term.updated_at_ms = Some(now);

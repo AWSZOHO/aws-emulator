@@ -11,6 +11,10 @@
 //! pattern admits the dots of a qualified name such as `amazon.datazone.…`. Reporting
 //! only: the sole write is the domain lifecycle the clock already owes.
 //!
+//! `imports` — the other form types this one's model pulls in — is projected as an EMPTY
+//! LIST when the form type imports nothing, which is what the service answers: a client
+//! iterating the member never has to tell an absent one from an empty one.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -259,10 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by: revision.created_by.clone(),
             description: revision.description.clone(),
             // `imports` reports the OTHER form types this one's model pulls in. Nothing
-            // in this emulator composes a form type out of others, so there are none;
-            // the member's list is modelled min-1, so an empty list would be the one
-            // value that is wrong here.
-            imports: None,
+            // in this emulator composes a form type out of others, so the list is empty
+            // — and recorded behaviour is that the service projects the member as an
+            // EMPTY LIST rather than omitting it, so a client iterating it never has to
+            // tell absent from empty.
+            imports: Some(Vec::new()),
         })
     }
 }

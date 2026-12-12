@@ -195,9 +195,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, stored_term_relations, term_usage_restrictions,
-            GlossaryTerm, IdempotencyKey, ResourceKind, DOMAIN_STATUS_AVAILABLE,
-            GLOSSARY_TERM_STATUS_ENABLED,
+            caller_user_id, name_conflict_message, now_ms, stored_term_relations,
+            term_usage_restrictions, GlossaryTerm, IdempotencyKey, ResourceKind,
+            API_TYPE_NAME_GLOSSARY_TERM, DOMAIN_STATUS_AVAILABLE, GLOSSARY_TERM_STATUS_ENABLED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -274,15 +274,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The name is unique WITHIN THE GLOSSARY, so the same name under another
         // glossary of the same domain is a different term while a repeat under this one
-        // conflicts.
+        // conflicts. The refusal names the term that already holds the name, by the
+        // wording every name conflict in this service takes.
         if let Some(clash) = domain.glossary_terms.values().find(|term| {
             term.glossary_id == input.glossary_identifier && term.name == input.name
         }) {
             return Err(CreateGlossaryTermErrorModeled::ConflictException(ConflictException {
-                message: format!(
-                    "Glossary term {} already uses this name in glossary {}",
-                    clash.id, input.glossary_identifier
-                ),
+                message: name_conflict_message(API_TYPE_NAME_GLOSSARY_TERM, &clash.id),
             })
             .into());
         }
@@ -335,9 +333,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             term_relations,
             created_by: caller_user_id(),
             created_at_ms: now,
-            // Nothing has updated the term yet.
-            updated_by: None,
-            updated_at_ms: None,
+            // Creating the term IS its first write, so it reports a last-change stamp
+            // from the start: `updatedAt`/`updatedBy` are this create, until an update
+            // replaces them.
+            updated_by: Some(caller_user_id()),
+            updated_at_ms: Some(now),
         };
 
         // The domain was read under this same lock a few lines up, so it is still there;

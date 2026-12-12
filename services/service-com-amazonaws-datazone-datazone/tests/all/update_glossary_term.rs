@@ -13,8 +13,9 @@
 //!    replaces the stored value, a member it omits leaves the stored value untouched,
 //!    and the answer is what the next `GetGlossaryTerm` reports — so a status toggled to
 //!    `DISABLED` and back is observable both times.
-//! 2. The update is what sets `updatedBy`/`updatedAt`; `createdBy`/`createdAt` belong to
-//!    the create and survive it.
+//! 2. The update moves `updatedBy`/`updatedAt` on to the caller and the instant of the
+//!    patch; the create is a term's first write, so a term nothing has patched already
+//!    reports its own create there, and `createdBy`/`createdAt` survive every patch.
 //! 3. A patched name stays unique WITHIN the glossary the term then belongs to: another
 //!    term of that glossary already carrying the name is a conflict, the term
 //!    re-asserting its own name is not, and the same name under another glossary is a
@@ -414,9 +415,17 @@ async fn a_patch_replaces_the_members_it_carries_and_persists_the_rest() {
             "case {:?}: reading the term before the patch: expected 200, got {} {:?}",
             case.label, before.status, before.body
         );
-        assert!(
-            before.body.get("updatedAt").is_none() && before.body.get("updatedBy").is_none(),
-            "case {:?}: a term nothing has updated must report no updatedAt/updatedBy, got {:?}",
+        assert_eq!(
+            (
+                before.body.get("updatedAt").cloned(),
+                before.body.get("updatedBy").cloned()
+            ),
+            (
+                before.body.get("createdAt").cloned(),
+                before.body.get("createdBy").cloned()
+            ),
+            "case {:?}: a term nothing has updated reports its create as its last write, \
+             got {:?}",
             case.label,
             before.body
         );
@@ -486,7 +495,7 @@ async fn a_patched_name_stays_unique_within_its_glossary() {
         // term of a SIBLING glossary holds a second name, which the patch may take.
         let taken = format!("taken name {index}");
         let free_elsewhere = format!("sibling name {index}");
-        named_term(&dz, &domain, &glossary, &taken).await;
+        let holder = named_term(&dz, &domain, &glossary, &taken).await;
         named_term(&dz, &domain, &restricted, &free_elsewhere).await;
         let id = term_in(&dz, &domain, &glossary, &case.create).await;
         let uri = format!("/v2/domains/{domain}/glossary-terms/{id}");
@@ -506,8 +515,17 @@ async fn a_patched_name_stays_unique_within_its_glossary() {
             clash.status,
             clash.body
         );
-        // The refused patch wrote nothing: the term still carries its own name and still
-        // reports no update.
+        // The refusal names the TERM that already holds the name, read from the store,
+        // by the wording every name conflict in this service takes.
+        assert_eq!(
+            clash.s("message"),
+            format!("Conflict with glossaryTerm {holder}"),
+            "case {:?}: expected the conflicting term to be named, got {:?}",
+            case.label,
+            clash.s("message")
+        );
+        // The refused patch wrote nothing: the term still carries its own name and its
+        // last-change stamp is still the create's.
         let untouched = dz.call("GET", &uri, None).await;
         assert_eq!(
             untouched.s("name"),
@@ -516,9 +534,10 @@ async fn a_patched_name_stays_unique_within_its_glossary() {
             case.label,
             untouched.s("name")
         );
-        assert!(
-            untouched.body.get("updatedAt").is_none(),
-            "case {:?}: a refused patch must not set updatedAt, got {:?}",
+        assert_eq!(
+            untouched.body.get("updatedAt").cloned(),
+            untouched.body.get("createdAt").cloned(),
+            "case {:?}: a refused patch must not move updatedAt past the create, got {:?}",
             case.label,
             untouched.body
         );
@@ -724,9 +743,10 @@ async fn an_update_needs_the_term_the_glossary_and_the_relations_to_be_stored() 
         "a refused patch must leave the stored term alone, got {:?}",
         stored.body
     );
-    assert!(
-        stored.body.get("updatedAt").is_none(),
-        "a refused patch must not set updatedAt, got {:?}",
+    assert_eq!(
+        stored.body.get("updatedAt").cloned(),
+        stored.body.get("createdAt").cloned(),
+        "a refused patch must not move updatedAt past the create, got {:?}",
         stored.body
     );
 
@@ -843,9 +863,10 @@ async fn a_patch_outside_the_modelled_constraints_is_refused() {
             "case {label:?}: a refused patch must leave the stored term alone, got {:?}",
             stored.body
         );
-        assert!(
-            stored.body.get("updatedAt").is_none(),
-            "case {label:?}: a refused patch must not set updatedAt, got {:?}",
+        assert_eq!(
+            stored.body.get("updatedAt").cloned(),
+            stored.body.get("createdAt").cloned(),
+            "case {label:?}: a refused patch must not move updatedAt past the create, got {:?}",
             stored.body
         );
     }

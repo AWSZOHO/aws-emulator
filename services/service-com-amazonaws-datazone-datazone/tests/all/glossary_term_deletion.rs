@@ -18,8 +18,11 @@
 //!    the term, the object that named it and every other term of the domain are readable
 //!    afterwards exactly as before. A link the term HOLDS — its own `termRelations` —
 //!    is not a link held ON it and blocks nothing.
-//! 3. The `GlossaryTermStatus` the term reports does not gate the removal: a term reached
-//!    through an `UpdateGlossaryTerm` to either member of that enum deletes the same way.
+//! 3. A term has to be in the DISABLED member of `GlossaryTermStatus` before it can be
+//!    removed: a delete addressed at an ENABLED one — whether that is the state the
+//!    create left or one an `UpdateGlossaryTerm` put it back into — is refused with the
+//!    modelled `ValidationException`, stores nothing, and lands once an update disables
+//!    the term.
 //! 4. A delete is scoped to the domain in the request path and addresses a term by the
 //!    identifier that READS it, so a term of another domain, or of no domain, is a
 //!    `ResourceNotFoundException` naming the KIND and never the caller's identifier, while
@@ -42,6 +45,11 @@ const TERM_NOT_FOUND: &str =
 /// The same, for a domain the service cannot find.
 const DOMAIN_NOT_FOUND: &str = "Domain not found";
 
+/// The `ValidationException` message the service answers a delete addressed at a term
+/// that is still ENABLED: recorded behaviour, and a FIXED sentence naming neither the
+/// term nor its state (`crate::state::GLOSSARY_TERM_NOT_DISABLED_MESSAGE`).
+const NOT_DISABLED: &str = "Can't delete an Enabled glossary term";
+
 /// The `ConflictException` message a term another object is still linked to is refused
 /// with: the service's wording for a delete a stored dependency prevents in this resource
 /// family, with the kind of linked object read from the store
@@ -57,6 +65,8 @@ enum Expected {
     Removed,
     /// 409, because an object of this kind still names the term.
     LinkedTo(&'static str),
+    /// 400, because the term is still in the ENABLED state.
+    StillEnabled,
 }
 
 /// How the domain is arranged around the term before it is deleted. The rows span what
@@ -67,6 +77,8 @@ enum Expected {
 enum Setup {
     /// Nothing in the domain names the term.
     Unlinked,
+    /// Nothing names it, and nothing has touched the state its create left it in.
+    UnlinkedAtCreate,
     /// Nothing names it, and an `UpdateGlossaryTerm` moved it to this
     /// `GlossaryTermStatus` first.
     UnlinkedInStatus(&'static str),
@@ -105,7 +117,12 @@ fn delete_cases() -> Vec<DeleteCase> {
         DeleteCase {
             label: "nothing names the term, re-enabled by a later update",
             setup: Setup::UnlinkedInStatus(GLOSSARY_TERM_STATUS_ENABLED),
-            expected: Expected::Removed,
+            expected: Expected::StillEnabled,
+        },
+        DeleteCase {
+            label: "nothing names the term, left in the state its create gave it",
+            setup: Setup::UnlinkedAtCreate,
+            expected: Expected::StillEnabled,
         },
         DeleteCase {
             // `TermRelations` has `isA` and `classifies` (smithy_query
@@ -178,6 +195,26 @@ async fn disabled_glossary(dz: &Emulator, domain: &str, project: &str, name: &st
     created.s("id")
 }
 
+/// Move the term `term` into the DISABLED member of `GlossaryTermStatus`, the state
+/// `DeleteGlossaryTerm` requires before it will remove one. `UpdateGlossaryTerm` is what
+/// a caller disables a term with.
+async fn disable_term(dz: &Emulator, domain: &str, term: &str, label: &str) {
+    let updated = dz
+        .call(
+            "PATCH",
+            &format!("/v2/domains/{domain}/glossary-terms/{term}"),
+            Some(json!({ "status": GLOSSARY_TERM_STATUS_DISABLED })),
+        )
+        .await;
+    assert_eq!(
+        (updated.status, updated.s("status").as_str()),
+        (200, GLOSSARY_TERM_STATUS_DISABLED),
+        "case {label:?}: disabling term {term}: got {} {:?}",
+        updated.status,
+        updated.body
+    );
+}
+
 /// Create one glossary term from `body` (which must carry at least a name), and answer
 /// its id.
 async fn create_term(dz: &Emulator, domain: &str, label: &str, body: Value) -> String {
@@ -202,7 +239,7 @@ async fn term_for(
 ) -> String {
     let label = case.label;
     match case.setup {
-        Setup::Unlinked => {
+        Setup::Unlinked | Setup::UnlinkedAtCreate => {
             create_term(
                 dz,
                 domain,
@@ -373,6 +410,14 @@ async fn a_glossary_term_is_deleted_only_while_nothing_else_names_it() {
 
     for case in delete_cases() {
         let term = term_for(&dz, &domain, &project, &glossary, &case).await;
+        // Every removal in this registry needs the term in its DISABLED state first; the
+        // rows that test the state gate itself are the ones left ENABLED.
+        if !matches!(
+            case.setup,
+            Setup::UnlinkedAtCreate | Setup::UnlinkedInStatus(_)
+        ) {
+            disable_term(&dz, &domain, &term, case.label).await;
+        }
         let uri = format!("/v2/domains/{domain}/glossary-terms/{term}");
         let answer = dz.call("DELETE", &uri, None).await;
 
@@ -443,9 +488,40 @@ async fn a_glossary_term_is_deleted_only_while_nothing_else_names_it() {
                     still.s("id")
                 );
             }
+            Expected::StillEnabled => {
+                assert_eq!(
+                    (
+                        answer.status,
+                        answer.error_code.as_str(),
+                        answer.s("message")
+                    ),
+                    (400, "ValidationException", NOT_DISABLED.to_string()),
+                    "case {:?}: an ENABLED term must be refused, got {} {:?}",
+                    case.label,
+                    answer.status,
+                    answer.body
+                );
+                // The refusal stored nothing: the term is still readable, in the state
+                // it was in, and the same delete lands once an update disables it.
+                let still = dz.call("GET", &uri, None).await;
+                assert_eq!(
+                    (still.status, still.s("status").as_str()),
+                    (200, GLOSSARY_TERM_STATUS_ENABLED),
+                    "case {:?}: a refused delete must leave the term as it was, got {} {:?}",
+                    case.label,
+                    still.status,
+                    still.body
+                );
+                disable_term(&dz, &domain, &term, case.label).await;
+                let removed = dz.call("DELETE", &uri, None).await;
+                assert_eq!(
+                    removed.status, 204,
+                    "case {:?}: the delete lands once the term is DISABLED, got {} {:?}",
+                    case.label, removed.status, removed.body
+                );
+            }
         }
     }
-
     // Nothing above touched the bystander.
     let untouched = dz
         .call(
@@ -496,6 +572,7 @@ async fn a_glossary_is_deletable_once_its_terms_are_gone() {
             blocked.status,
             blocked.body
         );
+        disable_term(&dz, &domain, term, "emptying").await;
         let removed = dz
             .call(
                 "DELETE",

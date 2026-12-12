@@ -282,7 +282,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@sensitive`.
         if let Some(clash) = name_clash {
             return Err(CreateDomainUnitErrorModeled::ConflictException(ConflictException {
-                message: format!("Conflict with domainUnit {clash}"),
+                message: crate::state::name_conflict_message(
+                    crate::state::HIERARCHY_KIND_DOMAIN_UNIT,
+                    &clash,
+                ),
             })
             .into());
         }

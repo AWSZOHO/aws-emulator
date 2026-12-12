@@ -26,6 +26,13 @@
 //! whatever uses it: the `amazon.datazone.` namespace is service-owned, so a caller
 //! unregisters nothing in it.
 //!
+//! A form type still in its ENABLED state is refused with the `ValidationException` the
+//! operation models ([`crate::state::form_type_not_disabled_message`]): a typed-metadata
+//! registry entry has to be in its DISABLED state before it can be removed, the same
+//! prerequisite `DeleteGlossary` and `DeleteGlossaryTerm` enforce on their own resources.
+//! The model declares no `UpdateFormType`, so a caller disables a form type by creating
+//! the next revision of it with `status` DISABLED.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -166,8 +173,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         use crate::state::{
-            deletion_prevented_message, graph_object, now_ms, ResourceKind, DOMAIN_STATUS_DELETING,
-            GRAPH_TAG_FORM_TYPE,
+            deletion_prevented_message, form_type_not_disabled_message, graph_object, now_ms,
+            ResourceKind, DOMAIN_STATUS_DELETING, FORM_TYPE_STATUS_DISABLED, GRAPH_TAG_FORM_TYPE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -206,14 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `FormTypeName` that IS the `formTypeIdentifier` addressing it, so the
         // identifier is looked up exactly as `GetFormType` looks it up — an identifier
         // that reads a form type is the identifier that deletes it, and no other.
-        if !domain.form_types.contains_key(&input.form_type_identifier) {
+        let Some(form_type) = domain.form_types.get(&input.form_type_identifier) else {
             return Err(DeleteFormTypeErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: ResourceKind::FormType.not_found_message(),
                 },
             )
             .into());
-        }
+        };
+        let form_type_status = form_type.status().map(str::to_string);
         // A form type the SERVICE defines is service-owned: it is registered in every
         // domain as part of creating the domain, so no caller delete unregisters it.
         // Refused before the dependency check below, because the refusal is about who
@@ -223,6 +231,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: crate::state::service_defined_form_type_message(
                     &input.form_type_identifier,
                 ),
+            })
+            .into());
+        }
+        // A form type still ENABLED is in use: like a glossary, a typed-metadata
+        // registry entry has to be in its DISABLED state before it can be removed, so
+        // this delete is refused as bad input and nothing is removed. The status read is
+        // the one `GetFormType` reports for the form type — its latest revision's.
+        if form_type_status.as_deref() != Some(FORM_TYPE_STATUS_DISABLED) {
+            return Err(DeleteFormTypeErrorModeled::ValidationException(ValidationException {
+                message: form_type_not_disabled_message(&input.form_type_identifier),
             })
             .into());
         }

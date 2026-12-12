@@ -247,9 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if let Some(clash) = name_clash {
             return Err(UpdateGlossaryErrorModeled::ConflictException(ConflictException {
-                message: format!(
-                    "Glossary {clash} in domain {} already uses this name",
-                    input.domain_identifier
+                message: crate::state::name_conflict_message(
+                    crate::state::API_TYPE_NAME_GLOSSARY,
+                    &clash,
                 ),
             })
             .into());

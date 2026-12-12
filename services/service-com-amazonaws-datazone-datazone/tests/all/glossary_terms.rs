@@ -11,10 +11,12 @@
 //!
 //! 1. `CreateGlossaryTerm` mints a term under a persisted glossary of a persisted,
 //!    available domain and stores the WHOLE record, so `GetGlossaryTerm` reports exactly
-//!    what was stored (and reports no update until something updates the term).
+//!    what was stored (and reports the create itself as the term's last write, because
+//!    creating the term is its first write).
 //! 2. A term name is unique WITHIN ITS GLOSSARY: the same name under another glossary —
 //!    of the same domain or another — is accepted, a repeat under the same glossary is
-//!    refused with the modelled conflict.
+//!    refused with the modelled conflict, which NAMES the term that already holds the
+//!    name.
 //! 3. The documented prerequisites are enforced against the store: the domain must exist
 //!    and be available, the glossary must be one of that domain's, and every term a
 //!    `termRelations` names must be a term of the same domain.
@@ -43,6 +45,14 @@ fn is_glossary_term_id(id: &str) -> bool {
 /// The only member of `GlossaryUsageRestriction` (smithy_query
 /// shape="GlossaryUsageRestriction": ASSET_GOVERNED_TERMS).
 const ASSET_GOVERNED_TERMS: &str = "ASSET_GOVERNED_TERMS";
+
+/// The `ConflictException` message the service answers a create whose name is already
+/// held by another term of the same glossary: recorded behaviour — the fixed text
+/// `Conflict with glossaryTerm ` followed by the ID of the term that holds the name, read
+/// from the store (`crate::state::name_conflict_message`).
+fn name_conflict_message(term_id: &str) -> String {
+    format!("Conflict with glossaryTerm {term_id}")
+}
 
 /// One `CreateGlossaryTerm` request, plus the status the stored term must then report.
 struct TermCase {
@@ -359,10 +369,20 @@ async fn created_terms_are_persisted_scoped_and_reported_by_get() {
             "case {label:?}: expected createdAt, got {:?}",
             got.body
         );
-        // Nothing has updated the term, so it reports no update.
-        assert!(
-            got.body.get("updatedAt").is_none() && got.body.get("updatedBy").is_none(),
-            "case {label:?}: a term nothing updated must report no updatedAt/updatedBy, got {:?}",
+        // Creating the term IS its first write, so it reports a last-change stamp from
+        // the start: the create's own instant and principal, until an update replaces
+        // them.
+        assert_eq!(
+            (
+                got.body.get("updatedAt").cloned(),
+                got.body.get("updatedBy").cloned()
+            ),
+            (
+                got.body.get("createdAt").cloned(),
+                got.body.get("createdBy").cloned()
+            ),
+            "case {label:?}: a term nothing has updated reports its create as its last \
+             write, got {:?}",
             got.body
         );
     }
@@ -441,6 +461,15 @@ async fn a_term_name_is_unique_within_its_glossary() {
             repeat.error_code, "ConflictException",
             "case {:?}: expected ConflictException, got {:?}",
             case.label, repeat.error_code
+        );
+        // The refusal names the TERM that already holds the name, read from the store,
+        // and never the name itself.
+        assert_eq!(
+            repeat.s("message"),
+            name_conflict_message(&first.s("id")),
+            "case {:?}: expected the conflicting term to be named, got {:?}",
+            case.label,
+            repeat.s("message")
         );
         // The same name under ANOTHER glossary of the SAME domain is a different term.
         let sibling_term = dz

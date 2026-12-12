@@ -269,11 +269,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The name is unique WITHIN THE DOMAIN, so a second glossary of the same name
         // in the same domain conflicts while the same name in another domain does not.
+        // The refusal names the glossary that already holds the name, by the wording
+        // every name conflict in this service takes.
         if let Some(clash) = name_clash {
             return Err(CreateGlossaryErrorModeled::ConflictException(ConflictException {
-                message: format!(
-                    "Glossary {clash} in domain {} already uses this name",
-                    input.domain_identifier
+                message: crate::state::name_conflict_message(
+                    crate::state::API_TYPE_NAME_GLOSSARY,
+                    &clash,
                 ),
             })
             .into());

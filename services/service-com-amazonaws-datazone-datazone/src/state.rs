@@ -203,6 +203,10 @@ pub const DEFAULT_DOMAIN_VERSION: &str = "V1";
 /// usable as soon as it is created, so the default is the usable member.
 pub const FORM_TYPE_STATUS_ENABLED: &str = "ENABLED";
 
+/// The other `FormTypeStatus` member: the one a form type has to be in before it can be
+/// deleted, the way a glossary has to be in [`GLOSSARY_STATUS_DISABLED`] first.
+pub const FORM_TYPE_STATUS_DISABLED: &str = "DISABLED";
+
 /// `FormTypeName`'s modelled maximum length, 1..128 (smithy_query shape="FormTypeName").
 pub const FORM_TYPE_NAME_MAX_LEN: usize = 128;
 
@@ -813,6 +817,50 @@ pub fn glossary_not_disabled_message(status: &str) -> String {
     format!("Glossary can't be deleted while it is in {status} state")
 }
 
+/// The API's own type name for a resource a DataZone message names BEFORE its
+/// identifier, in the `<typeName> <identifier>` form [`hierarchy_object`] renders.
+///
+/// SOURCE: the recorded `CreateGlossaryTerm` conflict, which names the term that already
+/// holds the requested name as `glossaryTerm <glossaryTermId>`. A glossary is named the
+/// same way, by its own API type name.
+pub const API_TYPE_NAME_GLOSSARY: &str = "glossary";
+pub const API_TYPE_NAME_GLOSSARY_TERM: &str = "glossaryTerm";
+
+/// The `ConflictException` message DataZone answers a create or update whose NAME is
+/// already held by another resource of the same kind within the same scope.
+///
+/// Recorded behaviour: the service names the kind and the IDENTIFIER of the resource
+/// that already holds the name (`Conflict with domainUnit <id>`, `Conflict with
+/// glossaryTerm <id>`), and never the name itself — these name members are `@sensitive`.
+/// Shared by every handler that enforces a name's uniqueness, so none of them words the
+/// same conflict differently.
+pub fn name_conflict_message(api_type_name: &str, identifier: &str) -> String {
+    format!(
+        "Conflict with {}",
+        hierarchy_object(api_type_name, identifier)
+    )
+}
+
+/// The `ValidationException` message DataZone answers a `DeleteFormType` addressed at a
+/// form type that is not [`FORM_TYPE_STATUS_DISABLED`] yet.
+///
+/// Recorded behaviour: the fixed text `FormType ` … ` should be disabled to Delete`, with
+/// the one variable part taken from the REQUEST — a form type is addressed by its name,
+/// so the `formTypeIdentifier` the caller sent is what the sentence names.
+/// `FormTypeIdentifier` carries no `@sensitive` trait (smithy_query
+/// shape="FormTypeIdentifier"), unlike the `FormTypeName` a create sends, so naming it
+/// here reveals nothing the model withholds.
+pub fn form_type_not_disabled_message(form_type_identifier: &str) -> String {
+    format!("FormType {form_type_identifier} should be disabled to Delete")
+}
+
+/// The `ValidationException` message DataZone answers a `DeleteGlossaryTerm` addressed at
+/// a term that is still [`GLOSSARY_TERM_STATUS_ENABLED`].
+///
+/// Recorded behaviour, and FIXED text: it names neither the term nor the status, so
+/// nothing the caller sent and nothing from the store appears in it.
+pub const GLOSSARY_TERM_NOT_DISABLED_MESSAGE: &str = "Can't delete an Enabled glossary term";
+
 /// The kind of stored object that is linked to a glossary term and so prevents its
 /// deletion ([`Domain::glossary_term_link`]).
 ///
@@ -1330,6 +1378,15 @@ impl FormType {
     pub fn revision(&self, revision: &str) -> Option<&FormTypeRevision> {
         self.revisions.get(&revision_number(revision)?)
     }
+
+    /// The `FormTypeStatus` this form type currently reports: the status of its LATEST
+    /// revision, which is the one a `GetFormType` that names no `revision` reports and so
+    /// the one a status guard decides on. `None` only for a record with no revision at
+    /// all, which no create leaves behind.
+    pub fn status(&self) -> Option<&str> {
+        self.latest_revision()
+            .map(|revision| revision.status.as_str())
+    }
 }
 
 /// One revision of a stored metadata form type.
@@ -1400,8 +1457,9 @@ pub struct GlossaryTerm {
     pub term_relations: StoredTermRelations,
     pub created_by: String,
     pub created_at_ms: i64,
-    /// Who last updated the term and when — `None` until something does, because
-    /// `GetGlossaryTerm` reports `updatedAt`/`updatedBy` as optional members.
+    /// Who last wrote the term and when. Creating it IS its first write, so both are set
+    /// from the create and a later update replaces them; they are optional only because
+    /// the model reports them as optional members.
     pub updated_by: Option<String>,
     pub updated_at_ms: Option<i64>,
 }

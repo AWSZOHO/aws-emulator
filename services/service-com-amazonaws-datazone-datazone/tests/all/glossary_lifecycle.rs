@@ -339,6 +339,16 @@ async fn a_glossary_name_is_unique_within_its_domain() {
             "case {:?}: expected ConflictException, got {:?}",
             case.label, repeat.error_code
         );
+        // The refusal names the GLOSSARY that already holds the name, read from the
+        // store, by the wording every name conflict in this service takes: `Conflict
+        // with <apiTypeName> <identifier>`.
+        assert_eq!(
+            repeat.s("message"),
+            format!("Conflict with glossary {}", first.s("id")),
+            "case {:?}: expected the conflicting glossary to be named, got {:?}",
+            case.label,
+            repeat.s("message")
+        );
         // The same name in ANOTHER domain is a different glossary, not a conflict.
         let elsewhere = dz
             .call(

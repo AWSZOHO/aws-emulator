@@ -27,6 +27,11 @@
 //!   holds. Which stored object counts as a link is decided by
 //!   [`crate::state::Domain::glossary_term_link`], and the refusal is worded by
 //!   [`crate::state::glossary_term_linked_message`].
+//! * A term still in its ENABLED state is refused with the `ValidationException` the
+//!   operation models ([`crate::state::GLOSSARY_TERM_NOT_DISABLED_MESSAGE`]): a
+//!   typed-metadata registry entry has to be in its DISABLED state before it can be
+//!   removed, the same prerequisite `DeleteGlossary` and `DeleteFormType` enforce on
+//!   their own resources. `UpdateGlossaryTerm` is what disables a term.
 //!
 //! "and be active" adds no further check: `GlossaryTermStatus` is ENABLED | DISABLED
 //! (smithy_query shape="GlossaryTermStatus") and neither member is a term on its way out
@@ -181,7 +186,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         use crate::state::{
             glossary_term_linked_message, not_permitted_message, now_ms, ResourceKind,
-            DOMAIN_STATUS_DELETING,
+            DOMAIN_STATUS_DELETING, GLOSSARY_TERM_NOT_DISABLED_MESSAGE,
+            GLOSSARY_TERM_STATUS_DISABLED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -222,10 +228,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Glossary term must exist": looked up by the same `GlossaryTermId`
         // `GetGlossaryTerm` reads it by, in THIS domain's own map, so an identifier that
         // reads a term is the identifier that deletes it and no other.
-        if !domain.glossary_terms.contains_key(&input.identifier) {
+        let Some(term_status) = domain
+            .glossary_terms
+            .get(&input.identifier)
+            .map(|term| term.status.clone())
+        else {
             return Err(DeleteGlossaryTermErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: ResourceKind::GlossaryTerm.not_found_message(),
+                },
+            )
+            .into());
+        };
+
+        // A term still ENABLED is in use: like the glossary that holds it, a
+        // typed-metadata registry entry has to be in its DISABLED state before it can be
+        // removed, so this delete is refused as bad input and nothing is removed — the
+        // term stays readable, and `UpdateGlossaryTerm` is how a caller disables it.
+        if term_status != GLOSSARY_TERM_STATUS_DISABLED {
+            return Err(DeleteGlossaryTermErrorModeled::ValidationException(
+                ValidationException {
+                    message: GLOSSARY_TERM_NOT_DISABLED_MESSAGE.to_string(),
                 },
             )
             .into());

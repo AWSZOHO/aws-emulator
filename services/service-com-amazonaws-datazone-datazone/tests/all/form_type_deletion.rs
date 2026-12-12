@@ -23,6 +23,10 @@
 //!    the identifier that reads it, so a name stored in another domain, or in no domain,
 //!    is a `ResourceNotFoundException` naming the KIND and never the caller's
 //!    identifier.
+//! 4. A form type has to be in its DISABLED state before it can be deleted: a delete
+//!    addressed at one whose latest revision is ENABLED is refused with
+//!    `ValidationException` naming the requested form type, stores nothing, and succeeds
+//!    once the next revision disables it.
 
 use crate::harness::{Emulator, SETTLED};
 use serde_json::{json, Map, Value};
@@ -42,6 +46,18 @@ const FORM_TYPE_NOT_FOUND: &str =
 
 /// The same, for a domain the service cannot find.
 const DOMAIN_NOT_FOUND: &str = "Domain not found";
+
+/// The `FormTypeStatus` members (smithy_query shape="FormTypeStatus"): a form type has to
+/// be in the DISABLED one before it can be deleted.
+const ENABLED: &str = "ENABLED";
+const DISABLED: &str = "DISABLED";
+
+/// The `ValidationException` message the service answers a delete addressed at a form
+/// type that is still ENABLED: recorded behaviour, with the requested identifier
+/// interpolated (`crate::state::form_type_not_disabled_message`).
+fn not_disabled_message(form_type: &str) -> String {
+    format!("FormType {form_type} should be disabled to Delete")
+}
 
 /// One object as a deletion refusal names it: `type <tag>#<domainId>#<identifier>`.
 /// SOURCE: the recorded `ConflictException` wording, which names the form type being
@@ -65,6 +81,10 @@ fn deletion_prevented_message(object: &str, blocker: &str) -> String {
 
 /// Create `revisions` revisions of the form type `name`: re-creating a name is the only
 /// way a second revision arises (the model declares no `UpdateFormType`).
+///
+/// The LAST revision is created `DISABLED`, because a form type has to be in that state
+/// before `DeleteFormType` will remove it, and creating the next revision with a `status`
+/// is the only way a caller disables one.
 async fn form_type_with_revisions(
     dz: &Emulator,
     domain: &str,
@@ -73,16 +93,16 @@ async fn form_type_with_revisions(
     revisions: usize,
 ) {
     for revision in 1..=revisions {
+        let mut body = json!({
+            "name": name,
+            "model": { "smithy": format!("structure F {{ v{revision}: String }}") },
+            "owningProjectIdentifier": project,
+        });
+        if revision == revisions {
+            body["status"] = json!(DISABLED);
+        }
         let created = dz
-            .call(
-                "POST",
-                &format!("/v2/domains/{domain}/form-types"),
-                Some(json!({
-                    "name": name,
-                    "model": { "smithy": format!("structure F {{ v{revision}: String }}") },
-                    "owningProjectIdentifier": project,
-                })),
-            )
+            .call("POST", &format!("/v2/domains/{domain}/form-types"), Some(body))
             .await;
         assert_eq!(
             (created.status, created.s("revision").as_str()),
@@ -892,6 +912,192 @@ async fn a_form_type_whose_referencing_asset_and_asset_type_are_gone_is_deleted(
             read_back.status, 404,
             "case {:?}: the deleted form type stops being readable, got {} {:?}",
             case.label, read_back.status, read_back.body
+        );
+    }
+}
+
+/// One form type whose revisions are created with the `status` each row names, and
+/// whether the state it is left in lets it be deleted. The rows differ along the shape of
+/// the name, how many revisions are stored, whether the state was the create's default or
+/// asked for, and which revision carries which state — so the row that disables an early
+/// revision and re-enables the latest one tells "the latest revision's state" apart from
+/// "any revision's".
+struct StatusCase {
+    label: &'static str,
+    name: String,
+    /// The `status` each create asks for, in order. `None` names none, which is how a
+    /// caller leaves the state to the service's own default.
+    statuses: Vec<Option<&'static str>>,
+    /// Whether the state the last create leaves lets `DeleteFormType` remove it.
+    deletable: bool,
+}
+
+fn status_cases() -> Vec<StatusCase> {
+    vec![
+        StatusCase {
+            label: "one revision, no status asked for",
+            name: "DefaultedForm".to_string(),
+            statuses: vec![None],
+            deletable: false,
+        },
+        StatusCase {
+            label: "one revision, ENABLED asked for",
+            name: "_enabled_form1".to_string(),
+            statuses: vec![Some(ENABLED)],
+            deletable: false,
+        },
+        StatusCase {
+            label: "one revision, DISABLED asked for",
+            name: "DisabledForm".to_string(),
+            statuses: vec![Some(DISABLED)],
+            deletable: true,
+        },
+        StatusCase {
+            label: "three revisions, the latest disabled",
+            name: "Form2Disabled_v3".to_string(),
+            statuses: vec![None, Some(ENABLED), Some(DISABLED)],
+            deletable: true,
+        },
+        StatusCase {
+            label: "two revisions, an early one disabled and the latest enabled again",
+            name: "ReEnabledForm".to_string(),
+            statuses: vec![Some(DISABLED), Some(ENABLED)],
+            deletable: false,
+        },
+        StatusCase {
+            label: "a name at the modelled maximum length, left defaulted",
+            name: format!("E{}", "n".repeat(NAME_MAX - 1)),
+            statuses: vec![None],
+            deletable: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_form_type_is_deleted_only_once_its_latest_revision_is_disabled() {
+    let dz = Emulator::new();
+    let domain = dz.available_domain("form-type-status-domain").await;
+    let project = dz.project(&domain, "status owner").await;
+
+    for case in status_cases() {
+        for (index, status) in case.statuses.iter().enumerate() {
+            let mut body = json!({
+                "name": case.name,
+                "model": { "smithy": format!("structure S {{ v{index}: String }}") },
+                "owningProjectIdentifier": project,
+            });
+            if let Some(status) = status {
+                body["status"] = json!(status);
+            }
+            let created = dz
+                .call("POST", &format!("/v2/domains/{domain}/form-types"), Some(body))
+                .await;
+            assert_eq!(
+                created.status, 201,
+                "case {:?}: creating revision {} expected 201, got {} {:?}",
+                case.label,
+                index + 1,
+                created.status,
+                created.body
+            );
+        }
+
+        let uri = format!("/v2/domains/{domain}/form-types/{}", case.name);
+        let latest = dz.call("GET", &uri, None).await;
+        let expected_state = case
+            .statuses
+            .last()
+            .copied()
+            .flatten()
+            // A create that names no status leaves the form type usable, which is the
+            // ENABLED member of `FormTypeStatus`.
+            .unwrap_or(ENABLED);
+        assert_eq!(
+            (latest.status, latest.s("status").as_str()),
+            (200, expected_state),
+            "case {:?}: expected the stored form type in state {expected_state:?}, got {} {:?}",
+            case.label,
+            latest.status,
+            latest.body
+        );
+
+        let answer = dz.call("DELETE", &uri, None).await;
+        if case.deletable {
+            assert_eq!(
+                answer.status, 204,
+                "case {:?}: a DISABLED form type is deleted, got {} {:?}",
+                case.label, answer.status, answer.body
+            );
+            let gone = dz.call("GET", &uri, None).await;
+            assert_eq!(
+                (gone.status, gone.error_code.as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {:?}: the deleted form type stops being readable, got {} {:?}",
+                case.label,
+                gone.status,
+                gone.body
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code.as_str(),
+                answer.s("message")
+            ),
+            (400, "ValidationException", not_disabled_message(&case.name)),
+            "case {:?}: an ENABLED form type must be refused, got {} {:?}",
+            case.label,
+            answer.status,
+            answer.body
+        );
+        // The refusal stored nothing: every revision is still readable, in the state it
+        // was created in.
+        for (index, status) in case.statuses.iter().enumerate() {
+            let revision = index + 1;
+            let still = dz.call("GET", &format!("{uri}?revision={revision}"), None).await;
+            assert_eq!(
+                (
+                    still.status,
+                    still.s("revision"),
+                    still.s("status").as_str()
+                ),
+                (200, revision.to_string(), status.unwrap_or(ENABLED)),
+                "case {:?}: a refused delete must leave revision {revision} as it was, got {} {:?}",
+                case.label,
+                still.status,
+                still.body
+            );
+        }
+
+        // The model declares no `UpdateFormType`, so disabling a form type is creating
+        // its next revision with the DISABLED state — and then the same delete lands.
+        let disabled = dz
+            .call(
+                "POST",
+                &format!("/v2/domains/{domain}/form-types"),
+                Some(json!({
+                    "name": case.name,
+                    "model": { "smithy": "structure S { off: String }" },
+                    "owningProjectIdentifier": project,
+                    "status": DISABLED,
+                })),
+            )
+            .await;
+        assert_eq!(
+            (disabled.status, disabled.s("revision").as_str()),
+            (201, (case.statuses.len() + 1).to_string().as_str()),
+            "case {:?}: disabling appends the next revision, got {} {:?}",
+            case.label,
+            disabled.status,
+            disabled.body
+        );
+        let deleted = dz.call("DELETE", &uri, None).await;
+        assert_eq!(
+            deleted.status, 204,
+            "case {:?}: the delete lands once the form type is DISABLED, got {} {:?}",
+            case.label, deleted.status, deleted.body
         );
     }
 }

@@ -412,6 +412,29 @@ async fn a_qualified_name_the_service_does_not_define_is_a_caller_owned_form_typ
                 got.status,
                 got.body
             );
+            // A caller's own form type is the caller's to remove, once it is in the
+            // DISABLED state every delete in this registry requires. The model declares
+            // no `UpdateFormType`, so disabling it is creating its next revision with
+            // that status.
+            let disabled = dz
+                .call(
+                    "POST",
+                    &format!("/v2/domains/{domain}/form-types"),
+                    Some(json!({
+                        "name": name,
+                        "model": { "smithy": "structure CallerForm {\n  id: String\n}" },
+                        "owningProjectIdentifier": project,
+                        "status": "DISABLED",
+                    })),
+                )
+                .await;
+            assert_eq!(
+                (disabled.status, disabled.s("revision").as_str()),
+                (201, "2"),
+                "case {name:?}: disabling appends the next revision, got {} {:?}",
+                disabled.status,
+                disabled.body
+            );
             let deleted = dz
                 .call("DELETE", &format!("/v2/domains/{domain}/form-types/{name}"), None)
                 .await;

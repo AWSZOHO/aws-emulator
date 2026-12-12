@@ -251,11 +251,13 @@ async fn created_form_types_are_persisted_and_reported_by_get() {
             case.label,
             got.body
         );
-        // Nothing in this emulator composes a form type out of others, and the
-        // modelled list is min-1, so the member is absent rather than empty.
-        assert!(
-            got.body.get("imports").is_none(),
-            "case {:?}: expected no imports, got {:?}",
+        // Nothing in this emulator composes a form type out of others, so the member is
+        // projected as the EMPTY LIST the service answers rather than being omitted: a
+        // client iterating it never has to tell absent from empty.
+        assert_eq!(
+            got.body.get("imports"),
+            Some(&json!([])),
+            "case {:?}: expected imports as an empty list, got {:?}",
             case.label,
             got.body.get("imports")
         );
