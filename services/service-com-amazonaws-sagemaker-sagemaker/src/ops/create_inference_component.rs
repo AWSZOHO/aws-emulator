@@ -200,22 +200,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // What each container of those specifications DEPLOYS: the image path as specified,
-        // that path at the digest the registry holding it reports — the same registry and
-        // repository the path names, with the tag replaced by that digest — and the instant of
-        // this resolution (see `crate::state::image_digest`). Resolved ONCE here, so every read
-        // replays one resolution, and BEFORE this service's store is reached, because the
-        // registry whose digest it reads is another service's.
+        // that path at the digest the registry holding it reports — the repository the path
+        // names, at the address this emulator answers that registry at, with the tag replaced
+        // by that digest — and the instant of this resolution (see
+        // `crate::state::image_digest`). Resolved ONCE here, so every read replays one
+        // resolution, and BEFORE this service's store is reached, because the registry whose
+        // digest and address it reads is another service's.
         let resolved_at = ::std::time::SystemTime::now();
-        let deployed_images: ::std::collections::BTreeMap<String, DeployedImage> = specifications
+        let mut deployed_images: ::std::collections::BTreeMap<String, DeployedImage> =
+            ::std::collections::BTreeMap::new();
+        for image in specifications
             .iter()
             .filter_map(|specification| specification.container.as_ref()?.image.as_deref())
-            .map(|image| {
-                (
-                    image.to_string(),
-                    crate::state::deployed_image(&*self.engine, ctx, image, resolved_at),
-                )
-            })
-            .collect();
+        {
+            let deployed = crate::state::deployed_image(&*self.engine, ctx, image, resolved_at).await;
+            deployed_images.insert(image.to_string(), deployed);
+        }
 
         let mut store = state.lock();
         // The store is bounded, so a caller varying `InferenceComponentName` cannot grow

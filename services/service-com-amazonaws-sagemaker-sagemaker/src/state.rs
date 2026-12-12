@@ -223,6 +223,12 @@ pub use container_image::{
     reportable_image_digest, INVALID_IMAGE_PATH,
 };
 
+/// The SERVED IMAGE REGISTRY slice: which registry a resolved container image path this
+/// service publishes points at — the address this emulator answers that registry at.
+/// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
+pub mod served_image_registry;
+pub use served_image_registry::{image_on_the_served_registry, served_image_path};
+
 /// The IMAGE DIGEST slice: the digest of the container image a registration references,
 /// resolved against the registry that holds that image, and the defaulting step every write
 /// that records such a reference runs. Re-exported below, so a handler names them as

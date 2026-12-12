@@ -9,21 +9,31 @@
 //! > `registry/repository[:tag]` form "resolves to a path of the form
 //! > `registry/repository[@digest]`", and `DeployedImage$ResolvedImage` is "The specific digest
 //! > path of the image hosted in this `ProductionVariant`"
-//! > (`smithy_query(query="shape",shape="DeployedImage")`). So a resolved path is the SAME
-//! > registry and the SAME repository the caller specified, with whatever qualified the
-//! > image inside that repository — a tag, nothing at all, a digest — replaced by the digest
-//! > the image resolved to. Only the digest is this emulator's to compute; the registry and
-//! > repository components are the ones the create was given, which is what lets a client that
-//! > pins or audits a deployment compare the resolved path against the repository it asked for
-//! > and hand that path back to the registry holding it.
+//! > (`smithy_query(query="shape",shape="DeployedImage")`). So a resolved path names the
+//! > repository the caller specified, with whatever qualified the image inside that repository
+//! > — a tag, nothing at all, a digest — replaced by the digest the image resolved to, behind
+//! > the registry that HOSTS the running image: a client reads the value by splitting it on its
+//! > first `/` and OPENING A CONNECTION to what is ahead of that `/`, so the registry component
+//! > is an ADDRESS, and the registry hosting the image here is Amazon ECR of this emulator. A
+//! > reference naming a registry in a zone AWS serves its own endpoints in — a name that
+//! > resolves nowhere near this process, or at genuine Amazon ECR — is published at the address
+//! > that service answers that registry at (`Repository$repositoryUri`'s own authority); one
+//! > naming an address this emulator already answers at, the URI a repository was published at
+//! > among them, is published exactly as the caller wrote it; and so is one naming a registry of
+//! > the caller's own, which this emulator neither serves nor stands in for.
 //!
 //! The rows span what the rule generalises over: WHOSE Amazon ECR registry the reference
 //! addresses (the caller's own, another account's, and an account AWS publishes SageMaker's
 //! containers from), which Region's registry it addresses and whether that is the Region the
-//! request is signed for, the zone the registry host sits in, how the reference names the image
-//! inside the repository (a tag, no tag at all, a pinned digest), whether the repository is
-//! namespaced, a registry that is no Amazon ECR registry at all (carrying a port), and a bare
-//! repository naming no registry at all.
+//! request is signed for, the zone the registry host sits in (two partitions' `dnsSuffix` and a
+//! dual-stack suffix), how the reference names the image inside the repository (a tag, no tag at
+//! all, a pinned digest), whether the repository is namespaced, a registry that is no Amazon ECR
+//! registry at all (carrying a port), and a bare repository naming no registry at all.
+//!
+//! The address a published path carries is read out of Amazon ECR's OWN record of the socket it
+//! answers that registry at ([`Emulator::served_registry_authority`]), never composed here, so
+//! what this suite compares against is the address that service publishes rather than a value of
+//! its own.
 //!
 //! The digest is asserted against the value Amazon ECR of this emulator ITSELF minted for a
 //! pushed manifest, read back over that service's own API on the SAME engine, so this suite
@@ -65,6 +75,7 @@ pub(crate) struct Pushed {
 /// meet in one engine.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -79,10 +90,23 @@ impl Emulator {
         );
         router.register_service(
             service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// The authority Amazon ECR of this emulator ANSWERS repositories of `region`'s registry
+    /// at, and `None` for a registry it has answered nothing for yet: the socket that service
+    /// opened for that registry, read out of the engine's own record of it rather than composed
+    /// here — it is the address that service publishes a repository's own URI on
+    /// (`Repository$repositoryUri`), and the port is the core's to assign.
+    pub(crate) fn served_registry_authority(&self, region: &str) -> Option<String> {
+        use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
+
+        let state = ecr::state::service_state(&*self.engine).expect("the ecr store is reachable");
+        let authority = state.lock().registry_authority(region).map(str::to_string);
+        authority
     }
 
     /// The router every call of this harness goes through, for a suite that has to address a
@@ -319,14 +343,98 @@ pub(crate) fn specified_registry_and_repository(image: &str) -> &str {
     }
 }
 
+/// The DNS zones AWS publishes its OWN service endpoints in: the `dnsSuffix` its partitions
+/// declare (`amazonaws.com`, and `amazonaws.com.cn` for China) and the suffixes it serves
+/// dual-stack and short-form endpoints under (`api.aws`, `on.aws`).
+///
+/// Written out here rather than read from the tree's own list
+/// (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`), so what the assertions
+/// compare against is not the code under test.
+pub(crate) const AWS_ENDPOINT_ZONES: [&str; 4] =
+    [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"];
+
+/// Whether the registry `authority` names sits in a zone AWS serves its own endpoints in
+/// ([`AWS_ENDPOINT_ZONES`]) — the authorities a published path does not keep, because such a
+/// name leads out of this emulator.
+pub(crate) fn in_a_zone_aws_serves(authority: &str) -> bool {
+    let lowered = authority.to_ascii_lowercase();
+    AWS_ENDPOINT_ZONES
+        .iter()
+        .any(|zone| lowered.ends_with(zone))
+}
+
+/// The Region the Amazon ECR registry `authority` names serves, and `None` for an authority
+/// that is no registry host at all.
+///
+/// Read here independently of either service's own reading of such a host: the registry URL
+/// format `AuthorizationData$proxyEndpoint` documents is
+/// `<account>.dkr.ecr.<region>.<dns-suffix>`, so the Region is the fourth label of a host whose
+/// second and third are `dkr` and `ecr`.
+pub(crate) fn registry_host_region(authority: &str) -> Option<&str> {
+    let labels: Vec<&str> = authority.split('.').collect();
+    let [_account, dkr, ecr, region, ..] = labels.as_slice() else {
+        return None;
+    };
+    (dkr.eq_ignore_ascii_case("dkr") && ecr.eq_ignore_ascii_case("ecr")).then_some(*region)
+}
+
+/// The `registry/repository` a resolved path PUBLISHES for the reference `image`: the repository
+/// the reference named, behind `served_at` — the address Amazon ECR of this emulator answers
+/// that repository's registry at — where the reference named a registry in a zone AWS serves its
+/// own endpoints in, and behind the authority the reference wrote where it named any other
+/// registry (an address of this emulator, or a registry of the caller's own).
+///
+/// Composed here independently of the service's own readings, so what the assertions compare
+/// against is not the code under test.
+pub(crate) fn served_registry_and_repository(
+    case: &str,
+    served_at: Option<&str>,
+    image: &str,
+) -> String {
+    let named = specified_registry_and_repository(image);
+    match named.split_once('/') {
+        Some((authority, path)) if in_a_zone_aws_serves(authority) => {
+            let served_at = served_at.unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the registry {authority:?} must be answered at an address of \
+                     this emulator"
+                )
+            });
+            format!("{served_at}/{path}")
+        }
+        _ => named.to_string(),
+    }
+}
+
+/// The address Amazon ECR of this emulator answers the registry `image` names at, for a
+/// request signed for `region`: the socket of the Region that registry serves where the
+/// reference names a registry host ([`registry_host_region`]), and of the Region the request
+/// was signed for where it names any other host — which is how the reference itself says
+/// WHICH registry holds the image.
+pub(crate) fn served_registry_address(
+    emulator: &Emulator,
+    region: &str,
+    image: &str,
+) -> Option<String> {
+    let authority = image.split_once('/').map_or("", |(authority, _path)| authority);
+    emulator.served_registry_authority(registry_host_region(authority).unwrap_or(region))
+}
+
 /// The resolved path a deployed image entry reports, with every member of the entry checked
-/// against the rule first: `SpecifiedImage` echoes `image`, `ResolvedImage` is that path's own
-/// registry and repository pinned to a digest in the modelled form — the check a client that
-/// audits a deployment makes, `ResolvedImage` starting with the specified path's
-/// `registry/repository` and `@sha256:` — and the resolution instant is reported.
+/// against the rule first: `SpecifiedImage` echoes `image`, `ResolvedImage` is the repository
+/// that path named behind the address Amazon ECR of this emulator answers its registry at
+/// ([`served_registry_and_repository`], over `served_at`) pinned to a digest in the modelled
+/// form — the check a client that audits a deployment makes, `ResolvedImage` starting with that
+/// `registry/repository` and `@sha256:` — the published registry sits in no zone AWS serves, and
+/// the resolution instant is reported.
 ///
 /// Answers the digest the entry resolved to.
-fn asserted_resolution(case: &str, deployed: &Value, image: &str) -> String {
+fn asserted_resolution(
+    case: &str,
+    served_at: Option<&str>,
+    deployed: &Value,
+    image: &str,
+) -> String {
     assert_eq!(
         deployed.get("SpecifiedImage").and_then(Value::as_str),
         Some(image),
@@ -336,25 +444,35 @@ fn asserted_resolution(case: &str, deployed: &Value, image: &str) -> String {
         .get("ResolvedImage")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: expected a ResolvedImage, got {deployed}"));
-    let specified = specified_registry_and_repository(image);
-    let pinned = format!("{specified}@sha256:");
+    let served = served_registry_and_repository(case, served_at, image);
+    let pinned = format!("{served}@sha256:");
     assert!(
         resolved.starts_with(&pinned),
-        "case {case:?}: expected a path starting {pinned:?} — the registry and repository of \
-         {image:?} pinned to a digest — got {resolved:?}"
+        "case {case:?}: expected a path starting {pinned:?} — the repository of {image:?} at the \
+         address this emulator answers its registry at, pinned to a digest — got {resolved:?}"
     );
     let (named, digest) = resolved.rsplit_once('@').unwrap_or_else(|| {
         panic!("case {case:?}: expected <registry>/<repository>@<digest>, got {resolved:?}")
     });
     assert_eq!(
-        named, specified,
-        "case {case:?}: expected the registry and repository {specified:?} of {image:?}, got \
-         {named:?} in {resolved:?}"
+        named, served,
+        "case {case:?}: expected the repository of {image:?} at the registry address this \
+         emulator answers ({served:?}), got {named:?} in {resolved:?}"
     );
     assert!(
         is_image_digest(digest),
         "case {case:?}: expected a sha256 digest in {resolved:?}, got {digest:?}"
     );
+    // The registry a client would DIAL: never a name in a zone AWS serves its own endpoints
+    // in, which resolves nowhere near this process or at genuine AWS.
+    let authority = named.split_once('/').map_or("", |(authority, _path)| authority);
+    for zone in AWS_ENDPOINT_ZONES {
+        assert!(
+            !authority.to_ascii_lowercase().ends_with(zone),
+            "case {case:?}: expected a registry outside the zone {zone:?} AWS serves its own \
+             endpoints in, got {authority:?} in {resolved:?}"
+        );
+    }
     assert!(
         deployed.get("ResolutionTime").and_then(Value::as_f64).is_some(),
         "case {case:?}: expected a ResolutionTime, got {deployed}"
@@ -418,6 +536,12 @@ fn rows() -> Vec<Row> {
             digest: None,
         },
         Row {
+            case: "a registry host in a zone AWS serves dual-stack endpoints in",
+            region: "us-east-2",
+            image: format!("{ACCOUNT}.dkr.ecr.us-east-2.api.aws/inference:1"),
+            digest: None,
+        },
+        Row {
             case: "a registry that is no Amazon ECR registry, carrying a port",
             region: "us-east-1",
             image: "registry.example.com:5000/team/inference:v1.2".to_string(),
@@ -432,12 +556,13 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: the resolved path a deployed image is reported as is the registry and repository the
-/// create specified, with the tag or digest qualifying the image replaced by the digest it
-/// resolved to — whichever registry the reference addresses, and whichever way it named the
-/// image inside the repository.
+/// RULE: the resolved path a deployed image is reported as is the repository the create
+/// specified behind the address this emulator answers that repository's registry at, with the
+/// tag or digest qualifying the image replaced by the digest it resolved to — whichever
+/// registry the reference addresses, and whichever way it named the image inside the
+/// repository.
 #[tokio::test]
-async fn a_deployed_image_resolves_the_specified_registry_and_repository_to_a_digest() {
+async fn a_deployed_image_resolves_the_specified_repository_at_a_served_registry() {
     let emulator = Emulator::new();
     let mut resolved_digests: Vec<(&str, String)> = Vec::new();
     for (index, row) in rows().into_iter().enumerate() {
@@ -449,7 +574,8 @@ async fn a_deployed_image_resolves_the_specified_registry_and_repository_to_a_di
         } = row;
         let name = format!("resolved-path-{index}");
         let deployed = emulator.deployed_image(case, region, &name, &image).await;
-        let reported = asserted_resolution(case, &deployed, &image);
+        let served_at = served_registry_address(&emulator, region, &image);
+        let reported = asserted_resolution(case, served_at.as_deref(), &deployed, &image);
         match digest {
             Some(pinned) => assert_eq!(
                 reported, pinned,
@@ -471,9 +597,10 @@ async fn a_deployed_image_resolves_the_specified_registry_and_repository_to_a_di
 }
 
 /// RULE: the digest the resolved path pins is the one the registry HOLDING the image minted for
-/// it, and the registry and repository are the ones the reference named — so the two spellings
-/// of one reference, the address Amazon ECR publishes for a push and the host AWS publishes the
-/// registry under, pin the SAME digest while each keeping the path the caller wrote.
+/// it, and the repository is the one the reference named — so the two spellings of one
+/// reference, the address Amazon ECR publishes for a push and the host AWS publishes the
+/// registry under, pin the SAME digest, each published at an address this emulator answers the
+/// registry its reference named at.
 #[tokio::test]
 async fn the_resolved_path_pins_the_digest_the_registry_holds() {
     let case = "an image pushed to this emulator's own registry";
@@ -505,7 +632,8 @@ async fn the_resolved_path_pins_the_digest_the_registry_holds() {
         let case = format!("{case}, named by {spelling}");
         let name = format!("held-{}", spelling.replace(' ', "-"));
         let deployed = emulator.deployed_image(&case, region, &name, &image).await;
-        let reported = asserted_resolution(&case, &deployed, &image);
+        let served_at = served_registry_address(&emulator, region, &image);
+        let reported = asserted_resolution(&case, served_at.as_deref(), &deployed, &image);
         assert_eq!(
             reported, pushed,
             "case {case:?}: expected the digest the registry minted ({pushed:?}), got \
@@ -515,8 +643,9 @@ async fn the_resolved_path_pins_the_digest_the_registry_holds() {
 }
 
 /// RULE: the same resolution holds wherever a deployed image is reported — an inference
-/// component's own container reports the registry and repository its specification named,
-/// pinned to a digest, exactly as a production variant does.
+/// component's own container reports the repository its specification named, behind the address
+/// this emulator answers that registry at and pinned to a digest, exactly as a production
+/// variant does.
 #[tokio::test]
 async fn an_inference_component_resolves_its_specified_path_to_a_digest() {
     let case = "an inference component carrying its own container";
@@ -579,5 +708,6 @@ async fn an_inference_component_resolves_its_specified_path_to_a_digest() {
         .pointer("/Specification/Container/DeployedImage")
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: expected a DeployedImage in {described}"));
-    asserted_resolution(case, &deployed, &image);
+    let served_at = served_registry_address(&emulator, region, &image);
+    asserted_resolution(case, served_at.as_deref(), &deployed, &image);
 }

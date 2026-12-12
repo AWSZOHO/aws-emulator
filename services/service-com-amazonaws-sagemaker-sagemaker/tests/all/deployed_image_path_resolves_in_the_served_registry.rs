@@ -10,18 +10,18 @@
 //! > `registry/repository[@digest]`", and `DeployedImage$ResolvedImage` is "The specific digest
 //! > path of the image hosted in this `ProductionVariant`"
 //! > (`smithy_query(query="shape",shape="DeployedImage")`). So the resolved path carries the
-//! > registry and the repository the create specified, with whatever qualified the image inside
-//! > that repository replaced by the digest the image resolved to; and the path so composed is
-//! > one the container registry this emulator answers for RESOLVES — split on its first `/`, that
-//! > authority is asked for the repository's manifest by that digest and serves the very manifest
-//! > the push stored.
+//! > repository the create specified, with whatever qualified the image inside that repository
+//! > replaced by the digest the image resolved to, behind the address this emulator answers that
+//! > repository's registry at; and the path so composed is one the container registry this
+//! > emulator answers for RESOLVES — split on its first `/`, that authority is asked for the
+//! > repository's manifest by that digest and serves the very manifest the push stored.
 //!
 //! The first half of the rule is `tests/all/deployed_image_registry_is_served.rs`'s (whose
-//! harness this suite drives, rather than growing a second copy of it); what this suite adds is
-//! the second: a client that reads the published digest path and hands it back to the registry is
-//! served HERE, at the very authority the path names, for the repository and digest the path
-//! spells. So the registry component is no dead name — it is the one the caller specified, and
-//! the registry this emulator serves answers for it.
+//! harness and composition this suite drives, rather than growing a second copy of them); what
+//! this suite adds is the second: a client that reads the published digest path and hands it back
+//! to the registry is served HERE, at the very authority the path names, for the repository and
+//! digest the path spells. So the registry component is no dead name — it is an address this
+//! emulator answers the registry the caller named at.
 //!
 //! Three assertions per row make the authority, the repository/digest and the credential
 //! dimensions each able to fail: the path's own authority serves the manifest; the SAME path
@@ -46,7 +46,9 @@
 
 use serde_json::{json, Value};
 
-use crate::deployed_image_registry_is_served::{specified_registry_and_repository, Emulator};
+use crate::deployed_image_registry_is_served::{
+    served_registry_address, served_registry_and_repository, Emulator,
+};
 
 /// The canonical account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`), which is
 /// the account whose container registry this emulator serves.
@@ -257,11 +259,12 @@ fn registry_host(region: &str) -> String {
     format!("{ACCOUNT}.dkr.ecr.{region}.amazonaws.com")
 }
 
-/// RULE: the digest path a hosted variant's image is reported as is the registry and repository
-/// the create specified with the digest of the image in place of whatever qualified it — and that
-/// path RESOLVES at the registry this emulator serves, which answers the authority the path names
-/// with the manifest the push stored, answers nothing for the same path at another Region's
-/// registry, and answers nothing at all without the credential it minted.
+/// RULE: the digest path a hosted variant's image is reported as is the repository the create
+/// specified, behind the address this emulator answers that registry at, with the digest of the
+/// image in place of whatever qualified it — and that path RESOLVES at the registry this
+/// emulator serves, which answers the authority the path names with the manifest the push
+/// stored, answers nothing for the same path at another Region's registry, and answers nothing
+/// at all without the credential it minted.
 #[tokio::test]
 async fn a_deployed_image_path_is_pulled_back_at_the_registry_it_names() {
     let emulator = Emulator::new();
@@ -287,9 +290,10 @@ async fn a_deployed_image_path_is_pulled_back_at_the_registry_it_names() {
             Some(image.as_str()),
             "case {case:?}: expected SpecifiedImage {image:?}, got {deployed}"
         );
+        let served_at = served_registry_address(&emulator, region, &image);
         let expected = format!(
             "{}@{}",
-            specified_registry_and_repository(&image),
+            served_registry_and_repository(case, served_at.as_deref(), &image),
             pushed.digest
         );
         let resolved = deployed
@@ -298,8 +302,9 @@ async fn a_deployed_image_path_is_pulled_back_at_the_registry_it_names() {
             .unwrap_or_else(|| panic!("case {case:?}: expected a ResolvedImage, got {deployed}"));
         assert_eq!(
             resolved, expected,
-            "case {case:?}: expected the specified registry and repository at the digest the \
-             registry minted ({expected:?}), got {resolved:?}"
+            "case {case:?}: expected the specified repository at the address this emulator \
+             answers its registry at, pinned to the digest the registry minted ({expected:?}), \
+             got {resolved:?}"
         );
         assert!(
             deployed
