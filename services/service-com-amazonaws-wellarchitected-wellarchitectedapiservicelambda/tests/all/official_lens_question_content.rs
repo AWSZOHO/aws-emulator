@@ -45,22 +45,32 @@ use super::workload_harness::{
     assert_fields_failed, created_id, encode_path_segment, minimal_create, Answer, Client,
 };
 
-/// The address a lens serves one of its per-question documents at, spelled out here in
-/// full rather than assembled from the crate's own constants, so this test pins the FORM:
-/// the host, the `/wellarchitected/` content root, the `TypeII/en` segments and the
-/// `.en.html` extension are the same for every one of them, and the lens's content
-/// release, its alias, the `QuestionId` and which of the two documents it is are what vary.
+/// The address a lens's per-question document is announced at, spelled out here in full
+/// rather than assembled from the crate's own constants, so this test pins the FORM: the
+/// endpoint THIS emulator is reached at, the `_aws/wellarchitected-lens-guidance` plane
+/// prefix, the `TypeII/en` segments and the `.en.html` extension are the same for every one
+/// of them, and the lens's content release, its alias, the `QuestionId` and which of the two
+/// documents it is are what vary.
 ///
 /// SOURCE: the document addresses the service reports for a question of a lens AWS
 /// publishes; the Smithy model states no URL for `Answer$HelpfulResourceUrl` or
 /// `$ImprovementPlanUrl` (`smithy_query(query="shape", shape="Answer")`), so the form is
-/// the service's own published behavior.
+/// the service's own published behavior — announced on the endpoint the request reached,
+/// never on a host of AWS's own, which is the one address a caller of this emulator
+/// resolves.
 fn published_document(release: &str, alias: &str, question_id: &str, document: &str) -> String {
     format!(
-        "https://wa.aws.amazon.com/wellarchitected/{release}/TypeII/en/{alias}/\
-         {alias}.{question_id}.{document}.en.html"
+        "{}/_aws/wellarchitected-lens-guidance/{release}/TypeII/en/{alias}/\
+         {alias}.{question_id}.{document}.en.html",
+        EMULATOR_BASE
     )
 }
+
+/// The base URL this emulator announces itself at for a request of this suite's harness,
+/// which addresses no endpoint of its own: an emulator served on no port
+/// ([`smithy_server_runtime::UNSERVED_URL_BASE`]), which is what `ctx.endpoint()` answers
+/// there.
+const EMULATOR_BASE: &str = smithy_server_runtime::UNSERVED_URL_BASE;
 
 /// `Answer$HelpfulResourceUrl` / `$ImprovementPlanUrl` are `@length(min: 1, max: 2048)` and
 /// `Answer$QuestionDescription` `@length(min: 1, max: 1024)`
@@ -1063,11 +1073,13 @@ async fn a_questions_documents_are_served_under_the_lenss_content_release() {
         for (member, url) in [
             (
                 "HelpfulResourceUrl",
-                state::lens_question_helpful_resource_url(framework, question.question_id),
+                state::lens_question_helpful_resource(framework, question.question_id)
+                    .map(|document| document.address(EMULATOR_BASE)),
             ),
             (
                 "ImprovementPlanUrl",
-                state::lens_question_improvement_plan_url(framework, question.question_id),
+                state::lens_question_improvement_plan(framework, question.question_id)
+                    .map(|document| document.address(EMULATOR_BASE)),
             ),
         ] {
             let url = url.unwrap_or_else(|| {

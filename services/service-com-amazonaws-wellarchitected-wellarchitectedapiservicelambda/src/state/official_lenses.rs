@@ -43,10 +43,11 @@
 //! taken from a request or from state. A lens that publishes its question content also
 //! serves TWO documents per question, its helpful resources and its improvement plan, which
 //! is what an answer's `HelpfulResourceUrl` and `ImprovementPlanUrl` address
-//! ([`lens_question_helpful_resource_url`], [`lens_question_improvement_plan_url`]): each is
-//! a document of its OWN, served under the lens's content release
-//! ([`OfficialLens::content_release`]) and addressed by the lens's alias and the question's
-//! own `QuestionId` ([`lens_question_document_url`]).
+//! ([`lens_question_helpful_resource`], [`lens_question_improvement_plan`]): each is
+//! a document of its OWN, addressed under the lens's content release
+//! ([`OfficialLens::content_release`]) by the lens's alias and the question's
+//! own `QuestionId` ([`lens_question_document_path`]), at the endpoint the request reached
+//! ([`super::QuestionDocument::address`]).
 //!
 //! Every question of EVERY lens here also offers the terminal "None of these" choice after
 //! the best practices it asks about ([`super::FrameworkQuestion::none_of_these_id`]): it is
@@ -132,16 +133,27 @@ macro_rules! authored_question {
     };
 }
 
-/// Where the Well-Architected content a lens AWS publishes is served from: the root every
-/// per-question document a lens review links to lives under, one release of the content at
-/// a time.
+/// The segment that names this service's LENS GUIDANCE plane — where the per-question
+/// documents of the lenses whose content this service publishes are addressed — behind the
+/// reserved namespace segment every plane this emulator addresses at its own front door is
+/// addressed under (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`):
+/// `/_aws/wellarchitected-lens-guidance/{release}/TypeII/en/{alias}/{document}`.
 ///
 /// `Answer$HelpfulResourceUrl` and `$ImprovementPlanUrl` are documents of the LENS, served
 /// under the release of the lens content they belong to
 /// ([`OfficialLens::content_release`]) and addressed by the lens's own alias and the
-/// question's own `QuestionId` ([`lens_question_document_url`]) — neither by the
+/// question's own `QuestionId` ([`lens_question_document_path`]) — neither by the
 /// `LensVersion` string the lens carries nor by a numbering written here.
-pub const LENS_CONTENT_ROOT: &str = "https://wa.aws.amazon.com/wellarchitected";
+///
+/// The address is composed under the endpoint the REQUEST reached
+/// ([`super::QuestionDocument::address`]), never under a host of AWS's own: a client that
+/// follows an address this emulator announces has to arrive back at this emulator, and a
+/// documentation host of AWS's is one nothing inside the emulated account resolves. This
+/// emulator serves no document at that address — a guidance page is a surface no caller can
+/// authenticate, and the lens content behind it is reported through the modelled API
+/// (`Answer$QuestionDescription`, `$Choices`) — so the plane is addressed here and claimed
+/// by nothing.
+pub const LENS_GUIDANCE_PLANE_SEGMENT: &str = "wellarchitected-lens-guidance";
 
 /// The part of a question document's address that is the same for every lens, every
 /// question and every release: the form the lens content is served in, and the language it
@@ -162,18 +174,20 @@ pub const HELPFUL_RESOURCES_DOCUMENT: &str = "helpful-resources";
 /// each resolves on its own.
 pub const IMPROVEMENT_PLAN_DOCUMENT: &str = "improvement-plan";
 
-/// The address of the `document` `lens` publishes for its question `question_id`:
-/// `<content root>/<content release>/TypeII/en/<alias>/<alias>.<QuestionId>.<document>.en.html`.
+/// The PATH the `document` `lens` publishes for its question `question_id` is addressed at:
+/// `/_aws/wellarchitected-lens-guidance/<content release>/TypeII/en/<alias>/<alias>.<QuestionId>.<document>.en.html`.
 ///
-/// The release, the lens's alias and the `QuestionId` are what vary from one document to
-/// the next; the rest of the address is the same for all of them
-/// ([`HELPFUL_RESOURCES_DOCUMENT`], [`IMPROVEMENT_PLAN_DOCUMENT`]).
+/// A path rather than a whole address, because the HOST a client fetches it at is the
+/// endpoint that client reached this emulator at, which only the request being served knows
+/// ([`super::QuestionDocument::address`]). The release, the lens's alias and the
+/// `QuestionId` are what vary from one document to the next; the rest of the path is the
+/// same for all of them ([`HELPFUL_RESOURCES_DOCUMENT`], [`IMPROVEMENT_PLAN_DOCUMENT`]).
 ///
 /// `None` for a question the lens does not ask, for a question whose content is this
 /// emulator's own rather than published, and for a lens this catalog carries no content
 /// release for (see this module's docs): a document this emulator cannot address is left
-/// unreported rather than pointed at a page the lens does not serve.
-pub fn lens_question_document_url(
+/// unreported rather than pointed at a page nothing serves.
+pub fn lens_question_document_path(
     lens: &OfficialLens,
     question_id: &str,
     document: &str,
@@ -185,28 +199,31 @@ pub fn lens_question_document_url(
         .filter(|question| question.publishes_content())?;
     let alias = lens.alias;
     Some(format!(
-        "{LENS_CONTENT_ROOT}/{release}/{LENS_DOCUMENT_CONTENT_PATH}/{alias}/\
-         {alias}.{question_id}.{document}.{LENS_DOCUMENT_EXTENSION}"
+        "/{}/{LENS_GUIDANCE_PLANE_SEGMENT}/{release}/{LENS_DOCUMENT_CONTENT_PATH}/{alias}/\
+         {alias}.{question_id}.{document}.{LENS_DOCUMENT_EXTENSION}",
+        ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
     ))
 }
 
-/// The helpful-resources document `lens` publishes for `question_id`:
-/// `Answer$HelpfulResourceUrl` (`@length(1, 2048)`).
-pub fn lens_question_helpful_resource_url(
+/// The helpful-resources document `lens` publishes for `question_id`, as the guidance
+/// document `Answer$HelpfulResourceUrl` (`@length(1, 2048)`) addresses.
+pub fn lens_question_helpful_resource(
     lens: &OfficialLens,
     question_id: &str,
-) -> Option<String> {
-    lens_question_document_url(lens, question_id, HELPFUL_RESOURCES_DOCUMENT)
+) -> Option<super::QuestionDocument> {
+    lens_question_document_path(lens, question_id, HELPFUL_RESOURCES_DOCUMENT)
+        .map(super::QuestionDocument::Published)
 }
 
-/// The improvement-plan document `lens` publishes for `question_id`:
-/// `Answer$ImprovementPlanUrl` (`@length(1, 2048)`) — the sibling of its helpful resources,
-/// addressed the same way.
-pub fn lens_question_improvement_plan_url(
+/// The improvement-plan document `lens` publishes for `question_id`, as
+/// `Answer$ImprovementPlanUrl` (`@length(1, 2048)`) addresses it — the sibling of its
+/// helpful resources, addressed the same way.
+pub fn lens_question_improvement_plan(
     lens: &OfficialLens,
     question_id: &str,
-) -> Option<String> {
-    lens_question_document_url(lens, question_id, IMPROVEMENT_PLAN_DOCUMENT)
+) -> Option<super::QuestionDocument> {
+    lens_question_document_path(lens, question_id, IMPROVEMENT_PLAN_DOCUMENT)
+        .map(super::QuestionDocument::Published)
 }
 
 /// The six pillars of the AWS Well-Architected Framework, in the order the framework
@@ -325,7 +342,7 @@ pub struct OfficialLens {
     /// module's docs).
     pub description: &'static str,
     /// The release of this lens's CONTENT the per-question documents it publishes are
-    /// served under ([`lens_question_document_url`]), `YYYY-MM-DDTHH-MM-SS` as a document
+    /// served under ([`lens_question_document_path`]), `YYYY-MM-DDTHH-MM-SS` as a document
     /// address spells an instant, and `None` for a lens whose question content is this
     /// emulator's own rather than published, which publishes no documents to address.
     ///

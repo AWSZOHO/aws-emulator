@@ -299,6 +299,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .ok_or_else(invalid_next_token)?;
 
+        // The guidance documents these summaries point at are fetched at the endpoint THIS
+        // request reached, which is the one address the caller resolves.
+        let endpoint_base = ::service_common::data_plane_addressing::announced_emulator_base(
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        );
+
         let improvement_summaries = page
             .questions
             .iter()
@@ -311,6 +318,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     answer,
                     workload
                         .question_jira_configuration(&input.lens_alias, &question.question_id),
+                    &endpoint_base,
                 ))
             })
             .collect();
@@ -334,11 +342,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The `ImprovementSummary` for one question of a lens review: the question as the lens
 /// defines it, the risk the workload's stored answer is rated at, and the per-choice
 /// improvement plan of the best practices that answer leaves out.
+///
+/// `endpoint_base` is where a guidance document this service publishes is fetched: the base
+/// URL this emulator announces itself at for the request being served
+/// (`crate::state::QuestionDocument::address`).
 fn improvement_summary(
     question: &crate::state::ReviewQuestion,
     risk: &str,
     answer: Option<&crate::state::AnswerRecord>,
     jira_configuration: Option<JiraConfiguration>,
+    endpoint_base: &str,
 ) -> ImprovementSummary {
     ImprovementSummary {
         question_id: Some(question.question_id.clone()),
@@ -347,11 +360,15 @@ fn improvement_summary(
         risk: Some(risk.to_string()),
         // `ImprovementPlanUrl` is the per-question improvement-plan DOCUMENT the lens
         // publishes, which is what the question itself carries for a lens that publishes
-        // its content (`crate::state::ReviewQuestion::improvement_plan_url`, the one place
-        // that document is addressed) and nothing for lens content that publishes no such
-        // document — a custom lens declares its remediation per CHOICE — in which case the
-        // optional member is left off rather than filled with a URL that documents nothing.
-        improvement_plan_url: question.improvement_plan_url.clone(),
+        // its content (`crate::state::ReviewQuestion::improvement_plan_document`, the one
+        // place that document is addressed) and nothing for lens content that publishes no
+        // such document — a custom lens declares its remediation per CHOICE — in which case
+        // the optional member is left off rather than filled with a URL that documents
+        // nothing.
+        improvement_plan_url: question
+            .improvement_plan_document
+            .as_ref()
+            .map(|document| document.address(endpoint_base)),
         improvement_plans: improvement_plans(question, answer),
         // The integration state of this question's issue in the integrated service,
         // which exists once a sync has recorded one

@@ -366,7 +366,7 @@ async fn a_stored_answer_is_reported_on_its_question() {
     for case in cases {
         let question_id = case.question_id;
         // The choices in place are the ones recorded `SELECTED`, and the per-choice
-        // answers are one entry per choice of the question, in the lens's own order.
+        // answers are one entry per choice the answer ANSWERS.
         let selected: Vec<&str> = case
             .statuses
             .iter()
@@ -379,17 +379,25 @@ async fn a_stored_answer_is_reported_on_its_question() {
                 .map(|choice_id| json!(choice_id))
                 .collect::<Vec<Value>>(),
         );
-        let choice_answer_summaries = Value::Array(
-            case.statuses
+        let choice_answer_summaries = Value::Array({
+            // A summary reports the choices the answer ANSWERS, each with the reason
+            // recorded for that choice — empty until something records one — the choices in
+            // place first and then the ones recorded as not applying, each group in the
+            // lens's own choice order (`state::CHOICE_STATUS_ORDER`).
+            let mut answered: Vec<(&str, &str)> = case
+                .statuses
                 .iter()
-                // A summary reports the choices the answer ANSWERS, each with the reason
-                // recorded for that choice — empty until something records one.
                 .filter(|(_, status)| *status != "UNSELECTED")
+                .map(|(choice_id, status)| (choice_id.as_str(), *status))
+                .collect();
+            answered.sort_by_key(|(_, status)| state::choice_status_position(status));
+            answered
+                .into_iter()
                 .map(|(choice_id, status)| {
                     json!({ "ChoiceId": choice_id, "Status": status, "Reason": "" })
                 })
-                .collect::<Vec<Value>>(),
-        );
+                .collect::<Vec<Value>>()
+        });
         let status_refs: Vec<(&str, &str)> = case
             .statuses
             .iter()

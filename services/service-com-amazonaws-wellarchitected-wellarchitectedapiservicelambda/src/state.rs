@@ -200,13 +200,13 @@ pub use trusted_advisor_checks::{
 
 pub use official_lenses::{
     framework_lens, framework_lens_published_at, lens_metadata, lens_pillars, lens_question,
-    lens_question_count, lens_question_document_url, lens_question_helpful_resource_url,
-    lens_question_improvement_plan_url, lens_questions, official_lens, official_lens_position,
+    lens_question_count, lens_question_document_path, lens_question_helpful_resource,
+    lens_question_improvement_plan, lens_questions, official_lens, official_lens_position,
     LensMetadata, OfficialLens,
     AUTHORED_CONTENT_REVISION, CATALOG_DESCRIPTION_PREFIX, CATALOG_DESCRIPTION_SUFFIX,
-    HELPFUL_RESOURCES_DOCUMENT, IMPROVEMENT_PLAN_DOCUMENT, LENS_CONTENT_ROOT,
-    LENS_DOCUMENT_CONTENT_PATH, LENS_DOCUMENT_EXTENSION, LENS_NAME_SUFFIX, OFFICIAL_LENS_CATALOG,
-    WELL_ARCHITECTED_PILLARS,
+    HELPFUL_RESOURCES_DOCUMENT, IMPROVEMENT_PLAN_DOCUMENT, LENS_DOCUMENT_CONTENT_PATH,
+    LENS_DOCUMENT_EXTENSION, LENS_GUIDANCE_PLANE_SEGMENT, LENS_NAME_SUFFIX,
+    OFFICIAL_LENS_CATALOG, WELL_ARCHITECTED_PILLARS,
 };
 
 use crate::ops::types::{
@@ -262,6 +262,31 @@ pub const CHOICE_STATUS_UNSELECTED: &str = "UNSELECTED";
 /// is what keeps an answer's `SelectedChoices` and its `ChoiceAnswers` in agreement
 /// ([`AnswerRecord::selected_choices_of`], which derives the one from the other).
 pub const CHOICE_STATUS_SELECTED: &str = "SELECTED";
+
+/// The `ChoiceStatus` member that says a best practice does not apply to the reviewed
+/// resource (`smithy_query(query="shape", shape="ChoiceStatus")`): what a `ChoiceUpdate`
+/// records for a choice taken out of the review's scope, beside the `ChoiceReason` for it.
+pub const CHOICE_STATUS_NOT_APPLICABLE: &str = "NOT_APPLICABLE";
+
+/// The `ChoiceStatus` members in the order the enum DECLARES them — `SELECTED`,
+/// `NOT_APPLICABLE`, then `UNSELECTED` (`smithy_query(query="shape",
+/// shape="ChoiceStatus")`) — which is the order a per-choice answer list reports its
+/// entries in ([`choice_answers_of`]).
+pub const CHOICE_STATUS_ORDER: &[&str] = &[
+    CHOICE_STATUS_SELECTED,
+    CHOICE_STATUS_NOT_APPLICABLE,
+    CHOICE_STATUS_UNSELECTED,
+];
+
+/// Where `status` sits in [`CHOICE_STATUS_ORDER`]: the sort key a per-choice answer list is
+/// ordered by. A status the enum does not declare sorts after every one it does, so an
+/// unknown value is reported last rather than first.
+pub fn choice_status_position(status: &str) -> usize {
+    CHOICE_STATUS_ORDER
+        .iter()
+        .position(|declared| *declared == status)
+        .unwrap_or(CHOICE_STATUS_ORDER.len())
+}
 
 /// `TrustedAdvisorIntegrationStatus$DISABLED`: what a workload's discovery
 /// configuration reports while no Trusted Advisor integration has been configured for
@@ -589,12 +614,12 @@ impl FrameworkQuestion {
             title: self.title.to_string(),
             description: self.description.map(str::to_string),
             // The two documents the lens publishes for this question, each addressed on its
-            // own under the lens's content release.
-            improvement_plan_url: official_lenses::lens_question_improvement_plan_url(
+            // own under the lens's content release, at the endpoint the request reached.
+            improvement_plan_document: official_lenses::lens_question_improvement_plan(
                 lens,
                 self.question_id,
             ),
-            helpful_resource_url: official_lenses::lens_question_helpful_resource_url(
+            helpful_resource_document: official_lenses::lens_question_helpful_resource(
                 lens,
                 self.question_id,
             ),
@@ -667,6 +692,45 @@ pub enum RiskRating {
     UnselectedBestPractices,
 }
 
+/// Where ONE guidance document of ONE lens question is fetched: `Answer$HelpfulResourceUrl`
+/// and `$ImprovementPlanUrl`, which a read of an answer reports.
+///
+/// Two halves of the lens catalog carry such a document, and the address of each is reached
+/// differently, which is why this is a type rather than a string: a lens whose question
+/// content THIS service publishes serves its documents at the endpoint the request reached
+/// ([`Self::address`]), while a CUSTOM lens's document carries whatever address its author
+/// declared in the lens it imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionDocument {
+    /// A guidance document of a lens whose content this service publishes: the PATH it is
+    /// addressed at ([`official_lenses::lens_question_document_path`]), under the endpoint
+    /// the caller reached this emulator at.
+    Published(String),
+    /// The address the imported document of a CUSTOM lens declares for the question's
+    /// helpful resource — the lens author's own value, reported as it was imported.
+    Declared(String),
+}
+
+impl QuestionDocument {
+    /// This document's address as the client being served fetches it: `endpoint_base` is the
+    /// base URL this emulator announces itself at for that request
+    /// (`service_common::data_plane_addressing::announced_emulator_base`), which is the
+    /// endpoint the request reached.
+    ///
+    /// A document this service publishes is therefore announced on the address the caller is
+    /// already talking to, never on a host of AWS's own: a client that followed such a host
+    /// would leave the emulated environment, and nothing inside the emulated account
+    /// resolves an address this emulator does not answer on. A document a custom lens
+    /// DECLARED is the lens author's own value and is handed back unchanged — it is content
+    /// of the imported lens, which an export of that lens serves back verbatim.
+    pub fn address(&self, endpoint_base: &str) -> String {
+        match self {
+            Self::Published(path) => format!("{}{path}", endpoint_base.trim_end_matches('/')),
+            Self::Declared(url) => url.clone(),
+        }
+    }
+}
+
 /// ONE question of ONE lens review, whatever lens the review is of: the pillar it belongs
 /// to, the id it is named by on the wire, its title and the best practices it asks about,
 /// each with the `ChoiceId` the lens names it by.
@@ -692,10 +756,10 @@ pub struct ReviewQuestion {
     pub description: Option<String>,
     /// `Answer$ImprovementPlanUrl` (`@length(1, 2048)`) — the improvement-plan document
     /// the lens serves for this question, and `None` for content that serves none.
-    pub improvement_plan_url: Option<String>,
+    pub improvement_plan_document: Option<QuestionDocument>,
     /// `Answer$HelpfulResourceUrl` (`@length(1, 2048)`) — the helpful-resources document
     /// the lens serves for this question, and `None` for content that serves none.
-    pub helpful_resource_url: Option<String>,
+    pub helpful_resource_document: Option<QuestionDocument>,
     /// `Answer$HelpfulResourceDisplayText` — the text the lens's content displays that
     /// resource as, which a custom lens document declares beside its URL and an
     /// AWS-official lens publishes none of here.
@@ -1559,33 +1623,42 @@ pub fn identified_risk(
 /// workload".
 ///
 /// One entry per choice of `question` the answer ANSWERS
-/// ([`AnswerRecord::answered_choice_answers`]), in the lens's own choice order, and an
-/// empty list for a question nothing has answered. Each entry carries every member the
-/// shape models: the choice, its status, and the reason and the notes recorded with it —
-/// each of the last two EMPTY until something records one, because they describe the
-/// per-choice answer the list reports rather than being part of what makes it an entry.
+/// ([`AnswerRecord::answered_choice_answers`]), and an empty list for a question nothing has
+/// answered. Each entry carries every member the shape models: the choice, its status, and
+/// the reason and the notes recorded with it — each of the last two EMPTY until something
+/// records one, because they describe the per-choice answer the list reports rather than
+/// being part of what makes it an entry.
+///
+/// The list is ordered by the STATUS each choice carries, in the order `ChoiceStatus`
+/// declares its members ([`CHOICE_STATUS_ORDER`]): the choices the answer records as in
+/// place — the "selected choices" the member is documented as — come first, then the ones it
+/// records as not applying to this review. Within one status the lens's own choice order
+/// stands, the sort being stable, so two choices of the same status are reported in the
+/// order the question asks about them.
 ///
 /// One place, because the write that records an answer (`UpdateAnswer`,
 /// `UpdateReviewTemplateAnswer`) and every read of one (`GetAnswer`, `ListAnswers`,
 /// `GetReviewTemplateAnswer`, `ListReviewTemplateAnswers`) report this list, and they
-/// cannot disagree about which choices an answer answers.
+/// cannot disagree about which choices an answer answers or in which order.
 pub fn choice_answers_of(
     question: &ReviewQuestion,
     answer: Option<&AnswerRecord>,
 ) -> Vec<ChoiceAnswer> {
-    answer
-        .map(|answer| {
-            answer
-                .answered_choice_answers(question)
-                .map(|choice| ChoiceAnswer {
-                    choice_id: Some(choice.choice_id.to_string()),
-                    status: Some(choice.status.to_string()),
-                    reason: Some(choice.reason.unwrap_or_default().to_string()),
-                    notes: Some(choice.notes.unwrap_or_default().to_string()),
-                })
-                .collect()
+    let Some(answer) = answer else {
+        return Vec::new();
+    };
+    let mut answered: Vec<ReportedChoiceAnswer<'_>> =
+        answer.answered_choice_answers(question).collect();
+    answered.sort_by_key(|choice| choice_status_position(choice.status));
+    answered
+        .into_iter()
+        .map(|choice| ChoiceAnswer {
+            choice_id: Some(choice.choice_id.to_string()),
+            status: Some(choice.status.to_string()),
+            reason: Some(choice.reason.unwrap_or_default().to_string()),
+            notes: Some(choice.notes.unwrap_or_default().to_string()),
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// [`choice_answers_of`] as a SUMMARY reports it —
@@ -1648,19 +1721,28 @@ pub fn unselected_best_practices<'question>(
 /// `QuestionDescription`, `ImprovementPlanUrl`, `HelpfulResourceUrl` and
 /// `HelpfulResourceDisplayText` are the question-level prose and documents the LENS's
 /// content carries for it ([`ReviewQuestion`]), so they are reported from there and are
-/// absent only for content that carries none.
+/// absent only for content that carries none. `endpoint_base` is the base URL this emulator
+/// announces itself at for the request being served, which is where a guidance document it
+/// publishes is fetched ([`QuestionDocument::address`]).
 pub fn answer_projection(
     question: &ReviewQuestion,
     answer: Option<&AnswerRecord>,
     jira_configuration: Option<JiraConfiguration>,
+    endpoint_base: &str,
 ) -> crate::ops::types::Answer {
     crate::ops::types::Answer {
         question_id: Some(question.question_id.clone()),
         pillar_id: Some(question.pillar_id.clone()),
         question_title: Some(question.title.clone()),
         question_description: question.description.clone(),
-        improvement_plan_url: question.improvement_plan_url.clone(),
-        helpful_resource_url: question.helpful_resource_url.clone(),
+        improvement_plan_url: question
+            .improvement_plan_document
+            .as_ref()
+            .map(|document| document.address(endpoint_base)),
+        helpful_resource_url: question
+            .helpful_resource_document
+            .as_ref()
+            .map(|document| document.address(endpoint_base)),
         helpful_resource_display_text: question.helpful_resource_display_text.clone(),
         // The question's CHOICE CATALOG: the best practices it asks about, reported
         // whether or not the question has been answered, because it describes the
@@ -2924,18 +3006,25 @@ pub fn apply_carried_review_content(
 /// `QuestionDescription`, `ImprovementPlanUrl`, `HelpfulResourceUrl` and
 /// `HelpfulResourceDisplayText` are the question-level prose and documents the LENS's
 /// content carries for it, reported from the question exactly as a workload's answer
-/// reports them ([`answer_projection`]).
+/// reports them ([`answer_projection`]), `endpoint_base` included.
 pub fn review_template_answer(
     question: &ReviewQuestion,
     answer: Option<&AnswerRecord>,
+    endpoint_base: &str,
 ) -> ReviewTemplateAnswer {
     ReviewTemplateAnswer {
         question_id: Some(question.question_id.clone()),
         pillar_id: Some(question.pillar_id.clone()),
         question_title: Some(question.title.clone()),
         question_description: question.description.clone(),
-        improvement_plan_url: question.improvement_plan_url.clone(),
-        helpful_resource_url: question.helpful_resource_url.clone(),
+        improvement_plan_url: question
+            .improvement_plan_document
+            .as_ref()
+            .map(|document| document.address(endpoint_base)),
+        helpful_resource_url: question
+            .helpful_resource_document
+            .as_ref()
+            .map(|document| document.address(endpoint_base)),
         helpful_resource_display_text: question.helpful_resource_display_text.clone(),
         // The per-question CHOICE CATALOG the lens defines: the best practices the
         // question asks about, each with the `ChoiceId` a client passes back in
@@ -3104,11 +3193,12 @@ impl LensDefinition {
                     // content is per CHOICE ([`LensChoice::improvement_plan`]) — so a
                     // custom lens's question carries no improvement-plan URL.
                     description: question.description.clone(),
-                    improvement_plan_url: None,
-                    helpful_resource_url: question
+                    improvement_plan_document: None,
+                    helpful_resource_document: question
                         .helpful_resource
                         .as_ref()
-                        .and_then(|resource| resource.url.clone()),
+                        .and_then(|resource| resource.url.clone())
+                        .map(QuestionDocument::Declared),
                     helpful_resource_display_text: question
                         .helpful_resource
                         .as_ref()

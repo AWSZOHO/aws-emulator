@@ -71,15 +71,19 @@ const URL_LENGTH: (usize, usize) = (1, 2048);
 /// published prose sits inside.
 const CHOICE_DESCRIPTION_LENGTH: (usize, usize) = (1, 1024);
 
-/// How a lens addresses one of the documents it publishes for a question, spelled out here
-/// in full rather than assembled from the crate's own constants so that the FORM is what
-/// this suite pins: the host, the `/wellarchitected/` content root, the `TypeII/en`
-/// segments and the `.en.html` extension are the same for every one of them; the lens's
-/// content release, its alias, the `QuestionId` and which document it is are what vary.
+/// How this emulator addresses one of the documents a lens publishes for a question,
+/// spelled out here in full rather than assembled from the crate's own constants so that the
+/// FORM is what this suite pins: the endpoint this emulator is reached at (an emulator served
+/// on no port, [`smithy_server_runtime::UNSERVED_URL_BASE`], which is what `ctx.endpoint()`
+/// answers a handler here), the `_aws/wellarchitected-lens-guidance` plane prefix, the
+/// `TypeII/en` segments and the `.en.html` extension are the same for every one of them; the
+/// lens's content release, its alias, the `QuestionId` and which document it is are what
+/// vary.
 fn published_document(release: &str, alias: &str, question_id: &str, document: &str) -> String {
     format!(
-        "https://wa.aws.amazon.com/wellarchitected/{release}/TypeII/en/{alias}/\
-         {alias}.{question_id}.{document}.en.html"
+        "{}/_aws/wellarchitected-lens-guidance/{release}/TypeII/en/{alias}/\
+         {alias}.{question_id}.{document}.en.html",
+        smithy_server_runtime::UNSERVED_URL_BASE
     )
 }
 

@@ -208,10 +208,36 @@ impl Client {
         uri: &str,
         body: Option<Value>,
     ) -> Answer {
+        self.send_dialled(region, &[], method, uri, body).await
+    }
+
+    /// The same request, carrying the `headers` a client states the endpoint it DIALLED in
+    /// (`Host`, or what a forwarding front end states) — for a suite about the address a
+    /// response announces, which is the endpoint the request reached.
+    pub(crate) async fn send_dialled_at(
+        &self,
+        headers: &[(&str, &str)],
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Answer {
+        self.send_dialled(SIGNED_REGION, headers, method, uri, body)
+            .await
+    }
+
+    /// The one dispatch every request of this harness goes through.
+    async fn send_dialled(
+        &self,
+        region: &str,
+        headers: &[(&str, &str)],
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Answer {
         let payload = body
             .map(|value| bytes::Bytes::from(serde_json::to_vec(&value).expect("serialize body")))
             .unwrap_or_default();
-        let request = http::Request::builder()
+        let mut builder = http::Request::builder()
             .method(method)
             .uri(uri)
             .header("content-type", "application/json")
@@ -223,9 +249,11 @@ impl Client {
                     "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/wellarchitected/\
                      aws4_request, SignedHeaders=host, Signature=deadbeef"
                 ),
-            )
-            .body(payload)
-            .expect("build request");
+            );
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(payload).expect("build request");
 
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();

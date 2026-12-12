@@ -229,6 +229,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             answer: Some(crate::state::review_template_answer(
                 &question,
                 template.answer(&input.lens_alias, &input.question_id),
+                // The guidance documents this answer points at are fetched at the endpoint
+                // THIS request reached, which is the one address the caller resolves.
+                &::service_common::data_plane_addressing::announced_emulator_base(
+                    ctx.parts(),
+                    ctx.endpoint().as_str(),
+                ),
             )),
         })
     }
