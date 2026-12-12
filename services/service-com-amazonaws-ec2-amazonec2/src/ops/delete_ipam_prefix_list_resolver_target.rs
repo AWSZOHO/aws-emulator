@@ -19,10 +19,13 @@
 //!   permissions, the error response is DryRunOperation" (`$DryRun`);
 //! * "the ID of the IPAM prefix list resolver target to delete"
 //!   (`$IpamPrefixListResolverTargetId`): an id this account holds no target for is refused
-//!   with this resource family's own `NotFound` code, the model publishing no pattern an id of
-//!   this kind could be held to before the store is read;
-//! * a target whose deletion has already been asked for has nothing left to delete, so a
-//!   second delete is refused `IncorrectState` rather than restarting the clock on it.
+//!   with this resource's own `NotFound` code, the model publishing no pattern an id of
+//!   this kind could be held to before the store is read — and so is an id whose target the
+//!   clock has already carried to `delete-complete`, which is a target that is GONE however
+//!   long the store keeps its record for the describes to report;
+//! * a target whose deletion has been asked for and has not settled yet still exists and has
+//!   nothing left to delete, so a second delete of it is refused `IncorrectState` rather than
+//!   restarting the clock on it.
 //!
 //! ## Shape of an operation
 //!

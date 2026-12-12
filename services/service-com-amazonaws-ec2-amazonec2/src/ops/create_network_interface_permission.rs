@@ -3,11 +3,14 @@
 //! @op CreateNetworkInterfacePermission
 //!
 //! "Grants an Amazon Web Services-authorized account permission to attach the specified
-//! network interface to an instance in their account": this operation RECORDS one grant over
-//! one of the account's network interfaces in
-//! [`crate::state::ComAmazonawsEc2Amazonec2State::network_interface_permissions`] and answers
-//! it as it was stored, so `DescribeNetworkInterfacePermissions` reports the very record this
-//! call wrote.
+//! network interface to an instance in their account": the grantee of such a grant is not any
+//! account a request can name — it is an account Amazon Web Services has ENABLED to receive a
+//! cross-account permission over somebody else's interface, a standing granted out of band and
+//! held by no account of this emulator. So this operation RECORDS nothing: it resolves the
+//! request as far as the interface the grant would have been over and then refuses the grantee
+//! ([`crate::state::network_interface_permission_grantee_not_permitted`]), which leaves
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::network_interface_permissions`] exactly as it
+//! found it — so `DescribeNetworkInterfacePermissions` reports no grant this call made.
 //!
 //! What it decides, in the order it decides it:
 //!
@@ -23,18 +26,13 @@
 //!   `InvalidNetworkInterfaceID.NotFound`, and an interface another Amazon Web Services
 //!   service manages is not the account's to share
 //!   ([`crate::state::network_interface_cannot_be_shared`]);
-//! * "You can grant permission to a single Amazon Web Services account only, and only one
-//!   account at a time": one grantee's grant of one permission type over one interface is ONE
-//!   record, so a repeat of a grant the account already holds answers that grant rather than
-//!   minting a second id beside it;
-//! * `DryRun` stops a request that would have succeeded with `DryRunOperation`, before
-//!   anything is written — "If you have the required permissions, the error response is
-//!   DryRunOperation" (`$DryRun`).
+//! * the account the grant would be TO is then refused `OperationNotPermitted`, whether or not
+//!   the request is a `DryRun`: "If you have the required permissions, the error response is
+//!   DryRunOperation" (`$DryRun`) asks whether the request would have succeeded, and this one
+//!   would not.
 //!
-//! A grant is in force as soon as it is recorded: the account the request names holds it from
-//! this call on, so the permission is answered — and reported by every later read — in the
-//! [`crate::state::NETWORK_INTERFACE_PERMISSION_STATE_GRANTED`] state, with nothing owed on
-//! it. A permission is a grant over one interface, so it goes when that
+//! The permissions the store does hold — a grant seeded into it — are the delete's and the
+//! describe's to report; a permission is a grant over one interface, so it goes when that
 //! interface does ([`crate::state::ComAmazonawsEc2Amazonec2State::remove_network_interface`]).
 //!
 //! ## Shape of an operation
@@ -211,68 +209,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "only one account at a time": the grant IS the record, so asking again for one the
-        // account already holds names that grant rather than a second one beside it. Read
-        // before the dry run, because whether this request would have succeeded does not
-        // depend on which of the two it is.
-        let already_held = store
-            .network_interface_permission_granted_to(
-                network_interface_id,
-                aws_account_id,
-                &input.permission,
-            )
-            .cloned();
-
-        // The request is one that would have succeeded, so a dry run stops HERE: "If you have
-        // the required permissions, the error response is DryRunOperation" (`$DryRun`).
-        // Nothing has been written yet, and nothing is.
-        if input.dry_run.unwrap_or(false) {
-            return Err(state::dry_run_operation());
-        }
-
-        if let Some(already_held) = already_held {
-            return Ok(CreateNetworkInterfacePermissionOutput {
-                interface_permission: Some(already_held),
-            });
-        }
-
-        // The write: everything the service owns — the `NetworkInterfacePermissionId` and the
-        // state a recorded grant is in — is derived by the store's one writer seam rather than
-        // here, so this grant and a seeded one are the same record.
-        let Some(permission_id) =
-            store.insert_network_interface_permission(state::NetworkInterfacePermissionSpec {
-                network_interface_id: network_interface_id.to_string(),
-                aws_account_id: Some(aws_account_id.to_string()),
-                // The grantee is the account above: a service grantee is refused by
-                // [`grantee_account`], the member being "Currently not supported".
-                aws_service: None,
-                // One member of the model's `InterfacePermissionType` enum: the boundary
-                // validator has already refused every other value.
-                permission: input.permission.clone(),
-            })
-        else {
-            return Err(state::resource_limit_exceeded(format!(
-                "This emulator holds {max} network interface permissions, which is as many as \
-                 it stores",
-                max = state::MAX_NETWORK_INTERFACE_PERMISSIONS,
-            )));
-        };
-
-        // The answer is the record as it was stored, so this operation and
-        // `DescribeNetworkInterfacePermissions` cannot drift apart.
-        let Some(permission) = store
-            .network_interface_permissions
-            .get(&permission_id)
-            .cloned()
-        else {
-            return Err(state::internal_error(format!(
-                "the network interface permission '{permission_id}' just granted could not be \
-                 read back"
-            )));
-        };
-        Ok(CreateNetworkInterfacePermissionOutput {
-            interface_permission: Some(permission),
-        })
+        // THE GRANTEE'S OWN STANDING, which is what settles this request: the account named has
+        // to be one Amazon Web Services has enabled to receive a cross-account permission over
+        // somebody else's interface, and none of this emulator's accounts is
+        // ([`crate::state::network_interface_permission_grantee_not_permitted`] states why). So
+        // the account is refused and NOTHING is written — a `DryRun` request included, since a
+        // request that would not have succeeded is answered with the refusal it earns rather
+        // than with `DryRunOperation`.
+        //
+        // The interface the grant would have been over is resolved FIRST, above: a request that
+        // names no interface of the account is answered about the interface it named, which is
+        // the order the recorded refusals of this operation sit in.
+        Err(state::network_interface_permission_grantee_not_permitted(
+            aws_account_id,
+        ))
     }
 }
 

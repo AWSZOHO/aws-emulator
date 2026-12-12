@@ -1153,11 +1153,15 @@ pub const NETWORK_INTERFACE_PERMISSION_STATE_GRANTED: &str = "GRANTED";
 pub const MAX_NETWORK_INTERFACE_PERMISSIONS: usize = 1_000;
 
 /// EC2's error code for a request that named a network interface permission id this account
-/// holds no permission for, in the form EC2 names every such refusal with
-/// (`InvalidNetworkInterfaceID.NotFound`, `InvalidCarrierGatewayID.NotFound`):
-/// `Invalid<Kind>ID.NotFound`.
+/// holds no permission for.
+///
+/// EC2 names this resource `Permission` in its wire code rather than by the modelled shape's
+/// own `NetworkInterfacePermission`: the code is `InvalidPermissionID.NotFound`, which is what
+/// the operations that resolve one of these ids are recorded answering. The constant keeps the
+/// name of the CONCEPT (the permission id that resolved to nothing) so every reader of such an
+/// id — the describe and the delete alike — answers one code.
 pub const INVALID_NETWORK_INTERFACE_PERMISSION_ID_NOT_FOUND: &str =
-    "InvalidNetworkInterfacePermissionID.NotFound";
+    "InvalidPermissionID.NotFound";
 
 /// EC2's error code for a request whose network interface permission id is not an id of
 /// that kind at all, answered BEFORE the id is looked up — the counterpart of
@@ -1189,20 +1193,46 @@ pub fn invalid_network_interface_permission_id_malformed<E>(
 }
 
 /// Refuse a request that named a network interface permission id this account holds no
-/// permission for: HTTP 400 `InvalidNetworkInterfacePermissionID.NotFound`, with the message
-/// EC2 builds from the id the request named — it spells the resource with the modelled
-/// shape's own name (`NetworkInterfacePermission`), as the real service does.
+/// permission for: HTTP 400 [`INVALID_NETWORK_INTERFACE_PERMISSION_ID_NOT_FOUND`], with the
+/// sentence EC2 builds from the id the request named.
+///
+/// The resource is spelled `ENI permission` — the name EC2 words this refusal with, the same
+/// name its code carries — rather than the modelled shape's `NetworkInterfacePermission`, and
+/// the id is the REQUEST's, bounded by [`echoed_resource_id`] the way every refusal of this
+/// crate that quotes a caller-chosen id is. One constructor, so the describe and the delete
+/// cannot word one cause two ways.
 pub fn invalid_network_interface_permission_id_not_found<E>(
     network_interface_permission_id: &str,
 ) -> Scaffolded<E> {
-    Scaffolded::service_error(
+    id_not_found(
         INVALID_NETWORK_INTERFACE_PERMISSION_ID_NOT_FOUND,
-        400,
-        format!(
-            "The NetworkInterfacePermission ID '{network_interface_permission_id}' does not \
-             exist"
-        ),
+        "ENI permission ID",
+        network_interface_permission_id,
     )
+}
+
+/// Refuse a grant to an account that may not RECEIVE a cross-account network interface
+/// permission: HTTP 400 `OperationNotPermitted`, naming the account the request asked to grant
+/// to.
+///
+/// "Grants an Amazon Web Services-authorized account permission to attach the specified network
+/// interface to an instance in their account" (`CreateNetworkInterfacePermission`): the grantee
+/// of such a grant is not any account id, it is one Amazon Web Services has ENABLED to receive
+/// these permissions — a standing granted out of band, exactly as the one
+/// [`trunk_interface_not_permitted`] gates interface trunking behind. No operation of this API
+/// grants that standing and no request can name an account that holds it, so every account a
+/// caller names reads this refusal, a `DryRun` request included: the dry run asks whether the
+/// request would have succeeded, and this one would not.
+///
+/// The sentence names the account the REQUEST asked to grant to, bounded by
+/// [`echoed_resource_id`] like every other caller-chosen value this crate quotes back.
+pub fn network_interface_permission_grantee_not_permitted<E>(
+    aws_account_id: &str,
+) -> Scaffolded<E> {
+    Scaffolded::operation_not_permitted(format!(
+        "The account {account} is not permitted to receive cross account permissions.",
+        account = echoed_resource_id(aws_account_id),
+    ))
 }
 
 /// Refuse a grant over a network interface the account does not manage: HTTP 400
@@ -1343,27 +1373,6 @@ impl ComAmazonawsEc2Amazonec2State {
             .saturating_add(STORED_RECORD_OVERHEAD_BYTES),
         );
         Some(permission)
-    }
-
-    /// The permission the store already holds over `network_interface_id` for the account
-    /// `aws_account_id` and the permission type `permission`, if it holds one.
-    ///
-    /// A READ ONLY, beside the writer seam above because it answers the question the writer
-    /// has to ask first: "you can grant permission to a single Amazon Web Services account
-    /// only, and only one account at a time" (`CreateNetworkInterfacePermission`), so one
-    /// grantee's grant of one permission type over one interface is ONE record — asking for
-    /// it again names the grant that is already there rather than a second one beside it.
-    pub fn network_interface_permission_granted_to(
-        &self,
-        network_interface_id: &str,
-        aws_account_id: &str,
-        permission: &str,
-    ) -> Option<&NetworkInterfacePermission> {
-        self.network_interface_permissions.values().find(|held| {
-            held.network_interface_id.as_deref() == Some(network_interface_id)
-                && held.aws_account_id.as_deref() == Some(aws_account_id)
-                && held.permission.as_deref() == Some(permission)
-        })
     }
 
     /// The ids of every permission the store holds over the network interface

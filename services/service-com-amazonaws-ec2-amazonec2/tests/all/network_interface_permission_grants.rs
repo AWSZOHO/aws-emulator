@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `CreateNetworkInterfacePermission` records, end to end over the wire the service
+//! What `CreateNetworkInterfacePermission` answers, end to end over the wire the service
 //! actually speaks: `ec2Query`, an `application/x-www-form-urlencoded` POST whose body
 //! carries `Action=CreateNetworkInterfacePermission`, answered with XML (README.md /
 //! OPERATIONS.md "Wire protocol"). ec2Query is selected by the `ec2` signing name in the
@@ -8,47 +8,42 @@
 //!
 //! The rules under test:
 //!
-//! 1. a grant is RECORDED: the call writes one `NetworkInterfacePermission` over an interface
-//!    the account holds and answers it as stored, so `DescribeNetworkInterfacePermissions`
-//!    reports the very record the create minted — whichever published permission type and
-//!    whichever interface the request named;
-//! 2. a recorded grant is IN FORCE: it is answered, and read back, in the `GRANTED` state,
-//!    with no clock-owed move to wait for — a caller that reads straight after the write sees
-//!    the grant it was just given;
-//! 3. "You can grant permission to a single Amazon Web Services account only, and only one
-//!    account at a time" (`CreateNetworkInterfacePermission`): one grantee's grant of one
-//!    permission type over one interface is ONE record, so a repeat answers that grant and a
-//!    grant of the OTHER type over the same interface is a second one;
-//! 4. the grantee is ANY Amazon Web Services account id — the point of the operation is to
-//!    share the interface with another account — while a request that does not name exactly
-//!    one readable grantee is refused for THAT (`MissingParameter`,
-//!    `InvalidParameterCombination`, `UnsupportedOperation`, `InvalidParameterValue`);
-//! 5. the interface has to be one the account holds and manages: something that is not an
-//!    interface id is refused before the store is read, an id the account holds no interface
-//!    for is `InvalidNetworkInterfaceID.NotFound`, and an interface another Amazon Web
-//!    Services service manages is not the account's to share;
-//! 6. every refusal records NOTHING, and `DryRun` on a request that would have succeeded
-//!    answers `DryRunOperation` and records nothing either.
+//! 1. the grantee of a cross-account grant over a network interface is not any account id: it
+//!    is an account Amazon Web Services has ENABLED to receive one — "grants an Amazon Web
+//!    Services-authorized account permission to attach the specified network interface to an
+//!    instance in their account" (`CreateNetworkInterfacePermission`) — a standing no account
+//!    of this emulator holds and no operation of this API grants, so a grant to an account is
+//!    refused `OperationNotPermitted`, naming that account;
+//! 2. the refusal RECORDS NOTHING: the grants the account holds are exactly the ones it held
+//!    before the call, so `DescribeNetworkInterfacePermissions` reports no grant a create
+//!    made — and a `DryRun` request reads the same refusal, because the dry run asks whether
+//!    the request would have succeeded and this one would not;
+//! 3. what is wrong with the REQUEST is answered first: a request that does not name exactly
+//!    one readable grantee is refused for that (`MissingParameter`,
+//!    `InvalidParameterCombination`, `UnsupportedOperation`, `InvalidParameterValue`), and so
+//!    is an interface the account cannot name — something that is not an interface id
+//!    (`InvalidNetworkInterfaceId.Malformed`), a well-formed id the account holds no interface
+//!    for (`InvalidNetworkInterfaceID.NotFound`), and an interface another Amazon Web Services
+//!    service manages, which is not the account's to share.
 //!
-//! Each table row is a distinct input along what the rule generalises over — which published
-//! permission type, which interface, which grantee and in which form, which interface id and
-//! whether the request is a dry run — so no row is the specification. The interfaces are
-//! created through the API, and the grants are read back through
-//! `DescribeNetworkInterfacePermissions`, so what is asserted is the store both operations
-//! share.
+//! Each table row is a distinct input along what the rules generalise over — which published
+//! permission type, which interface, which grantee account and in which form, which interface
+//! id, and whether the request is a dry run — so no row is the specification. The interfaces
+//! are created through the API, the grants the store holds are SEEDED through its writer seam
+//! ([`Ec2State::insert_network_interface_permission`]) the way the describe's own suite seeds
+//! them, and what is asserted is the store both operations share.
 
 use ec2::ops::types::INTERFACE_PERMISSION_TYPE_VALUES;
 use ec2::state::{
-    AWS_ACCOUNT_ID_DIGITS, ComAmazonawsEc2Amazonec2State as Ec2State, DRY_RUN_OPERATION,
+    AWS_ACCOUNT_ID_DIGITS, ComAmazonawsEc2Amazonec2State as Ec2State,
     INVALID_NETWORK_INTERFACE_ID_MALFORMED, INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
     INVALID_PARAMETER_COMBINATION, INVALID_PARAMETER_VALUE, MISSING_PARAMETER,
-    NETWORK_INTERFACE_PERMISSION_ID_PREFIX, NETWORK_INTERFACE_PERMISSION_STATE_GRANTED,
-    UNSUPPORTED_OPERATION,
+    NetworkInterfacePermissionSpec, UNSUPPORTED_OPERATION,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{element, elements, error_code, error_message, filters, indexed};
+use super::ec2_query::{element, elements, error_code, error_message, filters};
 use super::wire::{Param, param};
 
 /// The Region every call here is signed for: the account's default VPC and its default
@@ -62,6 +57,12 @@ const OPERATION_NOT_PERMITTED: &str = "OperationNotPermitted";
 /// One row of a table that expects a refusal: `(case, the parameters, the error code)`.
 type RefusalRow = (&'static str, Vec<Param>, &'static str);
 
+/// The whole sentence a grant to `account` is refused with, built here from the fixed text the
+/// recordings of this operation pin and the account the REQUEST named — the one variable part.
+fn grantee_not_permitted_message(account: &str) -> String {
+    format!("The account {account} is not permitted to receive cross account permissions.")
+}
+
 /// The one account this emulator serves, which is therefore the account a grant to "another"
 /// account is distinguished from. Read from the emulator rather than written as a literal, so
 /// the test asks about what the service itself serves.
@@ -73,53 +74,17 @@ fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
     super::ec2_query::emulator()
 }
 
-/// One grant that has to succeed, and the `NetworkInterfacePermissionId` it answered.
-async fn granted_id(
-    router: &MultiServiceRouter,
-    interface_id: &str,
-    grantee: &str,
-    permission: &str,
-) -> String {
-    let (status, body) = grant(
-        router,
-        &[
-            param("NetworkInterfaceId", interface_id),
-            param("AwsAccountId", grantee),
-            param("Permission", permission),
-        ],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "a grant of {permission} over {interface_id} to {grantee} must succeed, got {status} \
-         with body {body}"
-    );
-    element(&body, "networkInterfacePermissionId").unwrap_or_default()
-}
-
 /// One `CreateNetworkInterfacePermission` call carrying `params`.
 async fn grant(router: &MultiServiceRouter, params: &[Param]) -> (u16, String) {
-    super::ec2_query::call(
-        router,
-        REGION,
-        "CreateNetworkInterfacePermission",
-        params,
-    )
-    .await
+    super::ec2_query::call(router, REGION, "CreateNetworkInterfacePermission", params).await
 }
 
 /// One `DescribeNetworkInterfacePermissions` call carrying `params`.
 async fn describe(router: &MultiServiceRouter, params: &[Param]) -> (u16, String) {
-    super::ec2_query::call(
-        router,
-        REGION,
-        "DescribeNetworkInterfacePermissions",
-        params,
-    )
-    .await
+    super::ec2_query::call(router, REGION, "DescribeNetworkInterfacePermissions", params).await
 }
 
-/// The permission ids the describe reports for the whole account.
+/// The permission ids the describe reports for the whole account, in id order.
 async fn described_ids(router: &MultiServiceRouter, case: &str) -> Vec<String> {
     let (status, body) = describe(router, &[]).await;
     assert_eq!(
@@ -170,6 +135,26 @@ async fn create_interface(
     element(&body, "networkInterfaceId").unwrap_or_default()
 }
 
+/// Seed one grant through the store's writer seam — the grants the account HOLDS, which every
+/// refusal below is asserted against — and answer the id it was given.
+fn seed_permission(
+    engine: &engine::InMemoryEngine,
+    network_interface_id: &str,
+    aws_account_id: &str,
+    permission: &str,
+) -> String {
+    engine
+        .state::<Ec2State>()
+        .lock()
+        .insert_network_interface_permission(NetworkInterfacePermissionSpec {
+            network_interface_id: network_interface_id.to_string(),
+            aws_account_id: Some(aws_account_id.to_string()),
+            aws_service: None,
+            permission: permission.to_string(),
+        })
+        .expect("the store holds the seeded permission")
+}
+
 /// The store's permissions as a string, for the "nothing was recorded" assertions: a refused
 /// call must leave every grant exactly as it found it.
 fn snapshot(engine: &engine::InMemoryEngine) -> String {
@@ -178,77 +163,73 @@ fn snapshot(engine: &engine::InMemoryEngine) -> String {
     format!("{:?}", store.network_interface_permissions)
 }
 
-/// The member `name` of the one permission the describe reports for `permission_id`.
-async fn described_member(
-    router: &MultiServiceRouter,
-    case: &str,
-    permission_id: &str,
-    name: &str,
-) -> Option<String> {
-    let (status, body) = describe(
-        router,
-        &indexed("NetworkInterfacePermissionId", &[permission_id]),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 for {permission_id}, got {status} with body {body}"
-    );
-    element(&body, name)
-}
-
 // ---------------------------------------------------------------------------
-// Rules 1 and 2: the grant is recorded, and it is in force
+// Rules 1 and 2: the grantee is refused, and nothing is recorded
 // ---------------------------------------------------------------------------
 
-/// What one row of the success table grants: a published permission type over one of the two
-/// interfaces the account created, to one grantee account.
+/// What one row of the grantee table asks for: a published permission type over one of the
+/// interfaces the account created, to one grantee account, as a dry run or for real.
 struct GrantCase {
     case: &'static str,
-    /// Which of the seeded interfaces the grant is over.
+    /// Which of the seeded interfaces the grant would be over.
     interface: usize,
-    /// The Amazon Web Services account id the interface is shared with.
+    /// The Amazon Web Services account id the request asks to share the interface with.
     grantee: String,
     /// One member of the `InterfacePermissionType` enum
     /// (`INTERFACE_PERMISSION_TYPE_VALUES`, the whole published catalog).
     permission: &'static str,
+    /// Whether the request carries `DryRun`.
+    dry_run: bool,
 }
 
-/// Each published permission type, over more than one interface, granted to accounts of its
-/// own: every row mints its own permission, reports it in force, and is
-/// reported back by the describe with the members it was written with. The ids are distinct,
-/// so each row is its own record.
+/// Every grant to an account is refused `OperationNotPermitted` naming that account, and
+/// records nothing: the rows differ along which published type is granted, which interface it
+/// would be over, which account it is to, and whether the request is a dry run.
 #[tokio::test]
-async fn every_published_permission_type_is_recorded_and_reads_back_from_the_store() {
+async fn a_grant_to_an_account_is_refused_and_records_nothing() {
     let (router, engine) = emulator();
     let subnet_id = default_subnet(&engine);
     let interfaces = [
-        create_interface(&router, &subnet_id, "shared").await,
-        create_interface(&router, &subnet_id, "also shared").await,
+        create_interface(&router, &subnet_id, "offered").await,
+        create_interface(&router, &subnet_id, "also offered").await,
     ];
 
-    // The rows differ along the three things the rule generalises over: which published type
-    // is granted, which interface it is over, and which account it is granted to — an account
-    // other than the one the emulator serves (which is the whole point of the operation), the
-    // served account itself, and an account a digit away from it.
+    // A grant the account DOES hold, seeded through the store's writer seam, so every row
+    // below is asserted against a populated store rather than an empty one.
+    let held = seed_permission(
+        &engine,
+        &interfaces[0],
+        served_account(),
+        INTERFACE_PERMISSION_TYPE_VALUES[0],
+    );
+
+    // An account one digit away from the one the emulator serves, so "another account" is a
+    // row of the rule rather than one literal.
     let neighbouring_account = {
         let mut digits: Vec<char> = served_account().chars().collect();
         let last = digits.len() - 1;
         digits[last] = if digits[last] == '9' { '8' } else { '9' };
         digits.into_iter().collect::<String>()
     };
+    // The two ends of the 12-digit account-id range, which are account ids the rule has to
+    // cover as much as any other.
+    let lowest_account = "0".repeat(AWS_ACCOUNT_ID_DIGITS);
+    let highest_account = "9".repeat(AWS_ACCOUNT_ID_DIGITS);
+
     let cases = [
         GrantCase {
             case: "the first published type over the first interface, to another account",
             interface: 0,
             grantee: "111122223333".to_string(),
             permission: INTERFACE_PERMISSION_TYPE_VALUES[0],
+            dry_run: false,
         },
         GrantCase {
             case: "the second published type over the first interface, to the served account",
             interface: 0,
             grantee: served_account().to_string(),
             permission: INTERFACE_PERMISSION_TYPE_VALUES[1],
+            dry_run: false,
         },
         GrantCase {
             case: "the second published type over the second interface, to a neighbouring \
@@ -256,154 +237,94 @@ async fn every_published_permission_type_is_recorded_and_reads_back_from_the_sto
             interface: 1,
             grantee: neighbouring_account,
             permission: INTERFACE_PERMISSION_TYPE_VALUES[1],
+            dry_run: false,
+        },
+        GrantCase {
+            case: "the lowest account id of the published width",
+            interface: 1,
+            grantee: lowest_account,
+            permission: INTERFACE_PERMISSION_TYPE_VALUES[0],
+            dry_run: false,
+        },
+        GrantCase {
+            case: "the highest account id of the published width",
+            interface: 0,
+            grantee: highest_account,
+            permission: INTERFACE_PERMISSION_TYPE_VALUES[0],
+            dry_run: false,
+        },
+        GrantCase {
+            case: "a dry run of a grant to another account",
+            interface: 0,
+            grantee: "444455556666".to_string(),
+            permission: INTERFACE_PERMISSION_TYPE_VALUES[0],
+            dry_run: true,
+        },
+        GrantCase {
+            case: "a dry run of the second published type",
+            interface: 1,
+            grantee: "444455556666".to_string(),
+            permission: INTERFACE_PERMISSION_TYPE_VALUES[1],
+            dry_run: true,
         },
     ];
 
-    let mut minted: Vec<String> = Vec::new();
+    let before = snapshot(&engine);
     for case in &cases {
-        let interface_id = interfaces[case.interface].as_str();
-        let (status, body) = grant(
-            &router,
-            &[
-                param("NetworkInterfaceId", interface_id),
-                param("AwsAccountId", &case.grantee),
-                param("Permission", case.permission),
-            ],
-        )
-        .await;
         let label = case.case;
-        assert_eq!(
-            status, 200,
-            "case {label:?}: expected HTTP 200, got {status} with body {body}"
-        );
-        let permission_id = element(&body, "networkInterfacePermissionId").unwrap_or_default();
-        assert!(
-            permission_id.starts_with(&format!("{NETWORK_INTERFACE_PERMISSION_ID_PREFIX}-")),
-            "case {label:?}: expected a {NETWORK_INTERFACE_PERMISSION_ID_PREFIX}- id, got \
-             {permission_id:?} from {body}"
-        );
-        assert!(
-            !minted.contains(&permission_id),
-            "case {label:?}: expected an id of its own, got {permission_id:?} again"
-        );
-
-        // Every member the request chose, and the state the service owns, as the call
-        // answered them.
-        for (member, expected) in [
-            ("networkInterfaceId", interface_id.to_string()),
-            ("awsAccountId", case.grantee.clone()),
-            ("permission", case.permission.to_string()),
-            (
-                "state",
-                NETWORK_INTERFACE_PERMISSION_STATE_GRANTED.to_string(),
-            ),
-        ] {
-            let actual = element(&body, member);
-            assert_eq!(
-                actual.as_deref(),
-                Some(expected.as_str()),
-                "case {label:?}: expected {member} {expected:?}, got {actual:?} from {body}"
-            );
+        let interface_id = interfaces[case.interface].as_str();
+        let mut params = vec![
+            param("NetworkInterfaceId", interface_id),
+            param("AwsAccountId", &case.grantee),
+            param("Permission", case.permission),
+        ];
+        if case.dry_run {
+            params.push(param("DryRun", "true"));
         }
+        let (status, body) = grant(&router, &params).await;
         assert_eq!(
-            element(&body, "awsService"),
+            status, 400,
+            "case {label:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, OPERATION_NOT_PERMITTED,
+            "case {label:?}: expected {OPERATION_NOT_PERMITTED}, got {code} with message {:?}",
+            error_message(&body)
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message,
+            grantee_not_permitted_message(&case.grantee),
+            "case {label:?}: the refusal must name the account the request asked to grant to, \
+             got {message:?}"
+        );
+        assert_eq!(
+            element(&body, "networkInterfacePermissionId"),
             None,
-            "case {label:?}: a grant to an account names no service, got {body}"
+            "case {label:?}: a refused grant mints no permission id, got {body}"
         );
-
-        // The round trip: the describe reports the record this call wrote, member for member.
-        for (member, expected) in [
-            ("networkInterfacePermissionId", permission_id.clone()),
-            ("networkInterfaceId", interface_id.to_string()),
-            ("awsAccountId", case.grantee.clone()),
-            ("permission", case.permission.to_string()),
-            (
-                "state",
-                NETWORK_INTERFACE_PERMISSION_STATE_GRANTED.to_string(),
-            ),
-        ] {
-            let actual = described_member(&router, label, &permission_id, member).await;
-            assert_eq!(
-                actual.as_deref(),
-                Some(expected.as_str()),
-                "case {label:?}: expected the describe to report {member} {expected:?}, got \
-                 {actual:?}"
-            );
-        }
-        minted.push(permission_id);
-    }
-
-    let mut expected = minted.clone();
-    expected.sort();
-    assert_eq!(
-        described_ids(&router, "every grant").await,
-        expected,
-        "the describe must report every grant the creates recorded"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Rule 3: one grantee, one permission type, one interface is ONE record
-// ---------------------------------------------------------------------------
-
-/// A repeat of a grant the account already holds answers THAT grant rather than minting a
-/// second id beside it, while a grant of the other published type over the same interface,
-/// the same type over another interface, and the same type to another GRANTEE are records of
-/// their own. The rows differ along what makes a grant the same one: the permission type, the
-/// interface and the grantee.
-#[tokio::test]
-async fn a_repeat_of_a_held_grant_answers_that_grant_and_a_different_one_mints_its_own() {
-    let (router, engine) = emulator();
-    let subnet_id = default_subnet(&engine);
-    let first = create_interface(&router, &subnet_id, "granted twice").await;
-    let second = create_interface(&router, &subnet_id, "granted once").await;
-    const GRANTEE: &str = "111122223333";
-    const OTHER_GRANTEE: &str = "444455556666";
-
-    let original = granted_id(&router, &first, GRANTEE, INTERFACE_PERMISSION_TYPE_VALUES[0]).await;
-    for case in ["the first repeat", "the second repeat"] {
-        let repeated =
-            granted_id(&router, &first, GRANTEE, INTERFACE_PERMISSION_TYPE_VALUES[0]).await;
         assert_eq!(
-            repeated, original,
-            "case {case:?}: expected the grant already held ({original:?}), got {repeated:?}"
+            snapshot(&engine),
+            before,
+            "case {label:?}: a refused grant must record nothing"
         );
     }
 
-    let other_type =
-        granted_id(&router, &first, GRANTEE, INTERFACE_PERMISSION_TYPE_VALUES[1]).await;
-    let other_interface =
-        granted_id(&router, &second, GRANTEE, INTERFACE_PERMISSION_TYPE_VALUES[0]).await;
-    let other_grantee =
-        granted_id(&router, &first, OTHER_GRANTEE, INTERFACE_PERMISSION_TYPE_VALUES[0]).await;
-    for (case, id) in [
-        ("the other permission type", &other_type),
-        ("the other interface", &other_interface),
-        ("the other grantee", &other_grantee),
-    ] {
-        assert_ne!(
-            id, &original,
-            "case {case:?}: expected a record of its own, got the held grant {original:?}"
-        );
-    }
-
-    let mut expected = vec![original, other_type, other_interface, other_grantee];
-    expected.sort();
     assert_eq!(
-        described_ids(&router, "after the repeats").await,
-        expected,
-        "the repeats must have added no record: the store holds one grant per grantee, \
-         permission type and interface"
+        described_ids(&router, "after every refused grant").await,
+        vec![held],
+        "the refusals must have left the grants the account holds exactly as they were"
     );
 }
 
 // ---------------------------------------------------------------------------
-// Rules 4, 5 and 6: who may be granted, over what, and that a refusal records nothing
+// Rule 3: what is wrong with the request is answered first
 // ---------------------------------------------------------------------------
 
 /// A request that does not name exactly one readable grantee, and an interface the request
-/// cannot name, are each refused with the code that says WHICH of them it was — and none of
-/// them records anything.
+/// cannot name, are each refused with the code that says WHICH of them it was — ahead of the
+/// grantee's own standing — and none of them records anything.
 ///
 /// The rows differ along every form the two can take: an account that is not an account id
 /// in three different ways, no grantee at all, two grantees, a service grantee, an interface
@@ -416,22 +337,12 @@ async fn a_grantee_or_an_interface_the_service_cannot_accept_is_refused_and_reco
 
     // A grant the account DOES hold, so every row below is asserted against a populated
     // store rather than an empty one.
-    let held = {
-        let (status, body) = grant(
-            &router,
-            &[
-                param("NetworkInterfaceId", &interface_id),
-                param("AwsAccountId", served_account()),
-                param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
-            ],
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "the grant the refusals are asserted against must succeed, got {status}: {body}"
-        );
-        element(&body, "networkInterfacePermissionId").unwrap_or_default()
-    };
+    let held = seed_permission(
+        &engine,
+        &interface_id,
+        served_account(),
+        INTERFACE_PERMISSION_TYPE_VALUES[0],
+    );
 
     // A well-formed interface id of the long form (17 hexadecimal digits) the account holds
     // no interface for.
@@ -510,6 +421,16 @@ async fn a_grantee_or_an_interface_the_service_cannot_accept_is_refused_and_reco
             ],
             INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
         ),
+        (
+            "an interface id the account holds none of, in a dry run",
+            vec![
+                param("NetworkInterfaceId", UNHELD_INTERFACE),
+                param("AwsAccountId", served_account()),
+                param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[1]),
+                param("DryRun", "true"),
+            ],
+            INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
+        ),
     ];
 
     let before = snapshot(&engine);
@@ -542,130 +463,46 @@ async fn a_grantee_or_an_interface_the_service_cannot_accept_is_refused_and_reco
     );
 }
 
-/// `DryRun` asks whether the request would have succeeded: one that would is answered
-/// `DryRunOperation` with nothing written, and one that would not is answered with the
-/// refusal it earns — including the repeat of a grant already held, which would have
-/// succeeded.
+/// The refusal an unresolvable interface id earns NAMES that id: the sentence is the one EC2
+/// words an absent interface with, over the id the REQUEST sent.
 #[tokio::test]
-async fn a_dry_run_answers_what_the_request_would_have_done_and_records_nothing() {
+async fn an_absent_interface_is_named_in_the_refusal_it_earns() {
     let (router, engine) = emulator();
-    let subnet_id = default_subnet(&engine);
-    let interface_id = create_interface(&router, &subnet_id, "dry run").await;
-
-    // A dry run BEFORE anything is granted: it would have succeeded, so nothing is recorded
-    // and the account still holds no grant.
-    let rows: Vec<(&str, Vec<Param>, u16, &str)> = vec![
-        (
-            "a grant that would have succeeded",
-            vec![
-                param("NetworkInterfaceId", &interface_id),
-                param("AwsAccountId", served_account()),
-                param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
-                param("DryRun", "true"),
-            ],
-            412,
-            DRY_RUN_OPERATION,
-        ),
-        (
-            "a grant to another account, which would have succeeded too",
-            vec![
-                param("NetworkInterfaceId", &interface_id),
+    let _ = default_subnet(&engine);
+    for requested in ["eni-000000000000000ff", "eni-0000000a"] {
+        let (status, body) = grant(
+            &router,
+            &[
+                param("NetworkInterfaceId", requested),
                 param("AwsAccountId", "111122223333"),
                 param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
-                param("DryRun", "true"),
             ],
-            412,
-            DRY_RUN_OPERATION,
-        ),
-        (
-            "a grant whose account is not an account id",
-            vec![
-                param("NetworkInterfaceId", &interface_id),
-                param("AwsAccountId", "abcdefghijkl"),
-                param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
-                param("DryRun", "true"),
-            ],
-            400,
-            INVALID_PARAMETER_VALUE,
-        ),
-        (
-            "a grant over an interface the account holds none of",
-            vec![
-                param("NetworkInterfaceId", "eni-000000000000000ff"),
-                param("AwsAccountId", served_account()),
-                param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[1]),
-                param("DryRun", "true"),
-            ],
-            400,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {requested:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
             INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
-        ),
-    ];
-    for (case, params, expected_status, expected_code) in rows {
-        let (status, body) = grant(&router, &params).await;
-        assert_eq!(
-            status, expected_status,
-            "case {case:?}: expected HTTP {expected_status}, got {status} with body {body}"
+            "case {requested:?}: expected {INVALID_NETWORK_INTERFACE_ID_NOT_FOUND}, got {body}"
         );
-        let code = error_code(&body);
         assert_eq!(
-            code, expected_code,
-            "case {case:?}: expected {expected_code}, got {code} with message {:?}",
-            error_message(&body)
-        );
-        assert!(
-            described_ids(&router, case).await.is_empty(),
-            "case {case:?}: a dry run must record nothing"
+            error_message(&body),
+            format!("The interface ID '{requested}' does not exist"),
+            "case {requested:?}: the refusal must name the id the request sent, got {body}"
         );
     }
-
-    // And once a grant IS held, a dry run of the repeat still answers `DryRunOperation` and
-    // leaves the store where it was.
-    let (status, body) = grant(
-        &router,
-        &[
-            param("NetworkInterfaceId", &interface_id),
-            param("AwsAccountId", served_account()),
-            param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
-        ],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "the grant the dry-run repeat is asserted against must succeed, got {status}: {body}"
-    );
-    let before = snapshot(&engine);
-    let (status, body) = grant(
-        &router,
-        &[
-            param("NetworkInterfaceId", &interface_id),
-            param("AwsAccountId", served_account()),
-            param("Permission", INTERFACE_PERMISSION_TYPE_VALUES[0]),
-            param("DryRun", "true"),
-        ],
-    )
-    .await;
-    assert_eq!(
-        status, 412,
-        "the dry run of a held grant would have succeeded, got {status} with body {body}"
-    );
-    assert_eq!(
-        error_code(&body),
-        DRY_RUN_OPERATION,
-        "the dry run of a held grant answers {DRY_RUN_OPERATION}, got {body}"
-    );
-    assert_eq!(
-        snapshot(&engine),
-        before,
-        "the dry run of a held grant must leave the store exactly as it was"
-    );
 }
 
 /// An interface another Amazon Web Services service created and manages for one of its own
-/// resources — an interface VPC endpoint's — is not the account's to share, so a grant over
-/// it is refused and records nothing, while a grant over an interface the account created
-/// itself, in the same store, is recorded.
+/// resources — an interface VPC endpoint's — is not the account's to share, so the refusal a
+/// grant over it earns is about THE INTERFACE, while a grant over an interface the account
+/// created itself, in the same store, is refused for its GRANTEE: two refusals under one code,
+/// each naming what it was about.
 #[tokio::test]
-async fn a_grant_over_an_interface_another_service_manages_is_refused() {
+async fn a_grant_over_an_interface_another_service_manages_is_refused_for_the_interface() {
     let (router, engine) = emulator();
     let subnet_id = default_subnet(&engine);
     let own_interface = create_interface(&router, &subnet_id, "the account's own").await;
@@ -730,6 +567,12 @@ async fn a_grant_over_an_interface_another_service_manages_is_refused() {
              {:?}",
             error_message(&body)
         );
+        let message = error_message(&body);
+        assert!(
+            message.contains(&managed_interface),
+            "case {permission:?}: the refusal must be about the interface it names, got \
+             {message:?}"
+        );
         assert_eq!(
             snapshot(&engine),
             before,
@@ -737,8 +580,9 @@ async fn a_grant_over_an_interface_another_service_manages_is_refused() {
         );
     }
 
-    // The interface the account created itself, in the same store, IS shareable — so the
-    // refusal above is about the interface rather than about the operation.
+    // The interface the account created itself, in the same store, is refused about the
+    // GRANTEE instead — so the refusal above is about the interface rather than about every
+    // grant alike.
     let (status, body) = grant(
         &router,
         &[
@@ -749,14 +593,20 @@ async fn a_grant_over_an_interface_another_service_manages_is_refused() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "a grant over the account's own interface must succeed, got {status}: {body}"
+        status, 400,
+        "a grant over the account's own interface is refused for its grantee, got {status}: \
+         {body}"
     );
-    let permission_id = element(&body, "networkInterfacePermissionId").unwrap_or_default();
     assert_eq!(
-        described_ids(&router, "the one grant the account holds").await,
-        vec![permission_id],
-        "the store must hold exactly the grant the successful call recorded"
+        error_message(&body),
+        grantee_not_permitted_message(served_account()),
+        "the account's own interface must be refused about the grantee, got {body}"
+    );
+    assert!(
+        described_ids(&router, "the grants the account holds")
+            .await
+            .is_empty(),
+        "no create of this suite recorded a grant"
     );
 }
 
@@ -772,8 +622,8 @@ fn vpc_of(engine: &engine::InMemoryEngine, subnet_id: &str) -> String {
 }
 
 /// The account id length the service reads an `AwsAccountId` by
-/// (`AWS_ACCOUNT_ID_DIGITS`), asserted here so the table's "too short" and "too long" rows
-/// are rows of the published rule rather than of a number written twice.
+/// (`AWS_ACCOUNT_ID_DIGITS`), asserted here so the table's "too short", "too long" and
+/// range-end rows are rows of the published rule rather than of a number written twice.
 #[test]
 fn the_account_id_length_the_rows_are_built_from_is_the_services_own() {
     assert_eq!(

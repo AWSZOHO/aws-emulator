@@ -443,8 +443,9 @@ async fn a_grant_names_the_interface_the_same_way_in_both_refusals() {
         assert_refusal(case, status, &body, code, &message);
     }
 
-    // An interface the account really holds is granted, and the describe reports that grant:
-    // the refusals above are about the ids, not about the operation.
+    // An interface the account really holds is refused about its GRANTEE instead — the account
+    // a cross-account grant names has to be one Amazon Web Services enabled to receive one —
+    // so the refusals above are about the ids rather than about the operation.
     let subnet_id = {
         let state = engine.state::<Ec2State>();
         let store = state.lock();
@@ -466,8 +467,7 @@ async fn a_grant_names_the_interface_the_same_way_in_both_refusals() {
     )
     .await;
     let interface_id = member("the interface the grant is over", &interface, "networkInterfaceId");
-    let granted = ok(
-        "the grant over a held interface",
+    let (status, body) = invoke(
         &router,
         "CreateNetworkInterfacePermission",
         &[
@@ -477,22 +477,12 @@ async fn a_grant_names_the_interface_the_same_way_in_both_refusals() {
         ],
     )
     .await;
-    let permission_id = member(
+    assert_refusal(
         "the grant over a held interface",
-        &granted,
-        "networkInterfacePermissionId",
-    );
-    let described = ok(
-        "the describe of the grant",
-        &router,
-        "DescribeNetworkInterfacePermissions",
-        &[param("NetworkInterfacePermissionId.1", &permission_id)],
-    )
-    .await;
-    assert_eq!(
-        elements(&described, "networkInterfaceId"),
-        vec![interface_id.clone()],
-        "the grant must round-trip through the describe, got {described}"
+        status,
+        &body,
+        "OperationNotPermitted",
+        &format!("The account {GRANTEE} is not permitted to receive cross account permissions."),
     );
 }
 

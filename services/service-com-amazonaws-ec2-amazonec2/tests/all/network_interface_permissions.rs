@@ -18,7 +18,7 @@
 //!    `GRANTED`, and no clock has a move to make on one, so the same read a transition span
 //!    later answers exactly the same;
 //! 4. an id the account holds no permission for is REFUSED
-//!    (`InvalidNetworkInterfacePermissionID.NotFound`) rather than answered as an absent
+//!    (`InvalidPermissionID.NotFound`) rather than answered as an absent
 //!    row, and something that is not an id of that kind at all is refused before the store
 //!    is read (`.Malformed`);
 //! 5. a `MaxResults` below the smallest page the model publishes is refused with EC2's own
@@ -36,9 +36,10 @@
 //! The permissions themselves are SEEDED through the store's writer seam
 //! ([`Ec2State::insert_network_interface_permission`]) rather than granted over the wire:
 //! seeding is what lets one row per published `InterfacePermissionType` and one per grantee
-//! KIND be a case, including the service grantee
-//! (`NetworkInterfacePermission$AwsService`) that `CreateNetworkInterfacePermission` itself
-//! does not record. What that operation records, and which grants it refuses, is the sibling
+//! KIND be a case, and what gives this suite any grant at all —
+//! `CreateNetworkInterfacePermission` records none, the grantee of a cross-account grant
+//! having to be an account Amazon Web Services enabled to receive one. Which grants that
+//! operation refuses, and how, is the sibling
 //! suite `network_interface_permission_grants.rs`. The interfaces the grants are over, and
 //! the delete that takes one away, ARE driven over the wire, so the describe is proven to
 //! report the same store the implemented mutations write.
@@ -715,7 +716,7 @@ async fn each_documented_filter_selects_the_permissions_that_hold_it() {
 
 /// `NetworkInterfacePermissionIds` narrows the report to the ids named, repeats of one id
 /// name one permission, a well-formed id the account holds no permission for is REFUSED
-/// `InvalidNetworkInterfacePermissionID.NotFound`, something that is not an id of that kind
+/// `InvalidPermissionID.NotFound`, something that is not an id of that kind
 /// is refused `.Malformed` before the store is read, and an id list past this crate's
 /// ceiling is refused too.
 #[tokio::test]
@@ -763,7 +764,7 @@ async fn named_ids_narrow_the_report_and_an_id_naming_nothing_is_refused() {
                 "NetworkInterfacePermissionId",
                 &["eni-perm-000000000000000ff"],
             ),
-            "InvalidNetworkInterfacePermissionID.NotFound",
+            "InvalidPermissionID.NotFound",
         ),
         (
             "an id of another kind",
@@ -819,7 +820,7 @@ async fn named_ids_narrow_the_report_and_an_id_naming_nothing_is_refused() {
     .await;
     assert_eq!(
         error_message(&body),
-        "The NetworkInterfacePermission ID 'eni-perm-000000000000000ff' does not exist",
+        "The ENI permission ID 'eni-perm-000000000000000ff' does not exist",
         "the refusal must name the id the request sent, got {body}"
     );
 }
@@ -1118,7 +1119,7 @@ async fn the_grants_over_an_interface_go_when_that_interface_is_deleted() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidNetworkInterfacePermissionID.NotFound",
+        "InvalidPermissionID.NotFound",
         "a grant that went with its interface must name nothing, got {body}"
     );
 }

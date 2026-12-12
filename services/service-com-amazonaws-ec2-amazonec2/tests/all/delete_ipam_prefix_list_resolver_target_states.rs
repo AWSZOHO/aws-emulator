@@ -34,12 +34,12 @@ use ec2::state::{
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_IN_PROGRESS,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_MODIFY_IN_PROGRESS,
     IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_SYNC_COMPLETE, PREFIX_LIST_ADDRESS_FAMILY_IPV4,
-    TRANSITION_DELAY,
+    RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER_TARGET, TRANSITION_DELAY,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, error_code, indexed};
+use super::ec2_query::{call, element, error_code, error_message, indexed};
 use super::wire::{Param, param};
 
 /// The Region every call here is signed for, which is therefore each IPAM's home Region.
@@ -347,6 +347,10 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
              {sync_enabled:?}"
         );
 
+        // A delete of a target still on its way out is refused for the state it IS in: the
+        // sibling suite `ipam_prefix_list_resolver_target_deletion` asserts that leg, where the
+        // second call sits beside the first inside the span it opened.
+
         // The move the clock still owed this target is superseded: what it lands in is the
         // delete's terminal state, never the one its creation or its modification was heading
         // for.
@@ -358,9 +362,10 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
         )
         .await;
 
-        // And a delete of a target that is already GONE answers this resource's own `NotFound`:
-        // the record left behind only reports what became of a target the account no longer
-        // holds, so its id resolves to nothing for a caller that wants to act on it.
+        // And once that deletion has SETTLED the target is GONE: a delete of it names no
+        // target at all any more, so it is refused with this resource's own `NotFound` code
+        // and the sentence that names the id the request sent — the refusal that makes a
+        // delete idempotent — rather than with a refusal about a state.
         let (status, refused) = invoke(
             &router,
             DELETE_TARGET,
@@ -375,8 +380,48 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
         assert_eq!(
             error_code(&refused),
             INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
-            "case {case:?}: expected {INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND}, \
-             got {refused}"
+            "case {case:?}: expected \
+             {INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND}, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!(
+                "The {RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER_TARGET} ID '{target_id}' does not \
+                 exist"
+            ),
+            "case {case:?}: the refusal must name the id the request sent, got {refused}"
+        );
+
+        // A modify of that same gone target reads the same refusal: the id resolves to no
+        // target for every operation that acts on one.
+        let (status, refused) = invoke(
+            &router,
+            MODIFY_TARGET,
+            &[
+                param("IpamPrefixListResolverTargetId", &target_id),
+                param("TrackLatestVersion", "true"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 from a modify of a settled deletion, got {status} \
+             with body {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND,
+            "case {case:?}: expected \
+             {INVALID_IPAM_PREFIX_LIST_RESOLVER_TARGET_ID_NOT_FOUND} from the modify, got \
+             {refused}"
+        );
+        // ... and the target it named is still reported in the state the clock left it in,
+        // so the refused modify wrote nothing.
+        let standing = described_state(case, &router, &target_id).await;
+        assert_eq!(
+            standing, IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE,
+            "case {case:?}: expected the gone target to stay \
+             {IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_DELETE_COMPLETE}, got {standing:?}"
         );
     }
 }

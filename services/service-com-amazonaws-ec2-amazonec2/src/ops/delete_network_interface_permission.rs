@@ -3,8 +3,8 @@
 //! @op DeleteNetworkInterfacePermission
 //!
 //! "Deletes a permission for a network interface": this operation REMOVES one grant from
-//! [`crate::state::ComAmazonawsEc2Amazonec2State::network_interface_permissions`], so the
-//! permission `CreateNetworkInterfacePermission` recorded is gone from the store and
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::network_interface_permissions`], so a
+//! permission the store held is gone from it and
 //! `DescribeNetworkInterfacePermissions` reports no such permission afterwards — which is why
 //! it answers the id it removed rather than a record ("Is true if the request succeeds and an
 //! error otherwise", `$Return`).
@@ -13,7 +13,7 @@
 //!
 //! * a value that is not a `NetworkInterfacePermissionId` at all is refused before the store
 //!   is read (`InvalidNetworkInterfacePermissionID.Malformed`), and an id the account holds no
-//!   permission for is `InvalidNetworkInterfacePermissionID.NotFound` — the pair every id of
+//!   permission for is `InvalidPermissionID.NotFound` — the pair every id of
 //!   this crate is resolved through;
 //! * `DryRun` stops a request that would have succeeded with `DryRunOperation`, before
 //!   anything is removed — "If you have the required permissions, the error response is

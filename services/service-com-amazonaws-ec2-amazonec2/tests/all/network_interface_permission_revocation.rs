@@ -7,29 +7,33 @@
 //!
 //! The rules under test:
 //!
-//! 1. a revoke REMOVES the grant it names and answers `return` true: the permission
-//!    `CreateNetworkInterfacePermission` recorded is gone from the store, so
-//!    `DescribeNetworkInterfacePermissions` refuses that id afterwards, while every other grant
-//!    the account holds is left exactly as it was;
-//! 2. a grant removed can be granted AGAIN — the create mints a record of its own for it — so
-//!    the removal is of the record rather than of the account's standing to share the
-//!    interface;
-//! 3. an id that is not a permission id at all is refused before the store is read
+//! 1. a revoke REMOVES the grant it names and answers `return` true: the permission the store
+//!    held is gone from it, so `DescribeNetworkInterfacePermissions` refuses that id
+//!    afterwards, while every other grant the account holds is left exactly as it was;
+//! 2. an id that is not a permission id at all is refused before the store is read
 //!    (`InvalidNetworkInterfacePermissionID.Malformed`), one the account holds no permission for
-//!    is `InvalidNetworkInterfacePermissionID.NotFound` — a second revoke of the same grant
+//!    is `InvalidPermissionID.NotFound` — a second revoke of the same grant
 //!    included — and neither removes anything;
-//! 4. `DryRun` answers the permission question with `DryRunOperation` and removes nothing.
+//! 3. `DryRun` answers the permission question with `DryRunOperation` and removes nothing.
 //!
 //! Each table row is a distinct input along what those rules generalise over: which published
 //! permission type the grant carried, which account it was to, which interface it was over,
 //! whether the revoke forced itself past an attachment, and which id the request names and in
 //! what way it does not resolve.
+//!
+//! The grants themselves are SEEDED through the store's writer seam
+//! ([`Ec2State::insert_network_interface_permission`]), the way the describe's own suite seeds
+//! them: `CreateNetworkInterfacePermission` records none, because the grantee of a
+//! cross-account grant has to be an account Amazon Web Services has enabled to receive one
+//! and no account of this emulator is ([`super::network_interface_permission_grants`] covers
+//! that refusal), so seeding is what gives this suite the grants a revoke acts on.
 
 use ec2::ops::types::INTERFACE_PERMISSION_TYPE_VALUES;
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, DRY_RUN_OPERATION,
     INVALID_NETWORK_INTERFACE_PERMISSION_ID_MALFORMED,
     INVALID_NETWORK_INTERFACE_PERMISSION_ID_NOT_FOUND, NETWORK_INTERFACE_PERMISSION_ID_PREFIX,
+    NetworkInterfacePermissionSpec,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -44,9 +48,6 @@ const REGION: &str = "us-east-1";
 
 /// The action under test.
 const REVOKE: &str = "DeleteNetworkInterfacePermission";
-
-/// The action that records the grants it revokes.
-const GRANT: &str = "CreateNetworkInterfacePermission";
 
 /// The action that reads them back.
 const DESCRIBE: &str = "DescribeNetworkInterfacePermissions";
@@ -111,27 +112,25 @@ async fn create_interface(
         .unwrap_or_else(|| panic!("CreateNetworkInterface answered no id: {body}"))
 }
 
-/// Grant `permission` over `interface_id` to `grantee` and answer the permission id recorded.
-async fn grant(
-    router: &MultiServiceRouter,
+/// Seed a grant of `permission` over `interface_id` to `grantee` through the store's writer
+/// seam and answer the permission id it was given.
+fn grant(
+    engine: &engine::InMemoryEngine,
     case: &str,
     interface_id: &str,
     grantee: &str,
     permission: &str,
 ) -> String {
-    let body = ok(
-        case,
-        router,
-        GRANT,
-        &[
-            param("NetworkInterfaceId", interface_id),
-            param("AwsAccountId", grantee),
-            param("Permission", permission),
-        ],
-    )
-    .await;
-    let permission_id = element(&body, "networkInterfacePermissionId")
-        .unwrap_or_else(|| panic!("case {case:?}: the grant answered no id: {body}"));
+    let permission_id = engine
+        .state::<Ec2State>()
+        .lock()
+        .insert_network_interface_permission(NetworkInterfacePermissionSpec {
+            network_interface_id: interface_id.to_string(),
+            aws_account_id: Some(grantee.to_string()),
+            aws_service: None,
+            permission: permission.to_string(),
+        })
+        .unwrap_or_else(|| panic!("case {case:?}: the store holds the seeded permission"));
     assert!(
         permission_id.starts_with(&format!("{NETWORK_INTERFACE_PERMISSION_ID_PREFIX}-")),
         "case {case:?}: expected a {NETWORK_INTERFACE_PERMISSION_ID_PREFIX}- id, got \
@@ -170,11 +169,11 @@ struct RevokeCase {
 }
 
 // ---------------------------------------------------------------------------
-// Rules 1 and 2: the revoke removes the grant, and the grant can be made again
+// Rule 1: the revoke removes the grant it names and leaves every other one
 // ---------------------------------------------------------------------------
 
 /// Every grant the account holds is revoked the same way: `return` true, the id gone from the
-/// describe, every other grant untouched — and the interface can be granted again afterwards.
+/// describe, every other grant untouched.
 #[tokio::test]
 async fn a_revoke_removes_the_grant_it_names_and_leaves_every_other_one() {
     let (router, engine) = emulator();
@@ -211,27 +210,24 @@ async fn a_revoke_removes_the_grant_it_names_and_leaves_every_other_one() {
         },
     ];
 
-    // Every grant is recorded first, so each revoke is asserted against a store that holds
+    // Every grant is seeded first, so each revoke is asserted against a store that holds
     // more than the grant it removes.
     let mut held: Vec<String> = Vec::new();
     for row in &rows {
-        held.push(
-            grant(
-                &router,
-                row.case,
-                &interfaces[row.interface],
-                row.grantee,
-                row.permission,
-            )
-            .await,
-        );
+        held.push(grant(
+            &engine,
+            row.case,
+            &interfaces[row.interface],
+            row.grantee,
+            row.permission,
+        ));
     }
     let mut expected = held.clone();
     expected.sort();
     assert_eq!(
         described_ids(&router, "before any revoke").await,
         expected,
-        "the describe must report every grant the creates recorded"
+        "the describe must report every grant the store holds"
     );
 
     for (index, row) in rows.iter().enumerate() {
@@ -278,29 +274,10 @@ async fn a_revoke_removes_the_grant_it_names_and_leaves_every_other_one() {
             case = row.case,
         );
     }
-
-    // Rule 2: the record went, not the account's standing to share — so the same grant can be
-    // made again, as a record of its own.
-    for row in &rows {
-        let again = grant(
-            &router,
-            row.case,
-            &interfaces[row.interface],
-            row.grantee,
-            row.permission,
-        )
-        .await;
-        assert!(
-            !held.contains(&again),
-            "case {case:?}: a grant made after the revoke is a record of its own, got \
-             {again:?}",
-            case = row.case,
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
-// Rules 3 and 4: what the revoke refuses, and that a refusal removes nothing
+// Rules 2 and 3: what the revoke refuses, and that a refusal removes nothing
 // ---------------------------------------------------------------------------
 
 /// An id the request cannot name, and a dry run, each answer without removing anything: the
@@ -313,23 +290,21 @@ async fn a_revoke_that_cannot_proceed_answers_and_removes_nothing() {
     let subnet_id = default_subnet(&engine);
     let interface_id = create_interface(&router, &subnet_id, "not revoked").await;
     let held = grant(
-        &router,
+        &engine,
         "the grant the refusals are asserted against",
         &interface_id,
         "111122223333",
         INTERFACE_PERMISSION_TYPE_VALUES[0],
-    )
-    .await;
+    );
     // A grant that IS revoked, so its id is one the account held a permission for and does
     // not any more.
     let revoked = grant(
-        &router,
+        &engine,
         "the grant revoked first",
         &interface_id,
         "111122223333",
         INTERFACE_PERMISSION_TYPE_VALUES[1],
-    )
-    .await;
+    );
     let _ = ok(
         "the first revoke",
         &router,
@@ -414,6 +389,31 @@ async fn a_revoke_that_cannot_proceed_answers_and_removes_nothing() {
             snapshot(&engine),
             before,
             "case {case:?}: a revoke that cannot proceed must remove nothing"
+        );
+    }
+
+    // The sentence a permission id that resolves to nothing earns NAMES that id: the fixed
+    // text EC2 words this refusal with, over the id the REQUEST sent — asserted for an id the
+    // account never held and for one whose grant a revoke took away, so neither leg can drift
+    // into a sentence of its own.
+    for (case, requested) in [
+        ("an id the account never held", UNHELD_PERMISSION_ID),
+        ("the id of a grant already revoked", revoked.as_str()),
+    ] {
+        let (status, body) = invoke(
+            &router,
+            REVOKE,
+            &[param("NetworkInterfacePermissionId", requested)],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("The ENI permission ID '{requested}' does not exist"),
+            "case {case:?}: the refusal must name the id the request sent, got {body}"
         );
     }
 
