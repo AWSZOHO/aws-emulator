@@ -17,7 +17,13 @@ pub struct GetSessionInput {
     pub session_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.athena#GetSessionResponse")]
+/// What `GetSession` reports: the modelled members, plus the session's ARN.
+///
+/// Member set and order from
+/// `smithy_query(query="shape", shape="com.amazonaws.athena#GetSessionResponse")`, plus the
+/// trailing `SessionARN`, which is RECORDED BEHAVIOUR rather than modelled (see
+/// [`crate::state::SessionRecord::arn`] for the form, and `types::recorded_member_wire` for
+/// why the shape is hand-written rather than derived).
 #[derive(Debug, Clone, Default)]
 pub struct GetSessionOutput {
     pub session_id: Option<String>,
@@ -30,7 +36,76 @@ pub struct GetSessionOutput {
     pub session_configuration: Option<SessionConfiguration>,
     pub status: Option<SessionStatus>,
     pub statistics: Option<SessionStatistics>,
+    pub session_arn: Option<String>,
 }
+
+ath_schema_and_codec!(
+    GetSessionOutput,
+    GET_SESSION_OUTPUT_SCHEMA,
+    "com.amazonaws.athena#GetSessionResponse",
+    "com.amazonaws.athena",
+    "GetSessionResponse",
+    (M_SESSION_ID, session_id, "SessionId", 0, opt, string),
+    (M_DESCRIPTION, description, "Description", 1, opt, string),
+    (M_WORK_GROUP, work_group, "WorkGroup", 2, opt, string),
+    (
+        M_ENGINE_VERSION,
+        engine_version,
+        "EngineVersion",
+        3,
+        opt,
+        string
+    ),
+    (
+        M_ENGINE_CONFIGURATION,
+        engine_configuration,
+        "EngineConfiguration",
+        4,
+        opt,
+        struct_of(EngineConfiguration)
+    ),
+    (
+        M_NOTEBOOK_VERSION,
+        notebook_version,
+        "NotebookVersion",
+        5,
+        opt,
+        string
+    ),
+    (
+        M_MONITORING_CONFIGURATION,
+        monitoring_configuration,
+        "MonitoringConfiguration",
+        6,
+        opt,
+        struct_of(MonitoringConfiguration)
+    ),
+    (
+        M_SESSION_CONFIGURATION,
+        session_configuration,
+        "SessionConfiguration",
+        7,
+        opt,
+        struct_of(SessionConfiguration)
+    ),
+    (M_STATUS, status, "Status", 8, opt, struct_of(SessionStatus)),
+    (
+        M_STATISTICS,
+        statistics,
+        "Statistics",
+        9,
+        opt,
+        struct_of(SessionStatistics)
+    ),
+    (
+        M_SESSION_ARN,
+        session_arn,
+        "SessionARN",
+        10,
+        out,
+        recorded(string)
+    ),
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#SessionConfiguration")]
 #[derive(Debug, Clone, Default, PartialEq)]

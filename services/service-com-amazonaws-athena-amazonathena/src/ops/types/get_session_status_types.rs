@@ -17,10 +17,35 @@ pub struct GetSessionStatusInput {
     pub session_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.athena#GetSessionStatusResponse")]
+/// What `GetSessionStatus` reports: the modelled members, plus the session's ARN.
+///
+/// Member set and order from
+/// `smithy_query(query="shape", shape="com.amazonaws.athena#GetSessionStatusResponse")`, plus
+/// the trailing `SessionARN`, which is RECORDED BEHAVIOUR rather than modelled (see
+/// [`crate::state::SessionRecord::arn`] for the form, and `types::recorded_member_wire` for
+/// why the shape is hand-written rather than derived).
 #[derive(Debug, Clone, Default)]
 pub struct GetSessionStatusOutput {
     pub session_id: Option<String>,
     pub status: Option<SessionStatus>,
+    pub session_arn: Option<String>,
 }
+
+ath_schema_and_codec!(
+    GetSessionStatusOutput,
+    GET_SESSION_STATUS_OUTPUT_SCHEMA,
+    "com.amazonaws.athena#GetSessionStatusResponse",
+    "com.amazonaws.athena",
+    "GetSessionStatusResponse",
+    (M_SESSION_ID, session_id, "SessionId", 0, opt, string),
+    (M_STATUS, status, "Status", 1, opt, struct_of(SessionStatus)),
+    (
+        M_SESSION_ARN,
+        session_arn,
+        "SessionARN",
+        2,
+        out,
+        recorded(string)
+    ),
+);
 

@@ -365,11 +365,14 @@ async fn a_start_persists_the_session_every_read_reports() {
             case.case,
             case.expected_idle_minutes
         );
-        // Nothing has run in the session, so there is no data processing unit time to report
-        // for it: a zero would be a duration for work nothing did.
-        assert!(
-            read["Statistics"].is_null(),
-            "case {:?}: expected no statistics for a session nothing has run in, got {read:?}",
+        // "Contains the DPU execution time": nothing has run in the session, so the
+        // structure carries no data processing unit time — a zero would be a duration for
+        // work nothing did — while the structure itself is reported, as every session has
+        // statistics to read.
+        assert_eq!(
+            read["Statistics"],
+            json!({}),
+            "case {:?}: expected empty statistics for a session nothing has run in, got {read:?}",
             case.case
         );
         // The start answered with the state the session was in AT that instant — the
@@ -397,9 +400,12 @@ async fn a_start_persists_the_session_every_read_reports() {
              {read:?}",
             case.case
         );
+        // "The date and time that the session ended": the instant the session's resources
+        // are released — here the one its idle window is due to reclaim it at, nothing having
+        // asked it to shut down.
         assert!(
-            read["Status"]["EndDateTime"].is_null(),
-            "case {:?}: a session nothing has terminated reports no end instant, got {read:?}",
+            read["Status"]["EndDateTime"].as_f64() > read["Status"]["StartDateTime"].as_f64(),
+            "case {:?}: a session is released after it was started, got {read:?}",
             case.case
         );
         assert_eq!(
@@ -597,8 +603,8 @@ async fn every_session_addressed_operation_refuses_an_unknown_id() {
 
 /// RULE: a terminate asks the session to shut down and reports `TERMINATING` over the span
 /// that teardown is due after; a terminate of a session that is already inactive succeeds
-/// and has no effect; and a terminated session is still read by `GetSession`, no longer
-/// listed by `ListSessions`, and has no executors to report.
+/// and has no effect; and a terminated session is still read by `GetSession`, still listed by
+/// `ListSessions` under the terminal state it reached, and has no executors to report.
 #[tokio::test]
 async fn a_terminate_is_idempotent_and_leaves_the_session_readable() {
     let router = router();
@@ -663,8 +669,11 @@ async fn a_terminate_is_idempotent_and_leaves_the_session_readable() {
     );
     let (_, sessions) = listed(&router, &json!({ "WorkGroup": SPARK_WORK_GROUP })).await;
     assert!(
-        !sessions.iter().any(|(id, _)| id == &session_id),
-        "a terminated session is not in the active listing, got {sessions:?}"
+        sessions
+            .iter()
+            .any(|(id, state)| id == &session_id && state == SESSION_STATE_TERMINATED),
+        "a terminated session is still listed, under the terminal state it reached, got \
+         {sessions:?}"
     );
     let (status, executors) = call(
         &router,
@@ -857,7 +866,7 @@ async fn a_repeated_start_token_answers_the_same_session() {
     );
 }
 
-/// RULE: a session listing reports the workgroup's active sessions newest first, one page of
+/// RULE: a session listing reports the workgroup's sessions newest first, one page of
 /// the requested size at a time, with a token that resumes exactly where the page ended —
 /// and a token this service did not mint for that listing names no page.
 #[tokio::test]

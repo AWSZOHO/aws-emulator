@@ -409,27 +409,22 @@ async fn a_session_reports_busy_exactly_while_a_calculation_of_it_is_in_flight()
 
 /// RULE: a session whose resources are not up reports the state its own lifecycle puts it in,
 /// whatever was submitted into it — nothing is processing on a session that is not running —
-/// and a listing reports the active ones alone.
+/// and an unfiltered listing reports it under that same state.
 #[tokio::test]
 async fn work_on_a_session_does_not_override_its_own_lifecycle() {
     let (engine, router) = engine_and_router();
     given_spark_work_group(&router).await;
 
-    // (case, the lifecycle state the session is seeded at, whether a listing reports it)
+    // (case, the lifecycle state the session is seeded at)
     let rows = [
         (
             "a session still acquiring its resources",
             SESSION_STATE_CREATING,
-            true,
         ),
-        ("a session shutting down", SESSION_STATE_TERMINATING, false),
-        (
-            "a session whose resources are gone",
-            SESSION_STATE_TERMINATED,
-            false,
-        ),
+        ("a session shutting down", SESSION_STATE_TERMINATING),
+        ("a session whose resources are gone", SESSION_STATE_TERMINATED),
     ];
-    for (case, seeded, listed_at_all) in rows {
+    for (case, seeded) in rows {
         let session_id = given_session(&engine, seeded);
         given_calculation(&engine, &session_id, CALCULATION_STATE_RUNNING);
 
@@ -438,11 +433,13 @@ async fn work_on_a_session_does_not_override_its_own_lifecycle() {
             read, seeded,
             "case {case:?}: a session that is not running must report {seeded:?}, got {read:?}"
         );
+        // The listing's state filter is opt-in, so a listing that names no state reports the
+        // session whatever state its own lifecycle put it in.
         let listed = listed_sessions(&router, case, None).await;
         assert_eq!(
-            listed_state(&listed, &session_id).is_some(),
-            listed_at_all,
-            "case {case:?}: expected the listing to report this session: {listed_at_all}, got \
+            listed_state(&listed, &session_id).as_deref(),
+            Some(seeded),
+            "case {case:?}: an unfiltered listing must report {seeded:?} for this session, got \
              {listed:?}"
         );
     }

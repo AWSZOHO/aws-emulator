@@ -64,8 +64,9 @@ use std::time::{Duration, SystemTime};
 use super::*;
 
 use crate::ops::types::{
-    EngineConfiguration, EngineVersion, ExecutorsSummary, MonitoringConfiguration,
-    NotebookSessionSummary, SessionConfiguration, SessionStatus, SessionSummary,
+    EngineConfiguration, EngineVersion, ExecutorsSummary, ManagedLoggingConfiguration,
+    MonitoringConfiguration, NotebookSessionSummary, SessionConfiguration, SessionStatistics,
+    SessionStatus, SessionSummary,
 };
 
 /// The `SessionState` of a session whose resources are still being acquired: "CREATING -
@@ -92,18 +93,83 @@ pub const SESSION_STATE_TERMINATED: &str = "TERMINATED";
 /// The session states that count as ACTIVE.
 ///
 /// `ListSessions` names them: "Lists the sessions in a workgroup that are in an active state
-/// like CREATING, CREATED, IDLE, or BUSY" — so a session in any other state (one shutting
-/// down, one whose resources are gone, or one that ended badly) is no part of that listing,
-/// though `GetSession` still reads it. It is also what a write THROUGH a session asks about
-/// (`UpdateNotebook$SessionId`, `CreatePresignedNotebookUrl`): a session not in one of these
-/// states is running nothing for a caller to work through. A notebook's own listing applies
-/// no such filter; see [`SessionRegistry::notebook_sessions`].
+/// like CREATING, CREATED, IDLE, or BUSY" — the states a session is RUNNING in, as against
+/// one shutting down, one whose resources are gone, or one that ended badly. (Which sessions
+/// that listing reports is decided by its own opt-in `StateFilter` rather than by this set:
+/// a request naming no state reports the workgroup's sessions whatever state each is in.)
+/// This is what a write THROUGH a session asks about (`UpdateNotebook$SessionId`,
+/// `CreatePresignedNotebookUrl`): a session not in one of these states is running nothing for
+/// a caller to work through. A notebook's own listing applies no such filter either; see
+/// [`SessionRegistry::notebook_sessions`].
 pub const ACTIVE_SESSION_STATES: &[&str] = &[
     SESSION_STATE_CREATING,
     SESSION_STATE_CREATED,
     SESSION_STATE_IDLE,
     SESSION_STATE_BUSY,
 ];
+
+/// The reason a session that can take a calculation states for the state it is in.
+///
+/// RECORDED rather than modelled: `SessionStatus$StateChangeReason` is "the reason for the
+/// session state change" and publishes no vocabulary, and this is the sentence a session in
+/// [`SESSION_STATE_IDLE`] states — wholly fixed text, with no variable part, so the reason a
+/// client shows for an idle session is the service's own words rather than an id or an
+/// instant of this run.
+pub const SESSION_IDLE_STATE_REASON: &str = "Session is in idle state";
+
+/// The reason a session whose resources are still being acquired states, worded as
+/// [`SESSION_IDLE_STATE_REASON`] words the state a session that has them reaches: the
+/// sentence states the state the session is in, with the `SessionState` value in lower case
+/// as its one variable part.
+pub const SESSION_CREATING_STATE_REASON: &str = "Session is in creating state";
+
+/// The reason a session occupied by work states; see [`SESSION_CREATING_STATE_REASON`].
+pub const SESSION_BUSY_STATE_REASON: &str = "Session is in busy state";
+
+/// The reason a started session that has taken no work yet states; see
+/// [`SESSION_CREATING_STATE_REASON`].
+pub const SESSION_CREATED_STATE_REASON: &str = "Session is in created state";
+
+/// The reason a session in `state` states for being in it, where nothing has shut the session
+/// down: the sentence that states the state the session is in
+/// ([`SESSION_IDLE_STATE_REASON`] and its neighbours), and `None` for a value this service
+/// does not put a session in.
+pub fn session_state_reason(state: &str) -> Option<&'static str> {
+    match state {
+        SESSION_STATE_CREATING => Some(SESSION_CREATING_STATE_REASON),
+        SESSION_STATE_CREATED => Some(SESSION_CREATED_STATE_REASON),
+        SESSION_STATE_IDLE => Some(SESSION_IDLE_STATE_REASON),
+        SESSION_STATE_BUSY => Some(SESSION_BUSY_STATE_REASON),
+        _ => None,
+    }
+}
+
+/// The reason a session whose shutdown a CALLER asked for states, as a read of that one
+/// session reports it.
+///
+/// The change `SessionStatus$StateChangeReason` gives as its own example ("canceled because
+/// the session was terminated"): a shutdown nobody asked for is the idle window running out
+/// ([`SESSION_IDLE_TIMEOUT_REASON`]), which is the other thing that shuts a session down and
+/// the one a client has to tell apart from this. Fixed text with no variable part.
+pub const SESSION_TERMINATED_ON_REQUEST_REASON: &str = "Session was terminated per request";
+
+/// The same shutdown as a LISTING of the workgroup's sessions states it.
+///
+/// RECORDED behaviour: the sentence a session summary carries for a shutdown a caller asked
+/// for is the listing surface's own wording, which is not the one a read of that single
+/// session states ([`SESSION_TERMINATED_ON_REQUEST_REASON`]) — so the two are stated here
+/// side by side, and each surface projects the reason it reports through the one place its
+/// own wording is named.
+pub const SESSION_TERMINATION_REQUESTED_REASON: &str = "Termination requested by user";
+
+/// The reason a session the CLOCK reclaimed states: the idle window the start configured ran
+/// out ([`SessionRecord::idle_expires_at`]) and nobody asked for the shutdown.
+///
+/// The one shutdown of a session this service performs that no caller asked for, which is
+/// exactly what this member exists to tell apart from one that was asked for
+/// ([`SESSION_TERMINATED_ON_REQUEST_REASON`]). Fixed text with no variable part: the window
+/// itself is reported as `SessionConfiguration$SessionIdleTimeoutInMinutes`.
+pub const SESSION_IDLE_TIMEOUT_REASON: &str = "Session was terminated due to idle timeout";
 
 /// The `EngineConfiguration$AdditionalConfigs` key that binds a session to a notebook: the
 /// key that documentation names, "a key named `NotebookId` to `AdditionalConfigs` that has
@@ -424,19 +490,65 @@ impl SessionRecord {
         SessionStatus {
             start_date_time: Some(reported_time(self.created_at)),
             last_modified_date_time: Some(reported_time(self.state_changed_at(state, now))),
-            // Reported only once the shutdown is complete: a session still shutting down
-            // has not ended yet, and one nobody asked to shut down has no end.
-            end_date_time: (state == SESSION_STATE_TERMINATED)
-                .then(|| self.ended_at(now).map(reported_time))
-                .flatten(),
+            // "The date and time that the session ended": the instant the session's resources
+            // are released, which every session's own record already decides — the shutdown
+            // under way settles at [`Self::ended_at`], and a session nothing has shut down is
+            // released when the idle window its start configured runs out
+            // ([`Self::idle_expires_at`]).
+            end_date_time: Some(reported_time(
+                self.ended_at(now).unwrap_or_else(|| self.idle_expires_at()),
+            )),
             idle_since_date_time: self.idle_since(state).map(reported_time),
             state: Some(state.to_string()),
-            // "The reason for the session state change": Athena states one for a state it
-            // moved the session to on its own, and every state this service derives — the
-            // start's own spans, the caller's shutdown, and the idle window the START asked
-            // for running out — follows from what the request that started the session asked
-            // for rather than from anything that happened to it.
-            state_change_reason: None,
+            state_change_reason: self
+                .state_change_reason(state, now)
+                .map(::std::string::ToString::to_string),
+        }
+    }
+
+    /// "The reason for the session state change" at `now`, for a session reporting `state`, as
+    /// a read of that ONE session states it — and `None` for a state this service states no
+    /// reason for.
+    ///
+    /// The reason follows the state the session is in and WHAT put it there, both of which the
+    /// record's own instants already decide: a session running states the state it is in
+    /// ([`session_state_reason`]), and a session shutting down or shut down states whether a
+    /// caller asked for that shutdown ([`SESSION_TERMINATED_ON_REQUEST_REASON`]) or the idle
+    /// window the start configured ran out with nobody asking
+    /// ([`SESSION_IDLE_TIMEOUT_REASON`]) — which is the distinction this member exists to
+    /// convey.
+    pub fn state_change_reason(&self, state: &str, now: SystemTime) -> Option<&'static str> {
+        if self.shutdown_began_at(now).is_some() {
+            return Some(if self.shutdown_was_asked_for(now) {
+                SESSION_TERMINATED_ON_REQUEST_REASON
+            } else {
+                SESSION_IDLE_TIMEOUT_REASON
+            });
+        }
+        session_state_reason(state)
+    }
+
+    /// The same reason as the LISTING of a workgroup's sessions states it: a shutdown a caller
+    /// asked for is worded as that surface words it
+    /// ([`SESSION_TERMINATION_REQUESTED_REASON`]), and every other reason is the one a read of
+    /// the single session states ([`Self::state_change_reason`]).
+    pub fn listed_state_change_reason(&self, state: &str, now: SystemTime) -> Option<&'static str> {
+        if self.shutdown_was_asked_for(now) {
+            return Some(SESSION_TERMINATION_REQUESTED_REASON);
+        }
+        self.state_change_reason(state, now)
+    }
+
+    /// Whether the shutdown this session is in, at `now`, is one a CALLER asked for rather
+    /// than one the idle window caused.
+    ///
+    /// The shutdown runs from whichever came first ([`Self::shutdown_began_at`]), so a caller
+    /// asked for it exactly when the instant it was asked at is the instant it began — and a
+    /// session reclaimed before anybody asked keeps the clock's own reason.
+    fn shutdown_was_asked_for(&self, now: SystemTime) -> bool {
+        match (self.terminate_requested_at, self.shutdown_began_at(now)) {
+            (Some(asked), Some(began)) => asked <= began,
+            _ => false,
         }
     }
 
@@ -513,7 +625,14 @@ impl SessionRecord {
                 category: None,
             }))),
             notebook_version: self.notebook_version.clone(),
-            status: Some(self.to_session_status(state, now)),
+            status: Some(SessionStatus {
+                // The reason a LISTING words in its own way, every other member of the status
+                // projected by the one place a session's status is projected above.
+                state_change_reason: self
+                    .listed_state_change_reason(state, now)
+                    .map(::std::string::ToString::to_string),
+                ..self.to_session_status(state, now)
+            }),
         }
     }
 
@@ -829,6 +948,44 @@ pub fn session_configuration(
 /// `SessionConfiguration$IdleTimeoutSeconds` carries.
 const SECONDS_PER_MINUTE: i64 = 60;
 
+/// Whether managed log persistence is on for a session neither the start nor its workgroup
+/// configured logging for.
+///
+/// RECORDED behaviour: a Spark session's logs are persisted for it unless something turns
+/// that off, so `ManagedLoggingConfiguration$Enabled` ("enables managed log persistence",
+/// which the model makes required) is what a session carries when no configuration named it.
+pub const SESSION_MANAGED_LOGGING_ENABLED: bool = true;
+
+/// The `MonitoringConfiguration` a session started in `work_group` runs under: "the
+/// configuration settings for managed log persistence, delivering logs to Amazon S3 buckets,
+/// Amazon CloudWatch log groups etc."
+///
+/// Resolved ONCE, when the session is started, and stored on the record beside the rest of
+/// what the session runs under ([`session_configuration`]), so a read reports what the start
+/// resolved rather than re-reading a workgroup that may have changed since. The settings are
+/// the ones the START named, or the workgroup's own where it named none
+/// (`WorkGroupConfiguration$MonitoringConfiguration`), or managed log persistence alone
+/// ([`SESSION_MANAGED_LOGGING_ENABLED`]) where neither named any: every session has logging
+/// settings, so a read reports a structure rather than nothing for a start that configured
+/// none.
+pub fn session_monitoring_configuration(
+    work_group: &WorkGroupRecord,
+    requested: Option<MonitoringConfiguration>,
+) -> MonitoringConfiguration {
+    requested
+        .or_else(|| work_group.configuration.monitoring_configuration.clone())
+        .unwrap_or(MonitoringConfiguration {
+            managed_logging_configuration: Some(ManagedLoggingConfiguration {
+                enabled: SESSION_MANAGED_LOGGING_ENABLED,
+                // "The KMS key ARN to encrypt the logs stored in managed log persistence":
+                // nothing named a key, and managed persistence is Athena's own.
+                kms_key: None,
+            }),
+            cloud_watch_logging_configuration: None,
+            s3_logging_configuration: None,
+        })
+}
+
 /// The tags a session started in `work_group` carries: the workgroup's own, where the start
 /// asked for those to be copied.
 ///
@@ -1003,6 +1160,28 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// projects for the state this store composes for it ([`Self::session_state_at`]).
     pub fn session_status_at(&self, session: &SessionRecord, now: SystemTime) -> SessionStatus {
         session.to_session_status(self.session_state_at(session, now), now)
+    }
+
+    /// The `SessionStatistics` a read of `session` reports at `now`: "contains the DPU
+    /// execution time".
+    ///
+    /// Every session HAS statistics — the structure is what a client reads to report the
+    /// session's data processing unit consumption — and what they carry is the time the work
+    /// submitted into the session really spent: the sum of "the data processing unit execution
+    /// time in milliseconds" of its calculations that have reported one
+    /// ([`CalculationRegistry::session_dpu_execution_millis`]). A session nothing has run in
+    /// has accrued no such time, so the structure carries no duration rather than a zero,
+    /// which would be a duration for work nothing did.
+    pub fn session_statistics_at(
+        &self,
+        session: &SessionRecord,
+        now: SystemTime,
+    ) -> SessionStatistics {
+        SessionStatistics {
+            dpu_execution_in_millis: self
+                .calculations
+                .session_dpu_execution_millis(&session.id, now),
+        }
     }
 
     /// The `SessionSummary` a listing reports `session` by at `now`, carrying that same

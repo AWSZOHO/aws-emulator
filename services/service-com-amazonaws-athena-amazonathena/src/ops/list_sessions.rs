@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSessions
-//! IMPLEMENTED: reports the sessions of the workgroup the request names that are in an
-//! active state — or, where the request filters on a state, the sessions in THAT state —
-//! newest first, one page at a time, each summary projected from the record
-//! `StartSession` persisted. A workgroup that does not run Spark hosts no interactive
-//! session, so a listing addressed to one is refused about its engine version
-//! ([`crate::state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK`]) rather than answered empty.
+//! IMPLEMENTED: reports the sessions of the workgroup the request names — or, where the
+//! request filters on a state, the sessions in THAT state — newest first, one page at a
+//! time, each summary projected from the record `StartSession` persisted. The state filter
+//! is opt-in, so a request that names none reports the workgroup's sessions whatever state
+//! each has reached, the states a session ends in among them. A workgroup that does not run
+//! Spark hosts no interactive session, so a listing addressed to one is refused about its
+//! engine version ([`crate::state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK`]) rather than
+//! answered empty.
 //!
 //! ## Shape of an operation
 //!
@@ -232,16 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // "Lists the sessions in a workgroup that are in an active state like CREATING,
-        // CREATED, IDLE, or BUSY. Newer sessions are listed first": the registry walks the
-        // workgroup's sessions newest first, and a session that has left those states is no
-        // longer listed by a request that names no state — though `GetSession` still reads
-        // it. `StateFilter` is "a filter for a specific session state", and the states it
-        // admits include the ones a session ENDS in, so a request naming one selects the
-        // workgroup's sessions in that state whether it is an active state or not: the
-        // filter decides which sessions a listing reports rather than narrowing the active
-        // ones alone, or a filter naming a terminal state could select nothing at all. The
-        // state each session is weighed by is the one the store composes for it
+        // "A filter for a specific session state" is OPT-IN, so a request that names none
+        // reports the workgroup's sessions whatever state each is in — including the ones a
+        // session ENDS in, which is what lets a client that terminated a session confirm the
+        // terminal state instead of watching the session vanish from the listing. A request
+        // that DOES name a state reports the workgroup's sessions in that state alone. The
+        // registry walks them newest first ("Newer sessions are listed first; older sessions
+        // are listed later"). The state each session is weighed by is the one the store
+        // composes for it
         // (`crate::state::ComAmazonawsAthenaAmazonathenaState::session_state_at`), which is
         // the state the entries themselves carry, so a filter cannot select on one state
         // while the listing reports another.
@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .filter(|record| match input.state_filter.as_deref() {
                 Some(state) => state == store.session_state_at(record, now),
-                None => record.is_active_at(now),
+                None => true,
             })
             .map(|record| store.session_summary_at(record, now))
             .collect();

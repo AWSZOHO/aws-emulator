@@ -269,16 +269,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its retry describes a different one. The session the token holds is answered with
         // for as long as the registry holds it, whatever lifecycle state it has reached.
         let now = ::std::time::SystemTime::now();
+        // The Region the call was signed for, which is the Region the ARN of a resource this
+        // endpoint serves carries (`crate::state::authorization::region_from_request`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
         let minted = input
             .client_request_token
             .as_deref()
             .and_then(|token| store.sessions.session_of_token(token))
-            .map(|session| (session.id.clone(), store.session_state_at(session, now)));
+            .map(|session| {
+                (
+                    session.id.clone(),
+                    store.session_state_at(session, now),
+                    session.arn(&region),
+                )
+            });
 
         // A session runs in a workgroup, so one this account does not hold in the Region the
         // call was signed for runs none: a workgroup exists only in the Region it was created
         // in (`crate::state::work_groups`).
-        let region = crate::state::authorization::region_from_request(ctx.parts());
         if !store.holds_work_group(&region, &input.work_group) {
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         }
@@ -321,10 +329,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered with that session and starts nothing further — no id is minted and no
         // record is written for it, so what the repeat carries changes nothing about the
         // session it is answered with.
-        if let Some((minted_id, minted_state)) = minted {
+        if let Some((minted_id, minted_state, minted_arn)) = minted {
             return Ok(StartSessionOutput {
                 session_id: Some(minted_id),
                 state: Some(minted_state.to_string()),
+                // The ARN of that same session, so a repeat is answered with every value the
+                // start that minted it answered with.
+                session_arn: Some(minted_arn),
             });
         }
 
@@ -351,7 +362,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.notebook_version = input.notebook_version;
         record.engine_version = selected_engine_version;
         record.engine_configuration = Some(input.engine_configuration);
-        record.monitoring_configuration = input.monitoring_configuration;
+        // "Contains the configuration settings for managed log persistence, delivering logs
+        // to Amazon S3 buckets, Amazon CloudWatch log groups etc.", resolved ONCE here from
+        // the request and the workgroup the session runs in
+        // (`crate::state::session_monitoring_configuration`), so a read reports the settings
+        // the session was started under rather than re-reading a workgroup that may have
+        // changed since.
+        record.monitoring_configuration = Some(crate::state::session_monitoring_configuration(
+            &work_group,
+            input.monitoring_configuration,
+        ));
         record.configuration = crate::state::session_configuration(
             &work_group,
             input.execution_role,
@@ -366,6 +386,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let session_id = record.id.clone();
         let started_state = record.state_at(now).to_string();
+        let session_arn = record.arn(&region);
         store.sessions.insert(record);
 
         Ok(StartSessionOutput {
@@ -373,6 +394,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The state the stored instants put the session in, not a state written beside
             // them: the same answer a read taken in this instant reports.
             state: Some(started_state),
+            // The ARN of the session this start assigned, which is what every later read of
+            // it reports too (`crate::state::SessionRecord::arn`).
+            session_arn: Some(session_arn),
         })
     }
 }

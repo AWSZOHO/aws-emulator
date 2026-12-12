@@ -26,12 +26,38 @@ pub struct StartSessionInput {
     pub copy_work_group_tags: Option<bool>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.athena#StartSessionResponse")]
+/// What `StartSession` answers with: the modelled members, plus the ARN of the session it
+/// started.
+///
+/// Member set and order from
+/// `smithy_query(query="shape", shape="com.amazonaws.athena#StartSessionResponse")`, plus the
+/// trailing `SessionARN`, which is RECORDED BEHAVIOUR rather than modelled (see
+/// [`crate::state::SessionRecord::arn`] for the form, and `types::recorded_member_wire` for
+/// why the shape is hand-written rather than derived).
 #[derive(Debug, Clone, Default)]
 pub struct StartSessionOutput {
     pub session_id: Option<String>,
     pub state: Option<String>,
+    pub session_arn: Option<String>,
 }
+
+ath_schema_and_codec!(
+    StartSessionOutput,
+    START_SESSION_OUTPUT_SCHEMA,
+    "com.amazonaws.athena#StartSessionResponse",
+    "com.amazonaws.athena",
+    "StartSessionResponse",
+    (M_SESSION_ID, session_id, "SessionId", 0, opt, string),
+    (M_STATE, state, "State", 1, opt, string),
+    (
+        M_SESSION_ARN,
+        session_arn,
+        "SessionARN",
+        2,
+        out,
+        recorded(string)
+    ),
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#SessionAlreadyExistsException")]
 #[derive(Debug, Clone, Default)]

@@ -30,7 +30,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     self, SessionRecord, EXECUTOR_STATE_REGISTERED, EXECUTOR_STATE_TERMINATED,
     MAX_SESSION_IDLE_TIMEOUT_MINUTES, PYSPARK_ENGINE_VERSION, SESSION_CREATION,
-    SESSION_STATE_IDLE, SESSION_STATE_TERMINATED, SESSION_STATE_TERMINATING, SESSION_TERMINATION,
+    SESSION_IDLE_TIMEOUT_REASON, SESSION_STATE_CREATED, SESSION_STATE_IDLE,
+    SESSION_STATE_TERMINATED, SESSION_STATE_TERMINATING, SESSION_TERMINATION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -121,15 +122,22 @@ async fn session_status(router: &MultiServiceRouter, session_id: &str) -> Value 
     body["Status"].clone()
 }
 
-/// Whether the workgroup's own listing — the one that reports its ACTIVE sessions — holds
-/// `session_id`.
-async fn in_active_listing(router: &MultiServiceRouter, session_id: &str) -> bool {
-    let (status, body) = call(
-        router,
-        "ListSessions",
-        &json!({ "WorkGroup": WORK_GROUP, "MaxResults": 50 }),
-    )
-    .await;
+/// Whether the workgroup's own listing holds `session_id`, under `state_filter` where the
+/// request names one.
+///
+/// `ListSessionsInput$StateFilter` is opt-in, so a request naming no state reports the
+/// workgroup's sessions whatever state each is in; a request naming one reports the sessions
+/// in that state alone.
+async fn is_listed(
+    router: &MultiServiceRouter,
+    session_id: &str,
+    state_filter: Option<&str>,
+) -> bool {
+    let mut request = json!({ "WorkGroup": WORK_GROUP, "MaxResults": 50 });
+    if let (Some(members), Some(state)) = (request.as_object_mut(), state_filter) {
+        members.insert("StateFilter".to_string(), json!(state));
+    }
+    let (status, body) = call(router, "ListSessions", &request).await;
     assert_eq!(
         status, 200,
         "the workgroup's sessions must be listable, got {status} with {body:?}"
@@ -196,7 +204,10 @@ async fn a_session_left_idle_its_whole_window_is_reclaimed() {
                 Some(expected),
                 "case {case:?} {point:?}: GetSession and GetSessionStatus must agree"
             );
-            // A reclaimed session is in no ACTIVE listing, and reports when it ended.
+            // A reclaimed session reports when it ended and the reason the clock reclaimed
+            // it, and it stays listed: the listing's state filter is opt-in, so an unfiltered
+            // listing reports the session whatever state it has reached, and a filtered one
+            // reports it under exactly the state it is in.
             let status = session_status(&router, &id).await;
             if expected == SESSION_STATE_TERMINATED {
                 assert!(
@@ -205,10 +216,27 @@ async fn a_session_left_idle_its_whole_window_is_reclaimed() {
                      {status:?}"
                 );
             }
-            assert_eq!(
-                in_active_listing(&router, &id).await,
-                expected == SESSION_STATE_IDLE,
-                "case {case:?} {point:?}: the active listing holds exactly the live session"
+            if expected != SESSION_STATE_IDLE {
+                assert_eq!(
+                    status["StateChangeReason"].as_str(),
+                    Some(SESSION_IDLE_TIMEOUT_REASON),
+                    "case {case:?} {point:?}: a session the clock reclaimed states that \
+                     reason, got {status:?}"
+                );
+            }
+            assert!(
+                is_listed(&router, &id, None).await,
+                "case {case:?} {point:?}: an unfiltered listing reports the session whatever \
+                 state it has reached"
+            );
+            assert!(
+                is_listed(&router, &id, Some(expected)).await,
+                "case {case:?} {point:?}: a listing filtered on {expected} reports it"
+            );
+            assert!(
+                !is_listed(&router, &id, Some(SESSION_STATE_CREATED)).await,
+                "case {case:?} {point:?}: a listing filtered on a state it is not in reports \
+                 it not at all"
             );
         }
     }

@@ -158,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The character constraint the service applies to a `SessionId`, measured before the
         // id is resolved against anything this account holds
@@ -175,6 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
+        // The Region the call was signed for, which is the Region the ARN of a resource this
+        // endpoint serves carries (`crate::state::authorization::region_from_request`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
         // A read: nothing below writes the store. The state the session is in follows from
         // the instants its record already holds, so reporting it moves nothing on.
         let store = session_state.lock();
@@ -196,10 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             monitoring_configuration: session.monitoring_configuration.clone(),
             session_configuration: Some(session.configuration.clone()),
             status: Some(store.session_status_at(session, now)),
-            // "Contains the DPU execution time" of the session's calculations. Nothing has
-            // run one on this session, so there is no execution time to report: a zero here
-            // would be a duration for work nothing did.
-            statistics: None,
+            // "Contains the DPU execution time" of the session's calculations: the structure
+            // every session has, carrying the time the work submitted into this one really
+            // spent and no duration at all while nothing has run in it
+            // (`crate::state::ComAmazonawsAthenaAmazonathenaState::session_statistics_at`).
+            statistics: Some(store.session_statistics_at(session, now)),
+            // The ARN that addresses this session, projected from the record
+            // (`crate::state::SessionRecord::arn`) rather than from anything the read carried.
+            session_arn: Some(session.arn(&region)),
         })
     }
 }

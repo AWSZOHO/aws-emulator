@@ -286,6 +286,33 @@ pub fn session_dashboard_url(
 }
 
 impl SessionRecord {
+    /// The Amazon Resource Name that addresses this session, in `region`.
+    ///
+    /// RECORDED behaviour rather than modelled — no response member of this API declares a
+    /// session ARN — and the form is the WORKGROUP-SCOPED one this service already reads an
+    /// ARN naming a session by ([`session_arn_reference`]): the workgroup the session belongs
+    /// to and then the session's own id, under this service's own namespace
+    /// ([`authorization::ACTION_PREFIX`]) and the canonical account id every generated
+    /// emulator presents ([`::engine::emulator_arn`]). So the ARN a response hands a client
+    /// is one this service's own ARN-addressed operations resolve back to this session.
+    ///
+    /// Everything but the Region is projected from the record, and the Region is the one the
+    /// call was signed for ([`authorization::region_from_request`]) — the same Region the ARN
+    /// of the workgroup an action is authorized against carries
+    /// ([`authorization::work_group_arn`]) — because an Athena session is a regional resource
+    /// of the endpoint that serves it.
+    #[must_use]
+    pub fn arn(&self, region: &str) -> String {
+        ::engine::emulator_arn(
+            authorization::ACTION_PREFIX,
+            region,
+            &format!(
+                "{WORK_GROUP_RESOURCE_TYPE}/{}/{SESSION_RESOURCE_TYPE}/{}",
+                self.work_group, self.id
+            ),
+        )
+    }
+
     /// Which of the two interfaces this session serves at `now`: the live one while its
     /// resources are running, the persistent one once they are gone.
     #[must_use]

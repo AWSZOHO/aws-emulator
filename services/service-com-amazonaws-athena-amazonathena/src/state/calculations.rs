@@ -527,6 +527,32 @@ impl CalculationRegistry {
             .collect()
     }
 
+    /// The data processing unit time the calculations of the session `session_id` have
+    /// accrued by `now`, or `None` where none of them has reported any.
+    ///
+    /// The session-level counterpart of one calculation's own measurement: "the data
+    /// processing unit execution time for a session in milliseconds"
+    /// (`SessionStatistics$DpuExecutionInMillis`) is the time the work submitted into that
+    /// session spent, so it is summed from the calculations whose statistics are available
+    /// ([`CalculationRecord::to_statistics`]) rather than measured a second way — a session
+    /// and its calculations cannot come to report different consumption. A session nothing has
+    /// run in, and one whose calculations are all still in flight, have accrued nothing.
+    pub fn session_dpu_execution_millis(
+        &self,
+        session_id: &str,
+        now: SystemTime,
+    ) -> Option<i64> {
+        let measured: Vec<i64> = self
+            .calculations
+            .values()
+            .filter(|record| record.session_id == session_id)
+            .filter_map(|record| record.to_statistics(now))
+            .filter_map(|statistics| statistics.dpu_execution_in_millis)
+            .collect();
+        (!measured.is_empty())
+            .then(|| measured.iter().fold(0i64, |total, one| total.saturating_add(*one)))
+    }
+
     /// Whether work OCCUPIES the session `session_id` at `now`: a calculation submitted into
     /// that session which has not reached a terminal state.
     ///

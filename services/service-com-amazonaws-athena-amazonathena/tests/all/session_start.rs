@@ -36,8 +36,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     self, ACTIVE_SESSION_STATES, DEFAULT_WORK_GROUP, ERROR_CODE_INVALID_INPUT,
     ERROR_CODE_NOTEBOOK_NOT_FOUND, NOTEBOOK_ID_CONFIG, NOTEBOOK_TYPE_IPYNB,
-    PYSPARK_ENGINE_VERSION, SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
-    SESSION_STATE_TERMINATING,
+    PYSPARK_ENGINE_VERSION, SESSION_MANAGED_LOGGING_ENABLED, SESSION_STATE_IDLE,
+    SESSION_STATE_TERMINATED, SESSION_STATE_TERMINATING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -329,10 +329,25 @@ async fn a_started_session_reads_back_what_the_start_persisted() {
             "case {case:?}: the read reports the notebook version the start carried, got \
              {found:?}"
         );
-        assert_eq!(
-            found["MonitoringConfiguration"], request["MonitoringConfiguration"],
-            "case {case:?}: the read reports the log delivery the start carried, got {found:?}"
-        );
+        // The log delivery the start carried is reported back as it carried it. A start that
+        // configured none runs under the settings the session was resolved with instead:
+        // every session has log-delivery settings, so the read reports a structure rather
+        // than nothing.
+        if request["MonitoringConfiguration"].is_null() {
+            assert_eq!(
+                found["MonitoringConfiguration"]["ManagedLoggingConfiguration"]["Enabled"]
+                    .as_bool(),
+                Some(SESSION_MANAGED_LOGGING_ENABLED),
+                "case {case:?}: a start that configured no log delivery runs under managed log \
+                 persistence, got {found:?}"
+            );
+        } else {
+            assert_eq!(
+                found["MonitoringConfiguration"], request["MonitoringConfiguration"],
+                "case {case:?}: the read reports the log delivery the start carried, got \
+                 {found:?}"
+            );
+        }
         // The engine version is the one the WORKGROUP selected: the engine the session's
         // calculations run on, not anything the start chose.
         assert_eq!(
@@ -402,11 +417,15 @@ async fn a_started_session_reads_back_what_the_start_persisted() {
              {status_member:?}"
         );
         assert!(
-            status_member["EndDateTime"].is_null(),
-            "case {case:?}: a session nothing shut down has not ended, got {status_member:?}"
+            status_member["EndDateTime"].as_f64() > status_member["StartDateTime"].as_f64(),
+            "case {case:?}: a session is released after it was started, got {status_member:?}"
         );
-        assert!(
-            found["Statistics"].is_null(),
+        // "Contains the DPU execution time": no calculation has run in this session, so the
+        // structure carries no duration — a zero would be a duration for work nothing did —
+        // but it IS reported, because every session has statistics to read.
+        assert_eq!(
+            found["Statistics"],
+            json!({}),
             "case {case:?}: a session no calculation ran on reports no DPU execution time, \
              got {found:?}"
         );
@@ -999,21 +1018,18 @@ async fn a_reused_client_request_token_answers_with_the_session_it_minted() {
         "case \"a repeat after the session ended\": expected the ended session back, got \
          {status} with {after_end:?}"
     );
-    // "Lists the sessions in a workgroup that are in an active state": the ended session has
-    // left those states, so a listing that names no state reports none of the workgroup's
-    // sessions — and the repeat started nothing to report either. A listing FILTERED on a
-    // state reports the sessions in that state, so the ended session is reported under the
-    // state it ended in and under no other. The rows differ along which state is named:
-    // the one the session is in, the one it passed through, the one it ran in, and none at
-    // all.
+    // "A filter for a specific session state" is opt-in: a listing that names no state
+    // reports the workgroup's sessions whatever state each has reached, so the ended session
+    // is still reported — and the repeat started nothing to report beside it. A listing
+    // FILTERED on a state reports the sessions in that state, so the ended session is reported
+    // under the state it ended in and under no other. The rows differ along which state is
+    // named: the one the session is in, the one it passed through, the one it ran in, and none
+    // at all.
     let filters: [(Option<&str>, Vec<String>); 4] = [
-        (
-            Some(SESSION_STATE_TERMINATED),
-            vec![first_id.clone()],
-        ),
+        (Some(SESSION_STATE_TERMINATED), vec![first_id.clone()]),
         (Some(SESSION_STATE_TERMINATING), Vec::new()),
         (Some(SESSION_STATE_IDLE), Vec::new()),
-        (None, Vec::new()),
+        (None, vec![first_id.clone()]),
     ];
     for (state_filter, expected) in &filters {
         let case = format!("a listing after the session ended, filtered on {state_filter:?}");

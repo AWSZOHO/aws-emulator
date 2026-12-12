@@ -133,7 +133,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // No IAM decision here, for the reason `GetSession` states: an Athena action is
         // scoped by the WORKGROUP the request names, and a session-addressed request names
@@ -158,6 +158,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // session neither moves it on nor holds it back.
         let store = state.lock();
         let now = ::std::time::SystemTime::now();
+        // The Region the call was signed for, which is the Region the ARN of a resource this
+        // endpoint serves carries (`crate::state::authorization::region_from_request`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
 
         // The same refusal every session-addressed request this service will not act on
         // answers with, stating nothing about whether a session has that id
@@ -169,6 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetSessionStatusOutput {
             session_id: Some(record.id.clone()),
             status: Some(store.session_status_at(record, now)),
+            // The same ARN `GetSession` reports for this session, projected from the record
+            // by the one place it is composed (`crate::state::SessionRecord::arn`).
+            session_arn: Some(record.arn(&region)),
         })
     }
 }

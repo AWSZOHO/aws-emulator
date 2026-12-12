@@ -12,9 +12,10 @@
 //! alike — and it is still never zero, so the state a session passes through on the way
 //! ("TERMINATING - The session is in the process of shutting down") is observable both in the
 //! answer the terminate gives and in a read made straight after it. Everything that follows
-//! from the shutdown being complete follows with it: `SessionStatus$EndDateTime` ("The date and
-//! time that the session ended") and the roster `ListExecutors` reports settling to the
-//! terminal state the session's executors reached.
+//! from the shutdown being complete follows with it: the roster `ListExecutors` reports
+//! settling to the terminal state the session's executors reached, and
+//! `SessionStatus$EndDateTime` ("The date and time that the session ended") reporting the end
+//! the record holds from the moment the shutdown began.
 //!
 //! Each rule is asserted over a TABLE rather than one session: the rows differ along what the
 //! rule generalises over — which of the two things began the shutdown, how far into it the
@@ -33,8 +34,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     self, SessionRecord, EXECUTOR_STATE_TERMINATED, EXECUTOR_STATE_TERMINATING,
-    PYSPARK_ENGINE_VERSION, SESSION_CREATION, SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
-    SESSION_STATE_TERMINATING, SESSION_TERMINATION,
+    PYSPARK_ENGINE_VERSION, SESSION_CREATION, SESSION_IDLE_TIMEOUT_REASON, SESSION_STATE_IDLE,
+    SESSION_STATE_TERMINATED, SESSION_STATE_TERMINATING, SESSION_TERMINATED_ON_REQUEST_REASON,
+    SESSION_TERMINATION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -223,9 +225,12 @@ async fn roster(router: &MultiServiceRouter, case: &str, session_id: &str) -> Ve
         .collect()
 }
 
-/// Whether the workgroup's own listing — the one that reports its ACTIVE sessions — holds
-/// `session_id`.
-async fn in_active_listing(router: &MultiServiceRouter, case: &str, session_id: &str) -> bool {
+/// Whether the workgroup's own listing holds `session_id`.
+///
+/// The listing's `StateFilter` is opt-in, so a request that names no state reports the
+/// workgroup's sessions whatever state each has reached — a session on its way out among
+/// them.
+async fn is_listed(router: &MultiServiceRouter, case: &str, session_id: &str) -> bool {
     let (status, body) = call(
         router,
         "ListSessions",
@@ -329,12 +334,24 @@ async fn a_shutdown_completes_inside_the_window_a_teardown_caller_has() {
             Some(expected),
             "case {case:?}: GetSession and GetSessionStatus must report the same state"
         );
-        // A session reports when it ended exactly once its shutdown is complete.
+        // A session reports when it ended from the moment its shutdown began: the instant
+        // that shutdown settles at is the end the record holds either way.
         let ended = expected == SESSION_STATE_TERMINATED;
-        assert_eq!(
+        assert!(
             status["EndDateTime"].as_f64().is_some(),
-            ended,
-            "case {case:?}: a session reports when it ended only once it has, got {status:?}"
+            "case {case:?}: a session whose shutdown has begun reports the end it holds, got \
+             {status:?}"
+        );
+        // And the reason follows WHAT shut it down: the caller that asked, or the idle window
+        // that ran out with nobody asking.
+        assert_eq!(
+            status["StateChangeReason"].as_str(),
+            Some(if asked {
+                SESSION_TERMINATED_ON_REQUEST_REASON
+            } else {
+                SESSION_IDLE_TIMEOUT_REASON
+            }),
+            "case {case:?}: expected the reason the shutdown's own cause states, got {status:?}"
         );
         // And its executors go with it: shutting down while the shutdown is due, gone — with
         // the instant they were terminated — once it is complete.
@@ -352,8 +369,8 @@ async fn a_shutdown_completes_inside_the_window_a_teardown_caller_has() {
             "case {case:?}: expected the coordinator {expected_roster:?}, got {reported:?}"
         );
         assert!(
-            !in_active_listing(&router, case, &id).await,
-            "case {case:?}: a session on its way out is in no active listing"
+            is_listed(&router, case, &id).await,
+            "case {case:?}: a session on its way out is still listed, under the state it is in"
         );
     }
 }
