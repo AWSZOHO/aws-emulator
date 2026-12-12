@@ -1,0 +1,690 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: ec2-catalog-describe-instance-types-r9g-z1d
+Issue-Step: task#1
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: ec2-catalog-describe-instance-types-r9g-z1d ec2-catalog-describe-instance-types-m6i-r4 ec2-catalog-describe-vpc-endpoint-services
+Issue-Shape-Id: com.amazonaws.ec2#AmazonEC2
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.12xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.16xlarge"].vCpuInfo.validCores.item[*]
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.24xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.2xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.efaInfo.maximumEfaInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.48xlarge"].vCpuInfo.validCores.item[*]
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.4xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.8xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].nitroEnclavesSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.large"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.medium"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].autoRecoverySupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.efaInfo.maximumEfaInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.flexibleEnaQueuesSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].phcSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.metal-48xl"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="r9g.xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.12xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.16xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.24xlarge"].vCpuInfo.validCores.item[*]
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].hibernationSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].instanceStorageInfo.totalSizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.2xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.32xlarge"].vCpuInfo.validCores.item[*]
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.efaInfo
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.efaSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.interfaceTypeSet.item
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.48xlarge"].vCpuInfo.validCores.item[*]
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].hibernationSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.4xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].hibernationSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.8xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.efaInfo
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.efaSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.interfaceTypeSet.item
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.96xlarge"].vCpuInfo.validCores.item[*]
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].hibernationSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.large"].rebootMigrationSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.efaInfo
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.efaSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.flexibleEnaQueuesSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.interfaceTypeSet.item
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].phcSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-48xl"].supportedBootModes.item
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].ebsInfo.ebsOptimizedInfo.baselineIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].instanceStorageInfo.disks.item.count
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].instanceStorageInfo.disks.item.sizeInGB
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.efaInfo
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.efaSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.flexibleEnaQueuesSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.defaultEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.interfaceTypeSet.item
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.maximumNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].phcSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.metal-96xl"].supportedBootModes.item
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].ebsInfo.attachmentLimitType
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].ebsInfo.ebsOptimizedInfo.baselineThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].ebsInfo.ebsOptimizedInfo.maximumBandwidthInMbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].ebsInfo.ebsOptimizedInfo.maximumIops
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].ebsInfo.ebsOptimizedInfo.maximumThroughputInMBps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].ebsInfo.maximumEbsAttachments
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].hibernationSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.bandwidthWeightings
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.enaSrdSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.ipv4AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.ipv4AddressesPerSecondaryInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.ipv6AddressesPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.networkCards.item.baselineBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.networkCards.item.maximumEnaQueueCount
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.networkCards.item.maximumEnaQueueCountPerInterface
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.networkCards.item.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.networkCards.item.peakBandwidthInGbps
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.networkPerformance
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.secondaryNetworkSupported
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].networkInfo.trafficMirroringSupport
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].processorInfo.supportedFeatures
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].processorInfo.sustainedClockSpeedInGhz
+Issue-Key: ec2|DescribeInstanceTypes|2xx->2xx|$.DescribeInstanceTypesResponse.instanceTypeSet.item[instanceType="m8id.xlarge"].rebootMigrationSupport
+Issue-Key: ec2|DescribeVpcEndpointServices|2xx->2xx|$.DescribeVpcEndpointServicesResponse.serviceDetailSet.item.privateDnsNameSet.item[*].privateDnsName
+Issue-Key: ec2|DescribeVpcEndpointServices|2xx->2xx|$.DescribeVpcEndpointServicesResponse.serviceDetailSet.item[*]
+Issue-Key: ec2|DescribeVpcEndpointServices|2xx->2xx|$.DescribeVpcEndpointServicesResponse.serviceDetailSet.item[*].privateDnsNameSet.item[*].privateDnsName
+Issue-Key: ec2|DescribeVpcEndpointServices|2xx->2xx|$.DescribeVpcEndpointServicesResponse.serviceNameSet.item[*]
+Issue-Related: 20261109T225653Z-ec2-catalog-pages-r9g-z1d-and-vt1-plus.md
+Issue-Related: 20261207T145149Z-ec2-describevpcendpointservices-answers-a-non-aws-dns-suffix.md
+Issue-Related: 20261212T010916Z-ec2-published-reference-data-catalogs-serve-synthesized-prefix.md
+Issue-Finder-Service: com.amazonaws.ec2#AmazonEC2
+Issue-Trace-Services: com.amazonaws.ec2#AmazonEC2
+Issue-Commit: 3b7c711ea3c84de7eb8a63cbf62a2cbd7de6a0aa
+
+# ec2 reference catalogs for instance types and endpoint services still answer derived rows
+
+> _Note: this issue was identified against the code base at commit `3b7c711ea3c84de7eb8a63cbf62a2cbd7de6a0aa`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeInstanceTypes
+
+## Description
+This bundle carries 3 net-new causes, all in ec2's static (published) reference data. Every one is a 200/200 body divergence: the emulator answers the operation, but the rows it serves are computed from the resource's NAME rather than read from the catalog AWS publishes. Related open issues exist for neighbouring pages (20261203T142704Z-ec2-describeinstancetypes-m6i-r4-page-rows-are-synthesized.md, 20261207T145149Z-ec2-describeinstancetypes-serves-wrong-instance-type-catalog-attributes.md, 20261207T145149Z-ec2-describevpcendpointservices-answers-a-non-aws-dns-suffix.md, 20261202T035921Z-ec2-interface-vpc-endpoint-dnsentryset-adds-unrequested-fips-names.md); NONE of them carries the replay keys below, so these three causes are unrun and uncovered by them.
+
+Cause 1 of 3: DescribeInstanceTypes, r9g/z1d page (fixture ec2-catalog-describe-instance-types-r9g-z1d, step task#1).
+AWS: Smithy ec2#DescribeInstanceTypes -> InstanceTypeInfo. EbsInfo.EbsOptimizedInfo (BaselineBandwidthInMbps/BaselineIops/BaselineThroughputInMBps/MaximumBandwidthInMbps/MaximumIops/MaximumThroughputInMBps), NetworkInfo (Ipv4AddressesPerInterface, Ipv6AddressesPerInterface, MaximumNetworkInterfaces, EnaSrdSupported, NetworkCards[].{BaselineBandwidthInGbps,PeakBandwidthInGbps,NetworkPerformance,MaximumNetworkInterfaces,DefaultEnaQueueCountPerInterface,MaximumEnaQueueCount,MaximumEnaQueueCountPerInterface,AdditionalFlexibleNetworkInterfaces}) and ProcessorInfo.SustainedClockSpeedInGhz are per-instance-type FACTS published by EC2, not functions of the size suffix. Recorded behavior pins the published values for this page.
+Emulator: for r9g.medium it returns baselineBandwidthInMbps 287 (AWS 380), baselineIops 1500 (2500), baselineThroughputInMBps 35.875 (47.5), maximumBandwidthInMbps 4750 (12000), maximumIops 18750 (48000), maximumThroughputInMBps 593.75 (1500.0), enaSrdSupported true (false), ipv4AddressesPerInterface 6 (20), ipv6AddressesPerInterface 6 (20), maximumNetworkInterfaces 3 (2), and omits networkCards.item.additionalFlexibleNetworkInterfaces entirely. The same per-field pattern repeats across r9g.2xlarge/12xlarge/16xlarge/24xlarge/48xlarge and z1d, including collapsed vCpuInfo.validCores lists and wrong maximumEbsAttachments / efaInfo.maximumEfaInterfaces.
+Why: a client that sizes an ENI pool, an EFA cluster or an EBS-throughput budget from DescribeInstanceTypes gets numbers that no EC2 instance type has. Capacity planners, Terraform/CDK instance-type selectors and autoscaling validators all compute the wrong answer and never see an error.
+Fix: the instance-type catalog data behind the DescribeInstanceTypes handler - the per-type attribute table must be seeded from AWS's published catalog instead of being derived from the type name/size.
+
+Cause 2 of 3: DescribeInstanceTypes, m6i-r4 page / m8id family (fixture ec2-catalog-describe-instance-types-m6i-r4, step task#19).
+AWS: same shape as above, plus InstanceTypeInfo.HibernationSupported, EbsInfo.AttachmentLimitType, EbsInfo.MaximumEbsAttachments, NetworkInfo.BandwidthWeightings, NetworkInfo.ConnectionTrackingConfiguration.DefaultTcpEstablishedTimeout, InstanceStorageInfo.Disks[].{Count,SizeInGB}, ProcessorInfo.SupportedFeatures, RebootMigrationSupport, NetworkInfo.TrafficMirroringSupport and SecondaryNetworkSupported - all published per type.
+Emulator: for m8id.4xlarge it returns ebsInfo.attachmentLimitType 'shared' (AWS 'dedicated'), maximumEbsAttachments 26 (32), hibernationSupported true (false), baselineBandwidthInMbps 4600 (5000), baselineIops 18750 (20000), baselineThroughputInMBps 575.0 (625.0), maximumBandwidthInMbps 4750 (10000), maximumIops 18750 (40000), maximumThroughputInMBps 593.75 (1250.0), omits networkInfo.bandwidthWeightings (AWS ['default','ebs-1','vpc-1']) and reports connectionTrackingConfiguration.defaultTcpEstablishedTimeout 432000 (350). The same fields diverge for m8id.2xlarge/12xlarge/16xlarge/24xlarge/32xlarge, and validCores is collapsed.
+Why: identical client impact to cause 1, and additionally hibernationSupported=true invites a client to request hibernation on a type that does not support it, which AWS would refuse.
+Fix: same component as cause 1 (instance-type catalog table + its EBS/network/processor derivation), but these rows are a different page and are not exercised by cause 1's step.
+
+Cause 3 of 3: DescribeVpcEndpointServices (fixture ec2-catalog-describe-vpc-endpoint-services, steps task#1, task#4, task#16, task#20, task#21, task#22, task#36).
+AWS: Smithy ec2#DescribeVpcEndpointServices -> ServiceDetail{ServiceName, ServiceId, PrivateDnsName, PrivateDnsNames[].PrivateDnsName, BaseEndpointDnsNames[], SupportedIpAddressTypes[], AcceptanceRequired, ...} and the parallel ServiceNames list. Which private DNS names and which IP address types a service publishes is per-service published data; a FIPS alias exists only for services that actually publish one, and a service's row must be the row for the serviceName the filter asked for.
+Emulator: it synthesizes a fixed four-name private DNS fan-out (<svc>.<region>.amazonaws.com, <svc>.<region>.api.aws, <svc>-fips.<region>.amazonaws.com, <svc>-fips.<region>.api.aws) and a fixed supportedIpAddressTypeSet ['ipv4','ipv6'] for every service. Recorded: aws.api.us-west-2.kafka-api publishes ONE private DNS name (kafka-api.us-west-2.api.aws) - the emulator adds kafka-api-fips.us-west-2.api.aws; com.amazonaws.us-west-2.xray publishes TWO - the emulator adds xray-fips.us-west-2.amazonaws.com and xray-fips.us-west-2.api.aws; com.amazonaws.us-west-2.finspace publishes one private DNS name and supportedIpAddressTypeSet 'ipv4' only - the emulator returns four names and ['ipv4','ipv6']. The catalog is also mis-indexed: a page whose first expected row is com.amazonaws.us-west-2.gamelift comes back as com.amazonaws.us-west-2.geo (serviceDetailSet rows and serviceNameSet entries shifted), and every serviceId is a freshly minted vpce-svc-<hex> rather than the service's catalog id.
+Why: a client that resolves an interface endpoint's private DNS, or that enables an endpoint by serviceName, is told a FIPS hostname and an IPv6 address type that the service does not offer, and - because the rows are shifted - can be handed a different service's detail row than the one it filtered for. The follow-on CreateVpcEndpoint call then targets the wrong service.
+Fix: the DescribeVpcEndpointServices handler's endpoint-service catalog (its private-DNS-name and supported-IP-address-type derivation, and the serviceName -> row lookup/order used to build serviceDetailSet and serviceNameSet). Generated serviceId VALUES are per-environment and are not part of this requirement; the row-to-serviceName binding is.
+
+## Evidence
+Cause 1 - fixture ec2-catalog-describe-instance-types-r9g-z1d step task#1, DescribeInstanceTypes, expected 200 / actual 200, body diverges:
+  item[instanceType="r9g.medium"].ebsInfo.ebsOptimizedInfo.baselineBandwidthInMbps: expected '380', got '287'
+  ...baselineIops: expected '2500', got '1500'
+  ...baselineThroughputInMBps: expected '47.5', got '35.875'
+  ...maximumBandwidthInMbps: expected '12000', got '4750'
+  ...maximumIops: expected '48000', got '18750'
+  ...maximumThroughputInMBps: expected '1500.0', got '593.75'
+  networkInfo.enaSrdSupported: expected 'false', got 'true'
+  networkInfo.ipv4AddressesPerInterface: expected '20', got '6'
+  networkInfo.ipv6AddressesPerInterface: expected '20', got '6'
+  networkInfo.maximumNetworkInterfaces: expected '2', got '3'
+  networkInfo.networkCards.item.additionalFlexibleNetworkInterfaces: expected '0', got None (member absent)
+  (same key set repeats for r9g.2xlarge/12xlarge/16xlarge/24xlarge/48xlarge and z1d)
+
+Cause 2 - fixture ec2-catalog-describe-instance-types-m6i-r4 step task#19, DescribeInstanceTypes, expected 200 / actual 200:
+  item[instanceType="m8id.4xlarge"].ebsInfo.attachmentLimitType: expected 'dedicated', got 'shared'
+  ...ebsOptimizedInfo.baselineBandwidthInMbps: expected '5000', got '4600'
+  ...ebsOptimizedInfo.baselineIops: expected '20000', got '18750'
+  ...ebsOptimizedInfo.baselineThroughputInMBps: expected '625.0', got '575.0'
+  ...ebsOptimizedInfo.maximumBandwidthInMbps: expected '10000', got '4750'
+  ...ebsOptimizedInfo.maximumIops: expected '40000', got '18750'
+  ...ebsOptimizedInfo.maximumThroughputInMBps: expected '1250.0', got '593.75'
+  ebsInfo.maximumEbsAttachments: expected '32', got '26'
+  hibernationSupported: expected 'false', got 'true'
+  networkInfo.bandwidthWeightings: expected {'item': ['default','ebs-1','vpc-1']}, got None
+  networkInfo.connectionTrackingConfiguration.defaultTcpEstablishedTimeout: expected '350', got '432000'
+  (same key set repeats for m8id.2xlarge/12xlarge/16xlarge/24xlarge/32xlarge, plus collapsed vCpuInfo.validCores)
+
+Cause 3 - fixture ec2-catalog-describe-vpc-endpoint-services, expected 200 / actual 200:
+  step task#4: serviceDetailSet.item[0] for 'aws.api.us-west-2.kafka-api' expected privateDnsNameSet {'item': {'privateDnsName': 'kafka-api.us-west-2.api.aws'}}, got {'item': [{'privateDnsName': 'kafka-api.us-west-2.api.aws'}, {'privateDnsName': 'kafka-api-fips.us-west-2.api.aws'}]}
+  step task#36: 'com.amazonaws.us-west-2.xray' expected 2 privateDnsNameSet entries (xray.us-west-2.amazonaws.com, xray.us-west-2.api.aws), got 4 (adds xray-fips.us-west-2.amazonaws.com, xray-fips.us-west-2.api.aws)
+  step task#20: 'com.amazonaws.us-west-2.finspace' expected privateDnsNameSet {'item': {'privateDnsName': 'finspace.us-west-2.amazonaws.com'}} and supportedIpAddressTypeSet {'item': 'ipv4'}, got 4 private DNS names and {'item': ['ipv4','ipv6']}
+  step task#21: expected serviceDetailSet.item[0].serviceName 'com.amazonaws.us-west-2.gamelift', got 'com.amazonaws.us-west-2.geo' (serviceDetailSet and serviceNameSet rows shifted)
+  step task#1 / task#16 / task#22: serviceId value_mismatch plus privateDnsNameSet / baseEndpointDnsName host divergences on the same page
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay the wire corpus (replay_wire_corpus).
+2. Cause 1: replay fixture ec2-catalog-describe-instance-types-r9g-z1d step task#1 - a DescribeInstanceTypes call for the r9g/z1d page - and compare instanceTypeSet.item[*].ebsInfo.ebsOptimizedInfo, networkInfo and processorInfo against the recorded response.
+3. Cause 2: replay fixture ec2-catalog-describe-instance-types-m6i-r4 step task#19 and compare the m8id.* rows' ebsInfo.attachmentLimitType, maximumEbsAttachments, hibernationSupported, networkInfo.bandwidthWeightings and connectionTrackingConfiguration.defaultTcpEstablishedTimeout.
+4. Cause 3: replay fixture ec2-catalog-describe-vpc-endpoint-services steps task#1, task#4, task#16, task#20, task#21, task#22 and task#36 - DescribeVpcEndpointServices filtered by serviceName - and compare serviceDetailSet.item[*].privateDnsNameSet, supportedIpAddressTypeSet and the serviceName of each row (and the parallel serviceNameSet order) against the recorded responses.
