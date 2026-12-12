@@ -656,9 +656,17 @@ async fn the_batch_size_bounds_are_enforced() {
         );
     }
 
-    for (case, asked) in [
-        ("no names at all", &names[..0]),
-        ("one name past the maximum", &names[..MAX_BATCH + 1]),
+    for (case, asked, parameter) in [
+        // An empty list is the operation's OWN requirement that the batch name something,
+        // which ECR states against the list it publishes rather than as the modelled
+        // bound — see `src/service/empty_batch_list.rs` and the
+        // `request_refusal_classes` suite.
+        ("no names at all", &names[..0], "RepositoryNameList"),
+        (
+            "one name past the maximum",
+            &names[..MAX_BATCH + 1],
+            "repositoryNames",
+        ),
     ] {
         let answer = call(&router, OPERATION, &json!({"repositoryNames": asked})).await;
         assert_eq!(
@@ -668,7 +676,7 @@ async fn the_batch_size_bounds_are_enforced() {
         );
         // A refusal against a constraint the model declares is stated with the
         // client-input error this service models — `InvalidParameterException`, which
-        // this operation declares — naming the member and the bound it failed. See
+        // this operation declares — naming the parameter and the constraint it failed. See
         // `override_refusal` in `src/service.rs`.
         assert_eq!(
             answer.error_code(),
@@ -680,8 +688,8 @@ async fn the_batch_size_bounds_are_enforced() {
             answer.body["message"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("at 'repositoryNames' failed to satisfy constraint:"),
-            "case {case:?}: the message must name the member and the bound, got {:?}",
+                .contains(&format!("at '{parameter}' failed to satisfy constraint:")),
+            "case {case:?}: the message must name the parameter and the constraint, got {:?}",
             answer.body
         );
     }

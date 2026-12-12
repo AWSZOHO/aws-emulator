@@ -221,13 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `resourceTags` names the metadata a repository created from this template is to
         // be given, so an updated list goes through the same shared repository-tag checks
-        // the create's list does. The list replaces the stored one rather than adding to
-        // it, so the count is checked against the incoming list alone. This operation
-        // models neither `TooManyTagsException` nor `InvalidTagParameterException`, so
-        // each of those rules is refused with its `InvalidParameterException`.
+        // the create's list does, and its LENGTH is refused as a constraint of this
+        // member exactly as the create refuses it
+        // (`crate::state::check_resource_tag_count`). The list replaces the stored one
+        // rather than adding to it, so the count is of the incoming list alone. This
+        // operation models neither `TooManyTagsException` nor
+        // `InvalidTagParameterException`, so each of those rules is refused with its
+        // `InvalidParameterException`.
         if let Some(resource_tags) = input.resource_tags.as_ref() {
             crate::state::check_tags(resource_tags)
-                .and_then(|()| crate::state::check_tag_count(&[], resource_tags))
+                .and_then(|()| crate::state::check_resource_tag_count(resource_tags))
                 .map_err(|fault| invalid_parameter(fault.message().to_string()))?;
         }
 

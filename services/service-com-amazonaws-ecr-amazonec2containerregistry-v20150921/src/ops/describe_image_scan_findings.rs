@@ -262,6 +262,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(fault_error)?;
         let stored = repo.resolve_image(&input.image_id).map_err(fault_error)?;
 
+        // A token this registry never minted addresses no page of anything, and that is
+        // decided before the SCAN is looked for: a corrupt token and a scan that was never
+        // run are opposite facts to a paging caller, so the request is refused for the one
+        // that is actually wrong with it (`crate::state::check_next_token`).
+        crate::state::check_next_token(input.next_token.as_ref()).map_err(fault_error)?;
+
         // An image that exists but was never scanned is the `ScanNotFoundException`
         // state, which is a different answer from the `ImageNotFoundException` the
         // resolution above reports for a digest or tag that names no stored image.

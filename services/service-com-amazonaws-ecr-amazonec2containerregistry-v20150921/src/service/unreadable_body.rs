@@ -30,13 +30,12 @@
 //! codec exactly as they are today. A body that reads as an object, and an absent body, are
 //! this layer's business not at all.
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
+use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use serde_json::Value;
-use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Service,
-};
+use smithy_server_runtime::ErasedServiceDefinition;
+
+use super::pre_dispatch_refusal::PreDispatchRefusal;
 
 /// The error code a request body the protocol could not frame is refused with.
 ///
@@ -133,83 +132,17 @@ static SERIALIZATION_SCHEMA: Schema = Schema::new_struct(
     &[&SERIALIZATION_MESSAGE],
 );
 
-/// The body of a serialization refusal: the one sentence it states.
-#[derive(Debug, Clone)]
-struct Unframable {
-    /// The sentence — [`unexpected_token_message`].
-    message: String,
-}
-
-impl SerializableStruct for Unframable {
-    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        s.write_string(&SERIALIZATION_MESSAGE, self.message.as_str())?;
-        Ok(())
-    }
-}
-
-/// The operation this service serves for a request whose body the protocol cannot frame.
-///
-/// An [`ErasedOperation`] rather than a response built in `Service::override_operation`,
-/// because that seam hands the router a BORROWED operation. It holds no state: the refusal
-/// is re-derived from the same request the router passes back into [`ErasedOperation::run`],
-/// so one value serves every such request.
-pub(super) struct UnreadableBody;
-
-/// The one value of [`UnreadableBody`] this service hands back.
-pub(super) static UNREADABLE_BODY: UnreadableBody = UnreadableBody;
-
-impl ErasedOperation for UnreadableBody {
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        let definition = svc.definition();
-        // The same decision `Service::override_operation` made, re-derived from the same
-        // request: this operation is reached only when it answered `Some`, so the refusal is
-        // found again. Were it somehow not, the request is served exactly as the generated
-        // routing table would serve it rather than refused in words nothing decided.
-        let Some(message) = sentence(definition, req) else {
-            return match definition
-                .protocol()
-                .routing_key(req)
-                .ok()
-                .and_then(|key| definition.routing_table().get(key))
-            {
-                Some(op) => op.run(svc, req, ctx),
-                None => Box::pin(std::future::ready(definition.routing_error_response(req))),
-            };
-        };
-        let refused = definition
-            .protocol()
-            .serialize_error(
-                &Unframable {
-                    message: message.clone(),
-                },
-                &SERIALIZATION_SCHEMA,
-                SERIALIZATION_EXCEPTION,
-                SERIALIZATION_EXCEPTION_STATUS,
-            )
-            // The protocol writes one string member into its own envelope, so this cannot
-            // fail; a codec that somehow could not is answered in the envelope the framework
-            // renders a malformed request in, at the same status.
-            .unwrap_or_else(|_| {
-                definition.framework_error_response(
-                    ::aws_smithy_schema_server::ProtocolError::Malformed(message),
-                    req,
-                )
-            });
-        Box::pin(std::future::ready(refused))
-    }
-
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` is "defer to the modelled operation the routing key names", so a request
-        // this layer refuses is still authenticated exactly as the operation it addressed is:
-        // an unreadable body is no reason to answer an unsigned caller.
-        None
-    }
-}
+/// The refusal this service serves for a request whose body the protocol cannot frame: the
+/// sentence above in the protocol's own serialization error, answered through the one
+/// pre-dispatch layer both such refusals of this service share
+/// (`super::pre_dispatch_refusal`).
+pub(super) static UNREADABLE_BODY: PreDispatchRefusal = PreDispatchRefusal {
+    code: SERIALIZATION_EXCEPTION,
+    status: SERIALIZATION_EXCEPTION_STATUS,
+    schema: &SERIALIZATION_SCHEMA,
+    member: &SERIALIZATION_MESSAGE,
+    sentence,
+};
 
 #[cfg(test)]
 mod tests {

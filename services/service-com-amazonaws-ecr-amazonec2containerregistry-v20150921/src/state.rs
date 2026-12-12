@@ -1741,6 +1741,13 @@ fn lifecycle_unmappable() -> Fault {
     )
 }
 
+/// The validation failure ECR states for a policy whose rules do not carry distinct
+/// priorities: the clause after
+/// [`LIFECYCLE_POLICY_VALIDATION_CONSTRAINT_PREFIX`] names the rule that was broken and
+/// nothing of the document — not the repeated priority, not which rules carry it — so one
+/// phrase covers every such policy.
+pub const DUPLICATE_RULE_PRIORITY_DETAIL: &str = "Duplicate priority in multiple rules";
+
 /// [`invalid_document`] for a lifecycle document that breaks the constraint `detail`
 /// states.
 fn lifecycle_invalid(detail: String) -> Fault {
@@ -2107,13 +2114,17 @@ pub fn parse_lifecycle_policy(text: &str) -> Result<Vec<LifecycleRule>, Fault> {
     }
 
     // A rule priority is unique within a policy, so each one is recorded as it is read.
+    // The constraint a policy breaking that rule is refused with is one of the closed set
+    // of validation failures ECR publishes for the policy format
+    // ([`DUPLICATE_RULE_PRIORITY_DETAIL`]): it states the rule that was broken and no
+    // priority value, so every such policy is refused with the one phrase a client can
+    // classify.
     let mut seen_priorities: BTreeSet<i32> = BTreeSet::new();
     for rule in &parsed {
         if !seen_priorities.insert(rule.priority) {
-            return Err(lifecycle_invalid(format!(
-                "Duplicate rulePriority {}; a rulePriority is unique within a policy.",
-                rule.priority
-            )));
+            return Err(lifecycle_invalid(
+                DUPLICATE_RULE_PRIORITY_DETAIL.to_string(),
+            ));
         }
     }
 
@@ -2445,17 +2456,22 @@ impl Repo {
     ///
     /// The resolution is [`Self::lookup_image`]'s; what this adds is the mapping onto
     /// the faults an operation that refuses the WHOLE call reports, so every such
-    /// operation refuses the same identifier the same way. An identifier that names no
-    /// stored image is an image fault; one that is malformed, or that names neither a
-    /// digest nor a tag, is a parameter fault.
+    /// operation refuses the same identifier the same way. An identifier that RESOLVES
+    /// to no stored image is an image fault; only one the registry cannot read at all —
+    /// a digest that is not a content digest — is a parameter fault.
+    ///
+    /// An identifier carrying NEITHER member is the first kind, not the second: it
+    /// addresses nothing, so the answer is the miss the lookup made rather than a
+    /// refusal of the value, and the sentence renders both members unset
+    /// ([`identifier_members`]). An operation that states a non-empty requirement on the
+    /// identifier it takes refuses the request before it is resolved at all, in the
+    /// clause ECR states that requirement in
+    /// ([`super::image_identifier_must_not_be_empty`]).
     pub fn resolve_image(&self, id: &ImageIdentifier) -> Result<&ImageRecord, Fault> {
         // Matched exhaustively, so a lookup failure added later is a compile error here
         // rather than silently reported as an absent image.
         match self.lookup_image(id) {
             Ok(stored) => Ok(stored),
-            Err(ImageLookupFailure::MissingDigestAndTag) => Err(Fault::InvalidParameter(
-                "an image identifier must carry an imageDigest, an imageTag, or both".to_string(),
-            )),
             Err(ImageLookupFailure::InvalidImageDigest) => Err(Fault::InvalidParameter(format!(
                 "Invalid parameter at 'imageIds' failed to satisfy constraint: imageDigest \
                  '{}' must be of the form <algorithm>:<hex digest>",
@@ -2463,23 +2479,20 @@ impl Repo {
             ))),
             // Nothing resolved, so there is no stored image to read an identifier off:
             // the refusal echoes the request's own entry, which is the only identifier
-            // the call named the image by.
-            Err(ImageLookupFailure::ImageNotFound) => Err(Fault::ImageNotFound(
-                not_within_repository(
-                    &format!("image with {}", identifier_description(id)),
-                    &self.name,
-                    &self.registry_id,
-                ),
-            )),
-            // The two halves disagree — the tag names another stored image — and the
-            // identifier reads as the request sent it, as every other refusal's does.
-            Err(ImageLookupFailure::ImageTagDoesNotMatchDigest) => Err(Fault::ImageNotFound(
-                not_within_repository(
-                    &format!("image with {}", identifier_description(id)),
-                    &self.name,
-                    &self.registry_id,
-                ),
-            )),
+            // the call named the image by. The three ways an identifier resolves to
+            // nothing read as one sentence, because each of them is the same fact about
+            // this repository — it holds no image the request addressed: nothing answers
+            // to the entry, the digest and the tag name two different stored images, or
+            // the entry names neither of them and so addresses no image to begin with.
+            Err(
+                ImageLookupFailure::ImageNotFound
+                | ImageLookupFailure::ImageTagDoesNotMatchDigest
+                | ImageLookupFailure::MissingDigestAndTag,
+            ) => Err(Fault::ImageNotFound(not_within_repository(
+                &format!("image with {}", identifier_description(id)),
+                &self.name,
+                &self.registry_id,
+            ))),
         }
     }
 
@@ -4227,17 +4240,45 @@ pub fn check_tag_keys(keys: &[String]) -> Result<(), Fault> {
 /// over the tag limit. A tag is identified by its key, so a key already held is
 /// replaced rather than added and does not count twice.
 pub fn check_tag_count(existing: &[Tag], incoming: &[Tag]) -> Result<(), Fault> {
-    let total = existing
+    if resulting_tag_keys(existing, incoming) > MAX_TAGS {
+        return Err(Fault::TooManyTags(TAG_COUNT_EXCEEDED_MESSAGE.to_string()));
+    }
+    Ok(())
+}
+
+/// The sentence ECR states a tag count over the limit with: the WHOLE sentence is fixed
+/// text, carrying neither the number of tags the request would leave nor the limit it
+/// passed — so every tagging path of this service states the one sentence, and a client
+/// matching it reads the same words wherever the limit was reached.
+pub const TAG_COUNT_EXCEEDED_MESSAGE: &str = "The number of tags exceeds the limit";
+
+/// How many tags a resource already carrying `existing` would hold once `incoming` is
+/// applied: a tag is identified by its key, so a key already held is replaced rather than
+/// added and does not count twice.
+///
+/// The one place that count is taken, so the limit on a repository's tags
+/// ([`check_tag_count`]) and the limit on the tags a template hands the repositories it
+/// creates ([`check_resource_tag_count`]) count the same set.
+pub fn resulting_tag_keys(existing: &[Tag], incoming: &[Tag]) -> usize {
+    existing
         .iter()
         .chain(incoming)
         .map(|tag| tag.key.as_str())
         .collect::<BTreeSet<_>>()
-        .len();
-    if total > MAX_TAGS {
-        return Err(Fault::TooManyTags(format!(
-            "the request would leave {total} tags on the resource; the maximum number \
-             of tags that can be applied to a repository is {MAX_TAGS}"
-        )));
+        .len()
+}
+
+/// Refuse a `resourceTags` list a repository creation template may not carry: more distinct
+/// tag keys than one repository may hold.
+///
+/// The limit is the one a repository's own tags are held to ([`MAX_TAGS`]) and the count is
+/// the same count ([`resulting_tag_keys`]), so a template is held to the limit its
+/// repositories are; what differs is WHOSE parameter is at fault, and therefore how the
+/// refusal is worded ([`too_many_resource_tags`]) — a template's list is a member of the
+/// template, and no repository is being tagged by this call.
+pub fn check_resource_tag_count(resource_tags: &[Tag]) -> Result<(), Fault> {
+    if resulting_tag_keys(&[], resource_tags) > MAX_TAGS {
+        return Err(too_many_resource_tags());
     }
     Ok(())
 }
@@ -4579,6 +4620,23 @@ pub fn decode_token(token: &str) -> Result<String, Fault> {
     let bad = || invalid_parameter_at(NEXT_TOKEN_PARAMETER, NEXT_TOKEN_CONSTRAINT);
     let bytes = hex::decode(token).map_err(|_| bad())?;
     String::from_utf8(bytes).map_err(|_| bad())
+}
+
+/// Refuse a continuation token this service never minted, BEFORE the records it would
+/// page are looked up.
+///
+/// Whether a token addresses a page is a question about the token alone — it is read
+/// without touching state ([`decode_token`]) — so an operation that reports a paged
+/// collection decides it ahead of whether that collection exists: a corrupt token and a
+/// collection that is gone are opposite facts to a paging caller, and the one the request
+/// is refused for is the one that was actually wrong with it.
+///
+/// A request carrying no token has nothing to refuse.
+pub fn check_next_token(next_token: Option<&String>) -> Result<(), Fault> {
+    match next_token {
+        Some(token) => decode_token(token).map(|_| ()),
+        None => Ok(()),
+    }
 }
 
 /// One page of `items`, which must be ordered by their keys: everything after the key

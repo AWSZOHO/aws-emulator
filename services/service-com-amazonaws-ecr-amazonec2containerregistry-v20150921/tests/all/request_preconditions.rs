@@ -486,9 +486,11 @@ async fn describe_images_refuses_an_identifier_that_names_no_stored_image() {
             "InvalidParameterException",
         ),
         (
+            // An entry carrying neither member addresses no image, so it resolves to the
+            // same miss an entry naming nothing stored does.
             "an entry carrying neither a digest nor a tag",
             json!({}),
-            "InvalidParameterException",
+            "ImageNotFoundException",
         ),
         (
             "a resolvable entry beside one that resolves to nothing",

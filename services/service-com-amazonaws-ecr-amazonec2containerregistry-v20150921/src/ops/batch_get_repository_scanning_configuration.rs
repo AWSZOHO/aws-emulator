@@ -6,7 +6,8 @@
 //! the stored repository record and the registry's own stored scanning configuration (see
 //! [`crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State::repository_scanning_configuration`]).
 //! This is a batch read: a name that matches no repository is reported in `failures`
-//! rather than failing the whole call.
+//! rather than failing the whole call, and a name the request repeats is answered once —
+//! the answer is one entry per distinct repository named.
 //!
 //! ## Shape of an operation
 //!
@@ -167,13 +168,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
 
-        // One answer per requested name, in the order asked for: a name that resolves
-        // contributes its configuration, and a name that does not contributes a failure.
+        // One answer per DISTINCT name asked about, in the order the request first names
+        // it: a name repeated in the request names one repository, and a repository has
+        // one scanning configuration, so a repeated name contributes the same single
+        // answer it would contribute once. A name that resolves contributes its
+        // configuration, and a name that does not contributes a failure.
         // `RepositoryNotFoundException` is modelled but not raised for that — a batch
         // read that refused the whole call could never report the names it did find.
+        let mut answered: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
         let mut scanning_configurations = Vec::with_capacity(input.repository_names.len());
         let mut failures = Vec::new();
         for name in &input.repository_names {
+            if !answered.insert(name.as_str()) {
+                continue;
+            }
             match store.repository(&region, name) {
                 // The configuration a repository reports is the registry configuration in
                 // force on it, which is the store's own projection of the two standing

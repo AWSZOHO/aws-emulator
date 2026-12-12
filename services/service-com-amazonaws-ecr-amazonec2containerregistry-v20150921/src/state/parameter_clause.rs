@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two refusals of a RULE ACROSS MEMBERS this registry raises, worded in the clause
-//! every refused parameter of this service is stated in.
+//! The refusals this registry's OWN validation raises — a rule across members, and a
+//! requirement on one member the model does not declare — each worded in the clause every
+//! refused parameter of this service is stated in.
 //!
 //! ECR words every refused parameter `Invalid parameter at '<parameter>' failed to satisfy
 //! constraint: '<constraint>'`, whichever validator decided it: the boundary walk over the
@@ -11,11 +12,12 @@
 //! [`super::invalid_parameter_at`] / [`super::parameter_constraint`], written once there
 //! and reached from here.
 //!
-//! What this module adds is the INNER SENTENCE of each cross-member rule, and which member
-//! the clause names for it. The rules themselves live where they are enforced
-//! ([`super::check_exclusion_filters`], and the operations that write an encryption
-//! configuration); only their wording is here, so two operations enforcing one rule cannot
-//! word it differently.
+//! What this module adds is the INNER SENTENCE of each such rule, and which member the
+//! clause names for it. The rules themselves live where they are enforced
+//! ([`super::check_exclusion_filters`], [`super::check_resource_tag_count`], the handler
+//! that states a non-empty requirement on the identifier it takes, and the operations that
+//! write an encryption configuration); only their wording is here, so two operations
+//! enforcing one rule cannot word it differently.
 
 use super::Fault;
 
@@ -75,6 +77,56 @@ pub fn exclusion_filters_not_allowed(setting: &str) -> Fault {
              set as {setting}"
         ),
     )
+}
+
+/// The member a refusal of an EMPTY image identifier names: the identifier STRUCTURE the
+/// request carries, named by the SHAPE it holds (`ImageIdentifier`, in the lower-camel
+/// spelling a parameter is named in) rather than by the input member that carries it —
+/// what is at fault is the identifier as a whole, neither of its two members being there
+/// to blame.
+pub const IMAGE_IDENTIFIER_PARAMETER: &str = "imageIdentifier";
+
+/// What an image identifier carrying neither of its members failed: it has to carry
+/// something. Fixed text — the identifier is empty, so there is nothing of the request to
+/// state in it.
+const IMAGE_IDENTIFIER_NOT_EMPTY_CONSTRAINT: &str = "must not be empty";
+
+/// The refusal of a request whose image identifier carries neither an `imageDigest` nor an
+/// `imageTag`, for an operation that states a NON-EMPTY requirement on the identifier it
+/// takes: the identifier is the parameter at fault, and the constraint is the one above.
+///
+/// An operation that states no such requirement does not refuse the identifier at all — it
+/// resolves it against the repository, where an identifier addressing nothing is the lookup
+/// miss [`super::Repo::resolve_image`] reports.
+pub fn image_identifier_must_not_be_empty() -> Fault {
+    super::invalid_parameter_at(
+        IMAGE_IDENTIFIER_PARAMETER,
+        IMAGE_IDENTIFIER_NOT_EMPTY_CONSTRAINT,
+    )
+}
+
+/// The member a refusal of a repository creation template's tags names: the list the
+/// template carries the tags it hands every repository it creates in.
+pub const RESOURCE_TAGS_PARAMETER: &str = "resourceTags";
+
+/// What a `resourceTags` list carrying more tags than a repository may hold failed: the
+/// number of tags it may not exceed, which is the limit a repository's tags are held to
+/// ([`super::MAX_TAGS`], "The maximum number of tags that can be applied to a repository
+/// is 50") — the clause names that limit and nothing of the request.
+fn resource_tags_limit_constraint() -> String {
+    format!("must not exceed {} resource tags", super::MAX_TAGS)
+}
+
+/// The refusal of a `resourceTags` list carrying more distinct tag keys than one repository
+/// may hold: the list is the parameter at fault, and the constraint is the one above.
+///
+/// A template's `resourceTags` is refused as a PARAMETER of the template rather than as the
+/// repository tag limit ([`super::check_tag_count`]): the call is creating no repository
+/// yet, so what the caller has to fix is the list it sent. The rule itself — how the tags
+/// are counted and where the count is judged — lives where it is enforced
+/// ([`super::check_resource_tag_count`]).
+pub fn too_many_resource_tags() -> Fault {
+    super::invalid_parameter_at(RESOURCE_TAGS_PARAMETER, &resource_tags_limit_constraint())
 }
 
 /// The constraint ECR states for a member holding an ARN that is not one: the KIND of ARN

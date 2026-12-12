@@ -284,6 +284,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(fault_error)?;
         repo.settle_lifecycle_preview(now);
 
+        // A token this registry never minted addresses no page of anything, and that is
+        // decided before the PREVIEW is looked for: "your token is corrupt" and "the
+        // preview you were walking is gone" are opposite instructions to a paging caller,
+        // so the request is refused for the one that is actually wrong with it
+        // (`crate::state::check_next_token`).
+        crate::state::check_next_token(input.next_token.as_ref()).map_err(fault_error)?;
+
         let Some(preview) = repo.lifecycle_preview.as_ref() else {
             return Err(
                 GetLifecyclePolicyPreviewErrorModeled::LifecyclePolicyPreviewNotFoundException(

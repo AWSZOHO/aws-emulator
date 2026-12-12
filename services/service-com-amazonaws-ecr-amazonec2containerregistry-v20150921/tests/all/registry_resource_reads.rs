@@ -180,9 +180,11 @@ async fn image_status_reads_resolve_the_repository_then_the_image() {
             "ImageNotFoundException",
         ),
         (
+            // An identifier carrying neither member addresses no image, so it resolves to
+            // the same miss an identifier naming nothing stored does.
             "an identifier that names neither a digest nor a tag",
             json!({"repositoryName": "status-reads", "imageId": {}}),
-            "InvalidParameterException",
+            "ImageNotFoundException",
         ),
         (
             "another account's registry",

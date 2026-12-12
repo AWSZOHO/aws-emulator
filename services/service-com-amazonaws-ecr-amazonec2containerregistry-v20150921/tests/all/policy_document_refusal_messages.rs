@@ -669,7 +669,7 @@ fn refused_lifecycle_documents() -> Vec<(&'static str, String, String)> {
         (
             "two rules sharing one rulePriority",
             lifecycle_document(json!([any_count_rule(1, 5), any_count_rule(1, 10)])),
-            lifecycle_validation("Duplicate rulePriority 1; a rulePriority is unique within a policy."),
+            lifecycle_validation("Duplicate priority in multiple rules"),
         ),
         (
             "the catch-all rule evaluated before another",

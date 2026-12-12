@@ -236,6 +236,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what arrives here is `ARCHIVE` or `STANDARD`.
         let to_archive = input.target_storage_class == ARCHIVE_TARGET_STORAGE_CLASS;
 
+        // This operation states a NON-EMPTY requirement on the identifier it takes: an
+        // `imageId` carrying neither of its members names no image to transition, and the
+        // request is refused for that parameter before anything is resolved — so the
+        // caller is told which parameter it has to fill in rather than that some image was
+        // not found. The clause is the one ECR states that requirement in
+        // (`crate::state::image_identifier_must_not_be_empty`).
+        if input.image_id.image_digest.is_none() && input.image_id.image_tag.is_none() {
+            return Err(fault_error(crate::state::image_identifier_must_not_be_empty()).into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();

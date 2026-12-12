@@ -376,7 +376,12 @@ async fn an_unresolvable_request_is_refused_and_changes_nothing() {
                 "targetStorageClass": ARCHIVE,
             }),
             "InvalidParameterException",
-            "an image identifier must carry an imageDigest, an imageTag, or both".to_string(),
+            // This operation states its own non-empty requirement on the identifier it
+            // takes, so an empty one is refused for that parameter — named by the
+            // identifier SHAPE — before any image is resolved.
+            "Invalid parameter at 'imageIdentifier' failed to satisfy constraint: \
+             'must not be empty'"
+                .to_string(),
         ),
         (
             "another account's registry",

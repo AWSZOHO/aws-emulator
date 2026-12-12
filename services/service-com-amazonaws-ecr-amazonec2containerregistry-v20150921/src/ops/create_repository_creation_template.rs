@@ -240,15 +240,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The tags a created repository is to be given are repository tags, so they go
-        // through the same shared checks every ECR tagging path does — no key in the
-        // reserved namespace, no over-long key or value, and no more tags than one
-        // repository may carry. This operation models neither `TooManyTagsException` nor
-        // `InvalidTagParameterException`, so every one of those rules is refused with
-        // its `InvalidParameterException`.
+        // The tags a created repository is to be given are repository tags, so the tags
+        // themselves go through the same shared checks every ECR tagging path does — no
+        // key in the reserved namespace, no over-long key or value. This operation models
+        // neither `TooManyTagsException` nor `InvalidTagParameterException`, so each of
+        // those rules is refused with its `InvalidParameterException`. How MANY tags the
+        // list may carry is a constraint of the TEMPLATE's own member rather than of a
+        // repository's tag set, so it is refused naming that member and the limit it
+        // passed (`crate::state::check_resource_tag_count`).
         let resource_tags = input.resource_tags.unwrap_or_default();
         crate::state::check_tags(&resource_tags)
-            .and_then(|()| crate::state::check_tag_count(&[], &resource_tags))
+            .and_then(|()| crate::state::check_resource_tag_count(&resource_tags))
             .map_err(|fault| invalid_parameter(fault.message().to_string()))?;
 
         let now = ::std::time::SystemTime::now();

@@ -620,9 +620,11 @@ async fn a_scan_call_the_registry_cannot_resolve_is_refused() {
             "ImageNotFoundException",
         ),
         (
+            // An identifier carrying neither member addresses no image, so it resolves to
+            // the same miss an identifier naming nothing stored does.
             "an identifier naming neither a digest nor a tag",
             json!({"repositoryName": repository, "imageId": {}}),
-            "InvalidParameterException",
+            "ImageNotFoundException",
         ),
         (
             "a digest that is not a content digest",

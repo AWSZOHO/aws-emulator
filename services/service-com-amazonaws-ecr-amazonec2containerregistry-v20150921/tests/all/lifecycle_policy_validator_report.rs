@@ -287,8 +287,10 @@ fn schema_failures() -> Vec<(&'static str, String, String)> {
 }
 
 /// Every rule the policy format states ACROSS a document's members: refused with a
-/// sentence of ECR's own, which is not validator output.
-fn cross_member_failures() -> Vec<(&'static str, String)> {
+/// sentence of ECR's own, which is not validator output — the row carries the phrase ECR
+/// publishes for that rule, so a sentence of the emulator's own invention fails the test
+/// rather than passing a shape check.
+fn cross_member_failures() -> Vec<(&'static str, String, &'static str)> {
     let expire = || json!({ "type": "expire" });
     vec![
         (
@@ -301,6 +303,7 @@ fn cross_member_failures() -> Vec<(&'static str, String)> {
                 }),
                 expire()
             )])),
+            "Must specify tagPrefixList or tagPatternList when tagStatus=TAGGED.",
         ),
         (
             "a tagged rule naming both tag filters",
@@ -314,6 +317,7 @@ fn cross_member_failures() -> Vec<(&'static str, String)> {
                 }),
                 expire()
             )])),
+            "Must specify only one of tagPrefixList or tagPatternList when tagStatus=TAGGED.",
         ),
         (
             "an untagged rule carrying a tag filter",
@@ -326,10 +330,14 @@ fn cross_member_failures() -> Vec<(&'static str, String)> {
                 }),
                 expire()
             )])),
+            "Must not specify tagPrefixList or tagPatternList when tagStatus=UNTAGGED.",
         ),
         (
+            // The one phrase of the published set that names no value of the document at
+            // all: not the repeated priority, not which rules carry it.
             "two rules sharing one rulePriority",
             document(json!([count_rule(1, 5), count_rule(1, 10)])),
+            "Duplicate priority in multiple rules",
         ),
         (
             "the catch-all rule evaluated before another",
@@ -346,6 +354,8 @@ fn cross_member_failures() -> Vec<(&'static str, String)> {
                     "action": { "type": "expire" },
                 },
             ])),
+            "Must specify the highest rulePriority for the rule with tagStatus=ANY; \
+             rulePriority 1 is evaluated before rulePriority 2.",
         ),
     ]
 }
@@ -398,25 +408,25 @@ async fn a_schema_refusal_quotes_the_validator_report_with_its_newline_terminato
 async fn a_cross_member_refusal_quotes_a_sentence_with_no_validator_terminator() {
     let router = emulator_with_repository().await;
 
-    for (case, text) in cross_member_failures() {
+    for (case, text, sentence) in cross_member_failures() {
         for operation in READERS {
             let message = refusal(&router, case, operation, &text).await;
             let constraint = quoted_constraint(case, &message);
-            let sentence = constraint.strip_prefix(VALIDATION_PREFIX).unwrap_or_else(|| {
+            let stated = constraint.strip_prefix(VALIDATION_PREFIX).unwrap_or_else(|| {
                 panic!(
                     "case {case:?}: a document that validates against the schema and breaks a \
                      format rule states the validation-failure constraint, got {constraint:?} \
                      from {operation}"
                 )
             });
-            assert!(
-                !sentence.contains('\n'),
-                "case {case:?}: ECR's own sentence carries no validator terminator, got \
-                 {constraint:?} from {operation}"
+            assert_eq!(
+                stated, sentence,
+                "case {case:?}: expected ECR's published phrase {sentence:?}, got \
+                 {stated:?} from {operation}"
             );
             assert!(
-                sentence.ends_with('.'),
-                "case {case:?}: ECR's own sentence closes on its full stop, got \
+                !stated.contains('\n'),
+                "case {case:?}: ECR's own sentence carries no validator terminator, got \
                  {constraint:?} from {operation}"
             );
         }
@@ -442,7 +452,11 @@ async fn a_refused_document_leaves_the_stored_policy_unchanged() {
     let refused: Vec<(&'static str, String)> = schema_failures()
         .into_iter()
         .map(|(case, text, _)| (case, text))
-        .chain(cross_member_failures())
+        .chain(
+            cross_member_failures()
+                .into_iter()
+                .map(|(case, text, _)| (case, text)),
+        )
         .collect();
 
     for (case, text) in refused {

@@ -98,6 +98,20 @@ pub(crate) use registry_v2::addresses_the_registry_api;
 /// service has before dispatch.
 mod unreadable_body;
 
+/// The plumbing both pre-dispatch refusals of this service share, in
+/// `service/pre_dispatch_refusal.rs`: how a request refused BEFORE dispatch is answered —
+/// the decision re-derived from the request the router hands back, the sentence serialized
+/// in the protocol's own error envelope, and the request authenticated as the operation it
+/// addressed would be.
+mod pre_dispatch_refusal;
+
+/// The non-empty requirement a batch read states on the list of names it batches over, in
+/// `service/empty_batch_list.rs`: ECR answers an empty list from that requirement rather
+/// than from the list's modelled `@length` minimum, and the clause names the list ECR
+/// publishes. Reached from [`Service::override_operation`], where the operation is still
+/// known and the model-driven walk has not run.
+mod empty_batch_list;
+
 /// This front door's AUDIT leg, in `service/management_events.rs`: every call this service
 /// serves is a management event of `ecr.amazonaws.com`, recorded in the account's event
 /// history where CloudTrail's `LookupEvents` reads it. It is wired in where the entry is
@@ -684,6 +698,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // does in the generated table, so the router's routing-error path is unchanged.
         if unreadable_body::refuses(self.definition(), req) {
             return Some(&unreadable_body::UNREADABLE_BODY);
+        }
+        // A batch read whose own requirement is that the list it batches over name
+        // something is refused from THAT requirement, which the model-driven walk cannot
+        // word: it states a `@length` minimum as the bound that was missed, and the seam
+        // that words it is per service rather than per operation
+        // ([`empty_batch_list`]). Not a re-route either, for the same reason as above.
+        if empty_batch_list::refuses(self.definition(), req) {
+            return Some(&empty_batch_list::EMPTY_BATCH_LIST);
         }
         None
     }
