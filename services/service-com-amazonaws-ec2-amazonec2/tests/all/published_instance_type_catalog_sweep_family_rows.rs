@@ -225,7 +225,7 @@ async fn swept_family_hardware_members_are_the_published_facts_of_the_type() {
         },
         Published {
             instance_type: "r9gd.xlarge",
-            baseline: (15_000, 6_080),
+            baseline: (15_000, 6_000),
             maximum: (120_000, 48_000),
             ebs_attachments: (32, "dedicated"),
             instance_store: Some((1, 237)),

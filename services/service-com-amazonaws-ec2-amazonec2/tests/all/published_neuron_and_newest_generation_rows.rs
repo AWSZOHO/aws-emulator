@@ -122,7 +122,7 @@ const PUBLISHED: [Published; 10] = [
     Published {
         instance_type: "c9g.medium",
         memory_mib: None,
-        ebs: (380.0, 1_520.0, 12_000.0, 48_000.0),
+        ebs: (380.0, 2_500.0, 12_000.0, 48_000.0),
         ebs_attachments: None,
         attachment_limit_type: "dedicated",
         tcp_established_timeout: 350,
@@ -413,7 +413,7 @@ async fn published_capability_answers_are_the_types_own() {
         (
             "c9g.48xlarge",
             vec!["networkInfo", "efaInfo", "maximumEfaInterfaces"],
-            "16",
+            "1",
         ),
         // The Neuron accelerated family's adapter encrypts traffic between instances, and an
         // instance of it IS moved to another host on a user-initiated reboot.

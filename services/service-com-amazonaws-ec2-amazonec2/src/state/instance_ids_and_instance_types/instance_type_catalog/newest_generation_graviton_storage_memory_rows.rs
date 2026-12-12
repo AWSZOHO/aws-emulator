@@ -16,7 +16,7 @@
 //! 1,500 IOPS per vCPU, and the sizes below the one whose share reaches the published ceiling
 //! burst up to that ceiling, 12,000 Mbps and 48,000 IOPS, instead. The two narrowest sizes are
 //! the rows that do NOT follow from that share: their published IOPS are the 2,500 and 3,600 of
-//! the table's floor, and the `xlarge` sustains 1,500 Mbps against 6,080 IOPS. Its EBS volumes
+//! the table's floor. Its EBS volumes
 //! are attached to EBS hardware of the type's own, so a virtualized size reports the `dedicated`
 //! kind of limit and the volumes its row publishes, while the BARE METAL size holds the
 //! attachment pool of a whole host of this generation and reports the `shared` kind.
@@ -71,7 +71,7 @@ pub(super) static NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS:
         .ipv4_per_secondary_interface(0)
         .host_features(false, true),
     PublishedInstanceTypeFacts::of("r9gd.xlarge")
-        .ebs(1_500, 6_080, 12_000, 48_000)
+        .ebs(1_500, 6_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 237)
         .network("Up to 15 Gigabit")

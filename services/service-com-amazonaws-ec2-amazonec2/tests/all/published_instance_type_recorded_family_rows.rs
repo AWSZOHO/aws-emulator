@@ -259,12 +259,12 @@ async fn a_card_publishes_the_column_of_what_it_carries() {
             peak_gbps: 10.0,
         },
         CardNetwork {
-            case: "a newest-generation Graviton size whose share carries further digits",
+            case: "a newest-generation Graviton size whose share reaches the family's ceiling",
             instance_type: "c9g.8xlarge",
-            instance_performance: "Up to 25 Gigabit",
-            card_performance: "Up to 25 Gigabit",
-            baseline_gbps: 16.7,
-            peak_gbps: 25.0,
+            instance_performance: "17 Gigabit",
+            card_performance: "17 Gigabit",
+            baseline_gbps: 17.0,
+            peak_gbps: 17.0,
         },
     ];
 

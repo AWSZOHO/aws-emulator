@@ -21,21 +21,29 @@
 //! another host on a user-initiated reboot and the virtual trusted platform module — both of
 //! which the hypervisor provides — are not offered on it.
 //!
-//! The EBS figures come from the family's own instance-type specification page and the "Amazon
-//! EBS optimized instance types" table — whose recorded `large` row is the one this family's
-//! ladder is read from: the sustained 760 Mbps and 3,040 IOPS of that row per `large` of width,
-//! the 12,000 Mbps and 48,000 IOPS every size below the dedicated one bursts to, and the 72,000
-//! Mbps and 288,000 IOPS this hardware generation's whole host carries, which caps the ladder
-//! rather than letting it scale on past the host.
+//! The EBS figures are the family's rows of "Amazon EBS optimized instance types", which are the
+//! share of its host each size holds: the host carries 72,000 Mbps and 288,000 IOPS across its
+//! 192 vCPUs, so a size sustains 375 Mbps and 1,500 IOPS per vCPU — and the sizes below the one
+//! whose share reaches the published ceiling burst up to that ceiling, 12,000 Mbps and 48,000
+//! IOPS, instead. The two narrowest sizes are the rows that do NOT follow from that share: their
+//! published bandwidth is above it and their published IOPS are the 2,500 and 3,600 of the
+//! table's floor rather than the share's 1,500 and 3,000.
 //!
 //! The family is the HARDWARE of its sibling with local NVMe devices
 //! ([`super::newest_generation_graviton_storage_compute_rows`]) without those devices, so the
-//! figures of that host it publishes are the same at every size: the EBS volumes each size
-//! holds, the interfaces it takes and the addresses each of them carries from the published "IP
-//! addresses per network interface per instance type" table, and the network ladder — a
-//! "Network performance" column that reads `Up to` its ceiling below the host's dedicated share
-//! and the figure the size sustains from that share up, which is its own share of the host's
-//! [`NEWEST_GENERATION_GRAVITON_HOST_GBPS`] Gigabit.
+//! figures of that host it publishes are the same at every size — one ladder read twice: the EBS
+//! rows above, the EBS volumes each size holds, the interfaces it takes and the addresses each of
+//! them carries from the published "IP addresses per network interface per instance type" table,
+//! and the network ladder — a "Network performance" column that reads `Up to` its ceiling below
+//! the host's dedicated share and the figure the size sustains from that share up, which is its
+//! own share of the host's [`NEWEST_GENERATION_GRAVITON_HOST_GBPS`] Gigabit. The ceiling a
+//! bursting size reaches is its own published figure rather than one ceiling for the family: the
+//! narrowest sizes burst to 15 Gigabit and the two below the dedicated share to the 17 the
+//! `8xlarge` sustains.
+//!
+//! The two sizes that hold the host's own width — the `16xlarge`, a third of it, and the
+//! `48xlarge`, the whole of it — take their cores ALL at once, so the one core count each
+//! publishes is its default rather than every count up to it.
 //!
 //! The ENA queue figures are that host's adapter's: an interface is given its own vCPUs' worth
 //! of queues by default up to the sixteen the adapter hands a size that SHARES the host, and the
@@ -61,12 +69,15 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
     // the bandwidth is dedicated, up to the whole host's own figure, which the two widest sizes
     // reach and cannot pass.
     PublishedInstanceTypeFacts::of("c9g.medium")
-        .ebs(380, 1_520, 12_000, 48_000)
+        .ebs(380, 2_500, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 15 Gigabit")
         .network_bandwidth(0.52, 15.0)
         .interfaces(2)
-        .ipv4_per_interface(4)
+        // The published "IP addresses per network interface per instance type" row of this
+        // size, which is the one its `large` carries: the two narrowest sizes of this hardware
+        // differ in the interfaces they attach, not in the addresses each one holds.
+        .ipv4_per_interface(20)
         // Two interfaces of the ONE queue a one-vCPU guest's adapter hands each of them.
         .ena_queue_limits(2, 1)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
@@ -97,7 +108,7 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ipv4_per_secondary_interface(0)
         .host_features(true, true),
     PublishedInstanceTypeFacts::of("c9g.xlarge")
-        .ebs(1_520, 6_080, 12_000, 48_000)
+        .ebs(1_500, 6_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 15 Gigabit")
         .network_bandwidth(2.1, 15.0)
@@ -114,10 +125,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ipv4_per_secondary_interface(0)
         .host_features(true, true),
     PublishedInstanceTypeFacts::of("c9g.2xlarge")
-        .ebs(3_040, 12_160, 12_000, 48_000)
+        .ebs(3_000, 12_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
-        .network("Up to 20 Gigabit")
-        .network_bandwidth(4.2, 20.0)
+        .network_bandwidth(4.25, 17.0)
         .ipv4_per_interface(30)
         .ena_queues(8)
         .ena_queue_limits(32, 8)
@@ -131,10 +141,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ipv4_per_secondary_interface(0)
         .host_features(true, true),
     PublishedInstanceTypeFacts::of("c9g.4xlarge")
-        .ebs(6_080, 24_320, 12_000, 48_000)
+        .ebs(6_000, 24_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
-        .network("Up to 20 Gigabit")
-        .network_bandwidth(8.3, 20.0)
+        .network_bandwidth(8.5, 17.0)
         .ipv4_per_interface(50)
         .ena_queues(8)
         .ena_queue_limits(64, 16)
@@ -148,10 +157,10 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ipv4_per_secondary_interface(0)
         .host_features(true, true),
     PublishedInstanceTypeFacts::of("c9g.8xlarge")
-        .ebs(12_160, 48_640, 12_160, 48_640)
+        .ebs(12_000, 48_000, 12_000, 48_000)
         .dedicated_ebs_attachments(32)
-        .network("Up to 25 Gigabit")
-        .network_bandwidth(16.7, 25.0)
+        .network_bandwidth(17.0, 17.0)
+        .interfaces(10)
         .ipv4_per_interface(50)
         .ena_queues(8)
         .ena_queue_limits(128, 32)
@@ -164,7 +173,7 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ipv4_per_secondary_interface(0)
         .host_features(true, true),
     PublishedInstanceTypeFacts::of("c9g.12xlarge")
-        .ebs(18_240, 72_960, 18_240, 72_960)
+        .ebs(18_000, 72_000, 18_000, 72_000)
         .dedicated_ebs_attachments(32)
         .network("25 Gigabit")
         .network_bandwidth(25.0, 25.0)
@@ -181,12 +190,13 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .ipv4_per_secondary_interface(0)
         .host_features(true, true),
     PublishedInstanceTypeFacts::of("c9g.16xlarge")
-        .ebs(24_320, 97_280, 24_320, 97_280)
+        .ebs(24_000, 96_000, 24_000, 96_000)
         .dedicated_ebs_attachments(48)
-        .network("33.33 Gigabit")
-        .network_bandwidth(33.3, 33.3)
+        .network_bandwidth(34.0, 34.0)
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        // A third of the host, which takes its cores all at once.
+        .cores_all_at_once()
         .ena_queues(16)
         .ena_queue_limits(256, 64)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
@@ -217,6 +227,8 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
     PublishedInstanceTypeFacts::of("c9g.48xlarge")
         .ebs(72_000, 288_000, 72_000, 288_000)
         .dedicated_ebs_attachments(128)
+        // The whole host, which takes its cores all at once.
+        .cores_all_at_once()
         .network_bandwidth(
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,
             NEWEST_GENERATION_GRAVITON_HOST_GBPS,
@@ -235,7 +247,9 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .traffic_mirroring(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
-        .efa(NEWEST_GENERATION_EFA_INTERFACES),
+        // ONE Elastic Fabric Adapter, as the bare metal size of the same width publishes: the
+        // one adapter the host's single network card carries.
+        .efa(1),
     PublishedInstanceTypeFacts::of("c9g.metal-48xl")
         .ebs(72_000, 288_000, 72_000, 288_000)
         // The attachment pool of a whole host of this generation, shared between the instance's
