@@ -207,6 +207,34 @@ pub enum HeadersTo {
     File(String),
 }
 
+/// What one request a container's program or its session made came to, as the account's own
+/// network and the records of what is listening decide it.
+///
+/// The ONE answer of [`ContainerHttpClient::requested`], read by both clients of a container:
+/// the command-line clients its session performs, and a program of the container that sends a
+/// request itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestOutcome {
+    /// The workload at that address ANSWERED: this is what its server answered with.
+    Answered(::service_common::served_http_addresses::AddressAnswer),
+    /// The packet was DROPPED: no rule of the groups on the destination's interface names it, so
+    /// nothing comes back at all — which a client reports as a request that timed out rather
+    /// than as a connection something refused.
+    Dropped,
+    /// The packet ARRIVED and nothing was listening there, or what is listening answered nothing
+    /// for that request: a connection that could not be served.
+    Unserved,
+}
+
+impl RequestOutcome {
+    /// What a server's answer comes to: the answer itself, and an unserved request where nothing
+    /// answered at all.
+    #[must_use]
+    fn of(answered: Option<::service_common::served_http_addresses::AddressAnswer>) -> Self {
+        answered.map_or(Self::Unserved, Self::Answered)
+    }
+}
+
 /// One REQUEST a container's session makes, as the words of either client state it.
 ///
 /// The two clients state the same request in their own option grammars, and the workspace's one
@@ -506,7 +534,47 @@ impl ContainerHttpClient {
     pub fn fetch(&self, program: &str, arguments: &[String]) -> Option<FetchedDocument> {
         let client = HttpClient::invoked(program)?;
         let request = read_request(program, arguments)?;
-        let (destination, port, path) = self.addressed(&request.url)?;
+        let (path, outcome) = self.requested(&request.method, &request.url)?;
+        match outcome {
+            // The request line went out and nothing came back: no security group on the
+            // destination's interface names this packet, so the client is left waiting for an
+            // answer that never arrives.
+            RequestOutcome::Dropped => Some(FetchedDocument {
+                status: client.timed_out(),
+                document: None,
+                save_to: None,
+                written_out: request.written_out(&TransferOutcome::default()),
+                // Nothing came back, so there is no response to write the headers of.
+                headers: None,
+                headers_to: HeadersTo::Nowhere,
+            }),
+            RequestOutcome::Unserved => Some(self.answered(&request, &path, None, client)),
+            RequestOutcome::Answered(answered) => {
+                Some(self.answered(&request, &path, Some(answered), client))
+            }
+        }
+    }
+
+    /// What the workload the URL `url` addresses ANSWERS for a `method` request of it, beside the
+    /// PATH that URL asked for — the ONE reading of where a request a container's program makes
+    /// goes, whichever program made it.
+    ///
+    /// Two clients of one container reach it: the command-line clients its session performs
+    /// ([`Self::fetch`]), and a PROGRAM of the container that sends a request itself — the
+    /// standard library's own client inside a guest program ([`super::container_python`]). Both
+    /// are the same workload asking from the same address, so both are answered here.
+    ///
+    /// `None` is a request this session makes none of at all: a scheme it makes no request over,
+    /// a host on no network this emulator holds, and the task's own link-local address in a
+    /// session that serves neither endpoint there.
+    ///
+    /// A READ: asking a server for a document moves nothing of the container, of the task, of the
+    /// account's network or of the records the server is published in. What it does move is
+    /// BYTES, which are counted into the container's run as they are sent
+    /// ([`super::container_consumption`]).
+    #[must_use]
+    pub fn requested(&self, method: &str, url: &str) -> Option<(String, RequestOutcome)> {
+        let (destination, port, path) = self.addressed(url)?;
         // WHERE the request is answered from: the task's own endpoints for the link-local
         // address they are served at inside the task, this task's own servers for
         // its own address and the loopback inside it, and the server published at another
@@ -526,17 +594,17 @@ impl ContainerHttpClient {
                 }
                 // The request line this client puts on the connection, which is what it sends.
                 self.accounting
-                    .record_network_sent(request.method.len().saturating_add(path.len()));
+                    .record_network_sent(method.len().saturating_add(path.len()));
                 let answered = self
                     .credentials
                     .as_ref()
-                    .and_then(|credentials| credentials.serve(&request.method, &path))
+                    .and_then(|credentials| credentials.serve(method, &path))
                     .or_else(|| {
                         self.metadata
                             .as_ref()
-                            .and_then(|metadata| metadata.serve(&request.method, &path))
+                            .and_then(|metadata| metadata.serve(method, &path))
                     });
-                return Some(self.answered(&request, &path, answered, client));
+                return Some((path, RequestOutcome::of(answered)));
             }
             // A task this emulator holds no address for is on no network of this emulator, so
             // its containers reach no workload at all: the request is one this session could
@@ -554,20 +622,11 @@ impl ContainerHttpClient {
                     Reach::Admitted => address.clone(),
                     Reach::Dropped => {
                         // The request line went out and nothing came back: no security group
-                        // on the destination's interface names this packet, so the client is
+                        // on the destination's interface names this packet, so whoever asked is
                         // left waiting for an answer that never arrives.
                         self.accounting
-                            .record_network_sent(request.method.len().saturating_add(path.len()));
-                        return Some(FetchedDocument {
-                            status: client.timed_out(),
-                            document: None,
-                            save_to: None,
-                            written_out: request.written_out(&TransferOutcome::default()),
-                            // Nothing came back, so there is no response to write the headers
-                            // of.
-                            headers: None,
-                            headers_to: HeadersTo::Nowhere,
-                        });
+                            .record_network_sent(method.len().saturating_add(path.len()));
+                        return Some((path, RequestOutcome::Dropped));
                     }
                     // An address no interface of the account holds is on no network this
                     // session has, which is a command it could not run.
@@ -577,7 +636,7 @@ impl ContainerHttpClient {
         };
         // The request line this client puts on the connection, which is what it sends.
         self.accounting
-            .record_network_sent(request.method.len().saturating_add(path.len()));
+            .record_network_sent(method.len().saturating_add(path.len()));
         // A port of the container's OWN task is reached at the port it was PUBLISHED under: a
         // task that shares its host's networking is reached at the host, so the server its
         // program started on a container port is listening at the host port that mapping bound
@@ -591,10 +650,8 @@ impl ContainerHttpClient {
             Destination::OwnTask => self.published_ports.get(&port).copied().unwrap_or(port),
             _ => port,
         };
-        let answered = self
-            .addresses
-            .serve(&served_at, port, &request.method, &path);
-        Some(self.answered(&request, &path, answered, client))
+        let answered = self.addresses.serve(&served_at, port, method, &path);
+        Some((path, RequestOutcome::of(answered)))
     }
 
     /// What one invocation ANSWERS, given what the server it addressed answered: the status the

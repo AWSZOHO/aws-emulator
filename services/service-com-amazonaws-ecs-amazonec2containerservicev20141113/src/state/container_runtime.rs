@@ -323,6 +323,12 @@ pub struct ContainerLaunch {
     /// that host's capacity while it runs, or its cluster is one Container Insights collects for
     /// ([`ContainerShell::watched_over_published_periods`]).
     watched_over_published_periods: bool,
+    /// The elastic network INTERFACES the task holds, by the id Amazon EC2 holds each under
+    /// ([`AttachmentRecord::network_interface_id`]): where a connection a program of this
+    /// container OPENS leaves from, which is what the destination's security groups are read
+    /// against ([`super::container_python::guest_aws_access`]). Empty for a task holding none,
+    /// whose programs then open a connection from no address of the account.
+    interface_ids: Vec<String>,
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -682,6 +688,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // there: the host port the placement published it on, read off the
                     // container's own bindings ([`super::published_host_ports`]).
                     published_ports: published_host_ports(container),
+                    // The interfaces the task holds, which is where a connection a program of
+                    // this container opens leaves from.
+                    interface_ids: task
+                        .attachments
+                        .iter()
+                        .filter_map(AttachmentRecord::network_interface_id)
+                        .map(str::to_string)
+                        .collect(),
                     signals,
                     credential: credential.clone(),
                     region: launch_region.clone(),
@@ -1080,6 +1094,11 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
     // makes to ANOTHER workload's address arrives ([`super::task_reachability`]). Taken once
     // for the whole pass, like the records above.
     let network = TaskNetwork::of(&**engine);
+    // And the register an IN-PROCESS client dials an address through, where each server a
+    // container starts is recorded beside the records above ([`super::task_server_plane`]): a
+    // program that opens a CONNECTION to a task's address rather than invoking a command is
+    // served there.
+    let planes = ::service_common::dialable_data_planes::DialablePlanes::of(&**engine);
     for launch in launches {
         let container_arn = launch.container_arn.clone();
         let run_state = ::engine::ServiceState::clone(&state);
@@ -1099,6 +1118,10 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
                 ContainerServing::new(address, addresses)
                     .publishing(launch.published_ports.clone())
                     .accounting_into(Arc::clone(&launch.consumption))
+                    // Each server it starts is ALSO dialable in this process, gated by the same
+                    // account network the command-line client of a container's session is gated
+                    // by ([`super::task_server_plane`]).
+                    .dialable_in(planes.clone(), network.clone())
             });
         // And the client its program reaches those same servers THROUGH, for a task reached at
         // an address of its own: a container's program routinely asks its own server for a
@@ -1135,6 +1158,22 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
                     launch.task_arn.clone(),
                 ))
         });
+        // And the SEAMS a PYTHON PROGRAM of this container is run with
+        // ([`super::container_python`]): the task role's own AWS seam, the addresses a
+        // connection such a program opens may reach, and the container's own programs a child
+        // of it starts — which are the HTTP clients the session beside it provides, so a
+        // request a guest program makes is answered exactly where one its shell makes is.
+        let guest = ContainerGuestPython::new(guest_aws_access(
+            &callback,
+            &**engine,
+            &launch.region,
+            &launch.credential,
+            &launch.interface_ids,
+        ));
+        let guest = match http.clone() {
+            Some(http) => guest.reaching(http),
+            None => guest,
+        };
         // The volumes the container's `mountPoints` mount, resolved with NO guard of this
         // store held: the files of an `efsVolumeConfiguration` volume are the Amazon EFS
         // service's own, so resolving one reads that service's store
@@ -1177,8 +1216,11 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
                 callback,
                 launch,
                 filesystem,
-                serving,
-                http,
+                ContainerSeams {
+                    serving,
+                    http,
+                    guest,
+                },
             )
             .await
         });
@@ -1208,15 +1250,38 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
 /// the task through EventBridge, which will call nothing again
 /// ([`super::publish_data_plane_task_state_changes`]). Made after the store's guard has been
 /// dropped, as every other writer's is.
+/// The SEAMS one container's session is given beside its own filesystem: where a server it
+/// starts is published, the client its requests are made with, and what a PYTHON PROGRAM of it
+/// runs with.
+///
+/// Assembled where the run is started ([`settle_container_runtime`], which resolves each from
+/// the shared engine with no guard of this store held) and handed to the session whole.
+struct ContainerSeams {
+    /// WHERE a server this container's program starts is reached
+    /// ([`super::container_servers`]), and `None` for a container whose task this emulator
+    /// holds no address for.
+    serving: Option<ContainerServing>,
+    /// The HTTP CLIENT its program and its probes make a request with
+    /// ([`super::container_http_client`]), and `None` on an engine that vends no records of
+    /// what is listening.
+    http: Option<ContainerHttpClient>,
+    /// What a PYTHON PROGRAM of the container runs with ([`super::container_python`]).
+    guest: ContainerGuestPython,
+}
+
 async fn run_container<Eng: Send + Sync + 'static>(
     state: ::engine::ServiceState<ComAmazonawsEcsAmazonec2containerservicev20141113State>,
     engine: ::std::sync::Arc<Eng>,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
     launch: ContainerLaunch,
     filesystem: ContainerFilesystem,
-    serving: Option<ContainerServing>,
-    http: Option<ContainerHttpClient>,
+    seams: ContainerSeams,
 ) {
+    let ContainerSeams {
+        serving,
+        http,
+        guest,
+    } = seams;
     // The values the agent fetches for the container, before anything of it runs: a secret
     // it could not retrieve starts NO program, so the container reports no exit code —
     // nothing ran to produce one ([`super::container_secrets::fetched_environment`]).
@@ -1289,6 +1354,10 @@ async fn run_container<Eng: Send + Sync + 'static>(
     if let Some(http) = http {
         shell = shell.with_http_client(http);
     }
+    // And the seams a PYTHON PROGRAM of this container runs with, so a container whose command
+    // is its image's language runtime over a guest script RUNS that script
+    // ([`super::container_python`]).
+    shell = shell.with_guest_python(guest);
     // Whether anything is waiting for this container's program to END, which is what decides
     // whether this emulator puts a ceiling on the waits that program names
     // ([`ContainerShell::maintained_by_a_service`],

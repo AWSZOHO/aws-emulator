@@ -99,7 +99,7 @@ use std::collections::BTreeMap;
 use ::service_com_amazonaws_ec2_amazonec2::state::guest_services::{served_by, GuestServer};
 use ::service_common::posix_shell_files::ShellFiles;
 use ::service_common::served_http_addresses::{
-    AddressAnswer, ServedAddressHandle, ServedAddresses, ServesHttp,
+    AddressAnswer, ServedAddresses, ServesHttp,
 };
 
 /// The other kind of server a container's command starts: the one a JavaScript PROGRAM of the
@@ -265,6 +265,18 @@ pub struct ContainerServing {
     /// ([`super::container_consumption`]) — the accounting of the container's RUN, which the
     /// collections that report its network traffic sample.
     accounting: ::std::sync::Arc<super::container_consumption::ContainerConsumption>,
+    /// The register an IN-PROCESS client dials an address through
+    /// ([`::service_common::dialable_data_planes`]), where a server this container starts is
+    /// recorded beside the records above: a program that opens a CONNECTION to the task's
+    /// address — the standard library's own HTTP client inside a guest program — is served there
+    /// ([`super::task_server_plane`]). `None` on an engine that vends no such register, where
+    /// such a client reaches nothing.
+    planes: Option<::service_common::dialable_data_planes::DialablePlanes>,
+    /// The account's own network, which decides whether a connection one workload OPENS to this
+    /// task's address arrives ([`super::task_reachability`]) — read by that same plane, so one
+    /// rule decides who reaches a task whichever client asked. `None` on an engine that vends
+    /// none, where no rule can be read for a packet at all.
+    network: Option<super::task_reachability::TaskNetwork>,
 }
 
 impl ContainerServing {
@@ -279,7 +291,23 @@ impl ContainerServing {
             accounting: ::std::sync::Arc::new(
                 super::container_consumption::ContainerConsumption::new(),
             ),
+            planes: None,
+            network: None,
         }
+    }
+
+    /// This serving recording each server it starts in `planes` as well — the register an
+    /// in-process client dials an address through — with `network` deciding whether a connection
+    /// such a client opens arrives ([`super::task_server_plane`]).
+    #[must_use]
+    pub fn dialable_in(
+        mut self,
+        planes: Option<::service_common::dialable_data_planes::DialablePlanes>,
+        network: Option<super::task_reachability::TaskNetwork>,
+    ) -> Self {
+        self.planes = planes;
+        self.network = network;
+        self
     }
 
     /// This serving publishing each container port under the host port `published` maps it to —
@@ -308,9 +336,20 @@ impl ContainerServing {
         &self,
         container_port: i32,
         server: ::std::sync::Arc<dyn ServesHttp>,
-    ) -> ServedAddressHandle {
-        self.addresses
-            .publish(&self.address, self.published(container_port), server)
+    ) -> super::task_server_plane::ListeningAt {
+        let port = self.published(container_port);
+        // BOTH records of one server: the one whatever sends this task traffic reads it out of,
+        // and the one a client running in this process dials it at
+        // ([`super::task_server_plane`]) — so one server answers one way however it was reached,
+        // and both go when the handle does.
+        super::task_server_plane::ListeningAt::dialable_in_process(
+            self.addresses.publish(&self.address, port, server),
+            &self.addresses,
+            self.planes.as_ref(),
+            self.network.as_ref(),
+            &self.address,
+            port,
+        )
     }
 
     /// Where the servers of this container are REACHED: the address of the interface the task
@@ -345,7 +384,7 @@ impl ContainerServing {
         server: GuestServer,
         files: BTreeMap<String, String>,
         scripts: Option<super::container_cgi::ContainerScripts>,
-    ) -> ServedAddressHandle {
+    ) -> super::task_server_plane::ListeningAt {
         let port = server.port;
         self.publish(
             port,

@@ -639,6 +639,22 @@ impl AttachmentRecord {
         self.detail(ATTACHMENT_DETAIL_PRIVATE_IPV4_ADDRESS)
     }
 
+    /// The elastic network INTERFACE this attachment stands for, by the id Amazon EC2 holds it
+    /// under — read off the stored details the same way, so it is the id a caller of
+    /// `DescribeTasks` sees and the one that service's own `DescribeNetworkInterfaces` answers
+    /// for.
+    ///
+    /// `None` while the interface has not been created yet, and for an attachment that is no
+    /// interface at all: there is no interface of the account to name then.
+    ///
+    /// What reads it is every path that has to reach the account's own record of the task's
+    /// interface — the groups on it, the subnet it sits in and the VPC that subnet belongs to
+    /// ([`super::container_python::guest_aws_access`], where a connection a container's program
+    /// opens is given the address it leaves from).
+    pub fn network_interface_id(&self) -> Option<&str> {
+        self.detail(ATTACHMENT_DETAIL_NETWORK_INTERFACE_ID)
+    }
+
     /// The subnet this attachment's interface was placed in, read off the stored details
     /// the same way — the subnet the launch supplied
     /// (`AwsVpcConfiguration$subnets`), and `None` for an attachment carrying none.

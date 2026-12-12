@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ::service_common::posix_shell_files::ShellFiles;
-use ::service_common::served_http_addresses::{AddressAnswer, ServedAddressHandle, ServesHttp};
+use ::service_common::served_http_addresses::{AddressAnswer, ServesHttp};
 
 use super::node_runtime::{NodeProcess, NodeRun, RUN_WALL_CLOCK};
 use super::ContainerServing;
@@ -512,7 +512,7 @@ pub fn published_node_server(
     program: &Arc<RunningNodeProgram>,
     output: &Arc<super::super::ContainerOutput>,
     ports: &[i32],
-) -> Vec<ServedAddressHandle> {
+) -> Vec<super::super::task_server_plane::ListeningAt> {
     ports
         .iter()
         .map(|port| {

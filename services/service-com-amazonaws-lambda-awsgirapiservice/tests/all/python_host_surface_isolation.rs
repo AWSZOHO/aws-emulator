@@ -62,8 +62,8 @@ const RUN_ANSWER_CEILING: Duration = Duration::from_secs(240);
 const CEILING_OUT_OF_REACH: u64 = 32_768 * 1024 * 1024;
 
 /// The names the host installs on the module a run can reach (`state::execution::python`
-/// installs `log`, `record`, `sleep`, `aws`, `child`, `db_auth_token`, `request`, `presign`,
-/// `pagination`, `error_shapes`, `net`, `sqlite`, `zone`, `compression`, `durable`,
+/// installs `log`, `record`, `console`, `sleep`, `aws`, `child`, `db_auth_token`, `request`,
+/// `presign`, `pagination`, `error_shapes`, `net`, `sqlite`, `zone`, `compression`, `durable`,
 /// `durable_callback`, `files`, `library_source`, `mount` and `mount_size`), in the order a
 /// sorted reading of them answers.
 ///
@@ -74,6 +74,7 @@ const SURFACE: &[&str] = &[
     "aws",
     "child",
     "compression",
+    "console",
     "db_auth_token",
     "durable",
     "durable_callback",

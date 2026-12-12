@@ -292,6 +292,16 @@ rand = "0.9"
 #   bounded), and the same crate at the same version is already locked in this workspace for
 #   the other services that run caller-supplied JavaScript. Its tree carries no advisory.
 rquickjs = "0.14"
+# `hyper`: the HTTP/1.1 SERVER half, for the connection a client running inside this process
+# opens to a container's own server (`state::task_server_plane`): such a client dials an address
+# rather than invoking a command, so the bytes it writes are framed and answered by the one
+# maintained HTTP implementation this workspace already locks rather than by a parser of this
+# crate's own. `server`/`http1` only — this crate opens no connection of its own, and the core
+# owns every socket and its TLS. `hyper-util` carries the tokio IO and timer adapters for it, and
+# `http-body-util` the whole-body answer a server of documents writes.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

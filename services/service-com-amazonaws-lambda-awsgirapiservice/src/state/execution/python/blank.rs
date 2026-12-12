@@ -63,7 +63,17 @@ impl Blank {
         // as, no execution to checkpoint on and no file system of a function's to attach.
         // Nor a catalog of programs: the environments adopted here are managed runtimes', whose
         // programs are the sandbox's own alone.
-        let session = Session::new(&capture, &bounds, None, None, &[], None);
+        // Nor a console anyone is watching, a network of its own or a catalog of programs: a run
+        // served in an environment adopted here is a FUNCTION's own
+        // ([`super::GuestEnvironment`]).
+        let session = Session::new(
+            &capture,
+            &bounds,
+            None,
+            None,
+            &[],
+            &super::GuestEnvironment::default(),
+        );
         // What is in flight from here until the environment stands is this emulator's own
         // work and none of any function's, so it is bounded by the span that work is allowed
         // and by no span of a run's.

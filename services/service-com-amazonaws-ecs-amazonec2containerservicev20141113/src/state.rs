@@ -451,6 +451,11 @@ pub use container_process::*;
 mod container_servers;
 pub use container_servers::*;
 
+/// That same server as a CLIENT RUNNING INSIDE THIS PROCESS dials it: the address it is opened
+/// at, and what the security groups on the task's own interface do to the connection.
+mod task_server_plane;
+pub use task_server_plane::*;
+
 /// The SCRIPT a request to such a server names under its CGI directory, run inside the container
 /// the server belongs to — over that container's own filesystem, so what the script writes stays
 /// written.
@@ -531,6 +536,12 @@ pub use container_aws_cli::*;
 /// agent runs inside it — makes to the server that same container is running.
 mod container_http_client;
 pub use container_http_client::*;
+
+/// The PYTHON PROGRAM a container's command runs: the guest script an image whose program is a
+/// language runtime is given, performed over that container's own filesystem, environment and
+/// network.
+mod container_python;
+pub use container_python::*;
 
 /// The TASK METADATA ENDPOINT a container reads its own and its task's metadata at: the address
 /// Amazon ECS puts in every container's environment, and the documents the agent answers there.

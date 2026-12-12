@@ -435,6 +435,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 .iter()
                 .find_map(AttachmentRecord::private_ipv4_address)
                 .map(str::to_string),
+            // And the port each CONTAINER port of it is reached at on that address, read off
+            // the container's own bindings exactly as its program's own client reads them
+            // ([`super::super::published_host_ports`]): a session inside the container asks
+            // its own task's servers at the ports the rest of the account reaches them at.
+            published_ports: super::super::host_port_bindings::published_host_ports(container),
+            // The interfaces the TASK holds, which is where a connection a program the session
+            // runs opens leaves from ([`super::super::container_python::guest_aws_access`]).
+            interface_ids: task
+                .attachments
+                .iter()
+                .filter_map(AttachmentRecord::network_interface_id)
+                .map(str::to_string)
+                .collect(),
             region,
         })
     }
@@ -473,6 +486,12 @@ pub(in crate::state) struct ExecSessionParts {
     /// The address of the interface the task holds, which the client its session provides
     /// reaches the task's own servers at.
     address: Option<String>,
+    /// The port each CONTAINER port of it is reached at on that address
+    /// ([`super::super::published_host_ports`]).
+    published_ports: BTreeMap<i32, i32>,
+    /// The elastic network INTERFACES the task holds, by the id Amazon EC2 holds each under:
+    /// where a connection a program this session runs OPENS leaves from.
+    interface_ids: Vec<String>,
     /// The Region the task was placed in, which its calls are addressed in.
     region: String,
 }
@@ -553,28 +572,67 @@ pub fn exec_session_shell<Eng: Send + Sync + 'static>(
     // reached at an address of its own — and the task metadata endpoint inside the container's
     // own namespace, which a task this emulator holds no address for has all the same
     // ([`super::super::task_metadata_endpoint`]).
-    if let Some(http) = ::service_common::served_http_addresses::ServedAddresses::of(engine).map(
+    //
+    // It is the SAME client the container's own program is given
+    // ([`super::super::container_runtime::settle_container_runtime`]), on the SAME account
+    // network: a session runs INSIDE the container, so a request it makes to another workload's
+    // address is that container's request — answered by the server published at that address
+    // when a security group on that workload's interface names the packet, and dropped when
+    // none does ([`super::super::task_reachability`]). A session whose client had no network
+    // would reach no workload of the account at all, which is not what a shell inside a task
+    // can do.
+    let http = ::service_common::served_http_addresses::ServedAddresses::of(engine).map(
         |addresses| {
             let client = match parts.address.clone() {
                 Some(address) => ContainerHttpClient::new(address, addresses),
                 None => ContainerHttpClient::unaddressed(addresses),
             };
-            client.with_task_metadata(
-                super::super::task_metadata_endpoint::TaskMetadataEndpoint::new(
-                    ::engine::ServiceState::clone(&state),
-                    parts.container_arn.clone(),
-                ),
-            )
-            // And the credentials endpoint of the task it is inside
-            // ([`super::super::container_credentials_endpoint`]).
-            .with_task_role_credentials(
-                super::super::container_credentials_endpoint::ContainerCredentialsEndpoint::new(
-                    ::engine::ServiceState::clone(&state),
-                    parts.task_arn.clone(),
-                ),
-            )
+            client
+                .publishing(parts.published_ports.clone())
+                .on_network(super::super::task_reachability::TaskNetwork::of(engine))
+                // And the names its own SERVICE CONNECT namespace publishes, which a task of a
+                // service that uses Service Connect reaches its siblings by
+                // ([`super::super::service_connect`]).
+                .resolving_service_connect(Some(
+                    super::super::service_connect::ServiceConnectNames::new(
+                        ::engine::ServiceState::clone(&state),
+                        parts.task_arn.clone(),
+                    ),
+                ))
+                .with_task_metadata(
+                    super::super::task_metadata_endpoint::TaskMetadataEndpoint::new(
+                        ::engine::ServiceState::clone(&state),
+                        parts.container_arn.clone(),
+                    ),
+                )
+                // And the credentials endpoint of the task it is inside
+                // ([`super::super::container_credentials_endpoint`]).
+                .with_task_role_credentials(
+                    super::super::container_credentials_endpoint::ContainerCredentialsEndpoint::new(
+                        ::engine::ServiceState::clone(&state),
+                        parts.task_arn.clone(),
+                    ),
+                )
         },
-    ) {
+    );
+    // And the seams a PYTHON PROGRAM the client types runs with: a session inside a container
+    // whose image is a language runtime runs that runtime's programs exactly as the container's
+    // own command does ([`super::super::container_python`]).
+    let guest = super::super::container_python::ContainerGuestPython::new(
+        super::super::container_python::guest_aws_access(
+            callback,
+            engine,
+            &parts.region,
+            &parts.credential,
+            &parts.interface_ids,
+        ),
+    );
+    let guest = match http.clone() {
+        Some(http) => guest.reaching(http),
+        None => guest,
+    };
+    shell = shell.with_guest_python(guest);
+    if let Some(http) = http {
         shell = shell.with_http_client(http);
     }
     Some(ExecSessionShell {

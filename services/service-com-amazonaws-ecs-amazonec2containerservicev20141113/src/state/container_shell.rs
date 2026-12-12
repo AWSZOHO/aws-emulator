@@ -313,6 +313,10 @@ pub mod shell_random;
 /// How one WORD of a program expands: its pieces, its parameters and its arithmetic.
 mod word_expansion;
 
+/// The PYTHON PROGRAM an invocation of the interpreter names, RUN in this session: how the
+/// session hands it over and how what it writes, leaves and exits with comes back.
+mod guest_python;
+
 /// The exit status of a command that ran to success.
 const EXIT_SUCCESS: i32 = 0;
 
@@ -746,6 +750,7 @@ pub(super) fn provides_program(name: &str) -> bool {
         || container_http_client::http_client_invoked(name).is_some()
         || name == ::service_common::static_web_servers::MULTI_CALL_BINARY
         || ::service_common::static_web_servers::INTERPRETERS.contains(&name)
+        || container_python::interpreter_named(name)
         || ::service_common::static_web_servers::IMAGE_WEB_SERVERS
             .iter()
             .any(|server| server.invocations.contains(&name))
@@ -1340,7 +1345,7 @@ pub struct ContainerShell {
     /// What keeps the servers this container's program started LISTENING: dropping a handle is
     /// that server stopping, so a session that ends — or a run this emulator gives up on and
     /// drops — leaves nothing listening at the task's address.
-    listening: Vec<::service_common::served_http_addresses::ServedAddressHandle>,
+    listening: Vec<task_server_plane::ListeningAt>,
     /// Whether the program asked to be ENDED by an expansion of a parameter this session
     /// holds nothing for (`set -u`).
     nounset: bool,
@@ -1436,6 +1441,12 @@ pub struct ContainerShell {
     /// special properties, even if it is subsequently reset", so a program that unsets the
     /// name leaves it an ordinary variable for the rest of the run.
     random_is_special: bool,
+    /// The seams a PYTHON PROGRAM of this container is run with — its task role's own AWS seam
+    /// and the container's programs a child of it resolves against
+    /// ([`super::container_python`]) — and `None` for a session given none, whose commands then
+    /// run no guest program at all, which is a command it could not run
+    /// ([`Self::declined`]).
+    guest_python: Option<container_python::ContainerGuestPython>,
 }
 
 impl ContainerShell {
@@ -1512,6 +1523,7 @@ impl ContainerShell {
             returning: None,
             random: shell_random::ShellRandom::new(),
             random_is_special: true,
+            guest_python: None,
         }
     }
 
@@ -1589,6 +1601,17 @@ impl ContainerShell {
     #[must_use]
     pub fn with_http_client(mut self, http: ContainerHttpClient) -> Self {
         self.http = Some(Arc::new(http));
+        self
+    }
+
+    /// This session able to RUN a PYTHON PROGRAM of its container: `guest` carries the seams
+    /// such a program is run with — the AWS seam of the task's own role, and the container's
+    /// programs a child of it starts ([`super::container_python`]). A session built without it
+    /// runs none, so an invocation of the interpreter over a program is a command it could not
+    /// run.
+    #[must_use]
+    pub fn with_guest_python(mut self, guest: container_python::ContainerGuestPython) -> Self {
+        self.guest_python = Some(guest);
         self
     }
 
@@ -3425,6 +3448,17 @@ impl ContainerShell {
                 container_servers::program_run_by(name, arguments, &self.filesystem)
             {
                 return self.run_node_program(invocation, redirections).await;
+            }
+            // A PYTHON PROGRAM of the container, which this session RUNS: an image whose
+            // program is a language runtime is given its work as that runtime's own invocation
+            // over a program, so what the container does is what that program does
+            // ([`super::container_python`], [`Self::run_guest_python`]). The interpreter's own
+            // HTTP SERVER MODULE is a server of the catalog above and was answered there, so
+            // what reaches here is a program of the container's own.
+            if container_python::interpreter_named(name) {
+                if let Some(program) = container_python::guest_python_program(arguments) {
+                    return self.run_guest_python(name, &program, redirections).await;
+                }
             }
             // The AWS CLI, which is a program of the container's ENVIRONMENT rather than a
             // utility of this session: what it performs is the shared reading of that program

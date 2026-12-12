@@ -1125,6 +1125,7 @@ fn no_guest_code_can_begin_its_own_invoke_phase() {
         "aws",
         "child",
         "compression",
+        "console",
         "db_auth_token",
         "durable",
         "durable_callback",

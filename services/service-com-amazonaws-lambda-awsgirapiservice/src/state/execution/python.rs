@@ -139,6 +139,60 @@ use super::snapshot_entropy::{EntropyTape, SnapStartPhase, SnapshotCapture};
 /// The name of the module the host functions live on, as the runtime source imports it.
 const HOST_MODULE: &str = "_lambda_host";
 
+/// Where the CONSOLE of a run is delivered AS IT IS WRITTEN, for a caller that watches a run
+/// while it is still in flight.
+///
+/// What a run writes is otherwise read off its own log once it has ENDED ([`Finished`]), which
+/// is what a caller waiting for an answer reads. A caller whose run is a long-lived PROCESS
+/// cannot wait for that: the lines such a program writes are observable while it is still
+/// running, and the program may never return at all — so the host that started it hands one of
+/// these over and is given each write as the run makes it.
+///
+/// Implemented by that caller, over whatever carries those lines onward. It is called from the
+/// run's own thread, inside the write the guest made, so an implementation does the smallest
+/// thing that hands the text on and waits for nothing.
+pub trait GuestConsole: Send + Sync + 'static {
+    /// One WRITE the run made to one of its two console streams: `errors` for the stream a
+    /// diagnostic goes to, and standard output otherwise.
+    ///
+    /// The text is the write as the guest made it, so it carries whatever line breaks that
+    /// write carried — a line written in pieces arrives in pieces, exactly as it does on a
+    /// stream, and framing it is the caller's own.
+    fn wrote(&self, errors: bool, text: &str);
+}
+
+/// The NETWORK a run's own requests travel on, for a caller whose run is a workload of ITS
+/// network rather than an invocation of a function.
+///
+/// A function's own requests go to the endpoints this emulator publishes ([`super::guest_http`]),
+/// which is the whole of what a function can address. The program of a MACHINE or a CONTAINER is
+/// somewhere else: it is a workload AT AN ADDRESS of an account's own network, and what it
+/// reaches — the endpoints inside its own task, the server another workload of the account is
+/// listening with, the filter on that workload's interface — is decided by the service holding
+/// that network and by nothing in this crate. So that service supplies one of these and is asked
+/// first.
+///
+/// Implemented over that service's own records. It is called from the run's own thread, inside
+/// the request the program made, and nothing of the host is reached through it that the service
+/// does not reach itself.
+pub trait GuestNetwork: ::std::fmt::Debug + Send + Sync + 'static {
+    /// What the network this run is ON answers for ONE request the program sent.
+    ///
+    /// `None` is "this network holds no address that URL names", which leaves the request to the
+    /// resolution of the endpoints this emulator publishes — so a program that addresses a
+    /// service of this emulator still reaches it. `Some(Err(..))` is a request that network
+    /// decided was NOT answered: a packet it dropped is a request that timed out
+    /// ([`Refusal::TimedOut`]), and a connection nothing was listening for is a request that was
+    /// not made.
+    fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Option<Result<super::guest_http::Answered, Refusal>>;
+}
+
 /// The UNIT this emulator's own runtime source is compiled as, which is the name every frame
 /// standing in it reports.
 ///
@@ -468,7 +522,10 @@ pub fn snapshot(request: &Run<'_>) -> (Finished, SnapshotCapture) {
         request,
         &clock,
         LAMBDA_STORAGE_ROOT,
-        None,
+        // The environment of a FUNCTION's own invocation: nothing watches what this phase
+        // wrote, its requests go to the endpoints this emulator publishes, and the programs it
+        // may start are the sandbox's own.
+        &GuestEnvironment::default(),
         // The snapshot of this environment is being TAKEN: what its initialization and its
         // before-snapshot hooks read of the environment's own entropy is recorded into the
         // snapshot ([`super::snapshot_entropy`]).
@@ -534,10 +591,34 @@ pub fn run_against_rooted_in(
     storage_root: &str,
     programs: Option<&Arc<dyn EnvironmentPrograms>>,
 ) -> Finished {
+    run_against_rooted_within(
+        request,
+        clock,
+        storage_root,
+        &GuestEnvironment::providing(programs),
+    )
+}
+
+/// [`run_against_rooted_in`] for a run whose caller supplies seams of its OWN: the console it
+/// watches the run through, the network the run's requests travel on, and the programs a child
+/// of it starts ([`GuestEnvironment`]).
+///
+/// Every caller running a FUNCTION passes an environment with none of them
+/// ([`run_against_rooted_in`] is that call): a managed runtime's invocation is read off the
+/// answer it is settled into, sends its requests to the endpoints this emulator publishes, and
+/// has the sandbox's own utilities and nothing else. A caller running the program of a MACHINE
+/// or a CONTAINER of its own hands over that machine's.
+#[must_use]
+pub fn run_against_rooted_within(
+    request: &Run<'_>,
+    clock: &Clock,
+    storage_root: &str,
+    environment: &GuestEnvironment,
+) -> Finished {
     // The run's own DURATION is this host's own elapsed time whatever clock bounds the run:
     // what it reports is how long the caller waited, which is not a bound.
     let started = Instant::now();
-    let mut finished = match Prepared::start(request, clock, storage_root, programs, None) {
+    let mut finished = match Prepared::start(request, clock, storage_root, environment, None) {
         Ok(prepared) => prepared.serve_once(request, clock),
         Err(finished) => *finished,
     };
@@ -545,6 +626,86 @@ pub fn run_against_rooted_in(
     // caller waited for is both.
     finished.elapsed = started.elapsed();
     finished
+}
+
+/// The seams the CALLER of a run supplies, beside the invocation itself.
+///
+/// An invocation of a FUNCTION has none of these: what it wrote is read off its answer, its
+/// requests go to the endpoints this emulator publishes, and the programs it may start are the
+/// sandbox's own. A caller that runs the program of a MACHINE or a CONTAINER it holds supplies
+/// that machine's own instead — which is what makes such a program's output, network and child
+/// processes the machine's rather than a function's.
+#[derive(Default, Clone)]
+pub struct GuestEnvironment {
+    /// The PROGRAMS a child this run starts is resolved against
+    /// ([`super::guest_child_process::answered_in`]).
+    pub programs: Option<Arc<dyn EnvironmentPrograms>>,
+    /// Where every write the run makes to its two CONSOLE streams is delivered AS IT IS WRITTEN
+    /// ([`GuestConsole`]).
+    pub console: Option<Arc<dyn GuestConsole>>,
+    /// The NETWORK the requests this run sends itself travel on ([`GuestNetwork`]).
+    pub network: Option<Arc<dyn GuestNetwork>>,
+}
+
+/// Written by hand rather than derived: every seam here is a live object of the caller's, and
+/// what is diagnosable about this is which of them were supplied.
+impl ::std::fmt::Debug for GuestEnvironment {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("GuestEnvironment")
+            .field("programs", &self.programs.is_some())
+            .field("console", &self.console.is_some())
+            .field("network", &self.network.is_some())
+            .finish()
+    }
+}
+
+impl GuestEnvironment {
+    /// The environment of a run whose caller supplies only the PROGRAMS a child of it starts.
+    #[must_use]
+    pub fn providing(programs: Option<&Arc<dyn EnvironmentPrograms>>) -> Self {
+        Self {
+            programs: programs.map(Arc::clone),
+            console: None,
+            network: None,
+        }
+    }
+
+    /// The same environment, with `console` watching what the run writes.
+    #[must_use]
+    pub fn writing_to(mut self, console: Option<&Arc<dyn GuestConsole>>) -> Self {
+        self.console = console.map(Arc::clone);
+        self
+    }
+
+    /// The same environment, with the requests the run sends travelling on `network`.
+    #[must_use]
+    pub fn on_network(mut self, network: Option<&Arc<dyn GuestNetwork>>) -> Self {
+        self.network = network.map(Arc::clone);
+        self
+    }
+}
+
+/// The HEADER LIST one request carries, as the runtime's own client states it: name and value
+/// in the order the client built them.
+type RequestHeaders = Vec<(String, String)>;
+
+/// The HEADERS and the BODY one request the guest sent carries, read out of the documents it
+/// handed over: the header list as JSON and the body as base64, which is how the runtime's own
+/// client states them ([`super::guest_http`]'s client source).
+///
+/// The same reading the seam that sends such a request to a service of this emulator makes
+/// ([`AwsAccess::send`]), so a request is read one way whichever network answers it.
+fn request_parts(headers: &str, body: &str) -> Result<(RequestHeaders, Vec<u8>), Refusal> {
+    use ::base64::Engine;
+
+    let headers: RequestHeaders = ::serde_json::from_str(headers).map_err(|error| {
+        Refusal::NotMade(format!("the request's headers are not a list: {error}"))
+    })?;
+    let body = ::base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .map_err(|error| Refusal::NotMade(format!("the request's body is not base64: {error}")))?;
+    Ok((headers, body))
 }
 
 /// What a run this emulator could not CONTAIN is refused with: the one sentence both ways of
@@ -616,7 +777,7 @@ impl Prepared {
         request: &Run<'_>,
         clock: &Clock,
         storage_root: &str,
-        programs: Option<&Arc<dyn EnvironmentPrograms>>,
+        environment: &GuestEnvironment,
         snapshot: Option<SnapStartPhase<'_>>,
     ) -> Result<Self, Box<Finished>> {
         let capture = Arc::new(Mutex::new(Capture::new(request.budget.log_bytes)));
@@ -627,7 +788,7 @@ impl Prepared {
             request.aws,
             request.durable,
             request.file_systems,
-            programs,
+            environment,
         );
         // WHICH entropy this environment's initialization reads, which is decided before the
         // document below is built because the SEED travels in it: the snapshot's own for an
@@ -1116,6 +1277,23 @@ pub(super) struct Session {
     /// down. `None` for every managed runtime's environment, whose programs are the sandbox's
     /// own alone.
     programs: Option<Arc<dyn EnvironmentPrograms>>,
+    /// The NETWORK the requests the runs of this environment send travel on
+    /// ([`GuestNetwork`]), for a caller whose run is a workload of its own network.
+    ///
+    /// It belongs to the ENVIRONMENT, like the seams above: the caller that stood the
+    /// environment up is the one holding that network. `None` for every environment whose runs
+    /// address the endpoints this emulator publishes and nothing else, which is every
+    /// invocation of a function.
+    network: Option<Arc<dyn GuestNetwork>>,
+    /// Where every write this environment's runs make to their two CONSOLE streams is
+    /// delivered AS IT IS WRITTEN ([`GuestConsole`]), for a caller that watches a run while it
+    /// is still in flight.
+    ///
+    /// It belongs to the ENVIRONMENT, like the programs above: the caller that stood the
+    /// environment up is the one watching what runs in it. `None` for every environment whose
+    /// caller reads what a run wrote off the answer that run is settled into, which is every
+    /// invocation of a function — and then a write goes into the run's own log alone.
+    console: Option<Arc<dyn GuestConsole>>,
     /// The ENTROPY SOURCE this environment reads through, for one built in a SnapStart phase
     /// ([`super::snapshot_entropy`]): the tape that records what the initialization of an
     /// environment being snapshotted reads, or answers what the snapshot an environment is
@@ -1149,7 +1327,7 @@ impl Session {
         aws: Option<&AwsAccess>,
         durable: Option<&DurableStepJournal>,
         file_systems: &[crate::state::FileSystemMount],
-        programs: Option<&Arc<dyn EnvironmentPrograms>>,
+        environment: &GuestEnvironment,
     ) -> Arc<Self> {
         Arc::new(Self {
             serving: Mutex::new(Serving {
@@ -1166,7 +1344,9 @@ impl Session {
                 file_systems,
             )),
             mounts: Mutex::new(Arc::new(MountedFiles::default())),
-            programs: programs.map(Arc::clone),
+            programs: environment.programs.clone(),
+            console: environment.console.clone(),
+            network: environment.network.clone(),
             snapshot: Mutex::new(None),
         })
     }
@@ -1235,6 +1415,26 @@ impl Session {
     /// against — `None` for an environment that provides none of its own.
     fn programs(&self) -> Option<&Arc<dyn EnvironmentPrograms>> {
         self.programs.as_ref()
+    }
+
+    /// The NETWORK the requests of the run being served travel on, for a caller whose run is a
+    /// workload of its own network — `None` for an environment whose runs address the endpoints
+    /// this emulator publishes and nothing else.
+    fn network(&self) -> Option<Arc<dyn GuestNetwork>> {
+        self.network.clone()
+    }
+
+    /// Deliver ONE write the run being served made to one of its two console streams.
+    ///
+    /// It goes to whoever is WATCHING this environment's runs where one is ([`GuestConsole`]) —
+    /// the caller whose run is a process whose lines are observable while it still runs — and
+    /// into the run's own log otherwise, which is where every write of an invocation of a
+    /// function goes. Either way it is the write the guest made, framed by nothing here.
+    fn wrote_to_console(&self, errors: bool, text: &str) {
+        match self.console.as_ref() {
+            Some(console) => console.wrote(errors, text),
+            None => captured(&self.capture()).write(text),
+        }
     }
 
     /// Bind the NEXT invocation onto this environment: its own log, its own bounds, its own
@@ -2502,6 +2702,20 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             Ok(vm.ctx.none())
         },
     );
+    // The two CONSOLE streams of a run whose caller is WATCHING it: a write goes to that
+    // caller as the run makes it ([`GuestConsole`]), and into the run's own log for an
+    // environment nobody is watching — which is every invocation of a function.
+    let console = Arc::clone(session);
+    set_function(
+        vm,
+        &module,
+        "console",
+        move |args: FuncArgs, vm: &VirtualMachine| {
+            let (errors, text): (bool, String) = args.bind(vm)?;
+            console.wrote_to_console(errors, &text);
+            Ok(vm.ctx.none())
+        },
+    );
     // What the invocation has written to the function's EPHEMERAL STORAGE: the `/tmp` the
     // runtime's own filesystem serves is held in this process's memory, and this is how the run
     // reports the bytes it put there so that the memory ceiling is judged on the memory the
@@ -2681,6 +2895,31 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
                     "one invocation may make at most {MAX_CALLS_PER_RUN} calls into this \
                      emulator"
                 )));
+            }
+            // The NETWORK this run is ON is asked FIRST, where its caller supplied one
+            // ([`GuestNetwork`]): the program of a machine or a container is a workload at an
+            // address of an account's own network, and what it reaches there — the endpoints
+            // inside its own task, the server another workload is listening with, the filter on
+            // that workload's interface — is that service's decision and not this crate's. A
+            // network that holds no address the URL names answers nothing, and the request goes
+            // on to the endpoints this emulator publishes.
+            if let Some(network) = sending.network() {
+                match request_parts(&headers, &body) {
+                    Ok((headers, body)) => {
+                        if let Some(answered) = network.request(&method, &url, &headers, &body) {
+                            return Ok(vm
+                                .ctx
+                                .new_str(super::guest_http::answer_document(&answered))
+                                .into());
+                        }
+                    }
+                    Err(refused) => {
+                        return Ok(vm
+                            .ctx
+                            .new_str(super::guest_http::answer_document(&Err(refused)))
+                            .into())
+                    }
+                }
             }
             let Some(access) = sending.aws() else {
                 return Ok(vm
@@ -3205,6 +3444,7 @@ const NO_ENGINE_ANSWER: &str = concat!(
 const HOST_MODULE_FUNCTIONS: &[&str] = &[
     "log",
     "record",
+    "console",
     "sleep",
     "aws",
     "child",
