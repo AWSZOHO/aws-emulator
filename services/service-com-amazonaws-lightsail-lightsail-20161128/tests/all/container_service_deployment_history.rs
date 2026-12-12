@@ -92,12 +92,12 @@ impl Emulator {
     }
 
     /// Create the container service `body` describes. `CreateContainerService`
-    /// answers HTTP 201.
+    /// answers HTTP 200, this RPC protocol's success status.
     async fn create(&self, case: &str, region: &str, body: Value) {
         let (status, parsed) = self.call(region, "CreateContainerService", body).await;
         assert_eq!(
-            status, 201,
-            "case {case}: expected HTTP 201 from the create in {region}, got {status} {parsed:?}"
+            status, 200,
+            "case {case}: expected HTTP 200 from the create in {region}, got {status} {parsed:?}"
         );
     }
 
@@ -476,8 +476,8 @@ async fn the_history_reports_every_deployment_newest_version_first() {
                         )
                         .await;
                     assert_eq!(
-                        status, 201,
-                        "case {case}: expected HTTP 201 from the deployment, got {status} \
+                        status, 200,
+                        "case {case}: expected HTTP 200 from the deployment, got {status} \
                          {answered:?}"
                     );
                     want.insert(
@@ -561,8 +561,8 @@ async fn the_history_is_the_one_of_the_service_in_the_requests_region() {
                 .deploy(region, deploy_body(name, version, 1, true))
                 .await;
             assert_eq!(
-                status, 201,
-                "case deploying version {version} in {region}: expected HTTP 201, got {status} \
+                status, 200,
+                "case deploying version {version} in {region}: expected HTTP 200, got {status} \
                  {answered:?}"
             );
         }

@@ -142,13 +142,13 @@ impl Emulator {
     }
 
     /// Create the container service `name` in `region`. `CreateContainerService`
-    /// answers HTTP 201 (its modelled success status).
+    /// answers HTTP 200, this RPC protocol's success status.
     async fn create_service(&self, region: &str, name: &str) {
         self.ok(
             region,
             "CreateContainerService",
             json!({"serviceName": name, "power": "nano", "scale": 1}),
-            201,
+            200,
         )
         .await;
     }
@@ -235,17 +235,19 @@ fn assert_does_not_exist(case: &str, status: u16, refused: &Value) {
     );
 }
 
-/// Assert that `body` is `DeleteContainerImage`'s modelled success: HTTP 204
-/// (the operation's modelled success status) carrying no output member, the
-/// modelled `DeleteContainerImageResult` having none.
+/// Assert that `body` is `DeleteContainerImage`'s success: HTTP 200 — the status
+/// this RPC protocol answers, the model's `@http` `code` being inert — carrying
+/// no output member, the modelled `DeleteContainerImageResult` having none.
 fn assert_empty_success(case: &str, status: u16, body: &Value) {
     assert_eq!(
-        status, 204,
-        "case {case}: expected HTTP 204, got {status} {body:?}"
+        status, 200,
+        "case {case}: expected HTTP 200, got {status} {body:?}"
     );
-    assert!(
-        *body == Value::Null || *body == json!({}),
-        "case {case}: expected no output members, got {body:?}"
+    assert_eq!(
+        *body,
+        json!({}),
+        "case {case}: expected the empty JSON document this protocol answers a member-less \
+         output with, got {body:?}"
     );
 }
 
@@ -552,9 +554,10 @@ async fn registering_a_digest_nothing_pushed_is_refused() {
 }
 
 /// RULE: `DeleteContainerImage` deletes an image the named service's registry
-/// HOLDS — the call answers success (HTTP 204, the operation's modelled success
-/// status) with no body, that image is gone from what `GetContainerImages`
-/// reports, and every other image of the registry is left exactly as it was.
+/// HOLDS — the call answers success (HTTP 200, this RPC protocol's success
+/// status) with no output member, that image is gone from what
+/// `GetContainerImages` reports, and every other image of the registry is left
+/// exactly as it was.
 #[tokio::test]
 async fn deleting_an_image_the_registry_holds_removes_it() {
     for service in SERVICE_ROWS {
@@ -575,15 +578,16 @@ async fn deleting_an_image_the_registry_holds_removes_it() {
                 .delete_image(service.region, service.name, &target)
                 .await;
             assert_eq!(
-                status, 204,
-                "case {case}: expected HTTP 204 for an image the registry holds, \
+                status, 200,
+                "case {case}: expected HTTP 200 for an image the registry holds, \
                  got {status} {body:?}"
             );
-            // The modelled output has no members, so the 204 carries nothing
-            // beyond the empty envelope (awsJson renders it as `{}`).
-            assert!(
-                body == Value::Null || body == json!({}),
-                "case {case}: expected the 204 to carry no output members, got {body:?}"
+            // The modelled output has no members, so the answer carries the empty
+            // JSON document and nothing else (awsJson renders it as `{}`).
+            assert_eq!(
+                body,
+                json!({}),
+                "case {case}: expected the success to carry the empty JSON document, got {body:?}"
             );
 
             let want: Vec<String> = seeded

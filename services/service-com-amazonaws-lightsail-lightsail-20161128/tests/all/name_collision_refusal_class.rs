@@ -156,7 +156,7 @@ const ROWS: &[Row] = &[
         operation: "CreateContainerService",
         names: &["class-held-service"],
         body: || json!({"serviceName": "class-held-service", "power": "nano", "scale": 2}),
-        created_status: 201,
+        created_status: 200,
     },
     Row {
         case: "a load balancer",

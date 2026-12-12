@@ -118,15 +118,15 @@ impl Emulator {
         (status, parsed)
     }
 
-    /// Create the container service `body` describes (HTTP 201, the modelled
-    /// success status), answering the `containerService` it reports.
+    /// Create the container service `body` describes (HTTP 200, this RPC
+    /// protocol's success status), answering the `containerService` it reports.
     async fn create(&self, host: Option<&str>, region: &str, body: Value) -> Value {
         let (status, parsed) = self
             .call(host, region, "CreateContainerService", body)
             .await;
         assert_eq!(
-            status, 201,
-            "case creating in {region} at {host:?}: expected HTTP 201, got {status} {parsed:?}"
+            status, 200,
+            "case creating in {region} at {host:?}: expected HTTP 200, got {status} {parsed:?}"
         );
         parsed["containerService"].clone()
     }

@@ -203,12 +203,11 @@ impl Carrier {
         }
     }
 
-    /// The HTTP status a served call through this carrier answers.
+    /// The HTTP status a served call through this carrier answers: 200 for both,
+    /// this service speaking awsJson1_1, where the `@http` `code` the model puts
+    /// on the create (201) is inert on the wire.
     fn served_status(self) -> u16 {
-        match self {
-            Carrier::OnCreate => 201,
-            Carrier::OnUpdate => 200,
-        }
+        200
     }
 }
 
@@ -246,8 +245,8 @@ async fn record(
                 .call_in(Some(REGION), "CreateContainerService", created)
                 .await;
             assert_eq!(
-                status, 201,
-                "case standing up {service_name} to update: expected HTTP 201, got {status} \
+                status, 200,
+                "case standing up {service_name} to update: expected HTTP 200, got {status} \
                  {body:?}"
             );
             let mut body = json!({"serviceName": service_name});

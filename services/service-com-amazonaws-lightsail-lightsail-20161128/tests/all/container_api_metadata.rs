@@ -238,7 +238,7 @@ async fn reporting_the_metadata_changes_nothing_a_later_caller_sees() {
 
     // A mutation of unrelated state, then the same reads again: the published
     // metadata is not per-caller and does not depend on what the store holds.
-    // `CreateContainerService` answers HTTP 201, its modelled success status.
+    // `CreateContainerService` answers HTTP 200, this RPC protocol's success status.
     let (status, created) = emulator
         .call(
             "CreateContainerService",
@@ -250,8 +250,8 @@ async fn reporting_the_metadata_changes_nothing_a_later_caller_sees() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "case the unrelated mutation: expected HTTP 201, got {status} {created:?}"
+        status, 200,
+        "case the unrelated mutation: expected HTTP 200, got {status} {created:?}"
     );
 
     let after_mutation = reported(&emulator, json!({})).await;

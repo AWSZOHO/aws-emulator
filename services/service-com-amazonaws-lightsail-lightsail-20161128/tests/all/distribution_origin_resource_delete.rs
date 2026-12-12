@@ -95,14 +95,11 @@ impl Kind {
         }
     }
 
-    /// The HTTP status this kind's delete answers when it goes through: the
-    /// modelled success status of that operation.
+    /// The HTTP status this kind's delete answers when it goes through: 200 for
+    /// every one of them, this service's RPC protocol putting the `@http` `code`
+    /// its model records nowhere on the wire.
     fn delete_success_status(self) -> u16 {
-        match self {
-            // `DeleteContainerServiceResult` declares no member at all.
-            Kind::ContainerService => 204,
-            _ => 200,
-        }
+        200
     }
 }
 
@@ -367,7 +364,8 @@ async fn create_resource(emulator: &Emulator, fixture: Fixture) {
                 .await;
         }
         Kind::ContainerService => {
-            // `CreateContainerService` answers 201, its modelled success status.
+            // `CreateContainerService` answers 200, this RPC protocol's success
+            // status.
             let (status, body) = emulator
                 .call_in(
                     Some(region),
@@ -380,7 +378,7 @@ async fn create_resource(emulator: &Emulator, fixture: Fixture) {
                 )
                 .await;
             assert_eq!(
-                status, 201,
+                status, 200,
                 "fixture {name:?} in {region}: CreateContainerService must succeed, got \
                  {status} with {body:?}"
             );

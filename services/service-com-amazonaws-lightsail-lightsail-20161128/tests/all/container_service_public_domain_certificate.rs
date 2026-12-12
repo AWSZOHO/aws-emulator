@@ -336,7 +336,7 @@ async fn updating_a_service_keyed_by_a_certificate_the_account_does_not_hold_is_
             )
             .await;
         assert_eq!(
-            status, 201,
+            status, 200,
             "case {case}: expected the service to be created, got {status} {created:?}"
         );
         let before = created["containerService"]["state"].clone();
@@ -394,8 +394,8 @@ async fn a_certificate_the_authority_has_not_issued_cannot_key_public_domain_nam
         )
         .await;
     assert_eq!(
-        status, 201,
-        "case standing up the service to update: expected HTTP 201, got {status} {created:?}"
+        status, 200,
+        "case standing up the service to update: expected HTTP 200, got {status} {created:?}"
     );
 
     let mut observed_create = false;
@@ -431,7 +431,7 @@ async fn a_certificate_the_authority_has_not_issued_cannot_key_public_domain_nam
             // The clock issued this certificate between the two calls, so this
             // attempt says nothing about the pending window: try again with a
             // fresh pair.
-            if status != 201 {
+            if status != 200 {
                 assert_certificate_not_issued(&case, &certificate_name, status, &body);
                 let (status, read) = read_service(&emulator, region, &service_name).await;
                 assert_eq!(
@@ -553,8 +553,8 @@ async fn public_domain_names_keyed_by_issued_certificates_are_served() {
             )
             .await;
         assert_eq!(
-            status, 201,
-            "case {case}: expected HTTP 201, got {status} {created:?}"
+            status, 200,
+            "case {case}: expected HTTP 200, got {status} {created:?}"
         );
         assert_domains(
             case,

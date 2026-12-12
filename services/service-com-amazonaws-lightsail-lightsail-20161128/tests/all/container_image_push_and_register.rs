@@ -169,15 +169,15 @@ impl Emulator {
         parsed
     }
 
-    /// Create the container service `name` in `region` (HTTP 201, its modelled
-    /// success status).
+    /// Create the container service `name` in `region` (HTTP 200, this RPC
+    /// protocol's success status).
     async fn create_service(&self, case: &str, region: &str, name: &str) {
         self.ok(
             case,
             region,
             "CreateContainerService",
             json!({"serviceName": name, "power": "nano", "scale": 1}),
-            201,
+            200,
         )
         .await;
     }
@@ -833,8 +833,8 @@ async fn a_pushed_image_registers_and_reads_back() {
             )
             .await;
         assert_eq!(
-            status, 204,
-            "case {case}: expected HTTP 204 for a held image, got {status} {body:?}"
+            status, 200,
+            "case {case}: expected HTTP 200 for a held image, got {status} {body:?}"
         );
         let want: Vec<String> = registered
             .iter()

@@ -138,13 +138,14 @@ impl Emulator {
     }
 
     /// Create the container service `name` in `region`. `CreateContainerService`
-    /// answers HTTP 201 (its modelled success status).
+    /// answers HTTP 200: this service speaks awsJson1_1, so the model's `@http`
+    /// `code` is inert on the wire.
     async fn create_service(&self, region: &str, name: &str, power: &str, scale: i64) {
         self.ok(
             region,
             "CreateContainerService",
             json!({"serviceName": name, "power": power, "scale": scale}),
-            201,
+            200,
         )
         .await;
     }

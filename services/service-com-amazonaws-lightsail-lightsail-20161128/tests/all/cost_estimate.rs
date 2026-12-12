@@ -308,8 +308,8 @@ async fn create_resources(emulator: &Emulator) {
             json!({"bucketName": "cost-bucket", "bundleId": "small_1_0"}),
         )
         .await;
-    // `CreateContainerService` answers the modelled 201 for the resource it
-    // created, so it cannot go through `ok`.
+    // `CreateContainerService` answers 200 like every other call of this RPC
+    // service: the model's `@http` `code` is inert on the wire.
     let (status, created) = emulator
         .call(
             "CreateContainerService",
@@ -317,7 +317,7 @@ async fn create_resources(emulator: &Emulator) {
         )
         .await;
     assert_eq!(
-        status, 201,
+        status, 200,
         "the container service must be created, got {status} {created:?}"
     );
     emulator

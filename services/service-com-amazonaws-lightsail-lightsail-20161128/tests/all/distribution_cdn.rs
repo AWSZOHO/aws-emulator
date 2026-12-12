@@ -190,8 +190,8 @@ async fn create_origins(emulator: &Emulator) -> String {
             json!({"bucketName": ORIGIN_BUCKET, "bundleId": "small_1_0"}),
         )
         .await;
-    // `CreateContainerService` answers the modelled 201 for a resource it
-    // created, not 200, so these two cannot go through `ok`.
+    // `CreateContainerService` answers 200 like every other call of this RPC
+    // service: the model's `@http` `code` is inert on the wire.
     let (status, created) = emulator
         .call_at(
             None,
@@ -201,7 +201,7 @@ async fn create_origins(emulator: &Emulator) -> String {
         )
         .await;
     assert_eq!(
-        status, 201,
+        status, 200,
         "the container service origin must be created, got {status} {created:?}"
     );
     emulator
@@ -219,7 +219,7 @@ async fn create_origins(emulator: &Emulator) -> String {
         )
         .await;
     assert_eq!(
-        status, 201,
+        status, 200,
         "the container service origin in {WEST_REGION} must be created, got {status} {created:?}"
     );
 

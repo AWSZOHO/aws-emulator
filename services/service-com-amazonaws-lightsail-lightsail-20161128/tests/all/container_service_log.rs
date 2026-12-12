@@ -122,22 +122,23 @@ impl Emulator {
 
     /// Create the container service `body` describes, answering the
     /// `containerService` the create reports. `CreateContainerService` answers
-    /// HTTP 201 (its modelled success status).
+    /// HTTP 200: this service speaks awsJson1_1, so the model's `@http` `code`
+    /// is inert on the wire.
     async fn create(&self, region: &str, body: Value) -> Value {
-        self.ok(region, "CreateContainerService", body, 201).await["containerService"].clone()
+        self.ok(region, "CreateContainerService", body, 200).await["containerService"].clone()
     }
 
     /// Deploy a deployment declaring `containers` to the container service
     /// `service` in `region`, answering the `containerService` the call reports.
-    /// `CreateContainerServiceDeployment` answers HTTP 201 (its modelled success
-    /// status).
+    /// `CreateContainerServiceDeployment` answers HTTP 200, like every other
+    /// call of this RPC service.
     async fn deploy(&self, region: &str, service: &str, containers: &[&str]) -> Value {
         let mut body = json!({"serviceName": service, "containers": {}});
         for container in containers {
             body["containers"][*container] =
                 json!({"image": "nginx:latest", "ports": {"80": "HTTP"}});
         }
-        self.ok(region, "CreateContainerServiceDeployment", body, 201)
+        self.ok(region, "CreateContainerServiceDeployment", body, 200)
             .await["containerService"]
             .clone()
     }

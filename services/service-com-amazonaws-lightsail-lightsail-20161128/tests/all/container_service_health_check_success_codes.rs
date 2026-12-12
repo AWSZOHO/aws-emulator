@@ -86,13 +86,13 @@ impl Emulator {
         self.call(region, "CreateContainerService", body).await
     }
 
-    /// Create the container service `body` describes and require its modelled
-    /// 201, answering the record the create reports.
+    /// Create the container service `body` describes and require the 200 this
+    /// RPC protocol answers, answering the record the create reports.
     async fn create_ok(&self, case: &str, region: &str, body: Value) -> Value {
         let (status, parsed) = self.create(region, body).await;
         assert_eq!(
-            status, 201,
-            "case {case}: expected HTTP 201 from the create, got {status} {parsed:?}"
+            status, 200,
+            "case {case}: expected HTTP 200 from the create, got {status} {parsed:?}"
         );
         parsed["containerService"].clone()
     }
@@ -104,13 +104,13 @@ impl Emulator {
             .await
     }
 
-    /// Deploy `body` and require the modelled 201 (this operation's success
-    /// status), answering the `containerService` the deployment reports.
+    /// Deploy `body` and require the 200 this RPC protocol answers, answering
+    /// the `containerService` the deployment reports.
     async fn deploy_ok(&self, case: &str, region: &str, body: Value) -> Value {
         let (status, parsed) = self.deploy(region, body).await;
         assert_eq!(
-            status, 201,
-            "case {case}: expected HTTP 201 from the deployment, got {status} {parsed:?}"
+            status, 200,
+            "case {case}: expected HTTP 200 from the deployment, got {status} {parsed:?}"
         );
         parsed["containerService"].clone()
     }

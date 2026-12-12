@@ -115,8 +115,8 @@ impl Kind {
     }
 
     /// The operation this kind is created through, and the HTTP status that
-    /// operation answers on success (`CreateContainerService` is modelled 201,
-    /// the rest 200).
+    /// operation answers on success (200 throughout: this service speaks
+    /// awsJson1_1, where a model's `@http` `code` is inert on the wire).
     fn create_call(self) -> (&'static str, u16) {
         match self {
             Self::Disk => ("CreateDisk", 200),
@@ -125,7 +125,7 @@ impl Kind {
             Self::InstanceSnapshot => ("CreateInstanceSnapshot", 200),
             Self::Alarm => ("PutAlarm", 200),
             Self::Bucket => ("CreateBucket", 200),
-            Self::ContainerService => ("CreateContainerService", 201),
+            Self::ContainerService => ("CreateContainerService", 200),
             Self::LoadBalancer => ("CreateLoadBalancer", 200),
             Self::RelationalDatabase => ("CreateRelationalDatabase", 200),
             Self::Domain => ("CreateDomain", 200),

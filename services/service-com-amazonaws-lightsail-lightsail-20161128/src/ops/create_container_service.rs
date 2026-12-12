@@ -188,7 +188,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "CreateContainerService";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_CONTAINER_SERVICE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_CONTAINER_SERVICE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 201u16;
+    // 200, not the model's `@http` `code: 201`: this service speaks awsJson1_1, an RPC
+    // protocol, so every REST-shaped `@http` trait in its model is inert on the wire
+    // (`smithy_query(query="operation")` reports `httpBindingsInert: true`, "@http/
+    // httpLabel/httpQuery/httpHeader are ignored on the wire") and a success answers
+    // that protocol's own status, 200, with the output document in the body.
+    const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
         &self,

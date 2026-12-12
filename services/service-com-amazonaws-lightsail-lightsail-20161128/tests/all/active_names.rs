@@ -337,12 +337,12 @@ impl Kind {
                 json!({"bucketName": name, "bundleId": "small_1_0"}),
                 200,
             ),
-            // `CreateContainerService` answers the modelled 201 for the
-            // resource it created.
+            // `CreateContainerService` answers 200 like every other call of this
+            // RPC service: the model's `@http` `code` is inert on the wire.
             Kind::ContainerService => (
                 "CreateContainerService",
                 json!({"serviceName": name, "power": "nano", "scale": 2}),
-                201,
+                200,
             ),
             // The load balancer is created holding the certificate the next
             // kind is about, so one call creates two named resources.

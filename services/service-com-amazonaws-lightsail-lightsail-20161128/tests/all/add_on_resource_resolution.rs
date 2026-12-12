@@ -273,9 +273,9 @@ fn kinds() -> Vec<Kind> {
             create: (
                 "CreateContainerService",
                 json!({"serviceName": "add-on-resolve-containers", "power": "nano", "scale": 2}),
-                // `CreateContainerService` answers the modelled 201 for the
-                // resource it created.
-                201,
+                // `CreateContainerService` answers 200 like every other call of
+                // this RPC service: the model's `@http` `code` is inert.
+                200,
             ),
             carries: None,
         },

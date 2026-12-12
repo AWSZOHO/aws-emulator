@@ -558,7 +558,7 @@ async fn drive(emulator: &Emulator, row: &Row, state: &mut Driving, step: Step) 
                 body["deployment"] = deployment();
             }
             emulator
-                .ok(case, region, "CreateContainerService", body, 201)
+                .ok(case, region, "CreateContainerService", body, 200)
                 .await;
             state.scale = 1;
             state.disabled = false;
@@ -610,7 +610,7 @@ async fn drive(emulator: &Emulator, row: &Row, state: &mut Driving, step: Step) 
                     region,
                     "CreateContainerServiceDeployment",
                     body,
-                    201,
+                    200,
                 )
                 .await;
             1
@@ -650,7 +650,7 @@ async fn drive(emulator: &Emulator, row: &Row, state: &mut Driving, step: Step) 
                     region,
                     "DeleteContainerImage",
                     json!({"serviceName": service, "image": image}),
-                    204,
+                    200,
                 )
                 .await;
             state.last_image = None;
@@ -663,7 +663,7 @@ async fn drive(emulator: &Emulator, row: &Row, state: &mut Driving, step: Step) 
                     region,
                     "DeleteContainerService",
                     json!({"serviceName": service}),
-                    204,
+                    200,
                 )
                 .await;
             0
@@ -931,7 +931,7 @@ async fn a_refused_container_service_call_appends_nothing() {
             "us-east-1",
             "CreateContainerService",
             json!({"serviceName": existing, "power": "nano", "scale": 1}),
-            201,
+            200,
         )
         .await;
     let before = ids(&emulator.account_log(case).await);

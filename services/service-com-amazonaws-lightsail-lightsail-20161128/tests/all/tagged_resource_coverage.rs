@@ -163,12 +163,12 @@ impl Kind {
                 }),
                 200,
             ),
-            // `CreateContainerService` answers the modelled 201 for the resource
-            // it created.
+            // `CreateContainerService` answers 200 like every other call of this
+            // RPC service: the model's `@http` `code` is inert on the wire.
             Kind::ContainerService => (
                 "CreateContainerService",
                 json!({"serviceName": name, "power": "nano", "scale": 2}),
-                201,
+                200,
             ),
         };
         if !tags.is_empty() {

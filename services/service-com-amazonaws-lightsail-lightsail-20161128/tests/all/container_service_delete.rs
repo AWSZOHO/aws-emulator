@@ -126,9 +126,10 @@ impl Emulator {
 
     /// Create the container service `body` describes, answering the
     /// `containerService` the create reports. `CreateContainerService` answers
-    /// HTTP 201, its modelled success status.
+    /// HTTP 200: this service speaks awsJson1_1, so the model's `@http` `code`
+    /// is inert on the wire.
     async fn create(&self, case: &str, region: &str, body: Value) -> Value {
-        self.ok(case, region, "CreateContainerService", body, 201)
+        self.ok(case, region, "CreateContainerService", body, 200)
             .await["containerService"]
             .clone()
     }
@@ -245,17 +246,20 @@ fn assert_does_not_exist(case: &str, name: &str, status: u16, refused: &Value) {
     );
 }
 
-/// Assert that `body` is `DeleteContainerService`'s modelled success: HTTP 204
-/// (the operation's modelled success status) carrying no output member, the
-/// modelled `DeleteContainerServiceResult` having none.
+/// Assert that `body` is `DeleteContainerService`'s success: HTTP 200 — the
+/// status this RPC protocol answers, the model's `@http` `code` being inert —
+/// carrying no output member, the modelled `DeleteContainerServiceResult`
+/// having none.
 fn assert_empty_success(case: &str, status: u16, body: &Value) {
     assert_eq!(
-        status, 204,
-        "case {case}: expected HTTP 204, got {status} {body:?}"
+        status, 200,
+        "case {case}: expected HTTP 200, got {status} {body:?}"
     );
-    assert!(
-        *body == Value::Null || *body == json!({}),
-        "case {case}: expected no output members, got {body:?}"
+    assert_eq!(
+        *body,
+        json!({}),
+        "case {case}: expected the empty JSON document this protocol answers a member-less \
+         output with, got {body:?}"
     );
 }
 

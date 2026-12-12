@@ -273,7 +273,7 @@ async fn stand_up_references(emulator: &Emulator, row: &Row) {
             .call_in(Some(service.region), "CreateContainerService", body)
             .await;
         assert_eq!(
-            status, 201,
+            status, 200,
             "case {}: expected the container service {} to be created, got {status} {created:?}",
             row.case, service.name
         );

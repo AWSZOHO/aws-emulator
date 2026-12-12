@@ -143,7 +143,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeleteContainerService";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_CONTAINER_SERVICE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_CONTAINER_SERVICE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 204u16;
+    // 200, not the model's `@http` `code: 204`: this service speaks awsJson1_1, an RPC
+    // protocol, so every REST-shaped `@http` trait in its model is inert on the wire
+    // (`smithy_query(query="operation")` reports `httpBindingsInert: true`, "@http/
+    // httpLabel/httpQuery/httpHeader are ignored on the wire") and a success answers
+    // that protocol's own status, 200 — here with the empty JSON document the modelled
+    // member-less output serializes to, which a 204 would carry nothing to parse.
+    const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
         &self,
@@ -218,7 +224,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             // The record is gone as this call returns, so the modelled result
             // carries nothing to report: `DeleteContainerServiceResult` declares
-            // no member at all, which is what this operation's 204 answers.
+            // no member at all, which this operation answers as the empty JSON
+            // document of its 200.
             Ok(DeleteContainerServiceOutput {})
         })
         .ok_or_else(unavailable)?

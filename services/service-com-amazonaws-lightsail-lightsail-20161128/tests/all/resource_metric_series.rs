@@ -661,8 +661,9 @@ const CONTAINER_SERVICE_REGION: &str = "eu-west-1";
 const POWER: &str = "nano";
 const SCALE: i64 = 1;
 
-/// `CreateContainerService`'s modelled success status.
-const CREATED: u16 = 201;
+/// The status `CreateContainerService` answers on success: 200, this service's
+/// RPC protocol putting the model's `@http` `code` nowhere on the wire.
+const CREATED: u16 = 200;
 
 /// Create the container service `name` and answer the record
 /// `GetContainerServices` reports for it.

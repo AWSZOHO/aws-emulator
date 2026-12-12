@@ -259,9 +259,9 @@ async fn create(emulator: &Emulator, region: &str, row: &Row) {
         Kind::ContainerService => {
             let mut body = json!({"serviceName": row.name, "power": "nano", "scale": 1});
             body["tags"] = tags;
-            // `CreateContainerService` answers HTTP 201, its modelled success
-            // status.
-            ok_in(emulator, region, "CreateContainerService", body, 201).await;
+            // `CreateContainerService` answers HTTP 200: this service speaks
+            // awsJson1_1, so the model's `@http` `code` is inert on the wire.
+            ok_in(emulator, region, "CreateContainerService", body, 200).await;
         }
         Kind::LoadBalancer => {
             let mut body = json!({"loadBalancerName": row.name, "instancePort": 80});

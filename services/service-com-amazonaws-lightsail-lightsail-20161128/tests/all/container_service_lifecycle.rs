@@ -117,9 +117,10 @@ impl Emulator {
 
     /// Create the container service `body` describes, answering the
     /// `containerService` the create reports. `CreateContainerService` answers
-    /// HTTP 201 (its modelled success status).
+    /// HTTP 200: this service speaks awsJson1_1, so the model's `@http` `code`
+    /// is inert on the wire.
     async fn create(&self, region: Option<&str>, body: Value) -> Value {
-        self.ok(region, "CreateContainerService", body, 201).await["containerService"].clone()
+        self.ok(region, "CreateContainerService", body, 200).await["containerService"].clone()
     }
 
     /// The stored container service `name` in `region`, as

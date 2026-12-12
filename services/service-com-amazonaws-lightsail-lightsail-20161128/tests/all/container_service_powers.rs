@@ -338,7 +338,7 @@ async fn an_active_power_is_one_a_container_service_can_be_created_with() {
             )
             .await;
         assert_eq!(
-            status, 201,
+            status, 200,
             "case {power_id}: an active power must be one a create accepts, got {status} \
              {created:?}"
         );
@@ -421,7 +421,7 @@ async fn reporting_the_powers_changes_nothing_a_later_caller_sees() {
 
     // A mutation of unrelated state, then the same read again: the published catalog
     // is not per-caller and does not depend on what the store holds.
-    // `CreateContainerService` answers HTTP 201, its modelled success status.
+    // `CreateContainerService` answers HTTP 200, this RPC protocol's success status.
     let (status, created) = emulator
         .call(
             "CreateContainerService",
@@ -429,8 +429,8 @@ async fn reporting_the_powers_changes_nothing_a_later_caller_sees() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "case the unrelated mutation: expected HTTP 201, got {status} {created:?}"
+        status, 200,
+        "case the unrelated mutation: expected HTTP 200, got {status} {created:?}"
     );
 
     let after_mutation = reported(&emulator).await;
@@ -568,7 +568,7 @@ async fn each_power_carries_its_own_figures_and_is_billed_at_its_own_price() {
             )
             .await;
         assert_eq!(
-            status, 201,
+            status, 200,
             "case {power_id}: expected the create to be accepted, got {status} {created:?}"
         );
 

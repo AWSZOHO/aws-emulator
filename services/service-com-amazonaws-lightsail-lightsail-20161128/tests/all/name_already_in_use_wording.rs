@@ -72,8 +72,8 @@ struct Row {
     name: &'static str,
     /// The request body, built once the names it refers to exist.
     body: fn() -> Value,
-    /// The status the FIRST, served call answers — `CreateContainerService`
-    /// answers the modelled 201, every other create here 200.
+    /// The status the FIRST, served call answers — 200 for every create here,
+    /// this service's RPC protocol putting no `@http` `code` on the wire.
     created_status: u16,
 }
 
@@ -166,7 +166,7 @@ const ROWS: &[Row] = &[
         operation: "CreateContainerService",
         name: "held-service",
         body: || json!({"serviceName": "held-service", "power": "nano", "scale": 2}),
-        created_status: 201,
+        created_status: 200,
     },
     Row {
         case: "a load balancer",

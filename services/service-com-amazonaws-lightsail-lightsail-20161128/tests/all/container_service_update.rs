@@ -84,12 +84,13 @@ impl Emulator {
     }
 
     /// Create the container service `body` describes, answering the record the
-    /// create reports. `CreateContainerService` answers HTTP 201.
+    /// create reports. `CreateContainerService` answers HTTP 200, this RPC
+    /// protocol's success status.
     async fn create(&self, region: &str, body: Value) -> Value {
         let (status, parsed) = self.call(region, "CreateContainerService", body).await;
         assert_eq!(
-            status, 201,
-            "case creating a service in {region}: expected HTTP 201, got {status} {parsed:?}"
+            status, 200,
+            "case creating a service in {region}: expected HTTP 200, got {status} {parsed:?}"
         );
         parsed["containerService"].clone()
     }
@@ -797,8 +798,8 @@ async fn an_update_leaves_a_waiting_deployment_waiting() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "case deploying to it: expected HTTP 201, got {status} {deployed:?}"
+        status, 200,
+        "case deploying to it: expected HTTP 200, got {status} {deployed:?}"
     );
 
     // The update lands while that deployment is still waiting.

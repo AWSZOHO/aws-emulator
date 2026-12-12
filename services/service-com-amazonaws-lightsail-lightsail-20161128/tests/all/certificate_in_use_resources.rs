@@ -286,7 +286,7 @@ async fn stand_up_service(
         .call_in(Some(service.region), "CreateContainerService", body)
         .await;
     assert_eq!(
-        status, 201,
+        status, 200,
         "case {case}: expected {} to be created, got {status} {created:?}",
         service.name
     );
@@ -389,7 +389,7 @@ async fn a_certificate_counts_every_resource_that_references_it() {
                         )
                         .await;
                     assert_eq!(
-                        status, 204,
+                        status, 200,
                         "case {case}: expected {} to be deleted, got {status} {answered:?}",
                         service.name
                     );
@@ -473,8 +473,8 @@ async fn each_certificate_keying_one_service_counts_it_once() {
         )
         .await;
     assert_eq!(
-        status, 201,
-        "case standing up the shared service: expected HTTP 201, got {status} {created:?}"
+        status, 200,
+        "case standing up the shared service: expected HTTP 200, got {status} {created:?}"
     );
 
     // Each certificate is attached to the one service, so each reports 1 and
