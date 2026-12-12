@@ -146,17 +146,14 @@ pub(in crate::state) fn appconfig_quotas() -> Vec<QuotaRow> {
             100.0,
             "Application",
         )
-        // The clause that closes this sentence is the one this service's SOURCED rows of
-        // the same class close with \u2014 the resource planes state what the resource IS and
-        // then the threshold an increase is approved up to, with no remediation clause
-        // between \u2014 at the threshold the class states for a plane whose default is a hundred
-        // resources. The wording of the account's own application sentence past its opening
-        // clause is not stated here, so the row carries the class's form rather than a tail
-        // cut at the first full stop.
+        // The sentence the recorded listing states under this code, in full: the opening
+        // clause names an application a NAMESPACE, and the threshold an increase is
+        // approved up to is this plane's own rather than the one another plane of the
+        // class publishes.
         .describe(
-            "An application in AWS AppConfig is a logical unit of code that provides \
-             capabilities for your customers. Limit increase requests will be \
-             automatically approved for values less than or equal to 500.",
+            "An application in AWS AppConfig is a logical unit of code (a namespace) that \
+             provides capabilities for your customers. Limit increase requests will be \
+             automatically approved for values less than or equal to 300.",
         ),
         appconfig_resource_plane(
             "L-F59D302B",

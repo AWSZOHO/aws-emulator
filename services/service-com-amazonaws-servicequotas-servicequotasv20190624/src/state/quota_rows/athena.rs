@@ -113,6 +113,12 @@ fn athena_api_call_rate(
 /// makes a quota that exists look nonexistent, and the row it publishes carries a window and
 /// a usage metric.
 ///
+/// That listing states three further bindings of its own: the burst multiplier on
+/// `ListNamedQueries` calls is the row published under `L-A6257554`, at the multiplier it
+/// states for that code; the replenishment rate of `BatchGetNamedQuery` calls is the row
+/// published under `L-076245C0`, metered by that API's own call count; and the multiplier on
+/// `GetQueryExecution` calls is published at the multiplier it states for `L-C60BEAE0`.
+///
 /// That listing states three further bindings, each of which takes a plane to the code it
 /// names and leaves the code that plane came from carrying the plane the binding displaced:
 /// the replenishment rate of `DeleteNamedQuery` calls is the row published under
@@ -134,7 +140,7 @@ fn athena_api_call_rate(
 /// has carried, since the limit a code publishes is a member of its row rather than of the
 /// API the row names. The three bindings above vacate three more such codes, and each
 /// carries the plane its own binding displaced, at its own code's limit and adjustability:
-/// `L-076245C0` the `GetWorkGroup` replenishment rate, `L-9D86AA19` the
+/// `L-D8C0E3AF` the `BatchGetQueryExecution` replenishment rate, `L-9D86AA19` the
 /// `StopQueryExecution` replenishment rate (a row its code's recorded listing states
 /// carries a window and a metric, which is what that rate class publishes) and
 /// `L-56A94400` the prepared statements of ONE workgroup (a row that listing states carries
@@ -142,8 +148,8 @@ fn athena_api_call_rate(
 /// are left with no code of their own and so are published under NO row rather than under a
 /// minted code: the `StopQueryExecution` burst multiplier (the code it had carried is the
 /// workgroup plane's, as that listing states), the `BatchGetQueryExecution` burst multiplier
-/// (the code it had carried is the `BatchGetNamedQuery` multiplier's) and the
-/// `BatchGetNamedQuery` replenishment rate, whose own code that listing does not state.
+/// (the code it had carried is the `BatchGetNamedQuery` multiplier's) and the `GetWorkGroup`
+/// replenishment rate, which the `BatchGetNamedQuery` rate binding displaced.
 pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
     let mut quotas = vec![
         // The quota THIS code publishes is one nothing available here names: the recorded
@@ -251,9 +257,6 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
         // The one API pair whose burst multiplier the recorded listing publishes above
         // the class's two, under `L-3702C1C1`.
         athena_api_call_rate("L-07F4444F", 100.0, "L-3702C1C1", 5.0, "GetQueryResults"),
-        // The `ListNamedQueries` pair, whose replenishment rate the recorded listing
-        // publishes at the rate it states for that code.
-        athena_api_call_rate("L-82E47245", 5.0, "L-D8C0E3AF", 2.0, "ListNamedQueries"),
         // The `ListQueryExecutions` pair: its rate under the code this catalog had
         // published no row at all for, which the recorded listing states publishes a row
         // carrying a window and a usage metric, and its multiplier under the code it has
@@ -262,6 +265,25 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
     ] {
         quotas.extend(pair);
     }
+    // The `ListNamedQueries` pair is SPLIT across the catalog: the recorded listing publishes
+    // its replenishment rate under the code below, at the rate it states for that code, and
+    // its burst MULTIPLIER under `L-A6257554`, so each half is built from its own row
+    // constructor rather than from the pair constructor.
+    quotas.push(athena_replenishment_rate("L-82E47245", 5.0, "ListNamedQueries"));
+    // The burst multiplier on `ListNamedQueries` calls, which the recorded listing publishes
+    // under THIS code, at the multiplier it states for it and with the sentence it states for
+    // the class around that API's own name — and, like every sourced row of the multiplier
+    // class, over no window and under no usage metric. The `BatchGetQueryExecution`
+    // replenishment rate this code had carried is published under `L-D8C0E3AF`, the code this
+    // binding vacated.
+    quotas.push(athena_burst_multiplier("L-A6257554", 2.0, "ListNamedQueries"));
+    // The `BatchGetQueryExecution` replenishment rate, the plane the sourced
+    // `ListNamedQueries` multiplier binding displaced, under the code that API's own
+    // multiplier vacated and at the limit that code has carried — the limit a code publishes
+    // being a member of its row rather than of the API the row names. It is not a claim that
+    // AWS publishes that rate under this code — see the module header. The APIs whose
+    // REPLENISHMENT rate this service publishes as NOT adjustable carry that member here.
+    quotas.push(athena_replenishment_rate("L-D8C0E3AF", 2.0, "BatchGetQueryExecution").fixed());
     // The replenishment rate of `DeleteNamedQuery` calls, which the recorded listing
     // publishes under THIS code: at the rate it states for it, over the class's one-second
     // window, metered by that API's own `AWS/Usage` call count and with the class's
@@ -269,11 +291,13 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
     // listing binds it to.
     quotas.push(athena_replenishment_rate("L-41075247", 5.0, "DeleteNamedQuery"));
     quotas.push(athena_burst_multiplier("L-136E993A", 4.0, "DeleteNamedQuery"));
-    // The `GetWorkGroup` replenishment rate, the plane the sourced `GetQueryExecution`
-    // multiplier binding below displaced, under the code the `DeleteNamedQuery` rate
-    // vacated and at the limit that code has carried. It is not a claim that AWS publishes
-    // that plane under this code — see the module header.
-    quotas.push(athena_replenishment_rate("L-076245C0", 5.0, "GetWorkGroup"));
+    // The `BatchGetNamedQuery` replenishment rate, which the recorded listing publishes
+    // under THIS code: at the limit this code has carried, over the class's one-second
+    // window, metered by that API's own `AWS/Usage` call count — the `Resource` dimension
+    // naming the row's own API — and with the class's token-bucket sentence naming it. The
+    // `GetWorkGroup` rate this code had carried names no code that listing states, so this
+    // catalog publishes no row for it (see the module header).
+    quotas.push(athena_replenishment_rate("L-076245C0", 5.0, "BatchGetNamedQuery"));
     quotas.push(
         quota("Maximum number of workgroups per account", 1000.0)
             .code("L-FD9D80C2")
@@ -288,20 +312,14 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
                 ],
             )),
     );
-    // The APIs whose REPLENISHMENT rate the service publishes as not adjustable. The
-    // `BatchGetQueryExecution` rate is published on its own: the recorded listing binds the
-    // code this catalog had served that API's burst multiplier under to the
-    // `BatchGetNamedQuery` multiplier below, and the multiplier it displaced names no code
-    // that listing states, so it is published under no row rather than under a minted code
-    // (see the module header).
-    quotas.push(athena_replenishment_rate("L-A6257554", 20.0, "BatchGetQueryExecution").fixed());
     // The burst multiplier on `GetQueryExecution` calls, which the recorded listing
     // publishes under THIS code, with the sentence it states for the class around that
-    // API's own name and at the multiplier the class is published at — and, like every
+    // API's own name and at the multiplier it states for the code — and, like every
     // sourced row of the multiplier class, over no window and under no usage metric. The
-    // `GetWorkGroup` rate this code had carried is published under `L-076245C0` above, and
-    // the `StopQueryExecution` rate under `L-9D86AA19`, the code this binding vacated.
-    quotas.push(athena_burst_multiplier("L-C60BEAE0", 2.0, "GetQueryExecution"));
+    // `GetWorkGroup` rate this code had carried names no code that listing states, so this
+    // catalog publishes no row for it, and the `StopQueryExecution` rate is published under
+    // `L-9D86AA19`, the code this binding vacated.
+    quotas.push(athena_burst_multiplier("L-C60BEAE0", 1.0, "GetQueryExecution"));
     // The `GetWorkGroup` burst multiplier, under the code that API's own multiplier vacated
     // when the listing bound `L-CC64F7CE` to GetNamedQuery's: the quota `L-722F8D5C`
     // publishes is one nothing available here names, so the row it has carried is what it
@@ -315,9 +333,8 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
     // under this code — see the module header.
     quotas.push(athena_replenishment_rate("L-9D86AA19", 20.0, "StopQueryExecution"));
     // The burst multiplier on `BatchGetNamedQuery` calls, under the code the recorded
-    // listing binds it to. That API's replenishment rate names no code the listing states,
-    // so it is published under no row at all (see the module header) — as the
-    // `StopQueryExecution` multiplier above is.
+    // listing binds it to. That API's REPLENISHMENT rate is published under `L-076245C0`
+    // above, the code that listing binds it to.
     quotas.push(athena_burst_multiplier("L-AC64E3A0", 2.0, "BatchGetNamedQuery"));
     // The `GetQueryExecution` replenishment rate, under the code it has been published
     // under: the sourced binding above takes only that API's MULTIPLIER to a code of its

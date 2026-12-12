@@ -58,6 +58,17 @@ use super::*;
 /// (with the sentence it states for the plane). It states one more: the routes of ONE HTTP
 /// API are the quota published under `L-65B5C802`, at the limit it states for that code.
 ///
+/// It states five more bindings, each a plane the recorded listing names the code of: the
+/// PortalProducts of ONE portal are the quota published under `L-85120D8E` (at the default
+/// and with the sentence it states for the plane, and at that code's stated adjustability),
+/// the RoutingRules of ONE domain name the quota published under `L-68B79FF0` (at the
+/// default and with the sentence it states for the plane), the account's request rate in
+/// BURST capacity the quota published under `L-CDF5615A` (likewise), the V2 VPC LINKS of an
+/// account the quota published under `L-608BDCD4` (with the sentence it states for the
+/// plane) and the ITERATIONS one mapping template may run the quota published under
+/// `L-8E6A5A87` (at the default and with the sentence it states for the plane, a phrase of
+/// the quota's own naming the loop construct it counts in).
+///
 /// API Gateway publishes the sentence of a COUNTED plane in the `The maximum number of …`
 /// form around that plane's own phrase (the planes it minted later, the account's API keys
 /// and client certificates, its request rate, and the Regional and private APIs of a
@@ -81,11 +92,11 @@ use super::*;
 /// The codes this listing states no quota for keep the row they have carried, as the module
 /// header states: `L-01C8A9E0`, the code the Regional-API plane below vacated, carries the
 /// HTTP-API authorizer count. The codes the sourced bindings above vacated carry the planes
-/// those bindings displaced, at their own code's adjustability: `L-608BDCD4` the
-/// documentation versions of ONE API — the code the
-/// account's client-certificate plane left when the recorded listing bound that plane to
-/// `L-824C9E42` — and `L-8E6A5A87` the account's edge-optimized APIs, the plane the sourced
-/// integration-timeout binding (`L-E5AE38E3`) displaced. The planes left with no code of
+/// those bindings displaced, at their own code's adjustability: `L-8C2F9A1D`, the code the
+/// burst-rate binding vacated, carries the documentation versions of ONE API that the
+/// V2-VPC-link binding displaced, and `L-E8693075`, the code the mapping-template iteration
+/// binding vacated, carries the account's edge-optimized APIs that binding displaced. The
+/// planes left with no code of
 /// their own
 /// — the per-API request validators and tag planes the sourced bindings above displaced,
 /// the Region's private-API count the `L-A966AB5C` binding shows is the same plane as its
@@ -93,8 +104,10 @@ use super::*;
 /// API count the two bindings above displaced, the per-Region API-key count the
 /// recorded listing shows is the same plane as `L-1D180A63`'s, the request-payload size the
 /// ProductPage-body binding displaced (the same plane as `L-46624B39`'s), the per-Region
-/// client-certificate count (the same plane as `L-824C9E42`'s) and the stage-variable NAME
-/// length the sourced KEY-length binding shows is the same plane as its own — are published
+/// client-certificate count (the same plane as `L-824C9E42`'s), the stage-variable NAME
+/// length the sourced KEY-length binding shows is the same plane as its own, and the models
+/// of ONE API and the base path mappings of ONE domain name the PortalProducts and
+/// RoutingRules bindings displaced — are published
 /// under no row,
 /// since minting a code for them would assert an identity AWS never assigned.
 pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
@@ -192,13 +205,15 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .fixed()
             .describe("ARN length of a method with authorization"),
-        // The documentation versions of ONE API, the plane the sourced ProductPage-body
-        // binding below displaced, under the code the account's client certificates
-        // vacated: that plane is the one the recorded listing publishes under `L-824C9E42`,
-        // so this catalog publishes no second row for it. It is not a claim that AWS
-        // publishes the documentation-version plane under this code — see the module header
-        // — so the row carries no sentence either.
-        quota("Documentation versions per API", 200.0).code("L-608BDCD4"),
+        // The V2 VPC LINKS of an account, which the recorded listing publishes under THIS
+        // code, with the sentence it states for the plane and at the limit this plane has
+        // been published at. The documentation versions this code had carried are published
+        // under `L-8C2F9A1D`, the code the sourced burst-rate binding below vacated.
+        quota("VPC links per account per Region for HTTP APIs", 10.0)
+            .code("L-608BDCD4")
+            .describe(&maximum_number_phrase(
+                "V2 VPC links that you can create in this account in the current Region",
+            )),
         quota("Usage plans per account per Region", 300.0)
             .code("L-60AC41CD")
             .fixed()
@@ -224,10 +239,15 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_phrase(
                 "subnets per V2 VPC link in this account in the current Region",
             )),
-        quota("Base path mappings per domain name", 200.0)
+        // The ROUTING RULES one DOMAIN NAME may carry, which the recorded listing publishes
+        // under THIS code, at the limit and with the sentence it states for the plane. The
+        // base path mappings of a domain name this code had carried name no code that
+        // listing states, so this catalog publishes no row for them (see the module header).
+        quota("RoutingRules Per Domain Name", 50.0)
             .code("L-68B79FF0")
             .describe(&maximum_number_phrase(
-                "base path mappings that you can create for a domain name",
+                "RoutingRules per DomainName that you can create in this account in the \
+                 current region",
             )),
         // The developer-portal planes, published as NOT adjustable: the products of an
         // account's portals, and the custom domain names ONE portal may carry.
@@ -243,12 +263,15 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
                 "certificates that you can associate with this account in the current \
                  region",
             )),
-        quota("Models per API", 300.0)
+        // The PortalProducts ONE developer portal may carry, which the recorded listing
+        // publishes under THIS code, at the limit and with the sentence it states for the
+        // plane and at the adjustability that listing states for the code. The models of an
+        // API this code had carried name no code that listing states, so this catalog
+        // publishes no row for them (see the module header).
+        quota("PortalProducts per Portal", 200.0)
             .code("L-85120D8E")
             .fixed()
-            .describe(&maximum_number_phrase(
-                "models that you can create for an API",
-            )),
+            .describe(&maximum_number_phrase("PortalProducts per Portal")),
         // The account's REQUEST RATE, which the recorded listing publishes under THIS code,
         // at its published default and with the sentence it states for the plane. The
         // per-API request validators this code had carried name no code that listing
@@ -270,28 +293,26 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
                 "The maximum resource policy size in bytes you can have in this account in \
                  the current region.",
             ),
-        // The account's request rate in BURST capacity: the burst half of the rate plane
-        // above, described in the voice this service publishes a burst in — the rate
-        // plane's own sentence with the window it caps replaced by the burst capacity it
-        // allows, which is how the recorded listing words the WebSocket burst beside its
-        // per-second rate.
-        quota("Throttle burst rate", 5000.0)
-            .code("L-8C2F9A1D")
-            .fixed()
-            .describe(&maximum_number_phrase(
-                "requests in burst capacity that your APIs can receive in this account in \
-                 the current region",
-            )),
-        // The account's EDGE-OPTIMIZED APIs, the plane the sourced integration-timeout
-        // binding (`L-E5AE38E3` below) displaced, under the code the sourced
-        // ProductRestEndpointPages binding vacated, at the adjustability this code is
-        // published with. The integration timeout this code had carried is the plane that
-        // listing publishes under `L-E5AE38E3`, so this catalog publishes no second row for
-        // it. It is not a claim that AWS publishes the edge-optimized plane under this code
-        // — see the module header — so the row carries no sentence either.
-        quota("Edge-optimized APIs per account", 120.0)
+        // The documentation versions of ONE API, the plane the sourced V2-VPC-link binding
+        // displaced, under the code the sourced account burst-rate binding (`L-CDF5615A`
+        // below) vacated: the V2 VPC links are the plane the recorded listing publishes
+        // under `L-608BDCD4` above. It is not a claim that AWS publishes the
+        // documentation-version plane under this code — see the module header — so the row
+        // carries no sentence either.
+        quota("Documentation versions per API", 200.0).code("L-8C2F9A1D"),
+        // The mapping-template ITERATION plane, which the recorded listing publishes under
+        // THIS code, at the limit and with the sentence it states for the plane — a phrase
+        // of the quota's own, naming the loop construct the iterations are counted in — and
+        // at the adjustability this code is published with. The account's edge-optimized
+        // APIs this code had carried are published under `L-E8693075`, the code this
+        // binding vacated.
+        quota("Maximum Iterations In Mapping Template", 1000.0)
             .code("L-8E6A5A87")
-            .fixed(),
+            .fixed()
+            .describe(
+                "Maximum number of iterations in a #foreach ... #end loop in mapping \
+                 templates",
+            ),
         // The authorizers ONE developer portal may carry, which the recorded listing
         // publishes under THIS code: a count, at the portal planes' adjustability. The
         // resource-policy size this code had carried is left with no code of its own, so
@@ -401,12 +422,17 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .fixed()
             .describe("The maximum size of all header values combined"),
-        quota("VPC links per account per Region for HTTP APIs", 10.0)
+        // The account's request rate in BURST capacity, which the recorded listing publishes
+        // under THIS code: the burst half of the per-second request rate (`L-8A5B8E43`
+        // above), at the default and with the sentence it states for the plane, and at the
+        // adjustability that listing states for the code. The HTTP-API VPC links this code
+        // had carried are published under `L-608BDCD4`, the code this binding vacated.
+        quota("Throttle burst rate", 5000.0)
             .code("L-CDF5615A")
             .fixed()
             .describe(&maximum_number_phrase(
-                "VPC links that you can create for HTTP APIs in this account in the \
-                 current region",
+                "additional requests per second (RPS) that you can send in one burst in \
+                 this account in the current region",
             )),
         quota("Gateway responses per API", 20.0)
             .code("L-E11F7D5D")
@@ -438,9 +464,12 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
                  account in the current region. This limit can only be increased for \
                  Regional and private APIs.",
             ),
-        quota("Iterations in a mapping template loop", 1000.0)
-            .code("L-E8693075")
-            .describe(&maximum_number_phrase("iterations in a mapping template loop")),
+        // The account's EDGE-OPTIMIZED APIs, the plane the sourced mapping-template
+        // iteration binding below displaced, under the code the sourced
+        // ProductRestEndpointPages binding vacated, at the adjustability `L-E8693075` is
+        // published with. It is not a claim that AWS publishes the edge-optimized plane
+        // under this code — see the module header — so the row carries no sentence either.
+        quota("Edge-optimized APIs per account", 120.0).code("L-E8693075"),
         quota("Rate of API management requests", 10.0)
             .code("L-E9EEB922")
             .period(1, "SECOND")

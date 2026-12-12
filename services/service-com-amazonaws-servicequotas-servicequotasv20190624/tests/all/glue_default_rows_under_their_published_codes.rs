@@ -166,7 +166,8 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of metadata key value pairs per Schema Version.",
+        description: "The maximum number of Schema Version metadata key value pairs per Schema \
+                      Version.",
         period: None,
         call_count: None,
     },

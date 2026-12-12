@@ -234,7 +234,7 @@ const ROWS: &[PublishedRow] = &[
         "athena",
         "L-C60BEAE0",
         "Burst multiplier quota for GetQueryExecution API",
-        2.0,
+        1.0,
     )
     .fixed()
     .describe(burst_multiplier_sentence!("GetQueryExecution")),

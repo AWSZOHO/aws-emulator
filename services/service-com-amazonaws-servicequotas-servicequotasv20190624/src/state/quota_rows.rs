@@ -2881,17 +2881,19 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         // row: a counted plane rather than the `GetJobRun` call rate this catalog had served
         // under the code, so it carries neither a window nor an API's call count. That rate
         // names no code the listing states, so it is left to the default-quota-set gap. The
-        // listing states no sentence for the row, so it carries the wording this service
-        // publishes the schema-registry CLASS in: `The maximum <the row's own counted
-        // phrase, with the scope it is counted on>.`, the form the sourced schema-version
-        // (`L-AD871090`) and schema-registry (`L-64A88F0A`) rows are published with, whose
-        // scope is the AWS Region of the account while this plane's is one schema version.
+        // listing states the sentence this code publishes, and it names the counted object
+        // in full — the Schema Version metadata pairs, counted per schema version — so the
+        // row carries that sentence rather than the schema-registry class wording it had
+        // been given, which dropped the qualifier on what is counted.
         quota("Number of metadata key value pairs per Schema Version.", 10.0)
             .code("L-CB69DFA0")
             .fixed()
-            .describe(
-                "The maximum number of metadata key value pairs per Schema Version.",
-            ),
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase(
+                    "Schema Version metadata key value pairs per Schema Version"
+                )
+            )),
         // The Data Catalog's administrator plane, published under this code with the
         // catalog's own wording as its description.
         quota("Global maximum administrators", 100.0)

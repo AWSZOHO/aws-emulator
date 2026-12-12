@@ -19,31 +19,44 @@ use super::*;
 ///
 /// That listing also states the COMMENT plane of a pull request (`L-32F74AB5`) and the
 /// input-artifact plane of one workflow action (`L-9C14627A`), each with the limit it
-/// publishes under that code.
+/// publishes under that code, and two planes this catalog published no row for at all: the
+/// ASSIGNEES of one issue (`L-3BD88BCE`, at the limit and with the sentence it states for
+/// the plane) and the MEMBERS of one project (`L-13707A17`, at the limit it states), both
+/// of which it publishes as ADJUSTABLE.
 ///
 /// The rest of that listing's codes are left to the default-quota-set gap rather than
 /// published under a guessed name or value, the way [`super::access_analyzer_quotas`]
 /// leaves the rest of that service's catalog.
 ///
-/// The RULE the recorded listing states for three of these rows is that the sentence of the
-/// package-asset plane (`L-861435F6`) and of the direct-upstream-repository plane
-/// (`L-C5F8A35A`) is the counted plane's own phrase in the `The maximum number of …` form
-/// ([`super::maximum_number_phrase`]) WITHOUT a closing stop, while the comment plane's
-/// (`L-32F74AB5`) is that form WITH one. It is the sentence of THOSE rows only: the same
-/// form around another row's own phrase is not what this service publishes for it (the
-/// replay rejected it for the rest), so every other row carries no sentence rather than one
-/// worded here.
+/// The SENTENCE each row publishes is the one the recorded listing states under that row's
+/// own code. For the counted planes it is the plane's own phrase in the
+/// `The maximum number of …` form ([`super::maximum_number_phrase`]) — some rows published
+/// with a closing stop and some without, which is a fact of the row rather than of the
+/// service — and for the package-asset FILE-SIZE plane it is a `The maximum file size …`
+/// phrase that names the unit the size is measured in, which is why that row's `Unit` stays
+/// the catalog's `None`. A row whose own sentence that listing states none for carries no
+/// sentence rather than one worded here: the same form around another row's own phrase is
+/// not what this service publishes for it, and the replay rejected it for the rest.
 ///
-/// Every COUNTED row this service publishes is published as NOT adjustable: the quotas are
-/// fixed by the product's own structure, so each row states that rather than taking the
-/// adjustable shape most published quotas have.
+/// Every COUNTED row this service publishes is published as NOT adjustable EXCEPT the two
+/// planes the recorded listing states adjustability for the other way round (`L-3BD88BCE`
+/// and `L-13707A17`): the quotas are otherwise fixed by the product's own structure, so
+/// each row states that rather than taking the adjustable shape most published quotas have.
 pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
     vec![
+        // The MEMBERS of one project, under the code the recorded listing binds that plane
+        // to, at the limit and with the adjustability it states for it. That listing states
+        // no sentence for the row, so it publishes none rather than one worded here.
+        quota("Project members", 10_000.0).code("L-13707A17"),
         // The identity planes of a team: the SSO groups it may draw members from, beside
-        // the members themselves further down.
+        // the members themselves further down. The sentence is the one the recorded listing
+        // states under this code, which words the plane by what may be ADDED to a team.
         quota("Number of SSO groups in a team", 5.0)
             .code("L-1EE0DDBE")
-            .fixed(),
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "SSO groups that can be added to a team",
+            )),
         // The COMMENT plane of one pull request, under the code the recorded listing binds
         // that plane to, at the limit, with the adjustability and with the sentence it
         // states for it — the counted phrase in this service's
@@ -56,22 +69,40 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
                 "{}.",
                 maximum_number_phrase("comments per pull request")
             )),
+        // The ASSIGNEES of one issue, under the code the recorded listing binds that plane
+        // to, at the limit, with the adjustability and with the sentence it states for it,
+        // which that row publishes WITH a closing stop.
+        quota("Assignees per issue", 10.0)
+            .code("L-3BD88BCE")
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("assignees per issue")
+            )),
         // The PROJECT BLUEPRINTS of the product, under the code the recorded listing binds
-        // that plane to and at the limit it states for it.
+        // that plane to, at the limit it states for it and with the sentence it states for
+        // the plane, which words it by what may be APPLIED TO a project.
         quota("Number of project blueprints", 100.0)
             .code("L-4C7E2CDD")
-            .fixed(),
-        // The TEAM plane of the product itself.
-        quota("Number of teams", 100.0).code("L-5047C089").fixed(),
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "blueprints that can be applied to a project",
+            )),
+        // The TEAM plane of the product itself, whose sentence the recorded listing words by
+        // the SPACE the teams are counted in.
+        quota("Number of teams", 100.0)
+            .code("L-5047C089")
+            .fixed()
+            .describe(&maximum_number_phrase("teams in a space")),
         // The size ONE package asset's file may reach, under the code the recorded listing
-        // binds that plane to, at the limit and with the adjustability it states for it.
-        // The catalog's own `None` is the unit: this service publishes the measure of a
-        // sized plane in the row's sentence rather than in `Unit`, the way the
-        // capacity planes of [`super::fsx_quotas`] are published, and that sentence is not
-        // among the data available here, so the row carries none.
+        // binds that plane to, at the limit, with the adjustability and with the sentence it
+        // states for it. The catalog's own `None` is the unit: this service publishes the
+        // measure of a sized plane in the row's sentence rather than in `Unit`, the way the
+        // capacity planes of [`super::fsx_quotas`] are published, and that sentence names
+        // the gibibytes the size is measured in.
         quota("Package asset file size", 5.0)
             .code("L-6FC3E6A1")
-            .fixed(),
+            .fixed()
+            .describe("The maximum file size (in GiB) for an asset in a package version"),
         // The asset plane of ONE package version, with the sentence the recorded listing
         // states for the row — which words the plane by the PACKAGE version it counts in.
         quota("Number of assets in a version", 150.0)
@@ -79,20 +110,31 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
             .fixed()
             .describe(&maximum_number_phrase("assets in a package version")),
         // The INPUT ARTIFACTS one workflow action may take, under the code the recorded
-        // listing binds that plane to and at the limit it states for it. That listing states
-        // no sentence for the row, so it publishes none rather than one worded here.
+        // listing binds that plane to, at the limit and with the sentence it states for it,
+        // which words the plane by the WORKFLOW the action belongs to and closes with a
+        // stop.
         quota("Workflows input artifacts per action", 10.0)
             .code("L-9C14627A")
-            .fixed(),
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("input artifacts per action in a workflow")
+            )),
         // How many package repositories one search of this service's package plane
-        // reaches.
+        // reaches, with the sentence the recorded listing states for the row, which names
+        // the resolution the search is part of.
         quota("Upstream package repositories searched", 25.0)
             .code("L-AF962739")
-            .fixed(),
-        // The membership plane of a team.
+            .fixed()
+            .describe(&maximum_number_phrase(
+                "upstream repositories searched when resolving a package",
+            )),
+        // The membership plane of a team, with the sentence the recorded listing states for
+        // the row.
         quota("Number of users in a team", 1000.0)
             .code("L-B22DB613")
-            .fixed(),
+            .fixed()
+            .describe(&maximum_number_phrase("users in a team")),
         // How many repositories one package repository may draw directly from, with the
         // sentence the recorded listing states for the row — the counted phrase in this
         // service's [`super::maximum_number_phrase`] form, which this row publishes with no
@@ -103,9 +145,11 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_phrase(
                 "direct upstream repositories for a package repository",
             )),
-        // The package-repository plane of the product.
+        // The package-repository plane of the product, whose sentence the recorded listing
+        // words by the SPACE the repositories are counted for.
         quota("Number of package repositories", 1000.0)
             .code("L-FBB0CB2B")
-            .fixed(),
+            .fixed()
+            .describe(&maximum_number_phrase("package repositories for a space")),
     ]
 }

@@ -329,8 +329,17 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
     (
         "comprehend",
         "Datasets max concurrent creates",
-        "The maximum number of datasets that you can create concurrently per account, in the \
-         current Region",
+        "The maximum number of datasets in creating state per account, in the current Region",
+    ),
+    (
+        "comprehend",
+        "MaxTrainDatasets per flywheel",
+        "",
+    ),
+    (
+        "cognito-idp",
+        "Identity providers per user pool",
+        "The maximum number of identity providers per user pool.",
     ),
     (
         "cognito-idp",

@@ -137,12 +137,11 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
                  aggregation group (LAG).",
             ),
         // The DIRECT CONNECT GATEWAY plane of one transit gateway: published under this
-        // code at the limit, adjustability, resource scope, resource type and `AWS/Usage`
-        // resource count the recorded listing states for it, which is what sets the
-        // five-minute window those counts are published over. The sentence AWS publishes
-        // for it is not among the data available here, so it is worded in the per-resource
-        // voice this service's sourced rows are published in rather than cited, and it is
-        // replaced the moment the published one can be sourced.
+        // code at the limit, adjustability, resource scope, resource type, `AWS/Usage`
+        // resource count and sentence the recorded listing states for it, which is what
+        // sets the five-minute window those counts are published over. That sentence states
+        // the plane as the gateways ASSOCIATED TO a transit gateway rather than as a
+        // per-gateway count.
         quota("Direct Connect gateways per transit gateway", 20.0)
             .code("L-65FD60CB")
             .fixed()
@@ -153,20 +152,62 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
             ))
             .describe(&format!(
                 "{}.",
-                maximum_number_phrase("Direct Connect gateways per AWS Transit Gateway")
+                maximum_number_phrase("Direct Connect gateways associated to a transit gateway")
             )),
-        // The DEDICATED CONNECTION plane of one Direct Connect location, at the limit and
-        // with the adjustability the recorded listing states under this code. It is a count
-        // of the account's own resources rather than a hard limit of one resource, so it
-        // carries neither a resource scope nor a resource type; that listing states no
-        // sentence for it, so the row is worded in the counted voice of this service's
-        // sourced rows and is replaced the moment this code's own sentence can be sourced.
+        // The DEDICATED CONNECTION plane of one Direct Connect location, at the limit, with
+        // the adjustability, under the `AWS/Usage` resource count and with the sentence the
+        // recorded listing states under this code — the metric being what sets the
+        // five-minute window those counts are published over. It is a count of the
+        // account's own resources rather than a hard limit of one resource, so it carries
+        // neither a resource scope nor a resource type, and its sentence counts the ACTIVE
+        // connections of the location.
         quota("Dedicated connections per location", 10.0)
             .code("L-A2659207")
             .fixed()
+            .metric(directconnect_resource_count("DedicatedConnectionsPerLocation"))
             .describe(&format!(
                 "{}.",
-                maximum_number_phrase("dedicated connections per AWS Direct Connect location")
+                maximum_number_phrase(
+                    "active AWS Direct Connect dedicated connections per location"
+                )
+            )),
+        // The ROUTE plane of one BGP session on a PUBLIC virtual interface, beside the
+        // private-and-transit plane above (`L-3024BDA6`): published under the code, at the
+        // limit, with the adjustability, with the whole quota context and with the sentence
+        // the recorded listing states for it. The plane is counted on the virtual interfaces
+        // themselves, so every record of it reports the `RESOURCE` scope and names that
+        // resource type; that listing states no window or usage metric for the row, so it
+        // carries neither.
+        quota("Routes per BGP session on public virtual interfaces", 1000.0)
+            .code("L-7F59CBF8")
+            .fixed()
+            .adjustable_at(LEVEL_ALL, "AWS::DirectConnect::PublicVirtualInterfaces")
+            .counted_per_resource()
+            .describe(
+                "The maximum routes per Border Gateway Protocol (BGP) on a public virtual \
+                 interface",
+            ),
+        // The TOTAL virtual-interface plane of one DEDICATED connection — every interface
+        // type together, beside the public-or-private (`L-0B7EBFD7`) and transit
+        // (`L-7B428EA3`) planes of the same resource: published under the code and with the
+        // quota context the recorded listing states for it, which names the connection
+        // resource type and the `RESOURCE` scope every record of the plane reports. That
+        // listing states neither the limit nor the sentence of this code, so the row carries
+        // the limit this service publishes for the TOTAL of the two interface planes of one
+        // dedicated connection — their sum — and the per-connection counted voice this
+        // service's sourced rows of the class are published in, each a choice of this
+        // catalog rather than a published fact, and each replaced the moment this code's own
+        // figure and sentence can be sourced.
+        quota("Total number of virtual interfaces per dedicated connection", 54.0)
+            .code("L-53A26B6D")
+            .fixed()
+            .adjustable_at(LEVEL_ALL, "AWS::DirectConnect::Connections")
+            .counted_per_resource()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase(
+                    "virtual interfaces per AWS Direct Connect dedicated connection"
+                )
             )),
         // The prefix plane of one transit gateway, which AWS publishes as a hard limit of
         // that gateway: a quota counted per resource, whose records name the EC2 transit

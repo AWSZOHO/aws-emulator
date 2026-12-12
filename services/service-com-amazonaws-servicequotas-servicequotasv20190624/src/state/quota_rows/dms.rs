@@ -111,31 +111,54 @@ pub(in crate::state) fn dms_quotas() -> Vec<QuotaRow> {
             .code("L-FBEA20FB")
             .describe("Maximum number of running data migrations simultaneously."),
         // The FLEET ADVISOR planes of the service, under the codes the recorded listing
-        // binds them to, at the limit and with the adjustability it reports for each: the
-        // collector instances the account may run, the database objects one collection may
-        // process and the objects one collector may monitor. That listing states no
-        // sentence for any of the three, so each carries the terse `Maximum number of …`
-        // voice this service words its `Number of …` planes in (`L-1AB41EE0`, `L-9A47CA81`
-        // and `L-DE63148C` carry the cited form of it), and each is replaced the moment its
-        // own sentence can be sourced.
+        // binds them to, at the limit, with the adjustability and with the sentence it
+        // reports for each: the collector instances the account may CREATE, the database
+        // objects one collection may process (whose sentence also states what counts as a
+        // database object, which is how a client computes its own usage against the limit),
+        // the objects a customer may add to ONE collector, the data files a collector may
+        // send per hour (a rate, so that row carries the one-hour window it is published
+        // over) and the data all collectors together may collect (a size, so that row
+        // carries the unit AWS measures it in).
         quota("Number of DMS Fleet Advisor collector instances", 10.0)
             .code("L-8D962DAE")
             .fixed()
-            .describe("Maximum number of DMS Fleet Advisor collector instances"),
+            .describe("Maximum number of created instances of DMS Fleet Advisor collector"),
         quota(
             "Number of database objects DMS Fleet Advisor can process",
             50_000_000.0,
         )
         .code("L-70AA6054")
         .fixed()
-        .describe("Maximum number of database objects DMS Fleet Advisor can process"),
+        .describe(
+            "The total number of database objects that AWS DMS Fleet Advisor can process. A \
+             database object is any data structure used to store or reference data, including \
+             tables, views, stored procedures,  functions, and triggers",
+        ),
         quota(
             "Number of monitored objects in DMS Fleet Advisor collector",
             2000.0,
         )
         .code("L-49123F1B")
         .fixed()
-        .describe("Maximum number of monitored objects in DMS Fleet Advisor collector"),
+        .describe(
+            "Maximum number of monitored objects that a customer can add in a single DMS Fleet \
+             Advisor collector",
+        ),
+        quota(
+            "Number of data files DMS Fleet Advisor can send per hour",
+            500.0,
+        )
+        .code("L-233F27C4")
+        .fixed()
+        .period(1, "HOUR")
+        .describe("Maximum number of files that DMS Fleet Advisor collector can send per hour"),
+        quota("The amount of collected data in DMS Fleet Advisor", 10.0)
+            .code("L-6FA8C1C1")
+            .unit("Gigabytes")
+            .fixed()
+            .describe(
+                "The amount of data that can be collected by all DMS Fleet Advisor collectors",
+            ),
         // The certificates of the account in the Region.
         quota("Certificate count", 100.0)
             .code("L-FE918D88")

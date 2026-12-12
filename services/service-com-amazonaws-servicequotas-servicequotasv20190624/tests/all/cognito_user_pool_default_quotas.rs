@@ -222,6 +222,38 @@ const ROWS: &[Row] = &[
             category: "UserRead",
         },
     },
+    // The USER FEDERATION category, whose rate AWS serves for ONE USER POOL and lets an
+    // account provision a rate limit within, beside the pool-READ category it publishes as
+    // FIXED.
+    Row {
+        quota_code: "L-BB3E7CCF",
+        quota_name: "Rate of UserFederation requests",
+        value: 25.0,
+        adjustable: true,
+        kind: Published::CategoryRate {
+            category: "UserFederation",
+        },
+    },
+    Row {
+        quota_code: "L-CFFBE34A",
+        quota_name: "Rate of UserPoolRead requests",
+        value: 15.0,
+        adjustable: false,
+        kind: Published::CategoryRate {
+            category: "UserPoolRead",
+        },
+    },
+    // The IDENTITY PROVIDERS one user pool may hold: a count rather than a rate, so it
+    // carries neither a window nor a call count, and its sentence counts its own plane.
+    Row {
+        quota_code: "L-1B44D826",
+        quota_name: "Identity providers per user pool",
+        value: 300.0,
+        adjustable: true,
+        kind: Published::Count {
+            sentence: "The maximum number of identity providers per user pool.",
+        },
+    },
 ];
 
 /// Codes that resolve NOTHING for this service: the two descriptive stand-ins AWS never

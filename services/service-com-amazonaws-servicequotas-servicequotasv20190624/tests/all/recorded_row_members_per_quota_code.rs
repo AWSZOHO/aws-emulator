@@ -90,9 +90,18 @@ const fn plane(
 
 /// The rows this suite pins.
 const PUBLISHED: &[Published] = &[
-    // codecatalyst — two codes that answered no row at all: a counted plane whose sentence
-    // this service closes with a stop, and one whose own sentence no source states, which
-    // therefore publishes none.
+    // codecatalyst — two codes that answered no row at all: two counted planes whose
+    // sentence this service closes with a stop, beside a third that answers one with NO
+    // sentence stated under its code and which this service publishes as adjustable.
+    plane(
+        "codecatalyst",
+        "L-13707A17",
+        "Project members",
+        10_000.0,
+        "None",
+        true,
+        None,
+    ),
     plane(
         "codecatalyst",
         "L-32F74AB5",
@@ -109,7 +118,7 @@ const PUBLISHED: &[Published] = &[
         10.0,
         "None",
         false,
-        None,
+        Some("The maximum number of input artifacts per action in a workflow."),
     ),
     // codecatalyst — a code that answered a row with no sentence, whose own sentence this
     // service publishes WITHOUT a closing stop.

@@ -259,8 +259,9 @@ const ROWS: &[Row] = &[
     row("comprehend", "L-0C094DCD", "Datasets max concurrent creates", 10.0),
     // directconnect — the gateway plane of one transit gateway, counted ON that gateway and
     // metered by its own resource count over the window those counts are published at; the
-    // dedicated connections of one location, a count of the account's own resources with
-    // neither; and the ROUTE plane of one BGP session, which publishes AWS's own sentence.
+    // dedicated connections of one location, a count of the account's own resources metered
+    // by its own series with no resource context; and the ROUTE plane of one BGP session,
+    // which publishes AWS's own sentence.
     row(
         "directconnect",
         "L-65FD60CB",
@@ -279,7 +280,11 @@ const ROWS: &[Row] = &[
         "Dedicated connections per location",
         10.0,
     )
-    .fixed(),
+    .fixed()
+    .counted(resource_count(
+        "Direct Connect",
+        "DedicatedConnectionsPerLocation",
+    )),
     row(
         "directconnect",
         "L-3024BDA6",

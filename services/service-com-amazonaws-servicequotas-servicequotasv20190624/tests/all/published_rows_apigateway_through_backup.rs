@@ -575,11 +575,11 @@ async fn an_athena_rate_row_meters_its_own_api() {
     // A throttled API publishes a rate and the multiplier on it — except where the code
     // one of the two rows had been served under publishes another quota entirely, as the
     // recorded listing states for the `StopQueryExecution` and `BatchGetQueryExecution`
-    // multipliers and the `BatchGetNamedQuery` rate, whose own codes that listing does not
+    // multipliers and the `GetWorkGroup` rate, whose own codes that listing does not
     // state: each of those is published under no code at all, so its API appears on one side
     // of the pairing with nothing beside it.
     const MULTIPLIER_UNDER_NO_CODE: &[&str] = &["StopQueryExecution", "BatchGetQueryExecution"];
-    const RATE_UNDER_NO_CODE: &[&str] = &["BatchGetNamedQuery"];
+    const RATE_UNDER_NO_CODE: &[&str] = &["GetWorkGroup"];
     let rated: BTreeSet<String> = replenished
         .union(
             &RATE_UNDER_NO_CODE

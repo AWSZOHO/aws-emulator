@@ -86,15 +86,25 @@ const fn plane(
 const BOUND: &[Bound] = &[
     // codecatalyst — the project-blueprint plane and the package-asset FILE SIZE, two codes
     // that answered nothing before, beside a package plane that answered one already. The
-    // size row is measured rather than counted, so it publishes no sentence of this
-    // service's counted-plane class.
+    // size row is measured rather than counted, so its sentence names the unit the size is
+    // measured in instead of counting a plane, and the project-MEMBER plane is a third code
+    // that answered nothing, published as ADJUSTABLE where the rest of this service's rows
+    // are fixed and with no sentence stated under its code at all.
+    plane(
+        "codecatalyst",
+        "L-13707A17",
+        "Project members",
+        10_000.0,
+        true,
+        None,
+    ),
     plane(
         "codecatalyst",
         "L-4C7E2CDD",
         "Number of project blueprints",
         100.0,
         false,
-        None,
+        Some("The maximum number of blueprints that can be applied to a project"),
     ),
     plane(
         "codecatalyst",
@@ -102,7 +112,7 @@ const BOUND: &[Bound] = &[
         "Package asset file size",
         5.0,
         false,
-        None,
+        Some("The maximum file size (in GiB) for an asset in a package version"),
     ),
     plane(
         "codecatalyst",
@@ -126,7 +136,7 @@ const BOUND: &[Bound] = &[
         "Workflows input artifacts per action",
         10.0,
         false,
-        None,
+        Some("The maximum number of input artifacts per action in a workflow."),
     ),
     // databrew — the two planes of the JOB class, which are separate quotas under separate
     // codes, and the per-ruleset RULE plane.
@@ -137,7 +147,8 @@ const BOUND: &[Bound] = &[
         10.0,
         true,
         Some(
-            "The maximum number of concurrent jobs that you can create in this AWS account.",
+            "The maximum number of jobs that you can run at the same time in this AWS \
+             account.",
         ),
     ),
     plane(
@@ -154,7 +165,7 @@ const BOUND: &[Bound] = &[
         "Rules per ruleset",
         100.0,
         true,
-        Some("The maximum number of rules that you can create for a ruleset."),
+        Some("The maximum number of rules that you can have in a ruleset."),
     ),
     plane(
         "databrew",
@@ -179,7 +190,8 @@ const BOUND: &[Bound] = &[
         10.0,
         true,
         Some(
-            "The maximum number of open projects that you can create in this AWS account.",
+            "The maximum number of projects that you can open concurrently in this AWS \
+             account.",
         ),
     ),
     // fms — a per-policy TAG plane under a code that answered an organization-wide list

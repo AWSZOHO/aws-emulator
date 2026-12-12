@@ -73,19 +73,19 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
         // of the class is.
         comprehend_throttle("L-0B530363", "StopEntitiesDetectionJob", 1.0).fixed(),
         comprehend_throttle("L-13A0494F", "DescribeTopicsDetectionJob", 10.0).fixed(),
-        // The DATASET creation plane: the dataset creations an account may have running
-        // at once, which the recorded listing of this service code publishes under this
-        // code and names as a count of concurrent creates rather than a throttle. That
-        // listing does not state the figure or the sentence published under this code, so
-        // the row carries the limit and the wording of its own CLASS — the concurrency
-        // this service publishes for the flywheel iterations an account may run at once
-        // (`L-C5F124CF` below), in that class's voice — and is replaced the moment this
-        // code's own figure and sentence can be sourced.
+        // The DATASET creation plane: the datasets an account may have in the CREATING
+        // state, which the recorded listing of this service code publishes under this code,
+        // with the sentence it states for the plane — a standing count of datasets in that
+        // state rather than of datasets created concurrently. That listing does not state
+        // the figure published under this code, so the row carries the limit of its own
+        // CLASS — the concurrency this service publishes for the flywheel iterations an
+        // account may run at once (`L-C5F124CF` below) — and is replaced the moment this
+        // code's own figure can be sourced.
         quota("Datasets max concurrent creates", 10.0)
             .code("L-0C094DCD")
             .describe(
-                "The maximum number of datasets that you can create concurrently per account, in \
-                 the current Region",
+                "The maximum number of datasets in creating state per account, in the \
+                 current Region",
             ),
         // The STOP throttle of the sentiment-detection job, whose published rate the
         // recorded listing states under this code. It joins the stop/delete/tag group that
@@ -109,11 +109,29 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of active endpoints allowed per account in the current Region",
             ),
+        // The TRAINING-DATASET plane of one flywheel, under the code the recorded listing
+        // binds that plane to, at the limit and with the adjustability it states for it.
+        // Neither a throttle nor an active-job count, so the row carries no class name; that
+        // listing states no sentence under this code, so the row carries the counted voice
+        // this service words its resource planes in (`L-0C094DCD`, `L-55642075`) around this
+        // plane's own phrase — a wording of this catalog rather than a published fact — and
+        // is replaced the moment this code's own sentence can be sourced.
+        quota("MaxTrainDatasets per flywheel", 50.0)
+            .code("L-7CC66BB8")
+            .describe(&format!(
+                "{} per flywheel, in the current Region",
+                maximum_number_phrase("training datasets")
+            )),
         // The throttles of this service the recorded listing states as NOT adjustable — the
         // stop, delete and tag operations of the service, whose rate AWS does not raise;
         // the rest of the class is published as adjustable, which is what the class
         // constructor builds.
         comprehend_throttle("L-9A845B3A", "TagResource", 1.0).fixed(),
+        // The job-LISTING throttle, under the code the recorded listing binds that
+        // operation to, at the rate and with the adjustability it states for it: the listing
+        // and describing operations of this service are published at a fixed ten
+        // transactions per second.
+        comprehend_throttle("L-A1F7E693", "ListDocumentClassificationJobs", 10.0).fixed(),
         // The entity-recognizer create throttle, published — like the document-classifier
         // create above — at a fixed one transaction per second.
         comprehend_throttle("L-A207C175", "CreateEntityRecognizer", 1.0).fixed(),
@@ -140,11 +158,22 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
         comprehend_throttle("L-C7E12CA2", "StopKeyPhrasesDetectionJob", 1.0).fixed(),
         comprehend_throttle("L-C83B39C8", "ContainsPiiEntities", 25.0),
         comprehend_throttle("L-CF92EEE2", "StopTrainingEntityRecognizer", 1.0).fixed(),
+        // The TAG-LISTING throttle, under the code the recorded listing binds that
+        // operation to. That listing states neither the rate nor the adjustability of this
+        // code, so the row carries the figure and the member this service publishes for the
+        // TAG group of the class — the group the `TagResource` throttle above belongs to,
+        // which AWS does not raise — at the rate its listing operations are published at,
+        // and is replaced the moment this code's own figure can be sourced.
+        comprehend_throttle("L-D4C039C8", "ListTagsForResource", 10.0).fixed(),
         comprehend_throttle("L-D6BBB77F", "DeleteDocumentClassifier", 1.0).fixed(),
         // The batch key-phrase throttle, at the published rate and adjustability the
         // recorded listing states under this code.
         comprehend_throttle("L-DFE056B4", "BatchDetectKeyPhrases", 25.0),
         comprehend_throttle("L-E7F70588", "DeleteEntityRecognizer", 1.0).fixed(),
         comprehend_throttle("L-F039F1E3", "DescribeEntityRecognizer", 10.0).fixed(),
+        // The batch targeted-sentiment throttle, at the published rate and adjustability the
+        // recorded listing states under this code — the rate this service publishes its
+        // batch detection operations at.
+        comprehend_throttle("L-FD8F4873", "BatchDetectTargetedSentiment", 25.0),
     ]
 }

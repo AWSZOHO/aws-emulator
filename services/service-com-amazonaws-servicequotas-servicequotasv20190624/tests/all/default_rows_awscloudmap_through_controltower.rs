@@ -377,9 +377,8 @@ const ROWS: &[Row] = &[
         )),
     },
     // CodeCatalyst's package and team planes, every one of them published as FIXED,
-    // beside the SSO-group, team and package-repository planes of the same service. Only
-    // the package-asset, comment and direct-upstream planes' own sentences are stated, so
-    // the rest publish none.
+    // beside the SSO-group, team and package-repository planes of the same service. Each
+    // carries the sentence the recorded listing states under its own code.
     row(
         "codecatalyst",
         "L-1EE0DDBE",
@@ -387,7 +386,7 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         false,
-        None,
+        Some("The maximum number of SSO groups that can be added to a team"),
     ),
     row(
         "codecatalyst",
@@ -405,7 +404,7 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         false,
-        None,
+        Some("The maximum number of blueprints that can be applied to a project"),
     ),
     row(
         "codecatalyst",
@@ -414,7 +413,7 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         false,
-        None,
+        Some("The maximum number of teams in a space"),
     ),
     row(
         "codecatalyst",
@@ -423,7 +422,7 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         false,
-        None,
+        Some("The maximum file size (in GiB) for an asset in a package version"),
     ),
     row(
         "codecatalyst",
@@ -441,7 +440,7 @@ const ROWS: &[Row] = &[
         10.0,
         "None",
         false,
-        None,
+        Some("The maximum number of input artifacts per action in a workflow."),
     ),
     row(
         "codecatalyst",
@@ -450,7 +449,9 @@ const ROWS: &[Row] = &[
         25.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of upstream repositories searched when resolving a package",
+        ),
     ),
     row(
         "codecatalyst",
@@ -459,7 +460,7 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         false,
-        None,
+        Some("The maximum number of users in a team"),
     ),
     row(
         "codecatalyst",
@@ -479,7 +480,7 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         false,
-        None,
+        Some("The maximum number of package repositories for a space"),
     ),
     // Cognito Sync: a dataset NAME bounded in bytes and a dataset bounded in megabytes,
     // beside the counts and the wait this service publishes.

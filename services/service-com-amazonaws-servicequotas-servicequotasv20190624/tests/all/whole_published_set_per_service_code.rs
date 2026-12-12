@@ -162,8 +162,9 @@ const ROWS: &[Row] = &[
         metric: Some(("ResourceCount", "CloudWatch", "AnomalyDetector")),
     },
     // A CodeCatalyst plane published as FIXED, where most rows of this table are
-    // adjustable: the flag is the quota's own published fact. The sentence of neither is
-    // stated, so neither publishes one.
+    // adjustable: the flag is the quota's own published fact. Each carries the sentence the
+    // recorded listing states under its own code, worded by the SPACE the repositories are
+    // counted for and by what may be ADDED to a team.
     row(
         "codecatalyst",
         "L-FBB0CB2B",
@@ -171,7 +172,7 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         false,
-        None,
+        Some("The maximum number of package repositories for a space"),
     ),
     row(
         "codecatalyst",
@@ -180,7 +181,7 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         false,
-        None,
+        Some("The maximum number of SSO groups that can be added to a team"),
     ),
     // The two campaign planes of ONE Amazon Connect instance, each with its own limit and
     // its own sentence, which this service publishes without a closing period.
@@ -230,7 +231,8 @@ const ROWS: &[Row] = &[
         "None",
         true,
         Some(
-            "The maximum number of concurrent jobs that you can create in this AWS account.",
+            "The maximum number of jobs that you can run at the same time in this AWS \
+             account.",
         ),
     ),
     row(
@@ -240,7 +242,7 @@ const ROWS: &[Row] = &[
         100.0,
         "None",
         true,
-        Some("The maximum number of rules that you can create for a ruleset."),
+        Some("The maximum number of rules that you can have in a ruleset."),
     ),
     row(
         "databrew",

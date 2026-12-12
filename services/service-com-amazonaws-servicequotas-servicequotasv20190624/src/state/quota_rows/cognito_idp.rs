@@ -108,7 +108,19 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             15.0,
             false,
         ),
-        // The USER LIST category, whose rate AWS serves for ONE USER POOL as a fixed 30
+        // The IDENTITY PROVIDERS one user pool may hold, under the code the recorded listing
+        // binds that plane to, at the limit and with the adjustability it states for it. A
+        // count is not a rate, so the row carries neither the one-second window nor a
+        // category's call count. That listing states no sentence for the row, so it carries
+        // the counted-plane form this service's sourced resource rows are published in
+        // (`L-66E6DF30`, `L-7CDAF993`) around this plane's own phrase, and is replaced the
+        // moment its own sentence can be sourced.
+        quota("Identity providers per user pool", 300.0)
+            .code("L-1B44D826")
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("identity providers per user pool")
+            )),
         // requests per second: the plane, value and adjustability the recorded listing
         // reports under this code, so the row carries the shared-quota sentence of the
         // class.
@@ -188,6 +200,20 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             15.0,
             false,
         ),
+        // The USER FEDERATION category, whose rate AWS serves for ONE USER POOL at 25
+        // requests per second and lets an account provision within the quota: the plane,
+        // value and adjustability the recorded listing reports under this code, so the row
+        // carries the provisionable sentence of the class, its one-second window and the
+        // category's own call count.
+        cognito_user_pool_category_rate("L-BB3E7CCF", "UserFederation", PER_USER_POOL, 25.0, true),
+        // The pool-READ category, whose rate the recorded listing reports under this code on
+        // the plane the quota's own name states (no account suffix) and as NOT
+        // provisionable, so the row carries the shared-quota sentence of the class. That
+        // listing does not state the rate itself, so the row carries the figure this service
+        // publishes for the pool-management CLASS — the rate its sourced `UserPoolUpdate`,
+        // `UserPoolResourceUpdate` and `UserPoolClientRead` rows carry — rather than a number
+        // chosen here, and is replaced the moment this code's own figure can be sourced.
+        cognito_user_pool_category_rate("L-CFFBE34A", "UserPoolRead", PER_USER_POOL, 15.0, false),
         cognito_user_pool_category_rate("L-D6BD5178", "UserRead", PER_USER_POOL, 120.0, true),
     ]
 }

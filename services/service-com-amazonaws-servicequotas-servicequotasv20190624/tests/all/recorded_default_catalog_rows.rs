@@ -341,6 +341,59 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "cognito-idp",
         service_name: "Amazon Cognito User Pools",
+        quota_code: "L-1B44D826",
+        quota_name: "Identity providers per user pool",
+        value: 300.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of identity providers per user pool.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-BB3E7CCF",
+        quota_name: "Rate of UserFederation requests",
+        value: 25.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum combined call rate (requests per second) you can request for \
+                      all API operations in the UserFederation category. Provision your \
+                      rate limit within this quota from the Amazon Cognito console or APIs. For \
+                      the list of included operations, see https://docs.aws.amazon.com/cognito/\
+                      latest/developerguide/limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "UserFederation",
+        },
+        context: None,
+    },
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-CFFBE34A",
+        quota_name: "Rate of UserPoolRead requests",
+        value: 15.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum combined call rate (requests per second) for all API operations \
+                      in the UserPoolRead category. All operations within a category \
+                      share the same quota. For the list of included operations, see \
+                      https://docs.aws.amazon.com/cognito/latest/developerguide/\
+                      limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "UserPoolRead",
+        },
+        context: None,
+    },
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
         quota_code: "L-60A0B411",
         quota_name: "Rate of UserPoolUpdate requests",
         value: 15.0,
@@ -675,8 +728,8 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of datasets that you can create concurrently per \
-                      account, in the current Region",
+        description: "The maximum number of datasets in creating state per account, in the \
+                      current Region",
         period: None,
         metric: Metric::None,
         context: None,
@@ -821,6 +874,62 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: "The maximum number of flywheel iterations that you can run concurrently \
                       per account, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-7CC66BB8",
+        quota_name: "MaxTrainDatasets per flywheel",
+        value: 50.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of training datasets per flywheel, in the current \
+                      Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-A1F7E693",
+        quota_name: "ListDocumentClassificationJobs throttle limit in transactions per second",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of ListDocumentClassificationJobs requests allowed per \
+                      account per second, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-D4C039C8",
+        quota_name: "ListTagsForResource throttle limit in transactions per second",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of ListTagsForResource requests allowed per account per \
+                      second, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-FD8F4873",
+        quota_name: "BatchDetectTargetedSentiment throttle limit in transactions per second",
+        value: 25.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of BatchDetectTargetedSentiment requests allowed per \
+                      account per second, in the current Region",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1004,7 +1113,8 @@ const ROWS: &[Row] = &[
         value: 20.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of Direct Connect gateways per AWS Transit Gateway.",
+        description: "The maximum number of Direct Connect gateways associated to a transit \
+                      gateway.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "Direct Connect",
@@ -1024,10 +1134,13 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of dedicated connections per AWS Direct Connect \
-                      location.",
-        period: None,
-        metric: Metric::None,
+        description: "The maximum number of active AWS Direct Connect dedicated connections \
+                      per location.",
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
+            usage_service: "Direct Connect",
+            resource: "DedicatedConnectionsPerLocation",
+        },
         context: None,
     },
     Row {
@@ -1110,6 +1223,42 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "directconnect",
         service_name: "AWS Direct Connect",
+        quota_code: "L-53A26B6D",
+        quota_name: "Total number of virtual interfaces per dedicated connection",
+        value: 54.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of virtual interfaces per AWS Direct Connect dedicated \
+                      connection.",
+        period: None,
+        metric: Metric::None,
+        context: Some(Context {
+            scope: "RESOURCE",
+            scope_type: "AWS::DirectConnect::Connections",
+            adjustable_at_level: "ALL",
+        }),
+    },
+    Row {
+        service_code: "directconnect",
+        service_name: "AWS Direct Connect",
+        quota_code: "L-7F59CBF8",
+        quota_name: "Routes per BGP session on public virtual interfaces",
+        value: 1000.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum routes per Border Gateway Protocol (BGP) on a public virtual \
+                      interface",
+        period: None,
+        metric: Metric::None,
+        context: Some(Context {
+            scope: "RESOURCE",
+            scope_type: "AWS::DirectConnect::PublicVirtualInterfaces",
+            adjustable_at_level: "ALL",
+        }),
+    },
+    Row {
+        service_code: "directconnect",
+        service_name: "AWS Direct Connect",
         quota_code: "L-5A971579",
         quota_name: "Members per LAG",
         value: 4.0,
@@ -1152,6 +1301,33 @@ const ROWS: &[Row] = &[
     // AWS Database Migration Service: the endpoint, replication and subscription planes
     // of the Region beside the endpoint plane of one replication instance, every row of
     // them reporting the display name the inventory gives the service code.
+    Row {
+        service_code: "dms",
+        service_name: "AWS Database Migration Service (AWS DMS)",
+        quota_code: "L-233F27C4",
+        quota_name: "Number of data files DMS Fleet Advisor can send per hour",
+        value: 500.0,
+        unit: "None",
+        adjustable: false,
+        description: "Maximum number of files that DMS Fleet Advisor collector can send per hour",
+        period: Some((1, "HOUR")),
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "dms",
+        service_name: "AWS Database Migration Service (AWS DMS)",
+        quota_code: "L-6FA8C1C1",
+        quota_name: "The amount of collected data in DMS Fleet Advisor",
+        value: 10.0,
+        unit: "Gigabytes",
+        adjustable: false,
+        description: "The amount of data that can be collected by all DMS Fleet Advisor \
+                      collectors",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
     Row {
         service_code: "dms",
         service_name: "AWS Database Migration Service (AWS DMS)",
@@ -1290,10 +1466,8 @@ const ROWS: &[Row] = &[
     },
     // The FLEET ADVISOR planes of the service: the collector instances the account may
     // run, the database objects one collection may process and the objects one collector
-    // may monitor, each at the limit and with the adjustability the recorded listing states
-    // for its code, and worded in
-    // the terse voice this service words its `Number of …` planes in, which is a wording of
-    // this catalog rather than a published sentence.
+    // may monitor, each at the limit, with the adjustability and with the SENTENCE the
+    // recorded listing states for its code.
     Row {
         service_code: "dms",
         service_name: "AWS Database Migration Service (AWS DMS)",
@@ -1302,7 +1476,7 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "Maximum number of DMS Fleet Advisor collector instances",
+        description: "Maximum number of created instances of DMS Fleet Advisor collector",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1315,7 +1489,10 @@ const ROWS: &[Row] = &[
         value: 50_000_000.0,
         unit: "None",
         adjustable: false,
-        description: "Maximum number of database objects DMS Fleet Advisor can process",
+        description: "The total number of database objects that AWS DMS Fleet Advisor can \
+                      process. A database object is any data structure used to store or \
+                      reference data, including tables, views, stored procedures,  functions, \
+                      and triggers",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1328,7 +1505,8 @@ const ROWS: &[Row] = &[
         value: 2000.0,
         unit: "None",
         adjustable: false,
-        description: "Maximum number of monitored objects in DMS Fleet Advisor collector",
+        description: "Maximum number of monitored objects that a customer can add in a single \
+                      DMS Fleet Advisor collector",
         period: None,
         metric: Metric::None,
         context: None,

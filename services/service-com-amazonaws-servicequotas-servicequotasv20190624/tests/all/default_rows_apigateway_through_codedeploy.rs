@@ -378,7 +378,7 @@ const PUBLISHED_ROWS: &[Published] = &[
         service_code: "athena",
         quota_code: "L-C60BEAE0",
         quota_name: "Burst multiplier quota for GetQueryExecution API",
-        value: 2.0,
+        value: 1.0,
         unit: "None",
         adjustable: false,
         description: Some(
