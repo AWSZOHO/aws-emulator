@@ -49,7 +49,8 @@ const UTTERANCE: &str = "brew me a bold roast";
 /// A function ARN inside the control plane's modelled `LambdaARN` pattern, naming a function
 /// nothing created: what a turn through the alias that names it earns is the refusal an
 /// invocation that could not be made leaves behind.
-const ABSENT_FUNCTION: &str = "arn:aws:lambda:us-east-1:000000000000:function:absent-hook";
+pub(crate) const ABSENT_FUNCTION: &str =
+    "arn:aws:lambda:us-east-1:000000000000:function:absent-hook";
 
 /// The text `requestContentType` `RecognizeUtterance` accepts.
 const TEXT_REQUEST_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -124,7 +125,7 @@ impl Fixture {
 
 /// Create an alias of `bot_id` on `bot_version` whose `en_US` settings name `lambda_arn`, or
 /// name no function at all, and answer the `botAliasId` the control plane minted.
-async fn create_alias(
+pub(crate) async fn create_alias(
     emulator: &Emulator,
     bot_id: &str,
     name: &str,

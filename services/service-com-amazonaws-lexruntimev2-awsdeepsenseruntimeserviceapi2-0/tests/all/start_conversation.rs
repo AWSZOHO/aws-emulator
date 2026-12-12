@@ -32,7 +32,7 @@ use crate::harness::{
 };
 
 /// The media type an event-stream body carries, in both directions.
-const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
+pub(crate) const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
 
 /// The header the model binds `conversationMode` to.
 const CONVERSATION_MODE_HEADER: &str = "x-amz-lex-conversation-mode";
@@ -55,8 +55,8 @@ const PLAYBACK_COMPLETION_EVENT: &str = "PlaybackCompletionEvent";
 const DISCONNECTION_EVENT: &str = "DisconnectionEvent";
 
 /// The members of `StartConversationResponseEventStream` this service frames.
-const INTENT_RESULT_EVENT: &str = "IntentResultEvent";
-const TEXT_RESPONSE_EVENT: &str = "TextResponseEvent";
+pub(crate) const INTENT_RESULT_EVENT: &str = "IntentResultEvent";
+pub(crate) const TEXT_RESPONSE_EVENT: &str = "TextResponseEvent";
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 const DEPENDENCY_FAILED: &str = "DependencyFailedException";
 
@@ -89,15 +89,15 @@ const FALLBACK_INTENT: &str = "FallbackIntent";
 
 /// One frame, in either direction.
 #[derive(Debug, Clone)]
-struct Frame {
-    message_type: String,
-    event_type: String,
-    payload: Vec<u8>,
+pub(crate) struct Frame {
+    pub(crate) message_type: String,
+    pub(crate) event_type: String,
+    pub(crate) payload: Vec<u8>,
 }
 
 impl Frame {
     /// The frame's payload as JSON, which is how a restJson1 event travels.
-    fn json(&self, case: &str) -> Value {
+    pub(crate) fn json(&self, case: &str) -> Value {
         serde_json::from_slice(&self.payload).unwrap_or_else(|error| {
             panic!(
                 "case {case:?}: the {} frame carries a JSON payload ({error}), got {:?}",
@@ -110,7 +110,7 @@ impl Frame {
 
 /// Frame one request event the way an SDK frames it: the union member's name in
 /// `:event-type`, and the event structure as the JSON payload.
-fn event_frame(event_type: &str, payload: &Value) -> Vec<u8> {
+pub(crate) fn event_frame(event_type: &str, payload: &Value) -> Vec<u8> {
     raw_frame(
         "event",
         EVENT_TYPE,
@@ -144,7 +144,7 @@ fn raw_frame(
 
 /// The configuration event a conversation opens with: text responses, and whatever
 /// else the row adds to it.
-fn configuration(extra: Value) -> Vec<u8> {
+pub(crate) fn configuration(extra: Value) -> Vec<u8> {
     let mut event = json!({ "responseContentType": TEXT_CONTENT_TYPE });
     if let Some(members) = extra.as_object() {
         for (name, value) in members {
@@ -155,7 +155,7 @@ fn configuration(extra: Value) -> Vec<u8> {
 }
 
 /// A text input event carrying one utterance.
-fn text_input(text: &str) -> Vec<u8> {
+pub(crate) fn text_input(text: &str) -> Vec<u8> {
     event_frame(TEXT_INPUT_EVENT, &json!({ "text": text }))
 }
 
@@ -181,7 +181,7 @@ fn audio_input_declaring(content_type: &str) -> Vec<u8> {
 }
 
 /// Concatenate the frames of one request stream.
-fn stream(frames: &[Vec<u8>]) -> Bytes {
+pub(crate) fn stream(frames: &[Vec<u8>]) -> Bytes {
     Bytes::from(frames.concat())
 }
 
@@ -226,7 +226,7 @@ fn conversation_path(bot: &Bot, session_id: &str) -> String {
 
 /// Dispatch one conversation: the stream as the body, under the event-stream media
 /// type, with the `conversationMode` header when the row names one.
-async fn converse(
+pub(crate) async fn converse(
     emulator: &Emulator,
     path: &str,
     mode: Option<&str>,
@@ -244,7 +244,7 @@ async fn converse(
 /// The frames of a conversation that was SERVED: a 200 whose body opens with the
 /// initial-response frame, which is dropped here so a row's expectations are about
 /// the conversation's own events.
-fn served(case: &str, reply: &Reply) -> Vec<Frame> {
+pub(crate) fn served(case: &str, reply: &Reply) -> Vec<Frame> {
     assert_eq!(
         reply.status,
         200,
@@ -343,7 +343,7 @@ fn in_band(case: &str, frames: &[Frame]) -> (String, String) {
 }
 
 /// The contents of the messages a `TextResponseEvent` carries.
-fn message_contents(case: &str, frame: &Frame) -> Vec<String> {
+pub(crate) fn message_contents(case: &str, frame: &Frame) -> Vec<String> {
     let payload = frame.json(case);
     payload
         .get("messages")

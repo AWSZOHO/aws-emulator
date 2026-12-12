@@ -1049,14 +1049,76 @@ fn outcome_response(
     {
         played = authored.post_fulfillment_messages(reached);
     }
+    lead_with(store, key, now, played, turn)
+}
+
+/// The response a turn owes whose dialog reached the intent's FULFILMENT with NO
+/// function to perform it, applied to the session that turn left.
+///
+/// The one reading of [`fulfilled_without_a_function`] that every door of this
+/// service shares: a hook the bot turned off, or marked not active, invokes
+/// nothing, so there is no pass to take and no reply to apply — and the
+/// fulfilment that nothing ran came to the successful end the intent's
+/// `postFulfillmentStatusSpecification` authors its success response for. A turn
+/// carried by the streaming conversation reaches no code-hook pass at all
+/// ([`run_code_hooks`] is the recognitions' leg), so it asks for this directly
+/// and says what the other two encodings of the same utterance say.
+///
+/// A turn whose intent asks for a function, one still conducting its dialog, and
+/// one whose intent the locale does not declare, owe nothing of the
+/// specification and are left exactly as they stand.
+pub fn fulfilment_without_a_function(
+    store: &::engine::ServiceState<RuntimeState>,
+    key: &SessionKey,
+    now: SystemTime,
+    model: &BotLocaleModel,
+    turn: Turn,
+) -> Turn {
+    let played = {
+        let Some(reported) = turn.session_state.intent.as_ref() else {
+            return turn;
+        };
+        let Some(authored) = model.intent(&reported.name) else {
+            return turn;
+        };
+        let reached = reported.state.as_deref();
+        if !fulfilled_without_a_function(authored, reached) {
+            return turn;
+        }
+        authored.post_fulfillment_messages(reached)
+    };
+    lead_with(store, key, now, played, turn)
+}
+
+/// Play `played` AHEAD of whatever the turn already had to say, and report the
+/// turn as the session now holds it.
+///
+/// "The messages are ordered based on the order that you returned the messages
+/// from your Lambda function" (`RecognizeTextResponse$messages`) — and the bot's
+/// own authored responses are ordered the same way: the response for the outcome
+/// a pass reached is what the bot says FIRST, and what the step the dialog moved
+/// to has to say follows it. Nothing authored for the outcome leaves the turn
+/// with exactly what it had.
+fn lead_with(
+    store: &::engine::ServiceState<RuntimeState>,
+    key: &SessionKey,
+    now: SystemTime,
+    played: Vec<Message>,
+    turn: Turn,
+) -> Turn {
     if played.is_empty() {
         return turn;
     }
     // Rule 7 ([`nlu::rendered`]): these are the BOT AUTHOR's words, not a
     // function's, so a `{SlotName}` in them stands for the value the dialog this
     // turn reports holds for that slot.
-    let mut played = nlu::rendered(&played, &reported.slots.clone().unwrap_or_default());
-    // What the step the dialog MOVED TO has to say follows it.
+    let slots = turn
+        .session_state
+        .intent
+        .as_ref()
+        .and_then(|reported| reported.slots.clone())
+        .unwrap_or_default();
+    let mut played = nlu::rendered(&played, &slots);
     played.extend(turn.messages.iter().cloned());
     let mut store = store.lock();
     let Some(session) = store.sessions.get_mut(key) else {

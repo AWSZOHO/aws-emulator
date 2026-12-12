@@ -762,6 +762,20 @@ impl Conversation<'_> {
             Err(TurnRefused::Seed(seed)) => return Err(refused_seed(seed)),
         };
         let turn = planned.commit(self.state, now);
+        // What the bot authored for a FULFILMENT nothing ran: an intent whose
+        // fulfilment hook is turned off hands the fulfilment to no function, so
+        // the turn plays the response authored for the successful end that
+        // fulfilment came to — the same response the two recognitions play for
+        // the same utterance ([`crate::state::code_hook`]). A turn of an intent
+        // that asks for a function reaches no function here: this stream takes no
+        // code-hook pass.
+        let turn = crate::state::code_hook::fulfilment_without_a_function(
+            self.state,
+            &self.key,
+            now,
+            &self.model,
+            turn,
+        );
         self.frame_intent_result(input_mode, &turn)?;
         // "The event sent from Amazon Lex V2 to your application WITH TEXT to present
         // to the user": a step the bot authors no message for has no text to present,

@@ -22,11 +22,12 @@
 //!    answer that is neither asks the question again while its `maxRetries` allows another ask
 //!    (`smithy_query(query="shape",shape="ConfirmationState")`: Confirmed | Denied | None).
 //! 4. The intent's `postFulfillmentStatusSpecification` plays for the OUTCOME the fulfilment
-//!    FUNCTION's run reached: the success response for a run that left the intent fulfilled or
-//!    ready to fulfil, the failure response for one that left it failed, and nothing at all
-//!    where no such function ran — a hook the bot turned off, or marked not active, completes
-//!    no run, so no branch of that specification is selected. A function that answered with
-//!    messages of its own has already said what the turn says.
+//!    reached: the success response for a run that left the intent fulfilled or ready to
+//!    fulfil, the failure response for one that left it failed, and the success response again
+//!    where NO function ran at all — a hook the bot turned off, or marked not active, invokes
+//!    nothing, so nothing could have thrown, timed out or reported a failed intent and the
+//!    fulfilment came to its successful end. A function that answered with messages of its own
+//!    has already said what the turn says.
 //! 5. A dialog code hook that answers `Delegate` — "the next action is determined by Amazon
 //!    Lex V2" (`DialogAction$type`) — hands the next step back, so the dialog engine decides it
 //!    again over the state the function left and carries the turn on into the fulfilment pass;
