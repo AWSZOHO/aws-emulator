@@ -1488,6 +1488,11 @@ const DECLARED_OBJECT_FIELDS: &[(&str, &[&str])] = &[
         "ItemReader",
         &["Arguments", "Parameters", "ReaderConfig", "Resource"],
     ),
+    // A `ReaderConfig` says how the dataset an `ItemReader` names is read: its
+    // `InputType`, the three fields reading a delimited one, the bound on how many items
+    // it delivers (and the path reading that figure), and the `ItemsPointer` — "a valid,
+    // RFC 6901 compliant JSON pointer" naming which array of a JSON document the items
+    // are, which this emulator's own reader resolves ([`crate::state::item_reader`]).
     (
         "ReaderConfig",
         &[
@@ -1495,6 +1500,7 @@ const DECLARED_OBJECT_FIELDS: &[(&str, &[&str])] = &[
             "CSVHeaderLocation",
             "CSVHeaders",
             "InputType",
+            "ItemsPointer",
             "MaxItems",
             "MaxItemsPath",
         ],

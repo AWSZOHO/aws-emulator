@@ -8,7 +8,8 @@
 //!
 //! The rule under test: a `Map` state that declares an `ItemReader` iterates the S3
 //! dataset that reader's `Resource` and `Parameters` name — the objects a bucket
-//! prefix lists, or the CSV, JSON or JSON Lines document one object holds — bounded by
+//! prefix lists, or the CSV, JSON or JSON Lines document one object holds, narrowed to
+//! the array its `ItemsPointer` selects inside that document — bounded by
 //! the reader's `MaxItems`; a read that could not be made fails the state with
 //! `States.ItemReaderFailed` before a single iteration runs; and an `ItemBatcher` then
 //! groups whatever was read into the batches its iterations are handed, each carrying
@@ -29,7 +30,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_sfn_awsstepfunctions::EmulatedService;
 
-use crate::state_machine_lifecycle::{string, PAST_THE_EXECUTION_DELAY, REGION, ROLE_ARN};
+use crate::state_machine_lifecycle::{
+    string, PAST_THE_EXECUTION_DELAY, REGION, ROLE_ARN, SETTLE_DEADLINE, SETTLE_POLL,
+};
 
 /// Step Functions' wire facts, from its model's own `service_info`: the service shape
 /// the `X-Amz-Target` prefix is, its `sigv4Name`, and the `awsJson` version its
@@ -180,6 +183,60 @@ impl Chain {
         std::thread::sleep(PAST_THE_EXECUTION_DELAY);
         self.sfn("DescribeExecution", &json!({ "executionArn": execution }))
             .await
+    }
+
+    /// Create a state machine and start one execution of it, reporting that execution's
+    /// ARN.
+    async fn started(&self, name: &str, definition: &Value, input: &Value) -> String {
+        let created = self
+            .sfn(
+                "CreateStateMachine",
+                &json!({
+                    "name": name,
+                    "definition": definition.to_string(),
+                    "roleArn": ROLE_ARN,
+                }),
+            )
+            .await;
+        let machine = string(&created, "stateMachineArn");
+        let started = self
+            .sfn(
+                "StartExecution",
+                &json!({
+                    "stateMachineArn": machine,
+                    "name": "only",
+                    "input": input.to_string(),
+                }),
+            )
+            .await;
+        string(&started, "executionArn")
+    }
+
+    /// The record of `execution_arn` once it has left `RUNNING`, looked for again until
+    /// it has or the suite-wide deadline passes: the wait is for the CONDITION, so a
+    /// host that settles an execution quickly spends none of the deadline.
+    async fn settled(&self, case: &str, execution_arn: &str) -> Value {
+        let began = std::time::Instant::now();
+        loop {
+            let described = self
+                .sfn("DescribeExecution", &json!({ "executionArn": execution_arn }))
+                .await;
+            if described.get("status").and_then(Value::as_str) != Some("RUNNING") {
+                return described;
+            }
+            assert!(
+                began.elapsed() < SETTLE_DEADLINE,
+                "case {case:?}: the execution {execution_arn} was still RUNNING after the \
+                 deadline, last seen as {described:?}"
+            );
+            std::thread::sleep(SETTLE_POLL);
+        }
+    }
+
+    /// Create a state machine, start one execution of it and report what it ended as.
+    async fn settled_run(&self, name: &str, definition: &Value, input: &Value) -> Value {
+        let execution = self.started(name, definition, input).await;
+        self.settled(name, &execution).await
     }
 
     /// Every history event of one execution, in order.
@@ -454,6 +511,188 @@ async fn a_listings_items_carry_the_stored_objects_own_metadata() {
             .is_some_and(|etag| etag.starts_with('"')),
         "Etag is the entity tag S3 answered, got {item}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// ItemsPointer
+// ---------------------------------------------------------------------------
+
+/// An `ItemReader` whose `ReaderConfig` declares an `ItemsPointer` over the JSON object
+/// `key` holds, running its children as `EXPRESS` child workflow executions — the shape
+/// the recorded definition carries.
+fn pointed_reader(bucket: &str, key: &str, pointer: &str, extra: Value) -> Value {
+    let mut config = json!({ "InputType": "JSON", "ItemsPointer": pointer });
+    let members = config.as_object_mut().expect("the config is an object");
+    for (member, value) in extra.as_object().expect("the extra members are an object") {
+        members.insert(member.clone(), value.clone());
+    }
+    mapping(
+        one_object(bucket, key, config),
+        json!({
+            "ItemProcessor": {
+                "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "EXPRESS" },
+                "StartAt": "P",
+                "States": { "P": { "Type": "Pass", "End": true } },
+            },
+        }),
+    )
+}
+
+/// "ItemsPointer ... a valid, RFC 6901 compliant JSON pointer": a definition declaring
+/// one is CREATED, and the `Map` state iterates the array that pointer selects inside
+/// the JSON document the dataset holds — each item reaching a child once, in order.
+///
+/// The rows differ along what the rule generalises over: how DEEP the pointer steps
+/// (none, one member, two), what each step selects (a member of an object, a position of
+/// an array), how a step is written (a plain reference token, and one escaping the two
+/// characters a token escapes), how many items the selected array holds, and whether the
+/// reader also bounds how many of them it delivers.
+#[tokio::test]
+async fn an_items_pointer_selects_the_array_a_map_iterates() {
+    let chain = Chain::new();
+    chain.bucket("pointed").await;
+    // The recorded dataset's shape: the array is nested inside an object.
+    chain
+        .object("pointed", "nested.json", r#"{"data": {"rows": [{"x": 1}, {"x": 2}]}}"#)
+        .await;
+    chain.object("pointed", "one-deep.json", r#"{"rows": [1, 2, 3]}"#).await;
+    chain.object("pointed", "arrays.json", r#"[[{"x": 9}], [{"x": 8}, {"x": 7}]]"#).await;
+    chain.object("pointed", "escaped.json", r#"{"a/b": {"~c": [{"x": 5}]}}"#).await;
+    chain.object("pointed", "plain.json", r#"[1, 2]"#).await;
+    chain.object("pointed", "empty.json", r#"{"data": {"rows": []}}"#).await;
+
+    // (case, the key, the pointer, the reader's other config members, the items)
+    let rows: &[(&str, &str, &str, Value, Value)] = &[
+        (
+            // The recorded case: a nested array reached without a reshaping step.
+            "an array two members deep",
+            "nested.json",
+            "/data/rows",
+            json!({}),
+            json!([{ "x": 1 }, { "x": 2 }]),
+        ),
+        (
+            "one member of the root object",
+            "one-deep.json",
+            "/rows",
+            json!({}),
+            json!([1, 2, 3]),
+        ),
+        (
+            "a position of the array the document is",
+            "arrays.json",
+            "/1",
+            json!({}),
+            json!([{ "x": 8 }, { "x": 7 }]),
+        ),
+        (
+            // "'~' and '/' ... are encoded as '~0' and '~1'" (RFC 6901).
+            "members whose names carry the characters a token escapes",
+            "escaped.json",
+            "/a~1b/~0c",
+            json!({}),
+            json!([{ "x": 5 }]),
+        ),
+        (
+            // "The empty string ... references the whole JSON document" (RFC 6901).
+            "the empty pointer, which is the whole document",
+            "plain.json",
+            "",
+            json!({}),
+            json!([1, 2]),
+        ),
+        (
+            "a nested array holding nothing",
+            "empty.json",
+            "/data/rows",
+            json!({}),
+            json!([]),
+        ),
+        (
+            "MaxItems bounds the array the pointer selected",
+            "one-deep.json",
+            "/rows",
+            json!({ "MaxItems": 2 }),
+            json!([1, 2]),
+        ),
+    ];
+
+    for (index, (case, key, pointer, extra, expected)) in rows.iter().enumerate() {
+        let described = chain
+            .settled_run(
+                &format!("pointer-{index}"),
+                &pointed_reader("pointed", key, pointer, extra.clone()),
+                &json!({}),
+            )
+            .await;
+        let produced = output(&described, case);
+        assert_eq!(
+            produced, *expected,
+            "case {case:?}: expected the items {expected}, got {produced}"
+        );
+    }
+}
+
+/// A pointer the dataset answers NO ARRAY at fails the state with
+/// `States.ItemReaderFailed` before a single iteration runs — the definition is created
+/// all the same, because what the pointer selects is a fact about the dataset rather
+/// than about the definition.
+///
+/// The rows differ along why no array was selected: a step the document does not carry,
+/// a step onto a value that is not an array, and a value that is in no form a pointer
+/// takes at all.
+#[tokio::test]
+async fn a_pointer_selecting_no_array_fails_the_item_reader() {
+    let chain = Chain::new();
+    chain.bucket("unpointed").await;
+    chain
+        .object("unpointed", "nested.json", r#"{"data": {"rows": [{"x": 1}]}}"#)
+        .await;
+
+    // (case, the pointer)
+    let rows: &[(&str, &str)] = &[
+        ("a member the document does not carry", "/absent"),
+        ("a position past the end of the selected array", "/data/rows/7"),
+        ("a step onto an object", "/data"),
+        ("the whole document, which is no array", ""),
+        ("a value opening at no reference token", "data/rows"),
+    ];
+
+    for (index, (case, pointer)) in rows.iter().enumerate() {
+        let execution = chain
+            .started(
+                &format!("unpointed-{index}"),
+                &pointed_reader("unpointed", "nested.json", pointer, json!({})),
+                &json!({}),
+            )
+            .await;
+        let described = chain.settled(case, &execution).await;
+        assert_eq!(
+            described.get("status").and_then(Value::as_str),
+            Some("FAILED"),
+            "case {case:?}: expected FAILED, got {described:?}"
+        );
+        assert_eq!(
+            described.get("error").and_then(Value::as_str),
+            Some("States.ItemReaderFailed"),
+            "case {case:?}: expected States.ItemReaderFailed, got {described:?}"
+        );
+        let history = chain.history(&execution).await;
+        let iterations: Vec<&Value> = history
+            .iter()
+            .filter(|event| {
+                event
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|event_type| event_type.starts_with("MapIteration"))
+            })
+            .collect();
+        assert!(
+            iterations.is_empty(),
+            "case {case:?}: a state whose dataset held no such array starts no iteration, got \
+             {iterations:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

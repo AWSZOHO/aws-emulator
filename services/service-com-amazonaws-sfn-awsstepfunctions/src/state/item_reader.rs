@@ -24,8 +24,18 @@
 //!   * `CSV` — the first row is the header unless `CSVHeaderLocation` is `GIVEN` and
 //!     `CSVHeaders` carries them, and each later row is one item whose members are
 //!     those headers against that row's columns, read as the STRINGS the file holds;
-//!   * `JSON` — the file is one JSON ARRAY, and each element is one item;
+//!   * `JSON` — the file is one JSON ARRAY, and each element is one item, or, where
+//!     the config declares an `ItemsPointer`, the array that pointer selects INSIDE the
+//!     document the file holds, so a dataset nesting its items in an object is iterated
+//!     without being reshaped first;
 //!   * `JSONL` — each line is one JSON value, and each is one item.
+//!
+//! `ReaderConfig.ItemsPointer` is "a valid, RFC 6901 compliant JSON pointer" — the
+//! member of the config that says WHICH array of a JSON document the items are, and
+//! which the JSON reading above resolves ([`select`]). It names a place in a document,
+//! so it bears on the input types whose dataset IS one document; a dataset whose items
+//! are its rows or its lines carries no document to point into, so a reader declaring
+//! one over those reads them as it does without it.
 //!
 //! `ReaderConfig.MaxItems` bounds how many items any of those delivers — "limits the
 //! number of data items passed" — and `MaxItemsPath` reads that figure from the state's
@@ -120,9 +130,20 @@ const CONFIG_MEMBERS: &[&str] = &[
     "CSVHeaderLocation",
     "CSVHeaders",
     "CSVDelimiter",
+    "ItemsPointer",
     "MaxItems",
     "MaxItemsPath",
 ];
+
+/// The member of a `ReaderConfig` that selects the array of a JSON document the items
+/// are.
+const ITEMS_POINTER: &str = "ItemsPointer";
+
+/// What a JSON Pointer that is not the WHOLE document begins with ("a JSON Pointer is a
+/// Unicode string containing a sequence of zero or more reference tokens, each prefixed
+/// by a '/' character"), which is what a pointer written as anything else is refused
+/// against.
+const POINTER_PREFIX: char = '/';
 
 /// Where a CSV dataset's header row comes from.
 const HEADER_IN_FIRST_ROW: &str = "FIRST_ROW";
@@ -177,7 +198,15 @@ enum Source {
     /// whole bucket.
     Objects { prefix: String },
     /// The one object this key names, read as `input` says.
-    Object { key: String, input: InputType, csv: Csv },
+    Object {
+        key: String,
+        input: InputType,
+        csv: Csv,
+        /// The `ItemsPointer` the config declared, which selects the array of the JSON
+        /// document the object holds; `None` for a reader declaring none, whose JSON
+        /// dataset is the array itself.
+        pointer: Option<String>,
+    },
 }
 
 /// How a CSV dataset's rows are read: where the member names come from, and the
@@ -262,6 +291,7 @@ pub fn read(
                 key,
                 input: input_type(state, config)?,
                 csv: csv_reading(state, config)?,
+                pointer: items_pointer(state, config)?,
             }
         }
         other => {
@@ -304,6 +334,33 @@ fn input_type(state: &str, config: &Map<String, Value>) -> Result<InputType, Fai
                 ),
             )
         })
+}
+
+/// The `ItemsPointer` `config` declares, as the pointer text it is — `None` for a
+/// config declaring none.
+///
+/// Its FORM is read here, before the dataset is fetched: a pointer is "the whole JSON
+/// document" when it is empty and a sequence of `/`-prefixed reference tokens
+/// otherwise, so a value written as anything else selects nothing in any document and
+/// the read fails for the reader rather than for what the dataset turned out to hold.
+fn items_pointer(state: &str, config: &Map<String, Value>) -> Result<Option<String>, Failed> {
+    let Some(declared) = config.get(ITEMS_POINTER) else {
+        return Ok(None);
+    };
+    let declared = declared.as_str().ok_or_else(|| {
+        malformed(state, format!("'{ITEMS_POINTER}' must be a string"))
+    })?;
+    if !declared.is_empty() && !declared.starts_with(POINTER_PREFIX) {
+        return Err(malformed(
+            state,
+            format!(
+                "'{ITEMS_POINTER}' is '{}', which is no JSON Pointer: a pointer is either empty \
+                 or begins with '{POINTER_PREFIX}'",
+                super::asl::echoed(declared)
+            ),
+        ));
+    }
+    Ok(Some(declared.to_string()))
 }
 
 /// How `config` says a CSV dataset's rows are read.
@@ -391,12 +448,17 @@ impl Reader {
     pub fn items(&self, state: &str, tasks: &dyn Tasks) -> Result<Vec<Value>, Failed> {
         match &self.source {
             Source::Objects { prefix } => self.objects(state, prefix, tasks),
-            Source::Object { key, input, csv } => {
+            Source::Object {
+                key,
+                input,
+                csv,
+                pointer,
+            } => {
                 let body = self.object(state, key, tasks)?;
                 let limit = self.limit();
                 match input {
                     InputType::Csv => rows(state, &body, csv, limit),
-                    InputType::Json => elements(state, &body, limit),
+                    InputType::Json => elements(state, &body, pointer.as_deref(), limit),
                     InputType::JsonLines => lines(state, &body, limit),
                 }
             }
@@ -631,24 +693,60 @@ fn rows(state: &str, body: &str, csv: &Csv, limit: usize) -> Result<Vec<Value>, 
     Ok(items)
 }
 
-/// The items a `JSON` dataset holds: the elements of the one array it is, at most
-/// `limit` of them.
-fn elements(state: &str, body: &str, limit: usize) -> Result<Vec<Value>, Failed> {
+/// The items a `JSON` dataset holds: the elements of the array it is — or of the array
+/// `pointer` selects inside the document it holds — at most `limit` of them.
+fn elements(
+    state: &str,
+    body: &str,
+    pointer: Option<&str>,
+    limit: usize,
+) -> Result<Vec<Value>, Failed> {
     let document: Value = serde_json::from_str(body.trim())
         .map_err(|error| failed(state, format!("the dataset is not JSON: {error}")))?;
-    match document {
+    let selected = match pointer {
+        None => document,
+        Some(pointer) => select(state, &document, pointer)?,
+    };
+    match selected {
         Value::Array(mut items) => {
             items.truncate(limit);
             Ok(items)
         }
         other => Err(failed(
             state,
-            format!(
-                "a 'JSON' dataset must hold one array of items, and this one holds {}",
-                kind_of(&other)
-            ),
+            match pointer {
+                Some(pointer) => format!(
+                    "the '{ITEMS_POINTER}' '{}' selects {} of the dataset, not the array of items \
+                     a '{ITEMS_POINTER}' must select",
+                    super::asl::echoed(pointer),
+                    kind_of(&other)
+                ),
+                None => format!(
+                    "a 'JSON' dataset must hold one array of items, and this one holds {}",
+                    kind_of(&other)
+                ),
+            },
         )),
     }
+}
+
+/// The value the JSON Pointer `pointer` selects inside `document`, by the RFC's own
+/// evaluation: the empty pointer is the whole document, and every reference token after
+/// that steps into a member of an object or a position of an array.
+///
+/// A pointer selecting NOTHING is the read's own failure: the dataset does not hold what
+/// the reader was written to iterate, so the state fails before any item is iterated
+/// rather than iterating an empty array.
+fn select(state: &str, document: &Value, pointer: &str) -> Result<Value, Failed> {
+    document.pointer(pointer).cloned().ok_or_else(|| {
+        failed(
+            state,
+            format!(
+                "the '{ITEMS_POINTER}' '{}' selects nothing in the dataset",
+                super::asl::echoed(pointer)
+            ),
+        )
+    })
 }
 
 /// The items a `JSONL` dataset holds: one per line, each line one JSON value, at most
@@ -817,7 +915,8 @@ mod tests {
 
     #[test]
     fn a_json_dataset_must_hold_one_array() {
-        let items = elements("Fan", " [ {\"id\": 1}, 2 ] ", MAX_ITEMS).expect("the array reads");
+        let items =
+            elements("Fan", " [ {\"id\": 1}, 2 ] ", None, MAX_ITEMS).expect("the array reads");
         assert_eq!(
             Value::Array(items.clone()),
             json!([{ "id": 1 }, 2]),
@@ -828,7 +927,7 @@ mod tests {
             ("a number", "7"),
             ("not JSON at all", "name,rating"),
         ] {
-            let refused = elements("Fan", body, MAX_ITEMS)
+            let refused = elements("Fan", body, None, MAX_ITEMS)
                 .expect_err("a dataset that is no array is refused");
             assert_eq!(
                 refused.error, ITEM_READER_ERROR,
@@ -1026,11 +1125,145 @@ mod tests {
             2,
             "a JSON Lines dataset builds no more items than the limit, got {built:?}"
         );
-        let built = elements("Fan", "[1,2,3]", 2).expect("the array reads");
+        let built = elements("Fan", "[1,2,3]", None, 2).expect("the array reads");
         assert_eq!(
             built.len(),
             2,
             "a JSON dataset delivers no more items than the limit, got {built:?}"
         );
+        let built = elements("Fan", "{\"rows\":[1,2,3]}", Some("/rows"), 2)
+            .expect("the pointed array reads");
+        assert_eq!(
+            built.len(),
+            2,
+            "the array a pointer selects delivers no more items than the limit, got {built:?}"
+        );
+    }
+
+    /// The array an `ItemsPointer` selects inside the document a JSON dataset holds is
+    /// the array of items, by the RFC's own evaluation of the pointer.
+    ///
+    /// The rows differ along what the rule generalises over: how DEEP the pointer steps
+    /// (none at all, one member, two), what each step selects (a member of an object, a
+    /// position of an array), how the step is written (a plain token, and one escaping
+    /// the two characters a token escapes) and how many items the selected array holds.
+    #[test]
+    fn an_items_pointer_selects_the_array_of_items_inside_a_json_dataset() {
+        // (case, the dataset's text, the pointer, the items it selects)
+        let rows: &[(&str, &str, &str, Value)] = &[
+            (
+                "one member of the root object",
+                r#"{"rows":[{"x":1},{"x":2}]}"#,
+                "/rows",
+                json!([{ "x": 1 }, { "x": 2 }]),
+            ),
+            (
+                "an array nested two members deep",
+                r#"{"data":{"rows":[{"x":1},{"x":2}]}}"#,
+                "/data/rows",
+                json!([{ "x": 1 }, { "x": 2 }]),
+            ),
+            (
+                // "The empty string ... references the whole JSON document" (RFC 6901).
+                "the whole document, which the empty pointer selects",
+                "[1,2]",
+                "",
+                json!([1, 2]),
+            ),
+            (
+                "a position of an array of arrays",
+                r#"[[1],[2,3]]"#,
+                "/1",
+                json!([2, 3]),
+            ),
+            (
+                // "'~' and '/' ... are encoded as '~0' and '~1'" (RFC 6901).
+                "a member whose name carries the characters a token escapes",
+                r#"{"a/b":{"~c":[7]}}"#,
+                "/a~1b/~0c",
+                json!([7]),
+            ),
+            (
+                "an array the document holds nothing in",
+                r#"{"data":{"rows":[]}}"#,
+                "/data/rows",
+                json!([]),
+            ),
+        ];
+        for (case, body, pointer, expected) in rows {
+            let items = elements("Fan", body, Some(pointer), MAX_ITEMS).unwrap_or_else(|failure| {
+                panic!("case {case:?}: expected {expected}, got the failure {failure:?}")
+            });
+            assert_eq!(
+                Value::Array(items.clone()),
+                *expected,
+                "case {case:?}: expected {expected}, got {items:?}"
+            );
+        }
+    }
+
+    /// A pointer the dataset answers no array at fails the ITEM READER, before a single
+    /// item is iterated: the dataset does not hold what the reader was written to
+    /// iterate.
+    #[test]
+    fn a_pointer_selecting_no_array_fails_the_item_reader() {
+        // (case, the dataset's text, the pointer)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a member the document does not carry", r#"{"rows":[1]}"#, "/data"),
+            ("a position past the end of an array", r#"{"rows":[1]}"#, "/rows/5"),
+            ("a member carrying an object", r#"{"data":{"rows":[1]}}"#, "/data"),
+            ("a member carrying a number", r#"{"rows":7}"#, "/rows"),
+            ("the whole document, which is no array", r#"{"rows":[1]}"#, ""),
+        ];
+        for (case, body, pointer) in rows {
+            let refused = elements("Fan", body, Some(pointer), MAX_ITEMS)
+                .expect_err("a pointer selecting no array is refused");
+            assert_eq!(
+                refused.error, ITEM_READER_ERROR,
+                "case {case:?}: a pointer selecting no array fails the item reader, got \
+                 {refused:?}"
+            );
+        }
+    }
+
+    /// The pointer a `ReaderConfig` declares is resolved as part of the reader, and one
+    /// written in no form a pointer takes fails the reader before the dataset is
+    /// fetched.
+    #[test]
+    fn a_reader_resolves_the_items_pointer_its_config_declares() {
+        let reader = object_reader(
+            json!({ "InputType": "JSON", "ItemsPointer": "/data/rows" }),
+            "nested.json",
+        );
+        let Source::Object { pointer, .. } = &reader.source else {
+            panic!("the reader reads one object, got {reader:?}");
+        };
+        assert_eq!(
+            pointer.as_deref(),
+            Some("/data/rows"),
+            "the reader carries the pointer its config declared, got {pointer:?}"
+        );
+
+        // (case, the value written at the member)
+        let refused: &[(&str, Value)] = &[
+            ("a pointer opening at no reference token", json!("data/rows")),
+            ("a pointer written as another JSON type", json!(7)),
+        ];
+        for (case, declared) in refused {
+            let failure = read(
+                "Fan",
+                &json!({
+                    "Resource": GET_OBJECT_RESOURCE,
+                    "ReaderConfig": { "InputType": "JSON", "ItemsPointer": declared },
+                }),
+                &json!({ "Bucket": "b", "Key": "k" }),
+                0,
+            )
+            .expect_err("a member in no form a pointer takes is refused");
+            assert_eq!(
+                failure.error, ITEM_READER_ERROR,
+                "case {case:?}: a malformed pointer fails the item reader, got {failure:?}"
+            );
+        }
     }
 }

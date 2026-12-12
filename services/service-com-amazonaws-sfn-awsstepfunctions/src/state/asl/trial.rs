@@ -510,8 +510,10 @@ impl Interpreter<'_> {
     /// the stages it has and no more, rather than failing for a stage nothing was
     /// iterated at.
     ///
-    /// `afterItemsPointer` is reported for none of them: the Amazon States Language
-    /// declares no `ItemsPointer` member, so no filter of a state resolves one.
+    /// `afterItemsPointer` is reported for none of them: an `ItemsPointer` selects the
+    /// array to iterate inside the dataset an `ItemReader` names, and reading that
+    /// dataset is part of the invocation the request's `mock` stands in for, so no
+    /// stage of this report resolves one.
     fn map_inspection(
         &mut self,
         test: &StateTest<'_>,
