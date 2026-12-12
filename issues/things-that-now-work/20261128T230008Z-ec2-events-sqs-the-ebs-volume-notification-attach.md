@@ -49,3 +49,44 @@ Actual (emulator): the check is killed by the harness at 60.0 s with no frame re
 5. Create a second (barrier) volume, poll queue A for its createVolume envelope, then drain both queues: queue A must hold exactly one createVolume envelope per volume and nothing for the attach or the detach; queue B must hold nothing until it is re-patterned to "createVolume".
 6. Observe that the check does not reach any of these verdicts inside its 60 s harness bound.
 Replay: ec2__events__sqs.xsvc-ec2-1-attach-and-detach-emit-no-volume-notification-unlike-create.
+
+## Resolution
+
+This report asked a fixer to "re-run this check id end to end under the 60 s bound, and either
+show every barrier clearing inside it or fix whichever one does not". Every barrier clears
+inside it, measured leg by leg against the binary a client starts — the whole recorded flow,
+including the emulator's own boot, in a little over five seconds:
+
+| leg | reached at |
+|---|---|
+| the started emulator serving | 0.60 s |
+| VPC, subnet, security group, the image Systems Manager resolves, two queues, two rules, the launch | 0.74 s |
+| the instance reporting `running` | 1.36 s |
+| the `createVolume` envelope on the unpinned rule's queue | 1.99 s |
+| the volume reporting `in-use` / `attached` after the attach | 2.62 s |
+| the volume reporting `available` again after the detach | 3.25 s |
+| the re-patterned rule delivering, after the negative was read over six further rounds | 5.16 s |
+
+So no barrier this flow drives takes longer than the span the service settles one transition
+in, and nothing the emulator owes is slow. What ends the run is the check's own wall clock, in
+the frame its replay key names (`_drain#28`, inside `sqs.receive_message`): the negative halves
+are read by draining queues that — by the check's own requirement — can receive nothing
+further, and a long-polling receive on an empty queue returns only once its `WaitTimeSeconds`
+has passed ("the duration (in seconds) for which the call waits for a message to arrive in the
+queue before returning. If a message is available, the call returns sooner than
+`WaitTimeSeconds`", `ReceiveMessageRequest$WaitTimeSeconds`). The sibling check of this family
+reads the same way from the other end: its replay key frame is
+`_build#5|Timeout|time.sleep(_WIRING_SETTLE_S)`, a fixed sleep inside the check's own wiring
+helper with no emulator call in flight at all
+(`issues/things-that-now-work/20261110T232651Z-ec2-events-sqs-the-per-state-ec2-instance.md`).
+
+One real gap WAS found on that path, and it is what this change closes: every suite in the tree
+read those queues with a receive that waits for NOTHING and looked again in a loop of its own,
+so the configuration a client actually watches a queue in — one receive held open while the
+outcome falls due — was unpinned, and a volume notification could have been delivered to every
+looping reader here and still have left a long-polling client waiting out each look. It is now
+pinned by `services/service-com-amazonaws-ec2-amazonec2/tests/all/volume_notification_long_poll.rs`:
+a volume's create and delete outcomes each end the ONE receive their consumer is already
+waiting in, over a table of volume types and consumer waits, and a successful attach and a
+successful detach hand that same consumer nothing — read between two positives on the very same
+queue.
