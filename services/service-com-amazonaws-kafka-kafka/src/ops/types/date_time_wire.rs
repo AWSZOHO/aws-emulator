@@ -29,6 +29,19 @@
 //! `SerializableStruct`/`DeserializableStruct` pair — plus the one chain call the codegen
 //! omits, which [`kafka_member_schema`] attaches for the `date_time` member kind.
 //!
+//! WHICH RENDERING A MEMBER CARRIES. RFC 3339 leaves the fractional-seconds component
+//! optional and its width to the writer, so the format alone does not settle a member's
+//! text: the codec's own rendering writes whatever width the stored instant happens to
+//! hold (and nothing at all for an instant on the second), so two members of one response
+//! read from the same clock can differ in width. This service answers every instant at
+//! MILLISECOND resolution — a UTC RFC 3339 date-time whose fractional group is exactly
+//! three digits, an instant on the second included — so [`kafka_write_member`] writes the
+//! member's text through the shared renderer of that form
+//! ([`::service_common::date_time_json::date_time_text_with`] with
+//! [`::service_common::date_time_json::FractionalSeconds::Milliseconds`]) rather than
+//! leaving the width to the codec. Reading is unaffected: a date-time is parsed at
+//! whatever precision it was sent with.
+//!
 //! WHAT IS DELIBERATELY ABSENT.
 //!
 //! * Constraint traits (`@length`, `@pattern`, …). The validating walk that enforces them
@@ -144,9 +157,25 @@ macro_rules! kafka_member_schema {
 }
 
 /// Write one member, as the vendored codegen's `codegen::emit_write` does for that kind.
+///
+/// A `date_time` member is the one kind whose TEXT is written here rather than left to the
+/// codec: see the module note on resolution.
 macro_rules! kafka_write_member {
     ($s:ident, $m:expr, $v:expr, string) => { $s.write_string($m, $v.as_str())?; };
-    ($s:ident, $m:expr, $v:expr, date_time) => { $s.write_timestamp($m, $v)?; };
+    // MILLISECOND resolution, from the one shared renderer of that form
+    // (`service_common::date_time_json`), so every date-time member of this service carries
+    // the same fixed-width fractional group however fine the stored instant is.
+    ($s:ident, $m:expr, $v:expr, date_time) => {
+        match ::service_common::date_time_json::date_time_text_with(
+            $v,
+            ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+        ) {
+            ::std::option::Option::Some(__text) => $s.write_string($m, &__text)?,
+            // An instant no date-time rendering can express keeps the codec's own form
+            // rather than being dropped from the response; no stored record holds one.
+            ::std::option::Option::None => $s.write_timestamp($m, $v)?,
+        }
+    };
     ($s:ident, $m:expr, $v:expr, boolean) => { $s.write_boolean($m, *$v)?; };
     ($s:ident, $m:expr, $v:expr, integer) => { $s.write_integer($m, *$v)?; };
     ($s:ident, $m:expr, $v:expr, long) => { $s.write_long($m, *$v)?; };

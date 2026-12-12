@@ -4548,13 +4548,18 @@ fn open_monitoring_effective(info: &OpenMonitoringInfo) -> OpenMonitoringInfo {
 }
 
 /// An instant as the string a `__string` timestamp member carries: ISO-8601
-/// (RFC 3339), the form every modelled timestamp of this service travels in.
-/// `None` only for an instant no date-time can represent, which no stored record
-/// holds.
+/// (RFC 3339) in UTC at the MILLISECOND resolution this service reports every
+/// instant at — a fractional group of exactly three digits, an instant on the
+/// second included — rendered through the same shared renderer the modelled
+/// `date-time` members are written with (`src/ops/types/date_time_wire.rs`), so a
+/// member that carries an instant as text and one that carries it as a modelled
+/// timestamp cannot disagree about its form. `None` only for an instant no
+/// date-time can represent, which no stored record holds.
 fn rendered_instant(at: SystemTime) -> Option<String> {
-    ::aws_smithy_types::DateTime::from(at)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .ok()
+    ::service_common::date_time_json::date_time_text_with(
+        &::aws_smithy_types::DateTime::from(at),
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    )
 }
 
 /// An EC2 long resource id for `kind` (`"eni"`): the prefix, a hyphen and 17
