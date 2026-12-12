@@ -427,6 +427,11 @@ pub mod chime_family;
 /// Identity — which owns the identity — and read by Chime SDK Messaging, which reports
 /// every participant as an ARN and a name.
 pub mod chime_identity_names;
+/// The ACCOUNT-level phone number settings the Amazon Chime family shares: the default
+/// outbound calling name, written and read through the two routes the legacy Amazon Chime
+/// endpoint and the Chime SDK Voice endpoint bind identically, so whichever of the two
+/// serves a call reads and writes the one account setting.
+pub mod chime_phone_number_settings;
 /// The TAG directory the Amazon Chime SDK family shares: the tags of a Chime resource,
 /// keyed by its ARN, so whichever member serves one of the generic tagging routes reads
 /// and writes the same tags.

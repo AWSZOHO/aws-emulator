@@ -209,3 +209,28 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsChimeUcbuzzconsoleserviceState>)
 }
+
+/// The SHARED Amazon Chime account-level phone number settings in the shared engine: call it
+/// with a handler's `&*self.engine`.
+///
+/// The default outbound calling name is the ACCOUNT's, and the Chime SDK Voice model binds
+/// the SAME two routes over it (`GET` and `PUT /settings/phone-number`) at its own endpoint.
+/// Which of the two endpoints serves a call is decided by the endpoint the request addresses
+/// (`service_common::chime_family`), so the record cannot live in the struct above: a client
+/// that wrote the name through one endpoint and read it through the other would be told the
+/// account has no calling name. It lives in the family's shared store instead
+/// ([`::service_common::chime_phone_number_settings::ChimePhoneNumberSettings`]), reached by
+/// the type the engine keys that state under.
+///
+/// Answer `None` with a modelled server error, never with a fresh engine.
+pub fn phone_number_settings<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<
+    ::engine::ServiceState<::service_common::chime_phone_number_settings::ChimePhoneNumberSettings>,
+> {
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(::engine::InMemoryEngine::state::<
+            ::service_common::chime_phone_number_settings::ChimePhoneNumberSettings,
+        >)
+}

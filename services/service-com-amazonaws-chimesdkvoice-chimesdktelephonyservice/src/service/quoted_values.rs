@@ -141,6 +141,7 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         disassociate_phone_numbers_from_voice_connector_group::DisassociatePhoneNumbersFromVoiceConnectorGroup,
         get_phone_number::GetPhoneNumber,
         get_phone_number_order::GetPhoneNumberOrder,
+        get_phone_number_settings::GetPhoneNumberSettings,
         get_proxy_session::GetProxySession,
         get_sip_media_application::GetSipMediaApplication,
         get_sip_media_application_alexa_skill_configuration::GetSipMediaApplicationAlexaSkillConfiguration,
@@ -160,6 +161,7 @@ pub fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingT
         get_voice_profile::GetVoiceProfile,
         get_voice_profile_domain::GetVoiceProfileDomain,
         get_voice_tone_analysis_task::GetVoiceToneAnalysisTask,
+        list_available_voice_connector_regions::ListAvailableVoiceConnectorRegions,
         list_phone_number_orders::ListPhoneNumberOrders,
         list_phone_numbers::ListPhoneNumbers,
         list_proxy_sessions::ListProxySessions,
@@ -253,7 +255,7 @@ mod tests {
         }
         // Names this crate holds no handler for: one the model binds without one, and one no
         // model declares.
-        for name in ["GetGlobalSettings", "ListAvailableVoiceConnectorRegions", "Nonesuch"] {
+        for name in ["GetGlobalSettings", "Nonesuch"] {
             assert!(
                 table.get(name).is_none(),
                 "case {name:?}: expected no row for a name this crate serves no handler for"

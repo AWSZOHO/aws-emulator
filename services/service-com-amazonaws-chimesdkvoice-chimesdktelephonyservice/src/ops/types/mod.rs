@@ -45,6 +45,7 @@ pub mod delete_voice_profile_types;
 pub mod disassociate_phone_numbers_from_voice_connector_group_types;
 pub mod disassociate_phone_numbers_from_voice_connector_types;
 pub mod get_phone_number_order_types;
+pub mod get_phone_number_settings_types;
 pub mod get_phone_number_types;
 pub mod get_proxy_session_types;
 pub mod get_sip_media_application_alexa_skill_configuration_types;
@@ -65,6 +66,7 @@ pub mod get_voice_connector_types;
 pub mod get_voice_profile_domain_types;
 pub mod get_voice_profile_types;
 pub mod get_voice_tone_analysis_task_types;
+pub mod list_available_voice_connector_regions_types;
 pub mod list_phone_number_orders_types;
 pub mod list_phone_numbers_types;
 pub mod list_proxy_sessions_types;
@@ -172,6 +174,8 @@ pub use disassociate_phone_numbers_from_voice_connector_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_phone_number_order_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_phone_number_settings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_phone_number_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_proxy_session_types::*;
@@ -211,6 +215,8 @@ pub use get_voice_profile_domain_types::*;
 pub use get_voice_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_voice_tone_analysis_task_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_available_voice_connector_regions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_phone_number_orders_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

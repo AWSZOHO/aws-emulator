@@ -19,4 +19,7 @@ union can be declared as `{Op}Output`. A `@required` union member and a
 handler returns an error, so it never has to construct a value.
 
 // SKIPPED: GetGlobalSettings — unsupported shape construct: operation 'GetGlobalSettings' has a Unit/absent input, which the generator does not emit yet
+// Declined when this service was scaffolded, now hand-authored in
+// `src/ops/get_phone_number_settings.rs`, which puts it in the service's `operations(...)`
+// allow-list (`build.rs` derives that list from each ops file's `//! @op <Name>` header):
 // SKIPPED: GetPhoneNumberSettings — unsupported shape construct: operation 'GetPhoneNumberSettings' has a Unit/absent input, which the generator does not emit yet

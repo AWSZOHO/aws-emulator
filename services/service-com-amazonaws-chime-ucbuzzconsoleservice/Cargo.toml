@@ -31,6 +31,8 @@ hex = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` in the single integration-test target.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 

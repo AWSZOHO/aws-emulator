@@ -29,7 +29,11 @@
 //! One thing this service reads is NOT in the struct below, because the other Chime
 //! services read and write it too and the engine keys state by type: the family's
 //! ARN-keyed TAG directory ([`chime_tags`]), which holds the tags of every Voice
-//! Connector — including the ones a create was given.
+//! Connector — including the ones a create was given. The ACCOUNT-level phone number
+//! settings — the default outbound calling name the routes under `/settings/phone-number`
+//! write and report — are outside it for the same reason: the legacy Amazon Chime endpoint
+//! binds those two routes over the SAME account setting, so the record lives in the
+//! family's shared store ([`phone_number_settings`]).
 
 use std::collections::HashMap;
 
@@ -74,10 +78,31 @@ pub use voice_tone_analysis::{
     TASK_STATUS_IN_PROGRESS, TASK_STATUS_IN_QUEUE,
 };
 
+/// The ACCOUNT-level phone number settings — the default outbound calling name the routes
+/// under `/settings/phone-number` write and report.
+mod phone_number_settings;
+
+pub use phone_number_settings::phone_number_settings;
+
+/// Every AWS Region a Voice Connector may be created in — the catalog
+/// `ListAvailableVoiceConnectorRegions` reports.
+///
+/// The value set of the enum `VoiceConnectorAwsRegion`, taken from the constant the crate
+/// already carries for it, generated from the model
+/// ([`crate::ops::types::VOICE_CONNECTOR_AWS_REGION_VALUES`]), rather than written out a
+/// second time here: a hand-kept copy could drift from the model when the model is
+/// refreshed. That enum is what `CreateVoiceConnectorRequest$AwsRegion` targets, so it is
+/// exactly the set of Regions a create admits — which is why the Region of every stored
+/// connector is one of these, and the one a create that named none is given
+/// ([`DEFAULT_AWS_REGION`]) is too.
+pub const VOICE_CONNECTOR_AWS_REGIONS: &[&str] =
+    crate::ops::types::VOICE_CONNECTOR_AWS_REGION_VALUES;
+
 /// The Region a Voice Connector is created in when the request names none.
 ///
 /// From the model: `VoiceConnector$AwsRegion` documents "Default: us-east-1", and
-/// `VoiceConnectorAwsRegion` enumerates the ten Regions the member accepts.
+/// `VoiceConnectorAwsRegion` enumerates the ten Regions the member accepts
+/// ([`VOICE_CONNECTOR_AWS_REGIONS`]).
 pub const DEFAULT_AWS_REGION: &str = "us-east-1";
 
 /// The network type a Voice Connector carries when its create named none.

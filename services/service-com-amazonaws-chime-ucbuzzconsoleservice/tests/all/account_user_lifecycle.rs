@@ -22,7 +22,10 @@ use smithy_server_runtime::MultiServiceRouter;
 const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/chime/aws4_request, SignedHeaders=host, Signature=0000";
 
 /// A router carrying only this service, over one fresh shared engine.
-fn router() -> MultiServiceRouter {
+///
+/// `pub(crate)` because the sibling suites of this one test target drive the same front door:
+/// one harness, so two suites cannot dispatch differently.
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(
@@ -33,7 +36,9 @@ fn router() -> MultiServiceRouter {
 
 /// Send one request and return its status and its parsed JSON body (`Value::Null` for an
 /// empty body).
-async fn call(
+///
+/// `pub(crate)` for the reason [`router`] gives.
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,

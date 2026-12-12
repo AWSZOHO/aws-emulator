@@ -39,6 +39,11 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! A sixth seam, `override_protocol`, is the one this service also takes: every timestamp
+//! member of this model targets one timestamp shape that declares the `date-time` form, so
+//! every instant this service carries is an RFC 3339 STRING rather than the epoch-seconds
+//! number `restJson1` defaults to (see `override_protocol` below).
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -64,6 +69,11 @@ const OWN_ENDPOINT_PREFIX: &str = "chime";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// This service's wire protocol: the model's own `restJson1`, with the `date-time` form
+    /// every timestamp member of this model declares supplied at the codec seam. Built ONCE
+    /// here, never per request, because [`Service::override_protocol`] hands back a borrow
+    /// of it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -73,6 +83,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
 }
@@ -187,5 +198,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // EVERY timestamp member of this model targets the one timestamp shape that declares
+        // the `date-time` form (`smithy_query(query="shape", shape="Iso8601Timestamp")`), so
+        // every instant this service reads or writes — an account's, a user's, a phone
+        // number's or an order's, and the account's own updated calling name — travels as an
+        // RFC 3339 STRING, not as the epoch-seconds number the protocol falls back to when a
+        // member schema carries no format. The codec is the model's own `restJson1` in every
+        // other respect, and a member that did declare another form would keep that form.
+        Some(&self.protocol)
     }
 }

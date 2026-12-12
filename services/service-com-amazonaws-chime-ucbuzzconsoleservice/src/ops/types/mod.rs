@@ -41,6 +41,7 @@ pub mod get_account_types;
 pub mod get_bot_types;
 pub mod get_events_configuration_types;
 pub mod get_phone_number_order_types;
+pub mod get_phone_number_settings_types;
 pub mod get_phone_number_types;
 pub mod get_retention_settings_types;
 pub mod get_room_types;
@@ -130,6 +131,8 @@ pub use get_bot_types::*;
 pub use get_events_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_phone_number_order_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_phone_number_settings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_phone_number_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
