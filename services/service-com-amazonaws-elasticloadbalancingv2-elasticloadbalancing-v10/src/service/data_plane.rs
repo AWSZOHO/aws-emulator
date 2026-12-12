@@ -823,8 +823,8 @@ fn answers_from_rules(store: &ElbState, record: &LoadBalancerRecord) -> bool {
 
 /// Whether the authority a request ADDRESSED is the name a load balancer published.
 ///
-/// A load balancer publishes one of two kinds of `DNSName`, and each is addressed by what
-/// it states: the `host:port` of the socket this emulator opened for it names the PORT it
+/// A load balancer hands out one of two kinds of address, and each is addressed by what it
+/// states: the `host:port` of the socket this emulator opened for it names the PORT it
 /// answers on, so a request addresses it by the whole authority — the emulator's own
 /// endpoint is on the same host at another port, and matching the host alone would take
 /// every request to that endpoint away from the service it was meant for — while a name

@@ -17,11 +17,12 @@
 //!   a zone with a node from a zone the load balancer is not attached to, which is the whole
 //!   point of resolving a zonal name.
 //!
-//! The value the control plane PUBLISHED carries, beside that name, the port the plane answers
-//! on ([`super::load_balancer_endpoint`]), because a published address is dialled as it
-//! stands — so both spellings are answered here: the NAME a resolver is asked, and the
-//! published value as a client read it. The zone a name of this load balancer sits in is the
-//! NAME's either way ([`zone_authority`]).
+//! The value the control plane PUBLISHES is not a name at all but the ADDRESS this emulator
+//! serves the load balancer at, because a published value is dialled as it stands
+//! ([`super::load_balancer_endpoint`]); the names answered here are the ones Elastic Load
+//! Balancing's own form gives the load balancer ([`super::LoadBalancerRecord::published_host`]),
+//! which is what a resolver is asked. The zone a name of this load balancer sits in is that
+//! name's ([`zone_authority`]).
 //!
 //! WHICH addresses a node answers at is the SCHEME's: "the nodes of an Internet-facing load
 //! balancer have public IP addresses. … The DNS name of an Internet-facing load balancer is

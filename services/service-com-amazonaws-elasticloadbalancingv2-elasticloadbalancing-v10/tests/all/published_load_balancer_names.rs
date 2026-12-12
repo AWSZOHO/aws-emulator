@@ -3,12 +3,13 @@
 //! The DNS NAMES one load balancer publishes, and what each of them resolves to — read both at
 //! the seam every resolver of this emulator asks and over a real DNS exchange from inside it.
 //!
-//! RULE under test: **a load balancer publishes its own name (`LoadBalancer$DNSName`, "the
-//! public DNS name of the load balancer") plus one name per Availability Zone it has a node in,
-//! the zone's name prefixed to its own; its own name resolves to the addresses of EVERY node it
-//! has, `<zone>.<name>` resolves to the addresses of the nodes in THAT zone alone, and
-//! `<zone>.<name>` naming a zone the load balancer has no node in resolves to nothing, which a
-//! resolver answers as the name that does not exist.** Which address a node answers at is its
+//! RULE under test: **a load balancer ANNOUNCES a name of its own — the one Elastic Load
+//! Balancing's form gives it, which this emulator's resolvers answer for it — plus one name per
+//! Availability Zone it has a node in, the zone's name prefixed to its own; its own name
+//! resolves to the addresses of EVERY node it has, `<zone>.<name>` resolves to the addresses of
+//! the nodes in THAT zone alone, and `<zone>.<name>` naming a zone the load balancer has no node
+//! in resolves to nothing, which a resolver answers as the name that does not exist.** Which
+//! address a node answers at is its
 //! `Scheme`'s: "the nodes of an Internet-facing load balancer have public IP addresses. … The
 //! DNS name of an Internet-facing load balancer is publicly resolvable to the public IP
 //! addresses of the nodes", while an internal one's "have only private IP addresses … publicly
@@ -105,7 +106,7 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// One created load balancer of a row: its ARN, the name it published and the addresses its
+/// One created load balancer of a row: its ARN, the host name it is given and the addresses its
 /// nodes answer at, per zone.
 struct Published {
     arn: String,

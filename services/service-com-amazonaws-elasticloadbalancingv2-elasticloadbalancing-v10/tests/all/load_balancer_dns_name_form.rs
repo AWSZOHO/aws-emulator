@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The value a load balancer publishes as its `DNSName`, over the wire.
+//! The value a load balancer publishes as its `DNSName`, over the wire, and the NAME it is
+//! given beside it.
 //!
 //! The rule under test: **`LoadBalancer$DNSName` is "the public DNS name of the load
-//! balancer", and Elastic Load Balancing DERIVES that name from the load balancer's own
+//! balancer" — the ONE address a client is handed, and what a client DOES with it is open a
+//! connection to it. So the value published is an address a client OUTSIDE this process can
+//! reach as it stands: the `host:port` of the socket this emulator opened for that load
+//! balancer, whose host is one this machine answers at without resolving anything (an address
+//! literal, or the name RFC 6761 reserves for the loopback interface) and whose port is that
+//! socket's own and never the one the control plane was reached at. A name of this emulator's
+//! own is answered by the resolvers INSIDE it alone, so it is not published: it is the name the
+//! load balancer is GIVEN, the one Elastic Load Balancing DERIVES from the load balancer's own
 //! `Name`, an id generated for the name, the Region it was created in and — for an Application
-//! Load Balancer — its `Scheme`: `internal-<name>-<id>.<region>.elb.<zone>` for an internal
-//! one and the same form without that fixed prefix for an internet-facing one, while a Network
-//! or Gateway Load Balancer's name puts the `elb` label ahead of the Region and states no
-//! scheme at all. So the value a load balancer publishes carries that NAME, for every family
-//! and scheme, and never a bare address literal.**
+//! Load Balancer — its `Scheme`: `internal-<name>-<id>.<region>.elb.<zone>` for an internal one
+//! and the same form without that fixed prefix for an internet-facing one, while a Network or
+//! Gateway Load Balancer's name puts the `elb` label ahead of the Region and states no scheme
+//! at all.**
 //!
 //! Two things about the value are this emulator's and are asserted as such. The value the
 //! `DNSName` member CARRIES is the `host:port` of the socket this emulator opened for that load
@@ -35,25 +42,26 @@
 //! The wire harness (`emulator`, `call_in_region`, `action`, `p`) comes from
 //! `provisioning_loop`; nothing here restates it. That a published value really ANSWERS — a
 //! client dialling it, completing the handshake and being served — is
-//! `published_address_by_family_and_scheme.rs` and `alb_https_listener_tls.rs`.
+//! `published_address_by_family_and_scheme.rs`, `published_dns_name_is_dialled_as_it_stands.rs`
+//! and `alb_https_listener_tls.rs`.
 
 use std::sync::Arc;
 
-use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
-
 use crate::provisioning_loop::{action, call_in_region, emulator, p, Reply};
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
 use service_common::data_plane_addressing::{
-    addressed_port, host_only, names_the_loopback_interface, AWS_ENDPOINT_DNS_SUFFIXES,
-    LOOPBACK_ZONE,
+    addressed_port, host_names_the_bound_interface, host_only, names_the_loopback_interface,
+    AWS_ENDPOINT_DNS_SUFFIXES, LOOPBACK_ZONE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The two Regions the rows run in: the one every other suite signs for, and a second one,
-/// so a host that hard-coded a Region would fail a row.
+/// so a name that hard-coded a Region would fail a row.
 const REGIONS: [&str; 2] = ["us-west-2", "eu-west-1"];
 
-/// The HOST and the PORT a published value spells: the name a client resolves and the port it
-/// dials it on, which a published value of this emulator carries because the core assigns it.
+/// The HOST and the PORT a published value spells: the address a client opens a connection to
+/// and the port it opens it on, both of which a published value of this emulator carries
+/// because the core assigns the port of every socket it opens.
 ///
 /// `pub(crate)` so every suite that reads a published address reads it one way.
 pub(crate) fn published_host_and_port(published: &str) -> (&str, Option<u16>) {
@@ -98,9 +106,7 @@ pub(crate) fn published_host(engine: &Arc<engine::InMemoryEngine>, published: &s
         .values()
         .find(|record| record.dns_name == published)
         .map(|record| record.published_host.clone())
-        .unwrap_or_else(|| {
-            panic!("no load balancer of this store is served at {published:?}")
-        })
+        .unwrap_or_else(|| panic!("no load balancer of this store is served at {published:?}"))
 }
 
 /// One row: the case name, the load balancer's `Name`, the `Type` it is created with, the
@@ -115,8 +121,8 @@ struct Row {
 }
 
 /// Every family against both schemes it can carry, with names of different shapes and
-/// lengths — the name is carried into the host verbatim, so a row with hyphens and digits in
-/// it is a different input from a plain one.
+/// lengths — the name is carried into the published host verbatim, so a row with hyphens and
+/// digits in it is a different input from a plain one.
 const ROWS: &[Row] = &[
     Row {
         case: "an internet-facing application load balancer",
@@ -134,7 +140,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         // "If `scheme` is not specified, the default is internet-facing"
-        // (`CreateLoadBalancerInput$Scheme`), so this row publishes no prefix either.
+        // (`CreateLoadBalancerInput$Scheme`), so this row carries no prefix either.
         case: "an application load balancer naming no scheme",
         name: "alb-default",
         lb_type: "application",
@@ -194,7 +200,7 @@ impl Row {
     }
 }
 
-/// The fixed text of the name an INTERNAL Application Load Balancer publishes, from the form
+/// The fixed text of the name an INTERNAL Application Load Balancer is given, from the form
 /// that family's guide publishes (`internal-my-load-balancer-1234567890.us-west-2.elb.amazonaws.com`).
 const INTERNAL_PREFIX: &str = "internal-";
 
@@ -223,6 +229,18 @@ fn assert_published_form(
     assert!(
         is_reachable_authority(published),
         "case {case:?}: expected an address a client can dial, got {published:?}"
+    );
+    let (host, _port) = published_host_and_port(published);
+    // And a host a client that resolves NOTHING of this emulator's own reaches: the tree's one
+    // reading of the interface this emulator's listeners are BOUND on
+    // ([`host_names_the_bound_interface`]), which admits a loopback literal, the reserved
+    // `localhost` and the address an operator bound — and never a name under the loopback zone,
+    // which only the resolvers INSIDE this emulator answer
+    // ([`crate::published_load_balancer_names`]).
+    assert!(
+        host_names_the_bound_interface(host),
+        "case {case:?}: expected a host a client outside this process reaches without \
+         resolving a name of this emulator's own, got {host:?} in {published:?}"
     );
     let lowered = name.to_ascii_lowercase();
     // And the NAME beside it is never a host AWS publishes its own endpoints at: such a value
@@ -373,7 +391,13 @@ async fn the_published_value_carries_the_name_of_its_family_and_scheme() {
                 "case {case:?} in {region}: every load balancer publishes a value of its own, \
                  {published:?} repeated"
             );
+            assert!(
+                !seen.contains(&name),
+                "case {case:?} in {region}: every load balancer is given a name of its own, \
+                 {name:?} repeated"
+            );
             seen.push(published);
+            seen.push(name);
         }
     }
 }

@@ -29,9 +29,11 @@
 //!
 //! The account's network is EC2's, so both services are mounted on one engine. The wire harness
 //! (`action`, `call`, `p`, `members`, `first_text`) comes from `provisioning_loop`, the EC2 front
-//! door (`emulator_with_ec2`, `ec2_ok`, `reported`) from `target_security_group_health_check`, and
-//! the reading of a published address (`is_reachable_authority`, `published_host_and_port`) from
-//! `load_balancer_dns_name_form`; nothing here restates them.
+//! door (`emulator_with_ec2_engine`, `ec2_ok`, `reported`) from
+//! `target_security_group_health_check`, and the readings of a published address and of the host
+//! name a load balancer is given (`is_reachable_authority`, `published_host_and_port`,
+//! `host_needs_no_resolver`, `published_host`) from `load_balancer_dns_name_form`; nothing here
+//! restates them.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -299,8 +301,8 @@ fn assert_published_name(case: &str, row: &Row, published: &str, name: &str) {
     );
 }
 
-/// One load balancer as the unfiltered read reports it: the members a client selects on, and the
-/// name the selection yields.
+/// One load balancer as the unfiltered read reports it: the members a client selects on and the
+/// address the selection yields.
 struct Reported {
     name: String,
     scheme: String,
@@ -401,7 +403,8 @@ async fn an_internal_load_balancer_is_selected_by_vpc_and_scheme_and_named_as_on
             let name = published_host(&engine, &held.dns_name);
             assert_published_name(case, row, &held.dns_name, &name);
             // The whole point of the selection: an internal APPLICATION load balancer is the one a
-            // client identifies by the prefix, exactly as the lifecycle's own assertion does.
+            // client identifies by the prefix of the name it is given, exactly as the lifecycle's
+            // own assertion does.
             if row.lb_type == "application" {
                 assert!(
                     name.to_ascii_lowercase().starts_with(INTERNAL_PREFIX),
@@ -411,8 +414,8 @@ async fn an_internal_load_balancer_is_selected_by_vpc_and_scheme_and_named_as_on
             }
         }
 
-        // And nothing a client did NOT select carries that prefix, so the prefix is what tells the
-        // two schemes apart rather than text every name happens to have.
+        // And nothing a client did NOT select carries that prefix, so the prefix is what tells
+        // the two schemes apart rather than text every name happens to have.
         for held in reported
             .iter()
             .filter(|held| held.vpc_id == network.vpc && held.scheme != INTERNAL)
