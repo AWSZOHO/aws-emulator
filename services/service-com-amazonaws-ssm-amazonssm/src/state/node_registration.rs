@@ -82,6 +82,14 @@
 //! what the agent reported then is what the record keeps — except the TAGS the node
 //! reports, which are the instance's own tag set rather than a copy frozen at registration,
 //! and the `PingStatus` it reports, which is whether the agent is reaching the service NOW.
+//! A registration happening once is also what the machine ceasing to carry an instance
+//! profile does NOT undo: the profile is what let the agent register, and what makes a node
+//! unreachable is its instance's own lifecycle state (`SendCommand`'s `InvalidInstanceId`
+//! names those states, and carrying no credential is none of them) — so an instance whose
+//! profile is taken away while it runs is still the node it registered as, and what changes
+//! is only what its guest's metadata service serves a program inside it. A profile whose role
+//! REFUSES the registration call is the other case, and withdraws the node: there the service
+//! would refuse this agent's pings.
 //! What the node store can hold this way is bounded by the instance store it is derived from
 //! (Amazon EC2's own `MAX_STORED_INSTANCES`): at most one node per instance of that store,
 //! per Region.
@@ -158,10 +166,21 @@ pub const SOURCE_TYPE_EC2_INSTANCE: &str = "AWS::EC2::Instance";
 /// The two writes are the ones the clock owes: a node whose instance's guest has come up
 /// ([`registered_at`]), whose profile lets the agent register and whose security groups
 /// let the agent's own call reach the service is added, and a node
-/// THIS projection registered whose instance no longer qualifies — gone, stopped,
-/// terminated, or no longer running as such a profile — is dropped, because
-/// `DescribeInstanceInformation` reports no node for it. A node registered any other way (a
+/// THIS projection registered whose instance no longer qualifies — gone, stopped or
+/// terminated ([`is_up`]), or running as a profile whose role does not let the agent register
+/// ([`Registration::Withdrawn`]) — is dropped, because `DescribeInstanceInformation` reports
+/// no node for it. A node registered any other way (a
 /// hybrid activation's) is left alone: its registration is not this instance's to withdraw.
+///
+/// What a registration is NOT withdrawn by is the machine ceasing to carry an instance
+/// profile at all ([`Registration::Keeps`]): a profile is what let the agent register, and a
+/// REGISTRATION HAPPENS ONCE — the documented states that make a node unreachable are its
+/// instance's lifecycle states ("the managed node isn't in a valid state. Valid states are:
+/// Running, Pending, Stopped, and Stopping", `SendCommand`'s `InvalidInstanceId`), and
+/// carrying no credential is none of them. That is also the state a client takes a machine
+/// to in order to WITHDRAW its credentials, and Run Command is how such a machine is looked
+/// at and repaired — so the node stays, and what changes is what its guest's metadata
+/// service serves a program inside it.
 ///
 /// A node this projection already registered also has the TAGS it reports brought in line
 /// with the instance's own, because they are the instance's tags rather than something the
@@ -170,13 +189,14 @@ pub const SOURCE_TYPE_EC2_INSTANCE: &str = "AWS::EC2::Instance";
 /// whether the agent can still reach the service ([`agent_reaches_service`]), because that
 /// status IS whether the agent is reporting.
 pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &str) {
-    let registered = registered_nodes(engine, region, SystemTime::now());
+    let due = due_nodes(engine, region, SystemTime::now());
     let Some(state) = super::service_state(engine) else {
         return;
     };
-    let ids: BTreeSet<&str> = registered
+    let ids: BTreeSet<&str> = due
         .iter()
-        .filter_map(ManagedNodeRecord::node_id)
+        .filter(|due| due.registration != Registration::Withdrawn)
+        .filter_map(|due| due.node.node_id())
         .collect();
     let mut store = state.lock();
     store.managed_nodes.retain(|(held_region, id), node| {
@@ -184,7 +204,7 @@ pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &s
             || !node.registered_from_instance
             || ids.contains(id.as_str())
     });
-    for node in registered {
+    for DueNode { node, registration } in due {
         let Some(id) = node.node_id().map(str::to_string) else {
             continue;
         };
@@ -192,9 +212,12 @@ pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &s
         match store.managed_node_mut(region, &id) {
             None => {
                 // An instance whose agent cannot reach the service has never registered:
-                // registering is a CALL the agent makes, so a node is created for one that
-                // could make it and for no other.
-                if ping_status.as_deref() == Some(super::PING_STATUS_ONLINE) {
+                // registering is a CALL the agent makes with the credentials its instance
+                // profile carries, so a node is created for an instance that could make it
+                // and for no other.
+                if registration == Registration::Registers
+                    && ping_status.as_deref() == Some(super::PING_STATUS_ONLINE)
+                {
                     store.insert_managed_node(region, node);
                 }
             }
@@ -225,17 +248,59 @@ pub fn settle_registrations<Eng: Send + Sync + 'static>(engine: &Eng, region: &s
     }
 }
 
-/// The managed nodes `region` holds by REGISTRATION at `now`: one record per EC2 instance
-/// of that Region whose registration has fallen due and whose instance profile lets the
-/// agent register.
+/// Where one instance stands with its registration at the instant the store is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Registration {
+    /// Its instance profile lets the agent register the node: the instance runs as a profile,
+    /// that profile carries a role Amazon EC2 may act as, and the role's policies allow
+    /// [`REGISTRATION_ACTION`] ([`registration_role`]). Such an instance registers a node if
+    /// it has none yet, and keeps the one it has.
+    Registers,
+    /// It runs as NO instance profile at all, so its agent has no credential to register
+    /// with: nothing registers a node for it, and a node it ALREADY registered is kept. A
+    /// machine does not stop being the managed node it registered as by ceasing to carry a
+    /// credential — that is the state a client takes a machine to in order to withdraw its
+    /// credentials, and Run Command is how such a machine is looked at and repaired.
+    Keeps,
+    /// It runs as a profile whose role does NOT let the agent register — a role whose policies
+    /// refuse the call, one Amazon EC2 may not act as, or a profile carrying no role at all —
+    /// so Systems Manager refuses this agent's pings: no node is registered for it, and a node
+    /// this projection registered for it is withdrawn.
+    Withdrawn,
+}
+
+impl Registration {
+    /// Where an instance running as the profile `profile_arn` names stands, given `role` as the
+    /// role that profile carries that would let the agent register ([`registration_role`]).
+    fn of(profile_arn: Option<&str>, role: Option<&String>) -> Self {
+        match (profile_arn, role) {
+            (None, _) => Self::Keeps,
+            (Some(_), Some(_)) => Self::Registers,
+            (Some(_), None) => Self::Withdrawn,
+        }
+    }
+}
+
+/// One instance this endpoint has a node to decide about at `now`, with the node record its
+/// agent registered — or would register.
+struct DueNode {
+    /// The node the instance's agent registered, or would register.
+    node: ManagedNodeRecord,
+    /// Where that instance stands with its registration ([`Registration`]).
+    registration: Registration,
+}
+
+/// The instances `region` reports a node for at `now` ([`DueNode`]): one row per EC2
+/// instance of that Region whose guest is up or coming up and whose registration has fallen
+/// due.
 ///
 /// A read of two other services' stores and nothing else; each guard is released before the
 /// next is taken.
-fn registered_nodes<Eng: Send + Sync + 'static>(
+fn due_nodes<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     now: SystemTime,
-) -> Vec<ManagedNodeRecord> {
+) -> Vec<DueNode> {
     let Some(ec2_state) = ec2::service_state(engine) else {
         // No Amazon EC2 store on this engine is no instance to register, so this endpoint
         // reports the nodes it holds and invents none.
@@ -250,7 +315,7 @@ fn registered_nodes<Eng: Send + Sync + 'static>(
             .filter(|instance| ec2::region_of_zone_name(&instance.placement_az) == region)
             .filter(|instance| is_up(instance, settled))
             .filter(|instance| registered_at(instance) <= now)
-            .filter_map(|instance| ManagedInstance::of(&store, instance))
+            .map(|instance| ManagedInstance::of(&store, instance))
             .collect::<Vec<ManagedInstance>>()
     };
     if candidates.is_empty() {
@@ -263,15 +328,27 @@ fn registered_nodes<Eng: Send + Sync + 'static>(
         // because which role the profile carries is a fact only IAM holds.
         return candidates
             .into_iter()
-            .map(|candidate| candidate.node(None))
+            .map(|candidate| DueNode {
+                registration: match candidate.profile_arn {
+                    Some(_) => Registration::Registers,
+                    None => Registration::Keeps,
+                },
+                node: candidate.node(None),
+            })
             .collect();
     };
     let iam_store = iam_state.lock();
     candidates
         .into_iter()
-        .filter_map(|candidate| {
-            let role = registration_role(&iam_store, &candidate.profile_arn)?;
-            Some(candidate.node(Some(role)))
+        .map(|candidate| {
+            let role = candidate
+                .profile_arn
+                .as_deref()
+                .and_then(|profile_arn| registration_role(&iam_store, profile_arn));
+            DueNode {
+                registration: Registration::of(candidate.profile_arn.as_deref(), role.as_ref()),
+                node: candidate.node(role),
+            }
         })
         .collect()
 }
@@ -282,8 +359,11 @@ fn registered_nodes<Eng: Send + Sync + 'static>(
 struct ManagedInstance {
     /// The instance id, which is the managed node's id.
     id: String,
-    /// The ARN of the IAM instance profile the instance runs as.
-    profile_arn: String,
+    /// The ARN of the IAM instance profile the instance runs as, and `None` for an instance
+    /// that runs as none — which is an instance whose agent has no credentials to register
+    /// with, and the one way of ceasing to carry one that does not withdraw a node already
+    /// registered ([`Registration::Keeps`]).
+    profile_arn: Option<String>,
     /// When the registration fell due, which is when the node registered.
     registered_at: SystemTime,
     /// `InstanceInformation$PlatformType`, from the AMI the instance was launched from.
@@ -324,19 +404,15 @@ struct ManagedInstance {
 }
 
 impl ManagedInstance {
-    /// The candidate `instance` is, or `None` for an instance that runs as no IAM instance
-    /// profile — which is an instance whose agent has no credentials to register with.
-    fn of(
-        store: &ec2::ComAmazonawsEc2Amazonec2State,
-        instance: &ec2::InstanceRecord,
-    ) -> Option<Self> {
+    /// The candidate `instance` is.
+    fn of(store: &ec2::ComAmazonawsEc2Amazonec2State, instance: &ec2::InstanceRecord) -> Self {
         let profile_arn = store
             .iam_instance_profile_of_instance(&instance.instance_id)
-            .and_then(|profile| profile.arn)?;
+            .and_then(|profile| profile.arn);
         let platform_type = platform_type(store, instance);
         // The agent registered the node when the machine it is part of was launched.
         let registered_at = registered_at(instance);
-        Some(Self {
+        Self {
             id: instance.instance_id.clone(),
             profile_arn,
             registered_at,
@@ -355,7 +431,7 @@ impl ManagedInstance {
             availability_zone: instance.placement_az.clone(),
             tags: instance.tags.clone(),
             reaches_service: agent_reaches_service(store, instance),
-        })
+        }
     }
 
     /// The node record this instance registered with.
@@ -422,7 +498,7 @@ impl ManagedInstance {
         // itself, named the way Amazon EC2 reports it on the instance
         // (`IamInstanceProfile$Arn`) — the ROLE that profile carries is the member beside it
         // (`$IamRole`), so the two name different resources rather than two spellings of one.
-        reported.instance_role = Some(self.profile_arn);
+        reported.instance_role = self.profile_arn;
         reported.key_name = self.key_name;
         reported.architecture = Some(self.architecture);
         reported.launch_time = Some(crate::state::wire_instant(self.launch_time));

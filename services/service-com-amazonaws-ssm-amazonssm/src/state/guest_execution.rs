@@ -497,23 +497,23 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     let machine_programs = ::std::sync::Arc::new(super::guest_python::MachinePrograms::default());
     let interpreter = Some(super::guest_python::interpreter_programs(
         programs,
-        machine
-            .as_ref()
-            .and_then(|machine| machine.sdk_access(ctx, region)),
+        machine.sdk_access(ctx, region),
         // ... with the network filesystems of the node's own VPC beside it, so a path of a
         // filesystem the machine MOUNTED is served to the program out of that filesystem
         // itself rather than out of a copy of the machine's storage.
         exports,
         &machine_programs,
     ));
-    let command_line = machine.as_ref().and_then(|machine| {
-        super::guest_aws_cli::aws_cli_programs(
-            ctx.callback().clone(),
-            region,
-            Some(machine.signing_as()),
-            machine.egress.clone(),
-        )
-    });
+    // The AWS CLI is part of the IMAGE the machine runs, so the guest HAS the program whether
+    // or not the machine holds a credential to sign a call with: what the credential decides is
+    // what the command REPORTS — the call, or that it could locate none
+    // ([`super::guest_aws_cli`]) — never whether the program is there at all.
+    let command_line = super::guest_aws_cli::aws_cli_programs(
+        ctx.callback().clone(),
+        region,
+        machine.signing_as(),
+        machine.egress.clone(),
+    );
     // The one catalog every session of this delivery is given: the guest's shell, and the child
     // a program of that guest starts. It is held as one, so a program reached through either is
     // the same program answering out of the same state.
@@ -575,8 +575,9 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
 /// program installed in that guest — so the interpreter's own SDK call and the command line's
 /// are made by the same identity on the same terms.
 struct MachineAccess {
-    /// The session the machine's calls are signed as. Its debug form carries no field.
-    credentials: ec2_store::GuestRoleCredentials,
+    /// The session the machine's calls are signed as, and `None` for a machine this emulator
+    /// minted none for — one running as no instance profile. Its debug form carries no field.
+    credentials: Option<ec2_store::GuestRoleCredentials>,
     /// What its network carries, and `None` where no such control is in force.
     egress: Option<::std::sync::Arc<dyn ::service_common::vpc_endpoint_calls::CallEgress>>,
     /// The VPC the machine stands IN, as its own interfaces place it there — and `None` for an
@@ -596,14 +597,17 @@ impl ::std::fmt::Debug for MachineAccess {
 
 impl MachineAccess {
     /// The three values a call of this machine is signed with, as the programs installed in its
-    /// guest present them. Held by host code: they reach the request's own signature and
-    /// nothing else.
-    fn signing_as(&self) -> (String, String, String) {
-        (
-            self.credentials.access_key_id.clone(),
-            self.credentials.secret_access_key.clone(),
-            self.credentials.session_token.clone(),
-        )
+    /// guest present them — and `None` for a machine running as no instance profile, whose
+    /// programs then locate no credential and make no call. Held by host code: they reach the
+    /// request's own signature and nothing else.
+    fn signing_as(&self) -> Option<(String, String, String)> {
+        self.credentials.as_ref().map(|credentials| {
+            (
+                credentials.access_key_id.clone(),
+                credentials.secret_access_key.clone(),
+                credentials.session_token.clone(),
+            )
+        })
     }
 
     /// The SEAM an AWS SDK call made inside this guest is dispatched on, and the NETWORK the
@@ -612,14 +616,15 @@ impl MachineAccess {
     /// own VPC — so a name one of those programs resolves is answered by that VPC's DNS, and an
     /// address it opens a connection to is an address of that VPC.
     ///
-    /// `None` where there is no seam at all — no async runtime to dispatch a call on — in which
-    /// case a program simply has no SDK and says so.
+    /// `None` where there is no seam at all — no async runtime to dispatch a call on — or where
+    /// the machine holds no credential to sign one with, in which case a program simply has no
+    /// SDK and says so.
     fn sdk_access(
         &self,
         ctx: &::smithy_server_runtime::OperationContext<'_>,
         region: &str,
     ) -> Option<AwsAccess> {
-        let (access_key_id, secret_access_key, session_token) = self.signing_as();
+        let (access_key_id, secret_access_key, session_token) = self.signing_as()?;
         Some(
             AwsAccess::new(ctx.callback().clone(), region)?
                 .signing_as(Some(CallerIdentity {
@@ -634,34 +639,43 @@ impl MachineAccess {
     }
 }
 
-/// What the machine `instance_id` names brings to its guest's programs ([`MachineAccess`]) —
-/// `None` for an instance that runs as no instance profile, or one this emulator could mint no
-/// session for, whose guest then holds no credential at all.
+/// What the machine `instance_id` names brings to its guest's programs ([`MachineAccess`]).
+///
+/// Answered for EVERY machine, because what the guest HAS is a fact of its image rather than
+/// of its credentials: an instance that runs as no instance profile, or one this emulator could
+/// mint no session for, brings the same programs with no credential behind them
+/// ([`MachineAccess::signing_as`]), so each reports that it located none rather than being
+/// absent from the guest.
 fn machine_access<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     instance_id: &str,
     now: SystemTime,
-) -> Option<MachineAccess> {
-    let role = ec2_store::instance_profile_role(engine, instance_id)?;
+) -> MachineAccess {
+    let role = ec2_store::instance_profile_role(engine, instance_id);
     let credentials =
-        ec2_store::instance_role_credentials(engine, ctx.credential_store(), instance_id, now)?;
+        ec2_store::instance_role_credentials(engine, ctx.credential_store(), instance_id, now);
     // The identity the mint names the session by: the role's own session, named for the
-    // instance, which is what a refusal of one of its calls is about.
-    let principal = ::service_common::iam_role::assumed_role_session_arn(&role.arn, instance_id);
-    let egress = ::service_common::vpc_endpoint_calls::VpcEndpointEgress::of(
-        ec2_store::instance_endpoint_policies(engine, instance_id),
-        &principal,
-        ::engine::emulator_account_id(),
-    );
-    Some(MachineAccess {
+    // instance, which is what a refusal of one of its calls is about. A machine running as no
+    // role signs no call, so there is no principal for an endpoint policy to be read against
+    // and no such control to apply.
+    let egress = role.and_then(|role| {
+        let principal =
+            ::service_common::iam_role::assumed_role_session_arn(&role.arn, instance_id);
+        ::service_common::vpc_endpoint_calls::VpcEndpointEgress::of(
+            ec2_store::instance_endpoint_policies(engine, instance_id),
+            &principal,
+            ::engine::emulator_account_id(),
+        )
+    });
+    MachineAccess {
         credentials,
         egress: egress.map(|egress| {
             ::std::sync::Arc::new(egress)
                 as ::std::sync::Arc<dyn ::service_common::vpc_endpoint_calls::CallEgress>
         }),
         attachment: node_attachment(engine, ctx, instance_id),
-    })
+    }
 }
 
 /// The VPC the node `instance_id` names stands in, as the interfaces its launch attached place
