@@ -126,10 +126,14 @@ fn surface() -> [Call; 5] {
 /// One way a client can spell the endpoint it sends a request to: the case, the authority the
 /// request states, and whether the URI is written in absolute form (scheme, authority and
 /// path) rather than the origin form (`/v20180820/…`) a client usually sends.
-struct Addressing {
-    case: String,
-    authority: String,
-    absolute: bool,
+///
+/// `pub(crate)` because the sibling suite that drives the whole Access Grants chain at every
+/// one of these spellings ([`crate::access_grants_chain_addressing`]) sends through the same
+/// table and the same request builder rather than writing a second copy of either.
+pub(crate) struct Addressing {
+    pub(crate) case: String,
+    pub(crate) authority: String,
+    pub(crate) absolute: bool,
 }
 
 /// Every endpoint spelling the bootstrap sequence is run over, for a request naming
@@ -139,7 +143,9 @@ struct Addressing {
 /// service at, reused rather than re-tabled — plus the bare forms, where the authority carries
 /// no prefix and the header alone names the account, and the absolute-form URI a client may
 /// write instead of the origin form.
-fn addressing_forms(account: &str) -> Vec<Addressing> {
+///
+/// `pub(crate)` for the reason [`Addressing`] is.
+pub(crate) fn addressing_forms(account: &str) -> Vec<Addressing> {
     let mut forms: Vec<Addressing> = prefixed_authorities(account)
         .into_iter()
         .map(|(case, authority)| Addressing {
@@ -169,7 +175,9 @@ fn addressing_forms(account: &str) -> Vec<Addressing> {
 
 /// Send one call of the surface, addressed as `form` spells the endpoint and naming `account`
 /// in the header every operation binds its `AccountId` to.
-async fn send(
+///
+/// `pub(crate)` for the reason [`Addressing`] is.
+pub(crate) async fn send(
     emulator: &Emulator,
     form: &Addressing,
     account: &str,
