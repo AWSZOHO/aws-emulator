@@ -1865,13 +1865,40 @@ fn stated_refusal(
     quote_pattern: impl Fn(&str) -> String,
     withholds_value: impl Fn(&Violation) -> bool,
 ) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
+    let clauses = stated_clauses(refusal, quote_pattern, withholds_value);
+    if clauses.is_empty() {
         return None;
+    }
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_owned(),
+        message: envelope_over(&clauses)?,
+    })
+}
+
+/// The CLAUSES every entry point above states `refusal` with, for a service whose own
+/// ENVELOPE joins them rather than the framework's ([`envelope_over`]).
+///
+/// How the clauses are counted and joined is a service's own dialect — the parenthesised
+/// `<N> validation error(s) detected: ` some services state whatever `N` is, against the
+/// inflected `1 validation error detected` the framework renders — while the clauses
+/// themselves are the framework's and this module's, so a service that words only the
+/// envelope reaches for this and nothing of a clause can drift. `quote_pattern` and
+/// `withholds_value` are the same two choices [`aws_validation_refusal_withholding_violations_with`]
+/// takes, asked the same way; the result is bounded by [`restated_violations`]' ceiling.
+///
+/// Empty for anything that is not a constraint refusal, and for one carrying no violation.
+pub fn stated_clauses(
+    refusal: &Refusal,
+    quote_pattern: impl Fn(&str) -> String,
+    withholds_value: impl Fn(&Violation) -> bool,
+) -> Vec<String> {
+    let Refusal::Invalid(violations) = refusal else {
+        return Vec::new();
     };
-    // The envelope and every clause are the framework's; a COLLECTION's length clause
-    // then drops its value half, which the framework has no way to leave out (a clause
-    // carrying no value reads `Value null at …`, which is how an ABSENT member is stated).
-    let clauses: Vec<String> = restated_violations(violations, &quote_pattern)
+    // Every clause is the framework's; a COLLECTION's length clause then drops its value
+    // half, which the framework has no way to leave out (a clause carrying no value reads
+    // `Value null at …`, which is how an ABSENT member is stated).
+    restated_violations(violations, &quote_pattern)
         .iter()
         .map(|violation| {
             let stated = if withholds_value(violation) {
@@ -1881,11 +1908,7 @@ fn stated_refusal(
             };
             stated.unwrap_or_else(|| violation.message())
         })
-        .collect();
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_owned(),
-        message: envelope_over(&clauses)?,
-    })
+        .collect()
 }
 
 /// The violations one message restates, each with its `@pattern` requoted.
@@ -2696,6 +2719,38 @@ pub fn envelope_over(clauses: &[String]) -> Option<String> {
     let separator = rest.split_once(&stated).map_or("", |(between, _)| between);
     Some(format!("{prefix}{}", clauses.join(separator)))
 }
+
+/// [`envelope_over`]'s sibling for the services whose own envelope writes the PARENTHESISED
+/// plural: `<N> validation error(s) detected: `, the `(s)` fixed text whatever `N` is, where
+/// the framework instead inflects the word (`1 validation error detected`,
+/// `2 validation errors detected`).
+///
+/// Which of the two a service states is part of its validation-message dialect
+/// ([`crate::validation`]'s module header), so the choice stays with the service — but the
+/// text of each is the TREE's, spelled once here, because an envelope re-spelled per crate is
+/// how one service's ` validation error(s) detected: ` comes to differ from another's. The
+/// clauses themselves are the framework's and this module's ([`stated_clauses`]), and the
+/// separator is the framework's own, so only the joining differs between the two.
+///
+/// `None` for no clause at all, exactly as [`envelope_over`] answers.
+#[must_use]
+pub fn envelope_over_with_fixed_plural(clauses: &[String]) -> Option<String> {
+    if clauses.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}{FIXED_PLURAL_ENVELOPE_SUFFIX}{}",
+        clauses.len(),
+        clauses.join(FIXED_PLURAL_CLAUSE_SEPARATOR)
+    ))
+}
+
+/// The fixed text [`envelope_over_with_fixed_plural`] writes after the count.
+const FIXED_PLURAL_ENVELOPE_SUFFIX: &str = " validation error(s) detected: ";
+
+/// What [`envelope_over_with_fixed_plural`] separates two clauses with: the framework's own
+/// separator, so a refusal stating two clauses reads as the rest of the tree's do.
+const FIXED_PLURAL_CLAUSE_SEPARATOR: &str = "; ";
 
 #[cfg(test)]
 mod tests;

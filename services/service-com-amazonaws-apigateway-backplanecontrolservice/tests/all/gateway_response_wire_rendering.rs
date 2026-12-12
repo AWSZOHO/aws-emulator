@@ -14,8 +14,8 @@
 //! * every refusal whose exception class is known names it in `x-amzn-ErrorType`;
 //! * the default body a gateway response carries is the bytes API Gateway sends, which for
 //!   the two responses the REQUEST VALIDATOR produces carry a space after the member
-//!   separator and no terminator, and for the bodies rendered from a response type's own
-//!   default template carry no space and one closing newline.
+//!   separator, and for the bodies rendered from a response type's own default template carry
+//!   no space — neither carries anything after the document.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -249,10 +249,9 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
     }
 
     // Rows differ along which gateway response answers the request: the two the request
-    // VALIDATOR produces, whose default body carries a space after the member separator and
-    // no terminator, and the refusals the EDGE itself writes, whose bodies carry no space and
-    // are terminated by the one newline the endpoint writes after a body it rendered from the
-    // response type's own default template.
+    // VALIDATOR produces, whose default body carries a space after the member separator, and
+    // the refusals the EDGE itself writes, whose bodies carry no space — and neither carries
+    // anything after the rendered document.
     let cases = [
         Case {
             name: "a request missing a required header",
@@ -278,7 +277,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[],
             payload: "",
             status: 403,
-            body: concat!(r#"{"message":"Missing Authentication Token"}"#, "\n"),
+            body: r#"{"message":"Missing Authentication Token"}"#,
         },
         Case {
             name: "a stage the api does not hold",
@@ -286,7 +285,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[("content-type", JSON)],
             payload: "",
             status: 403,
-            body: concat!(r#"{"message":"Forbidden"}"#, "\n"),
+            body: r#"{"message":"Forbidden"}"#,
         },
     ];
 

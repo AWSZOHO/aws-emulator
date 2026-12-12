@@ -976,13 +976,12 @@ fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Optio
 /// sets no message for carries the JSON `null` the template's quoted-value reference
 /// produces rather than a sentence ([`GatewayRefusal::message`]).
 ///
-/// Serialized by hand rather than through a JSON writer because the SEPARATOR and the
-/// TRAILING NEWLINE are part of what API Gateway sends: the bodies the service serializes
-/// itself carry a space after the separator and no newline
-/// ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]), while the
-/// ones its GATEWAY-RESPONSE template renders carry no space and are terminated by a single
-/// newline ([`TEMPLATE_RENDERED_BODY_TERMINATOR`]), so a client comparing or hashing the
-/// payload sees the bytes the service sends.
+/// Serialized by hand rather than through a JSON writer because the SEPARATOR is part of
+/// what API Gateway sends: the bodies the service serializes itself carry a space after the
+/// separator ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]),
+/// while the ones its GATEWAY-RESPONSE template renders carry none, so a client comparing or
+/// hashing the payload sees the bytes the service sends. Neither rendering is terminated:
+/// the body is the rendered document and nothing after it.
 /// The member name is written as a JSON string and the sentence is quoted the way that
 /// serializer quotes one ([`serialized_sentence`]).
 pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
@@ -1000,20 +999,8 @@ pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // The message as the response type's own default template renders it, so a class the
     // gateway sets none for answers the JSON `null` that template produces.
     let message = refusal.quoted_message();
-    format!("{{{member}:{message}}}{TEMPLATE_RENDERED_BODY_TERMINATOR}").into_bytes()
+    format!("{{{member}:{message}}}").into_bytes()
 }
-
-/// What API Gateway terminates a body it rendered from a gateway response's OWN DEFAULT
-/// TEMPLATE with: one newline after the object.
-///
-/// Part of the bytes the endpoint sends rather than of the template
-/// ([`crate::state::DEFAULT_GATEWAY_RESPONSE_TEMPLATE`], which a read of the gateway response
-/// reports unterminated), as the recorded wire body of an uncustomized refusal shows — a
-/// client comparing the payload byte for byte reads it, so a rendering that drops it answers
-/// bytes the endpoint never sends. A body the service serializes ITSELF carries none
-/// ([`serialized_envelope`]), and neither does one a DEVELOPER's own template rendered, which
-/// is served exactly as that template wrote it.
-pub(super) const TEMPLATE_RENDERED_BODY_TERMINATOR: &str = "\n";
 
 /// One sentence under one member, serialized the way API Gateway serializes a body it
 /// renders ITSELF rather than through a gateway response's own default template: a SPACE

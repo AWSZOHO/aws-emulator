@@ -1673,13 +1673,12 @@ pub fn constraint_violations(violations: &[(&str, String)]) -> ValidationExcepti
         })
         .collect();
     ValidationException {
-        // The ENVELOPE is the one every AWS constraint refusal is stated in, taken from the
-        // tree's single reading of it (`service_common::validation_message::envelope_over`)
-        // rather than spelled here: that is what keeps a refusal this handler words and one
-        // the boundary walk words — `1 validation error detected: `, and the plural and
-        // separator a second clause brings — the same sentence. `None` only for no clause at
-        // all, which no caller of this function states.
-        message: ::service_common::validation_message::envelope_over(&clauses).unwrap_or_default(),
+        // The ENVELOPE is this service's own ([`validation_envelope`]): the count, the
+        // parenthesised plural PCS writes whatever that count is, and the clauses joined. It
+        // is stated in ONE place, so a refusal this handler words and one the boundary walk
+        // words (`crate::service::validation_refusal`) carry the same sentence. `None` only
+        // for no clause at all, which no caller of this function states.
+        message: validation_envelope(&clauses).unwrap_or_default(),
         reason: "fieldValidationFailed".to_string(),
         field_list: Some(
             violations
@@ -1691,6 +1690,25 @@ pub fn constraint_violations(violations: &[(&str, String)]) -> ValidationExcepti
                 .collect(),
         ),
     }
+}
+
+/// The ENVELOPE this service states a constraint refusal in: how many violations it
+/// detected, the fixed text that count is followed by, and then the clauses themselves.
+///
+/// Recorded behaviour: a refusal about ONE value reads
+/// `1 validation error(s) detected: <clause>` — the parenthesised `(s)` is fixed text this
+/// service writes whatever the count is, where the framework instead inflects the word
+/// (`1 validation error detected`, `2 validation errors detected`). Which of the two a
+/// service states is its own choice; the TEXT of each is the tree's, taken from its single
+/// spelling (`service_common::validation_message::envelope_over_with_fixed_plural`), and so
+/// are the clauses, so only the choice is made here.
+///
+/// Made in ONE place for both halves of the service: the refusals its handlers word
+/// ([`constraint_violations`]) and the one its boundary walk words
+/// (`crate::service::validation_refusal`). `None` for no clause at all.
+#[must_use]
+pub fn validation_envelope(clauses: &[String]) -> Option<String> {
+    ::service_common::validation_message::envelope_over_with_fixed_plural(clauses)
 }
 
 /// One of the resource kinds this service refuses a request about: the `resourceType`

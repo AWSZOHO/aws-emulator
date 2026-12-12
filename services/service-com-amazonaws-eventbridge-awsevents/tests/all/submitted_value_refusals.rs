@@ -47,7 +47,7 @@ const REGION: &str = "eu-west-2";
 const DOCUMENTED_PATTERN_MAX: usize = 2048;
 
 /// The emulator: one router carrying only this service over one shared engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -55,7 +55,11 @@ fn emulator() -> MultiServiceRouter {
     router
 }
 
-async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let credential = format!(
         "AKIDTESTTESTTEST/20260101/{REGION}/events/aws4_request, SignedHeaders=host, \
          Signature=0000"
@@ -87,7 +91,7 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
 
 /// The wire error code (`__type`), without its namespace; the empty string on a
 /// success.
-fn error_code(body: &Value) -> &str {
+pub(crate) fn error_code(body: &Value) -> &str {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -97,7 +101,7 @@ fn error_code(body: &Value) -> &str {
 }
 
 /// The `message` member of a failure body.
-fn message(body: &Value) -> &str {
+pub(crate) fn message(body: &Value) -> &str {
     body.get("message").and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -127,7 +131,7 @@ fn pattern_of(characters: usize) -> String {
 }
 
 /// A rule carrying `pattern` on the default bus, asserted to be accepted.
-async fn given_rule(router: &MultiServiceRouter, name: &str, pattern: &str) {
+pub(crate) async fn given_rule(router: &MultiServiceRouter, name: &str, pattern: &str) {
     let (status, body) = call(
         router,
         "PutRule",
@@ -607,6 +611,26 @@ async fn a_schedule_is_accepted_only_on_the_default_event_bus() {
     }
 }
 
+/// What the service states for a target that names no role for an invocation it
+/// could only make as one, by the target's CLASS: the data-stream class is worded
+/// about the RULE the target was submitted for, every other class about the MEMBER
+/// the request has to carry — and both carry the target's ARN as the request gave
+/// it, and the closing full stop.
+///
+/// The class is read off the ARN's SERVICE and resource type, in any partition, the
+/// way the rule under test reads it — not off the text of one partition's ARN.
+pub(crate) fn role_less_message(rule: &str, arn: &str) -> String {
+    let fields: Vec<&str> = arn.split(':').collect();
+    let names_a_data_stream = fields.len() >= 6
+        && fields[0] == "arn"
+        && fields[2] == "kinesis"
+        && fields[5].starts_with("stream/");
+    if names_a_data_stream {
+        return format!("Rule {rule} does not have RoleArn assigned to invoke target {arn}.");
+    }
+    format!("RoleArn is required for target {arn}.")
+}
+
 /// A target of a class EventBridge invokes AS the role the target names has to
 /// name one: "for Lambda and Amazon SNS resources, EventBridge relies on
 /// resource-based policies; for EC2 instances, Kinesis Data Streams, Step
@@ -772,7 +796,7 @@ async fn put_targets_requires_a_role_for_the_targets_it_assumes_one_for() {
             let actual = message(&body);
             assert_eq!(
                 actual,
-                format!("Rule {rule} does not have RoleArn assigned to invoke target {arn}."),
+                role_less_message(&rule, arn),
                 "case {case:?}: expected the RoleArn requirement naming {arn:?}, got {actual:?}"
             );
             let (status, listed) =

@@ -678,7 +678,7 @@ async fn the_integration_stages_own_answers_carry_the_services_serialization() {
             path: "/nowhere",
             headers: &[],
             status: 403,
-            body: concat!(r#"{"message":"Missing Authentication Token"}"#, "\n"),
+            body: r#"{"message":"Missing Authentication Token"}"#,
             error_type: Some("MissingAuthenticationTokenException"),
         },
         Row {
@@ -686,7 +686,7 @@ async fn the_integration_stages_own_answers_carry_the_services_serialization() {
             path: "/guarded",
             headers: &[(CONTEXT_HEADER, "nested")],
             status: 500,
-            body: concat!(r#"{"message":null}"#, "\n"),
+            body: r#"{"message":null}"#,
             error_type: Some("AuthorizerConfigurationException"),
         },
     ];
@@ -787,7 +787,7 @@ async fn an_authorizer_context_entry_that_is_not_a_scalar_refuses_the_call() {
         );
         assert_eq!(
             answered.text(),
-            concat!(r#"{"message":null}"#, "\n"),
+            r#"{"message":null}"#,
             "case {:?}: expected the authorizer-failure body byte for byte, got {:?}",
             row.case,
             answered.text()

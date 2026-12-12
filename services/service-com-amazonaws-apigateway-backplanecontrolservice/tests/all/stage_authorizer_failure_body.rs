@@ -73,8 +73,8 @@ const ALLOWED: &str = "allowed";
 
 /// The body a call no authorizer decided is answered with: the response type's own default
 /// template rendered with no message set, so the `message` member is the JSON literal `null`,
-/// terminated by the newline the endpoint writes after such a rendering.
-const NO_DECISION: (u16, &str) = (500, concat!(r#"{"message":null}"#, "\n"));
+/// with nothing after the rendered document.
+const NO_DECISION: (u16, &str) = (500, r#"{"message":null}"#);
 
 /// The status and body a method whose INTEGRATION cannot be performed earns — a class the
 /// gateway DOES set a message for, which is what makes the row above a distinction a client
@@ -83,7 +83,7 @@ const UNSERVABLE_INTEGRATION: (u16, &str) = (500, r#"{"message": "Internal serve
 
 /// The status and body a call that authenticated nobody earns: the sentence API Gateway words
 /// the refusal a `TOKEN` authorizer raises `Unauthorized` for.
-const UNAUTHORIZED: (u16, &str) = (401, concat!(r#"{"message":"Unauthorized"}"#, "\n"));
+const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
 
 /// The sentence a call the returned policy explicitly DENIES is refused with, and its status:
 /// the clause names the identity-based class of the document the deny was stated in.

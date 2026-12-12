@@ -837,16 +837,40 @@ pub fn target_role_violation(rule: &str, target: &Target) -> Option<String> {
 }
 
 /// What the service states for a target of a class it could only invoke AS a role
-/// when the target names none: the RULE the target was submitted for, as the
-/// request named it, and the ARN of the target it could not be assigned a role
-/// for, as the request gave it.
+/// when the target names none: the MEMBER the request has to carry and the ARN of
+/// the target that named none, as the request gave it.
 ///
-/// The sentence is about the pair rather than about the member: what a caller has
-/// to repair is the `RoleArn` of ONE target of ONE rule, and a request may carry
-/// ten targets of which any may be the one that named none.
+/// Recorded behaviour, which words this refusal by the target's CLASS: for every
+/// class but one it states the missing member and the target it is missing on, and
+/// names the rule nowhere — what a caller repairs is the `RoleArn` of one entry of
+/// its own request. The DATA STREAM class is worded the other way, naming the rule
+/// the target was submitted for and the target it could not be assigned a role for
+/// ([`names_a_data_stream`]), so a caller reading either sentence reads the one the
+/// service answers for the class it submitted.
 fn role_less_target(rule: &str, target_arn: &str) -> String {
-    format!("Rule {rule} does not have RoleArn assigned to invoke target {target_arn}.")
+    if names_a_data_stream(target_arn) {
+        return format!("Rule {rule} does not have RoleArn assigned to invoke target {target_arn}.");
+    }
+    format!("RoleArn is required for target {target_arn}.")
 }
+
+/// Whether `arn` names an Amazon Kinesis DATA STREAM — the one role-invoked class
+/// whose role-less refusal is worded about the rule rather than about the member
+/// ([`role_less_target`]).
+///
+/// Read through the one ARN parse (`service_common::arn`), so the service namespace
+/// and the resource type decide the class and a delivery stream of another service
+/// is not taken for one.
+fn names_a_data_stream(arn: &str) -> bool {
+    ::service_common::arn::parse(arn).is_some_and(|parsed| {
+        parsed.vendor == KINESIS_ARN_NAMESPACE && parsed.resource_type() == STREAM_RESOURCE
+    })
+}
+
+/// The ARN namespace of Amazon Kinesis, and the resource a data stream target of it
+/// names.
+const KINESIS_ARN_NAMESPACE: &str = "kinesis";
+const STREAM_RESOURCE: &str = "stream";
 
 /// The target classes EventBridge invokes under the role the target names: the
 /// SERVICE of the ARN, and the resource TYPE within it that names a target of
@@ -865,7 +889,7 @@ const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 5] = [
     // "Step Functions state machines"
     ("states", Some("stateMachine")),
     // "Kinesis Data Streams"
-    ("kinesis", Some("stream")),
+    (KINESIS_ARN_NAMESPACE, Some(STREAM_RESOURCE)),
     // "EC2 instances"
     ("ec2", Some("instance")),
     // An Amazon ECS task, which EventBridge starts by calling Amazon ECS

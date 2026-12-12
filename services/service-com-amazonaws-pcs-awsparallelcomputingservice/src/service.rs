@@ -57,6 +57,11 @@ use std::sync::Arc;
 /// Public: its client-error status is read by this crate's suites rather than restated.
 pub mod wire;
 
+/// How this service words the framework's BOUNDARY refusal of a request whose values break
+/// the constraints its model declares — the envelope it states them in, and the clause whose
+/// value it withholds.
+mod validation_refusal;
+
 /// The `com-amazonaws-pcs-awsparallelcomputingservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -114,17 +119,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this service
-        // reword it. What this service words differently is the VALUE half of a clause
-        // about a value's SIZE or MAGNITUDE — a `@length` or a `@range` — which it states
-        // with the member path and the requirement alone and no echo of what the request
-        // carried, exactly as the refusals its handlers word do
-        // (`crate::state::constraint_violations`). Everything else — the envelope, the
-        // member paths, every other requirement and the error code — stays the
-        // framework's, so the two cannot drift.
-        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
-            refusal,
-            wire::withholds_the_submitted_value,
-        )
+        // reword it. What this service words differently is the ENVELOPE the clauses are
+        // joined in and the VALUE half of a clause about a value's SIZE or MAGNITUDE — both
+        // exactly as the refusals its handlers word state them
+        // (`crate::state::constraint_violations`). Everything else — the member paths, every
+        // requirement and the error code — stays the framework's, so the two cannot drift.
+        // See [`validation_refusal`].
+        validation_refusal::constraint_refusal(refusal)
     }
 
     fn override_routing_error(

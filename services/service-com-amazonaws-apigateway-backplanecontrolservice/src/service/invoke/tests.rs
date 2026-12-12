@@ -401,3 +401,137 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
         );
     }
 }
+
+/// RULE: the default body of a gateway response is the rendered document and NOTHING after
+/// it — the bytes end with the document's last byte, so a client that compares, hashes or
+/// reads `Content-Length` off a refusal sees the document's own length, whichever of the two
+/// serializations the response type carries.
+///
+/// Rows span every dimension the rule generalises over: the compact rendering of a response
+/// type's own default template and the envelope the service serializes itself
+/// (`SERVICE_SERIALIZED_RESPONSE_TYPES`), a class the gateway sets a sentence for and one it
+/// sets none for (JSON `null`), both members a refusal carries its sentence under, a sentence
+/// whose text is read off the request, and the one refusal the endpoint states with a text
+/// media type, whose body is the sentence itself.
+#[test]
+fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it() {
+    /// One row: what the refusal is, the refusal itself, and the bytes it owes.
+    struct Body {
+        case: &'static str,
+        refusal: GatewayRefusal,
+        expected: String,
+    }
+    let cases = vec![
+        Body {
+            case: "an api, stage or endpoint that serves nothing",
+            refusal: FORBIDDEN,
+            expected: r#"{"message":"Forbidden"}"#.to_string(),
+        },
+        Body {
+            case: "a route the deployment holds no method for",
+            refusal: MISSING_AUTHENTICATION_TOKEN,
+            expected: r#"{"message":"Missing Authentication Token"}"#.to_string(),
+        },
+        Body {
+            case: "a key-required method reached with no key",
+            refusal: INVALID_API_KEY,
+            expected: r#"{"message":"Forbidden"}"#.to_string(),
+        },
+        Body {
+            case: "a call that authenticated nobody",
+            refusal: UNAUTHORIZED,
+            expected: r#"{"message":"Unauthorized"}"#.to_string(),
+        },
+        Body {
+            case: "an identity token whose own expiry has passed",
+            refusal: EXPIRED_IDENTITY_TOKEN,
+            expected: r#"{"message":"The incoming token has expired"}"#.to_string(),
+        },
+        Body {
+            case: "a request the usage plan's rate admits no more of",
+            refusal: THROTTLED,
+            expected: r#"{"message":"Too Many Requests"}"#.to_string(),
+        },
+        Body {
+            case: "a request the usage plan's quota admits no more of",
+            refusal: QUOTA_EXCEEDED,
+            expected: r#"{"message":"Limit Exceeded"}"#.to_string(),
+        },
+        Body {
+            case: "a content type the integration maps nothing for",
+            refusal: UNSUPPORTED_MEDIA_TYPE,
+            expected: r#"{"message":"Unsupported Media Type"}"#.to_string(),
+        },
+        Body {
+            case: "a request the stage's web ACL blocked",
+            refusal: WAF_FILTERED,
+            expected: r#"{"message":"Forbidden"}"#.to_string(),
+        },
+        Body {
+            case: "an authorizer whose decision could not be obtained",
+            refusal: AUTHORIZER_CONFIGURATION_ERROR,
+            expected: r#"{"message":null}"#.to_string(),
+        },
+        Body {
+            case: "an authorizer that ran and decided nothing",
+            refusal: AUTHORIZER_FAILURE,
+            expected: r#"{"message":null}"#.to_string(),
+        },
+        Body {
+            case: "a call the api's own resource policy denied",
+            refusal: access_denied("User is not authorized to access this resource".to_string()),
+            expected: r#"{"Message":"User is not authorized to access this resource"}"#
+                .to_string(),
+        },
+        Body {
+            case: "a call the api's configuration cannot serve",
+            refusal: API_CONFIGURATION_ERROR,
+            expected: r#"{"message": "Internal server error"}"#.to_string(),
+        },
+        Body {
+            case: "an integration that did not answer in time",
+            refusal: INTEGRATION_TIMEOUT,
+            expected: r#"{"message": "Endpoint request timed out"}"#.to_string(),
+        },
+        Body {
+            case: "a payload the method's model does not admit",
+            refusal: bad_request_body("object has missing required properties".to_string()),
+            expected: r#"{"message": "Invalid request body"}"#.to_string(),
+        },
+        Body {
+            case: "a request missing the parameters the method requires",
+            refusal: bad_request_parameters(&[
+                "X-Required".to_string(),
+                "tenant".to_string(),
+            ]),
+            expected: r#"{"message": "Missing required request parameters: [X-Required, tenant]"}"#
+                .to_string(),
+        },
+        Body {
+            // The one refusal the endpoint states with a text media type: its body is the
+            // sentence itself, which the rule bounds the same way.
+            case: "a payload over the endpoint's own size limit",
+            refusal: request_too_large(MAX_REQUEST_PAYLOAD_BYTES),
+            expected: ::service_common::front_door::content_length_exceeded_message(
+                MAX_REQUEST_PAYLOAD_BYTES,
+            ),
+        },
+    ];
+    for row in &cases {
+        let body = default_refusal_body(&row.refusal);
+        let text = String::from_utf8(body.clone()).unwrap_or_else(|_| {
+            panic!("case {:?}: the body must be UTF-8, got {body:?}", row.case)
+        });
+        assert_eq!(
+            text, row.expected,
+            "case {:?}: expected {:?}, got {text:?}",
+            row.case, row.expected
+        );
+        assert_eq!(
+            text.trim_end(),
+            text,
+            "case {:?}: expected nothing after the document, got {text:?}",
+            row.case
+        );
+    }
+}

@@ -6,16 +6,16 @@
 //! RULE under test: **an `AWS_PROXY` integration whose backend produced no usable proxy
 //! response is answered by API Gateway's OWN fault document — the fixed text
 //! `{"message": "Internal server error"}`, serialized the way the service serializes a body
-//! it writes itself, with a space after the member separator and no terminator — and the
+//! it writes itself, with a space after the member separator — and the
 //! response FRAMES exactly
 //! those bytes, so its `content-length` is their length. The document is the whole of what the
 //! class carries: it names nothing of the request, the path, the function or the failure, so
 //! the same bytes answer every such call. A refusal the api answers through one of its own
 //! GATEWAY RESPONSES is rendered from that response type's own default template
-//! (`{"message":$context.error.messageString}`) instead, which is COMPACT and terminated by
-//! one newline — so the two
+//! (`{"message":$context.error.messageString}`) instead, which is COMPACT — so the two
 //! serializations are distinct on the wire, and a client that byte-compares, hashes or
-//! length-checks either one reads what the service sent.**
+//! length-checks either one reads what the service sent. Neither carries anything after the
+//! document.**
 //!
 //! Why it matters: a client of a deployed REST API reads the gateway's error document rather
 //! than anything the handler produced, and contract tests, response-digest caches and proxies
@@ -59,9 +59,9 @@ const BAD_GATEWAY: u16 = 502;
 
 /// The document the endpoint answers a request that addresses no method of the deployment
 /// with, as that gateway response type's own default template renders it: the COMPACT
-/// serialization, terminated by one newline — the two things that tell this rendering from the
-/// one the service writes itself.
-const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// serialization — no space after the member separator, which is what tells this rendering
+/// from the one the service writes itself.
+const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 
 /// The media type every one of those answers declares.
 const JSON: &str = "application/json";
@@ -291,9 +291,10 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
     }
 
     // The two renderings are distinct ON THE WIRE, weighed on the bytes those rows were really
-    // answered with: the document the gateway serializes ITSELF carries the space and no
-    // terminator, while the one its gateway response's own default template rendered is the
-    // compact rendering of the same kind of document, terminated by one newline.
+    // answered with: the document the gateway serializes ITSELF carries the space after the
+    // member separator, while the one its gateway response's own default template rendered is
+    // the compact rendering of the same kind of document — and neither carries anything after
+    // the document.
     let rendering = |case: &str| -> (String, String) {
         let body = answered_bodies
             .iter()
@@ -317,9 +318,8 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
     );
     let (templated, templated_compacted) = rendering(ROWS[ROWS.len() - 1].case);
     assert_eq!(
-        templated,
-        format!("{templated_compacted}\n"),
+        templated, templated_compacted,
         "a body a gateway response's own default template rendered must be the compact one, \
-         terminated by one newline"
+         with nothing after the document"
     );
 }

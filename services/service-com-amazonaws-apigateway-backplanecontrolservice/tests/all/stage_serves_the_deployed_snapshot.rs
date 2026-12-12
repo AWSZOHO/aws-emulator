@@ -372,21 +372,18 @@ fn authorization_body(sentence: &str) -> String {
 }
 
 /// The body API Gateway's OWN default gateway-response template renders: the sentence under
-/// the member the response type carries it in, written compactly and terminated by one
-/// newline — the bytes the endpoint sends for an UNCUSTOMIZED refusal.
+/// the member the response type carries it in, written compactly and with nothing after the
+/// document — the bytes the endpoint sends for an UNCUSTOMIZED refusal.
 ///
-/// A body a DEVELOPER's own `responseTemplates` entry rendered carries no terminator of its
-/// own: it is served exactly as the template wrote it ([`CUSTOM_REFUSAL_BODY`]), which is the
-/// contrast the rows below read the two renderings apart by.
+/// A body a DEVELOPER's own `responseTemplates` entry rendered is served exactly as the
+/// template wrote it ([`CUSTOM_REFUSAL_BODY`]), which is the contrast the rows below read the
+/// two renderings apart by.
 fn gateway_body(member: &str, quoted_value: &str) -> String {
     format!(
-        "{{{member}:{quoted_value}}}{DEFAULT_BODY_TERMINATOR}",
+        "{{{member}:{quoted_value}}}",
         member = Value::String(member.to_owned()),
     )
 }
-
-/// The terminator of such a body; see [`gateway_body`].
-const DEFAULT_BODY_TERMINATOR: &str = "\n";
 
 /// The sentence a call the api's own document explicitly DENIED is refused with.
 fn explicit_deny_sentence(principal: &str, api: &str) -> String {

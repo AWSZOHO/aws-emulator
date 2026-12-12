@@ -801,13 +801,12 @@ async fn an_integration_that_cannot_be_performed_is_reported_through_the_gateway
         );
         // The two serializations the service sends: a call its own PERFORMANCE failed carries
         // the envelope API Gateway serializes itself, with the space after the member
-        // separator and no terminator, and every other refusal carries the compact rendering
-        // of the response type's own default template, which the endpoint terminates with one
-        // newline.
+        // separator, and every other refusal carries the compact rendering of the response
+        // type's own default template — neither carrying anything after the document.
         let expected_body = if row.response_type == API_CONFIGURATION_ERROR {
             format!("{{\"message\": {}}}", json!(row.message))
         } else {
-            format!("{}\n", json!({ "message": row.message }))
+            json!({ "message": row.message }).to_string()
         };
         assert_eq!(
             simulated.simulated_body(),

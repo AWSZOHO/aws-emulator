@@ -7,7 +7,7 @@
 //!
 //! RULE under test: a clause about a value's SIZE or MAGNITUDE — a `@length` on a string, a
 //! list or a map, and a `@range` on a number — names the member path and the requirement and
-//! states NO value: `1 validation error detected: Value at '<member>' failed to satisfy
+//! states NO value: `1 validation error(s) detected: Value at '<member>' failed to satisfy
 //! constraint: Member must have length greater than or equal to <min>`, with the member taken
 //! from the request and the bound from the model. The requirement already states the bound
 //! that was broken, and the refusals this service's own handlers word carry the same clause
@@ -35,9 +35,10 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT
 
 use crate::cluster_lifecycle::{call, create_cluster, create_compute_node_group, emulator};
 
-/// The envelope every constraint refusal of this service is stated in, over one clause.
+/// The envelope every constraint refusal of this service is stated in, over one clause: the
+/// count and then the fixed parenthesised plural this service writes whatever that count is.
 fn one_violation(clause: &str) -> String {
-    format!("1 validation error detected: {clause}")
+    format!("1 validation error(s) detected: {clause}")
 }
 
 /// The clause a member whose value broke a bound is refused with, stating no value.

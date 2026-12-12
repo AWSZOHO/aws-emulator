@@ -158,8 +158,7 @@ async fn a_bus_target_without_a_role_arn_refuses_the_whole_request() {
                 "case {case:?}: expected a ValidationException, got {kind:?} in {body}"
             );
             let message = body["message"].as_str().unwrap_or_default();
-            let expected =
-                format!("Rule {RULE} does not have RoleArn assigned to invoke target {bus}.");
+            let expected = crate::submitted_value_refusals::role_less_message(RULE, &bus);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected the refusal {expected:?}, got {message:?}"

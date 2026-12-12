@@ -93,7 +93,7 @@ async fn stored_purge_time(
 fn assert_excluded_value_refusal(case: &str, status: u16, refused: &Value) {
     let constraint = format!("Member must not have value equal to {EXCLUDED_PURGE_TIME_IN_DAYS}");
     let expected = format!(
-        "1 validation error detected: Value at '{PURGE_TIME_MEMBER}' failed to satisfy \
+        "1 validation error(s) detected: Value at '{PURGE_TIME_MEMBER}' failed to satisfy \
          constraint: {constraint}"
     );
     assert_eq!(

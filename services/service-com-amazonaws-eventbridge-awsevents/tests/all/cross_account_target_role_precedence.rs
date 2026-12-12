@@ -109,10 +109,10 @@ fn invoke_role() -> String {
 }
 
 /// What the service states for a target naming no role for an invocation it could only
-/// make as one: the fixed text naming the RULE the target was submitted for, the target's
-/// ARN as the request gave it, and the terminator.
+/// make as one, worded by the target's own class — stated once, in the suite that spans
+/// every class ([`crate::submitted_value_refusals`]).
 fn role_required(rule: &str, arn: &str) -> String {
-    format!("Rule {rule} does not have RoleArn assigned to invoke target {arn}.")
+    crate::submitted_value_refusals::role_less_message(rule, arn)
 }
 
 /// What the service states for a complete target naming a resource of another account
