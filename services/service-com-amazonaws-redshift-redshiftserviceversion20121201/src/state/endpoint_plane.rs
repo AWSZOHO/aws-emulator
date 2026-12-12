@@ -9,11 +9,14 @@
 //! them opens a PostgreSQL session there with the credentials the control plane
 //! handed it. So this emulator SERVES that endpoint, on the one shared
 //! statement of a SQL-wire data plane ([`::service_common::sql_wire_planes`]):
-//! the core opens the listener, the address AND the port a cluster publishes are
-//! that listener's own, and the connections accepted on it are served by the
-//! server half of the PostgreSQL frontend/backend protocol over the cluster's
-//! own in-process SQL engine. So the pair `Cluster$Endpoint` carries is a pair
-//! this emulator is bound on, which a client in any process can dial.
+//! the core opens the listener on the host the cluster publishes, the cluster
+//! publishes the port it is CONFIGURED on (`CreateCluster$Port`, default 5439 —
+//! a property of the cluster and not of the process serving it), and the
+//! connections accepted on it are served by the server half of the PostgreSQL
+//! frontend/backend protocol over the cluster's own in-process SQL engine. The
+//! pair the cluster publishes is recorded as an address this plane answers at
+//! for a client of this emulator, beside the one the core assigned
+//! ([`::service_common::dialable_data_planes`]).
 //!
 //! What this module adds is the Redshift half of it:
 //!
@@ -296,17 +299,16 @@ impl ServedDatabase for ClusterFacts {
 /// what AWS reports a client has to wait for — every `ClusterStatus` that
 /// starts with `available` ([`availability_status`] classifies the published
 /// vocabulary the same way). Of the states that do not, the wire tells a client
-/// which KIND it is: a cluster the service is still bringing up or changing
-/// ends that work serving, so a client that waits is right to; one that is
-/// paused, deleting or broken does not.
+/// which KIND it is: a cluster the service is still bringing up, changing or
+/// bringing back ends that work serving, so a client that waits is right to; one
+/// that is being suspended or is suspended, deleting or broken does not.
 pub fn serving_state(status: &str) -> ServingState {
     if status.starts_with(STATUS_AVAILABLE) {
         return ServingState::Serving;
     }
     match status {
-        STATUS_CREATING | STATUS_MODIFYING | STATUS_REBOOTING | STATUS_ROTATING_KEYS => {
-            ServingState::ComingUp
-        }
+        STATUS_CREATING | STATUS_MODIFYING | STATUS_REBOOTING | STATUS_ROTATING_KEYS
+        | STATUS_RESUMING => ServingState::ComingUp,
         _ => ServingState::GoingDown,
     }
 }
@@ -410,10 +412,11 @@ pub fn publish_database_user<Eng: Send + Sync + 'static>(
 /// Called by every operation that ALLOCATES a cluster (`CreateCluster`,
 /// `RestoreFromClusterSnapshot`), with the store's lock released, because
 /// binding is asynchronous and the core owns the socket, the bind interface and
-/// the port the listener is bound on. From here on the pair that listener answers
-/// at is what the cluster publishes once it is serving
-/// (`StoredCluster::publish_endpoint`), so no cluster of this service ever
-/// announces an address nothing answers at.
+/// the port the listener is bound on. From here on the cluster has a data plane
+/// to announce: the host that listener answers at, and the port the cluster is
+/// configured on, published once it is serving
+/// (`StoredCluster::publish_endpoint`) and recorded as an address this plane
+/// answers at.
 ///
 /// `Err` carries why no endpoint could be opened; the caller then removes the
 /// cluster it had allocated and answers a modelled failure.
@@ -444,8 +447,8 @@ pub async fn attach_cluster_endpoint<Eng: Send + Sync + 'static>(
         ));
     };
     if let Some(stored) = store.clusters.get_mut(position) {
-        // The plane is the cluster's from now on, and the pair it answers at is
-        // the endpoint the cluster publishes.
+        // The plane is the cluster's from now on, and the pair the cluster
+        // publishes is one it answers at.
         stored.endpoint_plane = Some(plane);
         // A cluster that is already serving publishes the endpoint it is served
         // on from now on — including one the clock settled while this listener

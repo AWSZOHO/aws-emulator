@@ -2,7 +2,7 @@
 
 //! @op ResumeCluster
 //! Resumes the compute of one stored cluster: the record leaves this call in the
-//! state the service applies a change to a provisioned cluster in, and is
+//! state a resume is applied in (`resuming`), and is
 //! `available` at the due instant this call sets, materialised by the store's
 //! clock-owed settle. A cluster whose compute is not suspended takes no resume.
 //!
@@ -145,8 +145,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// Resume the compute of the cluster the request names.
     ///
     /// A MUTATION: "resumes a paused cluster", so the stored record leaves this
-    /// call with the change being applied and is serving a span later, applied by
-    /// the store's clock-owed settle rather than by this call.
+    /// call in the state the resume is applied in and is serving a span later,
+    /// applied by the store's clock-owed settle rather than by this call.
     ///
     /// The precondition is the cluster's STATE, the mirror of the one
     /// `PauseCluster` enforces: a resume brings back a cluster whose compute is
@@ -209,13 +209,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let stored = &mut store.clusters[position];
-        // The resume is applied like any other change to a provisioned cluster:
-        // the cluster reports the applying state now and is serving at the due
+        // The resume is reported in the state of its OWN — the state a client
+        // waiting for a resume keys on — and the cluster is serving at the due
         // instant, which the settle above materialises for a later caller. The
         // instant is stored and nothing sleeps for it.
-        stored.cluster.cluster_status = Some(st::STATUS_MODIFYING.to_string());
+        stored.cluster.cluster_status = Some(st::STATUS_RESUMING.to_string());
         stored.cluster.cluster_availability_status =
-            Some(st::availability_status(st::STATUS_MODIFYING).to_string());
+            Some(st::availability_status(st::STATUS_RESUMING).to_string());
         // Work after which the cluster is serving again settles to
         // [`st::STATUS_AVAILABLE`], which is what an unset `settles_to` means —
         // cleared here so a record that was paused does not settle back to paused.

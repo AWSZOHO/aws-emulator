@@ -192,8 +192,8 @@ struct Row {
     cluster_identifier: &'static str,
     node_type: &'static str,
     /// The `Port` the template states, or `""` for a template that states none. Either way
-    /// the cluster publishes the port its own database engine is listening on, which is what
-    /// the stack's outputs carry.
+    /// the cluster publishes the port it is CONFIGURED to accept connections on — the stated
+    /// one, or the documented default — which is what the stack's outputs carry.
     port: &'static str,
     /// The `ParameterGroupFamily` the row's group declares, or `""` for a row that declares no
     /// parameter group at all.
@@ -394,15 +394,22 @@ async fn every_output_of_a_completed_redshift_stack_carries_the_value_redshift_r
             panic!("case {case:?}: no Port on the cluster's endpoint in {reported}")
         });
         // The port a cluster publishes is the one its database engine is
-        // listening on — the port Amazon Redshift's own listener was assigned —
-        // so what the stack publishes is read off the cluster rather than
-        // assumed from the template, and a `Port` the template declares binds
-        // no socket.
+        // listening on — the port the cluster is CONFIGURED to accept
+        // connections on, which is the `Port` the template declared or the
+        // documented default — so what the stack publishes is read off the
+        // cluster and agrees with the declaration.
         assert_eq!(
             outputs["EndpointPort"], served_port,
-            "case {case:?}: expected the published port to be the one the cluster serves on, \
+            "case {case:?}: expected the published port to be the one the cluster reports, \
              got {endpoint}"
         );
+        if !row.port.is_empty() {
+            assert_eq!(
+                served_port, row.port,
+                "case {case:?}: expected the cluster on the port the template declared, got \
+                 {endpoint}"
+            );
+        }
         assert!(
             served_port.parse::<u16>().is_ok_and(|port| port != 0),
             "case {case:?}: expected a port a client can dial, got {served_port:?}"

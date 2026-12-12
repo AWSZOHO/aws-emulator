@@ -114,13 +114,14 @@ async fn a_paused_cluster_resumes_and_serves_again() {
         "case resume the cluster: expected 200, got {} with body {}",
         resumed.status, resumed.body
     );
-    // The resume reports the state the service applies a change in — the cluster
-    // is not serving yet, so it reports neither `paused` nor `available`.
+    // The resume reports the state a resume has of its OWN — the cluster is not
+    // serving yet, so it reports neither `paused` nor `available`, and a client
+    // waiting for a resume can tell it from any other change.
     assert_eq!(
         resumed.text("ClusterStatus").as_deref(),
-        Some(state::STATUS_MODIFYING),
+        Some(state::STATUS_RESUMING),
         "case resume the cluster: expected ClusterStatus={}, got {:?}",
-        state::STATUS_MODIFYING,
+        state::STATUS_RESUMING,
         resumed.text("ClusterStatus")
     );
     // … and it is serving at the due instant, which the clock owes whether or not

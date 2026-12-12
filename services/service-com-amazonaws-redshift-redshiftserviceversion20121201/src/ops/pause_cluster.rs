@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PauseCluster
-//! Suspends the compute of one stored cluster: the record leaves this call in the
-//! state the service applies a change to a provisioned cluster in, and is
-//! `paused` at the due instant this call sets, materialised by the store's
-//! clock-owed settle. A cluster that is not serving takes no pause.
+//! Suspends the compute of one stored cluster: the record leaves this call in
+//! the state a pause is applied in (`pausing`) and is `paused` at the due
+//! instant this call sets, materialised by the store's clock-owed settle. A
+//! cluster that is not serving takes no pause.
 //!
 //! ## Shape of an operation
 //!
@@ -141,9 +141,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     /// Suspend the compute of the cluster the request names.
     ///
-    /// A MUTATION: "pauses a cluster", so the stored record leaves this call
-    /// with the change being applied and is `paused` a span later, applied by
-    /// the store's clock-owed settle rather than by this call.
+    /// A MUTATION: "pauses a cluster", so the stored record leaves this call in
+    /// the state the pause is applied in and is `paused` a span later, applied
+    /// by the store's clock-owed settle rather than by this call.
     ///
     /// The precondition is the cluster's STATE: a pause suspends a cluster that
     /// is running, so one the service is still bringing up, is already working
@@ -220,15 +220,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PauseCluster<Eng>
         }
 
         let stored = &mut store.clusters[position];
-        // The suspension is applied like any other change to a provisioned
-        // cluster, and the published `ClusterStatus` vocabulary has no state for
-        // it being applied — so the cluster reports the applying state now and
-        // the suspended one at the due instant. The instant is stored and
-        // nothing sleeps for it, so a caller acting straight after this call
-        // still observes the transition.
-        stored.cluster.cluster_status = Some(st::STATUS_MODIFYING.to_string());
+        // The suspension is reported in the state of its OWN — the state a
+        // client waiting for a pause keys on, which is what tells a pause apart
+        // from any other change being applied to the cluster — and the cluster
+        // is suspended at the due instant. The instant is stored and nothing
+        // sleeps for it, so a caller acting straight after this call still
+        // observes the transition.
+        stored.cluster.cluster_status = Some(st::STATUS_PAUSING.to_string());
         stored.cluster.cluster_availability_status =
-            Some(st::availability_status(st::STATUS_MODIFYING).to_string());
+            Some(st::availability_status(st::STATUS_PAUSING).to_string());
         stored.settles_to = Some(st::STATUS_PAUSED.to_string());
         stored.available_at = started + st::PROVISIONING_SPAN;
 

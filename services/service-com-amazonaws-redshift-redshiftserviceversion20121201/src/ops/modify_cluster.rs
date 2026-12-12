@@ -787,15 +787,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             stored.master_user_password = Some(password);
         }
         // A new PORT is a change to the cluster's CONFIGURATION: "the option to
-        // change the port of an Amazon Redshift cluster". The socket the core
-        // bound for the cluster stays exactly where it is, and the endpoint a
-        // cluster publishes is the pair that socket answers at
-        // ([`st::StoredCluster::publish_endpoint`]), so the configured value is
-        // recorded on the record — where a snapshot of the cluster and a managed
-        // VPC endpoint of it read it — and the published pair does not move. A
-        // rename likewise leaves the cluster's sessions and its address where
-        // they are, because the namespace a session is served under is the
-        // cluster's identity and not its name.
+        // change the port of an Amazon Redshift cluster". The configured value
+        // is recorded on the record — where a snapshot of the cluster and a
+        // managed VPC endpoint of it read it, and where the endpoint the cluster
+        // publishes takes its port from
+        // ([`st::StoredCluster::publish_endpoint`]) — while the socket the core
+        // bound for the cluster stays exactly where it is, so the cluster's open
+        // sessions are untouched. A rename likewise leaves the cluster's
+        // sessions and its address where they are, because the namespace a
+        // session is served under is the cluster's identity and not its name.
         if let Some(port) = input.port {
             stored.endpoint.port = Some(port);
         }

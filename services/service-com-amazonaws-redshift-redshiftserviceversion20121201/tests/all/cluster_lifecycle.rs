@@ -1763,6 +1763,85 @@ async fn a_retention_period_is_accepted_exactly_inside_its_published_range() {
         }
     }
 
+    // THE SAME MEMBER on the MODIFY: a cluster write naming a period the member
+    // cannot take is refused with the one sentence this service words that class
+    // with, whichever write named it — so a client that moves a cluster's
+    // retention period reads the refusal it reads from the create.
+    let modified_host = emulator.create_minimal("retention-modify-host").await;
+    assert_eq!(
+        modified_host.status, 200,
+        "case modify host: {}",
+        modified_host.body
+    );
+    for (case, period) in [
+        ("one above the documented upper bound", auto_hi + 1),
+        ("one below the documented lower bound", auto_lo - 1),
+        ("far above the documented upper bound", auto_hi * 10),
+    ] {
+        let value = period.to_string();
+        let refused = emulator
+            .call(
+                "ModifyCluster",
+                &[
+                    ("ClusterIdentifier", "retention-modify-host"),
+                    ("AutomatedSnapshotRetentionPeriod", &value),
+                ],
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (400, Some("InvalidParameterValue".to_string())),
+            "case a modify naming a period {case} ({period}): expected 400 \
+             InvalidParameterValue, got {} / {:?} with body {}",
+            refused.status,
+            refused.error_code(),
+            refused.body
+        );
+        assert_eq!(
+            refused.text("Message"),
+            Some(state::automated_retention_refusal_message(period)),
+            "case a modify naming a period {case} ({period}): expected the sentence naming the \
+             period and its range, got {:?}",
+            refused.text("Message")
+        );
+        // The refused modify changed nothing: the cluster keeps the period it
+        // had.
+        let read = emulator
+            .call(
+                "DescribeClusters",
+                &[("ClusterIdentifier", "retention-modify-host")],
+            )
+            .await;
+        assert_eq!(
+            read.text("AutomatedSnapshotRetentionPeriod"),
+            Some(state::DEFAULT_AUTOMATED_RETENTION.to_string()),
+            "case a modify naming a period {case} ({period}): expected the cluster's own period \
+             to be untouched, got {:?}",
+            read.text("AutomatedSnapshotRetentionPeriod")
+        );
+    }
+    // A period INSIDE the range is taken by the same modify.
+    let accepted = emulator
+        .call(
+            "ModifyCluster",
+            &[
+                ("ClusterIdentifier", "retention-modify-host"),
+                ("AutomatedSnapshotRetentionPeriod", "35"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        accepted.status, 200,
+        "case a modify naming the upper bound: expected 200, got {} with body {}",
+        accepted.status, accepted.body
+    );
+    assert_eq!(
+        accepted.text("AutomatedSnapshotRetentionPeriod").as_deref(),
+        Some("35"),
+        "case a modify naming the upper bound: expected the period the call asked for, got {:?}",
+        accepted.text("AutomatedSnapshotRetentionPeriod")
+    );
+
     // The same range governs the final snapshot a delete takes.
     let host = emulator.create_minimal("retention-host").await;
     assert_eq!(host.status, 200, "case delete host: {}", host.body);
@@ -2519,19 +2598,18 @@ async fn a_rename_re_keys_the_cluster_and_keeps_its_namespace() {
         "case rename: the namespace ARN identifies the cluster and must survive, got {:?}",
         now.text("ClusterNamespaceArn")
     );
-    // The cluster is SERVED on the socket its listener was opened on, which
-    // neither a rename nor a `Port` change moves: the pair a client dials — the
-    // ADDRESS and the PORT its engine is listening on — stays exactly where it
-    // is, so its sessions survive both. The `Port` this call named is a change
-    // to the cluster's CONFIGURATION, which a snapshot of the cluster records.
+    // A rename leaves the cluster's data plane exactly where it is — the
+    // namespace a session is served under is the cluster's identity, not its
+    // name — so the ADDRESS it publishes does not move. The `Port` this call
+    // named is a change to the cluster's CONFIGURATION, which is the port
+    // `Endpoint$Port` reports ("the port that the database engine is listening
+    // on") and what a snapshot of the cluster records, so the published port
+    // moves onto it.
     assert_eq!(
         (now.text("Address"), now.text("Port")),
-        (
-            Some(original_address.clone()),
-            Some(original_port.clone())
-        ),
-        "case rename: expected the cluster to stay served at {original_address}:{original_port}, \
-         got {:?}:{:?}",
+        (Some(original_address.clone()), Some("5555".to_string())),
+        "case rename: expected the cluster still served at {original_address} and published on \
+         the port this call configured, got {:?}:{:?} (it was on {original_port})",
         now.text("Address"),
         now.text("Port")
     );

@@ -288,7 +288,7 @@ async fn the_report_agrees_with_the_cluster_record_in_every_lifecycle_status() {
         "a cluster whose compute is being suspended",
         under_test,
         peer,
-        state::STATUS_MODIFYING,
+        state::STATUS_PAUSING,
     )
     .await;
     settle(&emulator, under_test, state::STATUS_PAUSED).await;

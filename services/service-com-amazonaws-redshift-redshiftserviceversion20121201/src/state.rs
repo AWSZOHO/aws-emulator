@@ -978,15 +978,16 @@ pub const MANUAL_RETENTION_BOUNDS: (i32, i32) = (1, 3653);
 /// The sentinel manual retention period meaning "retained indefinitely".
 pub const MANUAL_RETENTION_INDEFINITE: i32 = -1;
 
-/// What a `CreateCluster` naming an `AutomatedSnapshotRetentionPeriod` outside
-/// its published range is refused with.
+/// What a cluster write naming an `AutomatedSnapshotRetentionPeriod` outside its
+/// published range is refused with.
 ///
-/// Recorded Amazon Redshift wording for the create: the sentence names the
-/// period the request asked for and the published range it is outside of
-/// ([`AUTOMATED_RETENTION_BOUNDS`]), and the refusal carries the service's
-/// `InvalidParameterValue` code rather than the modelled
+/// Recorded Amazon Redshift wording, for the create and for the modify alike:
+/// the sentence names the period the request asked for and the published range
+/// it is outside of ([`AUTOMATED_RETENTION_BOUNDS`]), and the refusal carries the
+/// service's `InvalidParameterValue` code rather than the modelled
 /// `InvalidRetentionPeriodFault` — the value is one the member cannot take,
-/// which is the class that code states.
+/// which is the class that code states. ONE sentence for every write that takes
+/// the member, so no two of them can refuse the same value differently.
 pub fn automated_retention_refusal_message(period: i32) -> String {
     format!(
         "Invalid automated snapshot retention period: {period}. Retention period must be between \
@@ -1249,12 +1250,31 @@ pub const STATUS_DELETING: &str = "deleting";
 /// a `PauseCluster` leaves it once the pause falls due.
 ///
 /// Source: `smithy_query(query="doc", shape="Cluster", member="ClusterStatus")`,
-/// which publishes `paused` among the cluster states and publishes no state for
-/// the pause being applied — so the applying state is the one the published
-/// vocabulary already has for work the service is doing to a provisioned cluster
-/// ([`STATUS_MODIFYING`]), and this is where it settles (see
+/// which publishes `paused` among the cluster states. The state the suspension
+/// is APPLIED in is [`STATUS_PAUSING`], and this is where it settles (see
 /// [`StoredCluster::settles_to`]).
 pub const STATUS_PAUSED: &str = "paused";
+/// `ClusterStatus` while the service is SUSPENDING a cluster's compute, which is
+/// what a `PauseCluster` call starts.
+///
+/// The value list `smithy_query(query="doc", shape="Cluster",
+/// member="ClusterStatus")` publishes the terminal [`STATUS_PAUSED`] without
+/// naming the state the suspension is applied in; the recorded `PauseCluster`
+/// answer this emulator is measured against reports `pausing`. It is a state of
+/// its OWN rather than the generic [`STATUS_MODIFYING`] because that is what
+/// lets a client waiting for a pause tell it apart from any other change being
+/// applied to the same cluster. Like every other transient state it ends at the
+/// cluster's own due instant (see
+/// [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`]), which
+/// for this one is [`STATUS_PAUSED`].
+pub const STATUS_PAUSING: &str = "pausing";
+/// `ClusterStatus` while the service is bringing a suspended cluster's compute
+/// back, which is what a `ResumeCluster` call starts.
+///
+/// The mirror of [`STATUS_PAUSING`], on the same reading of the published value
+/// list: the recorded `ResumeCluster` answer reports `resuming`, and the cluster
+/// is [`STATUS_AVAILABLE`] at its due instant.
+pub const STATUS_RESUMING: &str = "resuming";
 
 /// Which sentence a `ClusterNotFoundFault` is worded with.
 ///
@@ -2792,10 +2812,9 @@ pub struct StoredCluster {
     ///
     /// Decided when the cluster is allocated and kept here from then on. It is
     /// the cluster's configuration, which is what a snapshot of the cluster
-    /// records (`Snapshot$Port`) and what a managed VPC endpoint of it reports
-    /// (`EndpointAccess$Port`) — not what the cluster PUBLISHES: the pair
-    /// `Cluster$Endpoint` carries is the one its open data plane is served on
-    /// and is reported only once the cluster is serving (see
+    /// records (`Snapshot$Port`), what a managed VPC endpoint of it reports
+    /// (`EndpointAccess$Port`) and the port the cluster PUBLISHES in
+    /// `Cluster$Endpoint` — reported only once the cluster is serving (see
     /// [`StoredCluster::publish_endpoint`]), because a cluster that is still
     /// being provisioned has no published endpoint at all.
     pub endpoint: Endpoint,
@@ -2829,11 +2848,9 @@ pub struct StoredCluster {
     ///
     /// `None` — the usual case — is work after which the cluster is
     /// [`STATUS_AVAILABLE`]: provisioning it, applying a change to it, restarting
-    /// it. A suspended cluster is the one exception the published status
-    /// vocabulary carries ([`STATUS_PAUSED`]): the pause a `PauseCluster` starts
-    /// is applied like any other change and the cluster is NOT available at the
-    /// end of it, so the status it settles to is recorded here rather than
-    /// assumed by
+    /// it, bringing its compute back. Suspending it is the one kind that ends
+    /// somewhere else ([`STATUS_PAUSING`] -> [`STATUS_PAUSED`]), so the status it
+    /// settles to is recorded here rather than assumed by
     /// [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`].
     pub settles_to: Option<String>,
     /// The cluster's OPEN data plane: the listener its `Endpoint` publishes, the
@@ -2891,29 +2908,40 @@ impl StoredCluster {
     /// what stops a client that polls for one from dialling a cluster that is
     /// not serving yet.
     ///
-    /// A cluster whose endpoint is not OPEN yet publishes none either: the
-    /// address AND the port a cluster announces are the ones its listener
-    /// answers at, so there is nothing to announce until that listener exists.
+    /// A cluster whose endpoint is not OPEN yet publishes none either: there is
+    /// nothing to announce until the listener that answers for it exists.
     ///
-    /// `Endpoint$Address` is "the DNS address of the cluster" and `Endpoint$Port`
-    /// "the port that the database engine is listening on", and a client dials
-    /// exactly that pair: so the pair published here is the one the open data
-    /// plane is SERVED on ([`ClusterEndpointPlane`]) and never a value nothing is
-    /// bound on. The port the cluster is CONFIGURED to accept connections on —
-    /// the `Port` of the write that allocated or last changed it — stays on
-    /// [`StoredCluster::endpoint`], which is what a snapshot of the cluster and a
-    /// managed VPC endpoint of it report; the core owns the port range its
-    /// listeners are bound in and assigns one per cluster, and every cluster of
-    /// this emulator is served on one host, so two clusters can never answer on
-    /// one configured port.
+    /// WHAT IS PUBLISHED. `Endpoint$Port` is "the port that the database engine
+    /// is listening on", and the engine a client reaches is the one the cluster
+    /// was CONFIGURED for: the `Port` of the write that allocated or last changed
+    /// the cluster, or [`DEFAULT_PORT`] when no write named one. So the port
+    /// reported here is that configuration ([`StoredCluster::endpoint`]) — a
+    /// property of the cluster, stable across reads and across runs and the same
+    /// value a snapshot of the cluster (`Snapshot$Port`) and a managed VPC
+    /// endpoint of it (`EndpointAccess$Port`) report — and never the port this
+    /// process happened to bind. `Endpoint$Address` is "the DNS address of the
+    /// cluster", which is not a value this emulator can mint: it is the host its
+    /// data plane answers at, which the core picks when the listener is opened.
+    ///
+    /// WHAT ANSWERS THERE. The pair published is recorded as an address this
+    /// cluster's own wire serves ([`ClusterEndpointPlane::publish_on`]), so a
+    /// client of this emulator that reads the pair out of the control plane
+    /// reaches this cluster's database at exactly it; the port the core assigned
+    /// keeps answering beside it. Two clusters configured on one port share that
+    /// one address, as two servers on one host and port would, and the one
+    /// published there last is the one it reaches.
     pub fn publish_endpoint(&mut self) {
         let Some(plane) = self.endpoint_plane.as_ref() else {
             return;
         };
         let served = plane.endpoint();
+        // The cluster's configured port, which is what it publishes. A record
+        // whose write named none carries the documented default.
+        let port = self.endpoint.port.unwrap_or(DEFAULT_PORT);
+        plane.publish_on(u16::try_from(port).ok());
         self.cluster.endpoint = Some(Endpoint {
             address: Some(served.address.clone()),
-            port: Some(served.port),
+            port: Some(port),
             // The VPC interface endpoint the cluster is reached through is the
             // cluster's own ([`cluster_endpoint`]) and not the listener's.
             vpc_endpoints: self.endpoint.vpc_endpoints.clone(),
@@ -2921,12 +2949,10 @@ impl StoredCluster {
     }
 
     /// Re-report an endpoint that is ALREADY published, after a change
-    /// re-derived part of it (the VPC interface endpoint a change of placement
-    /// moves).
+    /// re-derived part of it: the port a `ModifyCluster` moved the cluster onto,
+    /// or the VPC interface endpoint a change of placement moves.
     ///
-    /// The ADDRESS and the PORT are the open listener's and a change never moves
-    /// that socket, so what this re-reports is the rest of the structure; a
-    /// cluster that has not finished provisioning still publishes none, so a
+    /// A cluster that has not finished provisioning still publishes none, so a
     /// change applied while it is coming up does not make its endpoint visible
     /// early.
     pub fn refresh_endpoint(&mut self) {
@@ -3685,8 +3711,9 @@ pub const AVAILABILITY_STATUS_AVAILABLE: &str = "Available";
 ///   prep-for-resize", "available, resize-cleanup") is `Available`;
 /// * a status in which the service is changing the cluster — bringing it up,
 ///   modifying, resizing, cancelling a resize, rebooting, renaming, rotating its
-///   keys, updating its HSM settings or taking its final snapshot — is
-///   `Modifying`: the cluster is only intermittently available while it happens;
+///   keys, updating its HSM settings, suspending its compute or bringing it
+///   back, or taking its final snapshot — is `Modifying`: the cluster is only
+///   intermittently available while it happens;
 /// * a status the cluster cannot serve queries from because it broke
 ///   (`hardware-failure`, every `incompatible-…`) is `Failed`;
 /// * every other published status (`deleting`, `paused`, `storage-full`) is
@@ -3699,8 +3726,9 @@ pub fn availability_status(cluster_status: &str) -> &'static str {
         return AVAILABILITY_STATUS_AVAILABLE;
     }
     match cluster_status {
-        STATUS_CREATING | STATUS_MODIFYING | "resizing" | "cancelling-resize" | "rebooting"
-        | "renaming" | "rotating-keys" | "updating-hsm" | "final-snapshot" => "Modifying",
+        STATUS_CREATING | STATUS_MODIFYING | STATUS_PAUSING | STATUS_RESUMING | "resizing"
+        | "cancelling-resize" | "rebooting" | "renaming" | "rotating-keys" | "updating-hsm"
+        | "final-snapshot" => "Modifying",
         "hardware-failure" => "Failed",
         other if other.starts_with("incompatible-") => "Failed",
         _ => "Unavailable",

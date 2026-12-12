@@ -28,8 +28,9 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
             // has passed, whether or not anybody called.
             stored.settle_lakehouse_registration(now);
             // A cluster the service is still working on — bringing it up,
-            // applying a change to it, restarting it, or rotating its encryption
-            // keys — is available again once that work's span has passed, whether
+            // applying a change to it, restarting it, rotating its encryption
+            // keys, suspending its compute or bringing it back — reaches the
+            // state that work ends in once the work's span has passed, whether
             // or not anybody called.
             let in_progress = stored
                 .cluster
@@ -40,6 +41,8 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
                         || status == STATUS_MODIFYING
                         || status == STATUS_REBOOTING
                         || status == STATUS_ROTATING_KEYS
+                        || status == STATUS_PAUSING
+                        || status == STATUS_RESUMING
                 });
             if in_progress && now >= stored.available_at {
                 let was_provisioning =

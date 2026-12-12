@@ -14,11 +14,13 @@
 //!
 //! The client here is written against the wire itself (the optional
 //! `SSLRequest`, the startup message, the cleartext-password exchange and the
-//! simple query protocol) and opens a REAL TCP connection to the `Address` and
-//! `Port` the control plane published, so what these tests drive is what a stock
-//! driver (psql, libpq, psycopg, a JDBC driver) does rather than an in-process
-//! shortcut — and everything runs in ONE process: the listeners are opened by
-//! the control-plane calls below, on the core's own loopback interface.
+//! simple query protocol) and opens its connection at the `Address` and `Port`
+//! the control plane published, resolved against the register of addresses this
+//! emulator's data planes answer at — so what these tests drive is the bytes a
+//! stock driver (psql, libpq, psycopg, a JDBC driver) sends rather than a
+//! shortcut past the protocol — and everything runs in ONE process: the
+//! listeners are opened by the control-plane calls below, on the core's own
+//! loopback interface.
 //!
 //! The rows span what the rule generalises over: the cluster's shape
 //! (single-node and multi-node), whether the request names the port, the
@@ -629,8 +631,8 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
         "case creating: expected the refusal of an engine that is coming up, got {refused:?}"
     );
 
-    // Past the provisioning span the cluster serves, on the very endpoint it now
-    // publishes.
+    // Past the provisioning span the cluster serves, and the endpoint it now
+    // publishes carries the port it is configured on.
     emulator.advance_clock(state::PROVISIONING_SPAN);
     let described = emulator
         .call(
@@ -638,18 +640,23 @@ async fn a_cluster_that_is_not_serving_refuses_a_session() {
             &[("ClusterIdentifier", "wire-not-serving")],
         )
         .await;
+    let published = endpoint_of("serving", &described);
     assert_eq!(
-        endpoint_of("serving", &described),
-        (address.clone(), port),
-        "case serving: expected the cluster to publish the host and port it is served on"
+        published,
+        (
+            address.clone(),
+            u16::try_from(state::DEFAULT_PORT).expect("the documented default fits")
+        ),
+        "case serving: expected the cluster to publish the host it is served at and the port it \
+         is configured on"
     );
-    // The pair it publishes is the socket the core bound for it, so a client
-    // that takes it from the control plane opens a session there.
+    // A client that takes the published pair from the control plane opens a
+    // session there.
     postgres_login(
         "serving",
         &emulator,
-        &address,
-        port,
+        &published.0,
+        published.1,
         Transport::Plaintext,
         MASTER_USER,
         MASTER_PASSWORD,
@@ -1014,8 +1021,9 @@ pub(crate) async fn available_cluster(
     described
 }
 
-/// The endpoint a cluster published, as a client reads it: an address this
-/// emulator answers on and the port its database engine listens on there.
+/// The endpoint a cluster published, as a client reads it: the host this
+/// emulator serves the cluster's data plane at, and the port the cluster is
+/// configured on there.
 pub(crate) fn endpoint_of(case: &str, described: &Answer) -> (String, u16) {
     let address = described.text("Address").unwrap_or_else(|| {
         panic!(
@@ -1038,15 +1046,15 @@ pub(crate) fn endpoint_of(case: &str, described: &Answer) -> (String, u16) {
         });
     assert!(
         port != 0,
-        "case {case}: expected the port the cluster's listener is bound to, got {port}"
+        "case {case}: expected the port the cluster is configured on, got {port}"
     );
     (address, port)
 }
 
-/// Where the cluster `identifier` is SERVED, read out of the store the handlers
-/// write — for a case that has to reach the endpoint of a cluster the control
-/// plane does not announce one for yet, and to check that what a cluster
-/// publishes is the pair its listener is bound on.
+/// Where the cluster `identifier`'s listener is BOUND, read out of the store the
+/// handlers write — for a case that has to reach the endpoint of a cluster the
+/// control plane does not announce one for yet, and for the cases that drive a
+/// real socket.
 pub(crate) fn served_endpoint(emulator: &Emulator, identifier: &str) -> (String, u16) {
     let store =
         state::service_state(&*emulator.engine).expect("the emulator holds the Redshift store");
@@ -1222,9 +1230,9 @@ impl PostgresSession {
 /// The register of the shared engine
 /// ([`::service_common::dialable_data_planes`]): what a client running INSIDE
 /// this emulator resolves the address a control plane handed it against. A
-/// cluster's endpoint is the pair the core bound its listener on, so the pair a
-/// cluster PUBLISHES resolves here and is the same pair a client outside this
-/// process dials.
+/// cluster's plane answers at the pair the cluster PUBLISHES — the host it is
+/// served at and the port it is configured on — and at the pair the core bound
+/// its listener on.
 pub(crate) fn published_plane(
     emulator: &Emulator,
     host: &str,
@@ -1234,36 +1242,36 @@ pub(crate) fn published_plane(
         .and_then(|planes| planes.dialable(host, port))
 }
 
-/// A connection to the address a cluster PUBLISHED, opened the way a client in
-/// another process opens one: a TCP connection to exactly the `Address` and
-/// `Port` the control plane handed out.
+/// A connection to the address a cluster PUBLISHED, opened the way a client of
+/// this emulator opens one: the `Address` and `Port` the control plane handed
+/// out, resolved against the register of addresses this emulator's data planes
+/// answer at ([`published_plane`]), and a stream whose other end the cluster's
+/// own PostgreSQL handler is serving.
 ///
-/// The pair a cluster publishes has to answer BOTH ways a client of this
-/// emulator reaches it — the register an in-process client resolves it against
-/// ([`published_plane`]), and the socket the core bound, which is what a stock
-/// driver (psql, libpq, psycopg, a JDBC driver) dials — so this asserts the
-/// first and then opens the second, and every case below drives the bytes of a
-/// real session over a real socket.
+/// The pair published is the cluster's CONFIGURED port on the host its data
+/// plane is served at, which is the value AWS reports and not the port this
+/// process happened to bind — so it is resolved here rather than dialled as a
+/// socket. The socket the core bound for the cluster answers the same handler
+/// and is driven over a real TCP connection by
+/// [`crate::cluster_endpoint_dialable_from_another_process`].
 async fn dial_published(case: &str, emulator: &Emulator, host: &str, port: u16) -> Client {
     assert_eq!(
         host, LOOPBACK,
         "case {case}: the published endpoint must be this machine's loopback address, got \
          {host:?}"
     );
-    assert!(
-        published_plane(emulator, host, port).is_some(),
-        "case {case}: the published endpoint {host}:{port} must be an address a client inside \
-         this emulator resolves"
-    );
-    // The host is this emulator's own loopback interface, which the assertion
-    // above pins, so the pair dialled is the published one with its address
-    // written as the loopback literal it is.
-    let conn = TcpStream::connect(("127.0.0.1", port))
+    let dialed = published_plane(emulator, host, port).unwrap_or_else(|| {
+        panic!(
+            "case {case}: the published endpoint {host}:{port} must be an address this emulator \
+             answers at"
+        )
+    });
+    let conn = ::service_common::dialable_data_planes::DialablePlane::dial(&*dialed.plane, None)
         .await
         .unwrap_or_else(|error| {
             panic!(
-                "case {case}: the published endpoint {host}:{port} must accept a TCP connection, \
-                 got {error}"
+                "case {case}: the published endpoint {host}:{port} must accept a connection, got \
+                 {error}"
             )
         });
     Box::new(conn)
@@ -1288,7 +1296,53 @@ pub(crate) async fn postgres_login(
     password: &str,
     database: Option<&str>,
 ) -> Result<PostgresSession, Refusal> {
-    let mut conn: Client = dial_published(case, emulator, address, port).await;
+    let conn: Client = dial_published(case, emulator, address, port).await;
+    postgres_login_on(conn, case, transport, user, password, database).await
+}
+
+/// [`postgres_login`] over a REAL TCP connection to `host`:`port`, the way a
+/// client in another process opens one — the socket the core bound for a
+/// cluster's data plane ([`served_endpoint`]).
+///
+/// The published port is the cluster's own configuration and the core owns the
+/// port IT binds, so the two differ; what is asserted about the published value
+/// is in [`crate::cluster_configured_port`], and what is driven here is the
+/// engine answering a driver's bytes over a socket.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn postgres_login_over_socket(
+    case: &str,
+    host: &str,
+    port: u16,
+    transport: Transport,
+    user: &str,
+    password: &str,
+    database: Option<&str>,
+) -> Result<PostgresSession, Refusal> {
+    assert_eq!(
+        host, LOOPBACK,
+        "case {case}: the cluster must be served on this machine's loopback address, got {host:?}"
+    );
+    // The host is this emulator's own loopback interface, which the assertion
+    // above pins, so the pair dialled is the one passed in.
+    let conn = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case}: {host}:{port} must accept a TCP connection, got {error}")
+        });
+    postgres_login_on(Box::new(conn), case, transport, user, password, database).await
+}
+
+/// The PostgreSQL startup exchange on a connection already open: the optional
+/// in-band TLS upgrade, the startup message, the cleartext-password answer and
+/// the parameters the server reports.
+async fn postgres_login_on(
+    mut conn: Client,
+    case: &str,
+    transport: Transport,
+    user: &str,
+    password: &str,
+    database: Option<&str>,
+) -> Result<PostgresSession, Refusal> {
     if transport == Transport::Tls {
         let mut request = Vec::new();
         request.extend_from_slice(&8i32.to_be_bytes());

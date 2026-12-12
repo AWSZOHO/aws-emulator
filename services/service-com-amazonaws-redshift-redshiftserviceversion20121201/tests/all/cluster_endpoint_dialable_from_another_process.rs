@@ -1,25 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The pair a cluster PUBLISHES, dialled the way a client in another process
-//! dials it: a plain TCP connection to exactly the `Endpoint.Address` and
-//! `Endpoint.Port` the control plane answered with.
+//! A cluster's database dialled the way a client in ANOTHER PROCESS dials it: a
+//! plain TCP connection to the socket this emulator serves that cluster on, with
+//! nothing but the protocol's own bytes over it.
 //!
-//! The rule under test: **whatever `Cluster$Endpoint.Address` and
-//! `Cluster$Endpoint.Port` a cluster publishes is a pair this emulator is BOUND
-//! on and serves the PostgreSQL wire at — so a client that reads only the
-//! control plane's answer completes a startup there and runs SQL, with the
-//! cluster's admin credential and with a `GetClusterCredentials` mint, and a
-//! cluster publishes no pair while nothing is bound on it.** `Endpoint$Address`
-//! is "The DNS address of the Cluster" and `Endpoint$Port` "The port that the
-//! database engine is listening on" (`smithy_query(query="shape",
-//! shape="Endpoint")`), and the only thing a client can do with that pair is
-//! dial it.
+//! The rule under test: **a serving cluster's database answers a PostgreSQL
+//! session over a real socket on the host it publishes in `Cluster$Endpoint` —
+//! with the cluster's admin credential and with a `GetClusterCredentials` mint —
+//! while the endpoint it publishes carries the port the cluster is CONFIGURED
+//! on; a cluster that is not serving publishes no endpoint at all, and the
+//! socket of a deleted cluster stops answering.** `Endpoint$Address` is "The DNS
+//! address of the Cluster" and `Endpoint$Port` "The port that the database
+//! engine is listening on" (`smithy_query(query="shape", shape="Endpoint")`), and
+//! the engine a client reaches is the one the cluster was configured for — so
+//! the published port is the cluster's own configuration
+//! (`CreateCluster$Port`, "Default: 5439"), whose whole rule
+//! [`crate::cluster_configured_port`] owns, while the core owns the port range
+//! the listeners IT binds live in.
 //!
 //! Where the sibling suite [`crate::cluster_engine_endpoint`] is about WHAT the
-//! session answers, this one is about the pair being REACHABLE at all: every
-//! case here takes the address and the port out of the `DescribeClusters` answer
-//! and opens a socket to them, with nothing else to go on — which is what every
-//! driver (psql, libpq, psycopg, JDBC) has.
+//! session answers, this one is about the engine being reachable over a socket
+//! at all — which is what every driver (psql, libpq, psycopg, JDBC) opens.
 //!
 //! The rows differ along what the rule generalises over: the cluster's shape
 //! (single-node and multi-node), the port its configuration names (none, each
@@ -32,8 +33,8 @@ use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 use tokio::net::TcpStream;
 
 use crate::cluster_engine_endpoint::{
-    available_cluster, endpoint_of, postgres_login, served_endpoint, Transport, MASTER_PASSWORD,
-    MASTER_USER,
+    available_cluster, endpoint_of, postgres_login_over_socket, served_endpoint, Transport,
+    MASTER_PASSWORD, MASTER_USER,
 };
 use crate::cluster_lifecycle::{Emulator, POLL_INTERVAL};
 
@@ -43,8 +44,8 @@ use crate::cluster_lifecycle::{Emulator, POLL_INTERVAL};
 /// than on a clock.
 const WAIT_DEADLINE: Duration = Duration::from_secs(120);
 
-/// One row: the cluster the case creates, how its session is opened, and the
-/// database that session asks for.
+/// One row: the cluster the case creates, how its session is opened, the
+/// database that session asks for, and the port the cluster is configured on.
 struct Row {
     case: &'static str,
     identifier: &'static str,
@@ -52,6 +53,9 @@ struct Row {
     params: Vec<(&'static str, &'static str)>,
     transport: Transport,
     database: &'static str,
+    /// The port the row's create configures, which is the port the cluster must
+    /// publish.
+    port: u16,
 }
 
 /// The rows: a cluster on the documented default port and one on each published
@@ -65,6 +69,7 @@ fn rows() -> Vec<Row> {
             params: vec![("ClusterType", "single-node")],
             transport: Transport::Plaintext,
             database: state::DEFAULT_DB_NAME,
+            port: u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
         },
         Row {
             case: "a single-node cluster on the first published band, TLS negotiated in band",
@@ -72,6 +77,7 @@ fn rows() -> Vec<Row> {
             params: vec![("ClusterType", "single-node"), ("Port", "5431")],
             transport: Transport::Tls,
             database: state::DEFAULT_DB_NAME,
+            port: 5431,
         },
         Row {
             case: "a multi-node cluster on the second published band, dialled in the clear",
@@ -83,6 +89,7 @@ fn rows() -> Vec<Row> {
             ],
             transport: Transport::Plaintext,
             database: state::DEFAULT_DB_NAME,
+            port: 8215,
         },
         Row {
             case: "a cluster created with a database of its own, TLS negotiated in band",
@@ -90,52 +97,56 @@ fn rows() -> Vec<Row> {
             params: vec![("ClusterType", "single-node"), ("DBName", "warehouse")],
             transport: Transport::Tls,
             database: "warehouse",
+            port: u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
         },
     ]
 }
 
-/// RULE: the pair a serving cluster publishes is the pair its database listener
-/// is bound on, a plain TCP connection to it is accepted, and a session opened
-/// there with the cluster's admin credential round-trips SQL.
+/// RULE: a serving cluster publishes the host it is served at and the port it is
+/// configured on, and its database answers a plain TCP session on that host —
+/// round-tripping SQL under the cluster's admin credential.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_published_pair_accepts_a_tcp_session_from_a_client_that_only_read_the_control_plane() {
+async fn the_cluster_database_accepts_a_tcp_session_on_the_host_the_control_plane_published() {
     let emulator = Emulator::new();
     for row in rows() {
         let case = row.case;
         let described = available_cluster(&emulator, row.identifier, &row.params).await;
-        // Everything this case has to go on: the two values the control plane
-        // answered with.
+        // What the control plane answered with: the host the cluster is served
+        // at, and the port it is configured on.
         let (address, port) = endpoint_of(case, &described);
+        assert_eq!(
+            port, row.port,
+            "case {case}: expected the cluster to publish the port it is configured on ({}), got \
+             {port}",
+            row.port
+        );
 
-        // They are the pair the core bound this cluster's listener on, so the
-        // cluster announces no address nothing answers at.
+        // Where the core bound this cluster's listener: the same host, and the
+        // port the core assigned, which is the socket a client outside this
+        // process opens.
         let (served_address, served_port) = served_endpoint(&emulator, row.identifier);
         assert_eq!(
-            (address.as_str(), port),
-            (served_address.as_str(), served_port),
-            "case {case}: expected the published pair to be the one the cluster's listener is \
-             bound on ({served_address}:{served_port}), got {address}:{port}"
+            address, served_address,
+            "case {case}: expected the cluster to publish the host it is served at \
+             ({served_address}), got {address}"
         );
 
         // A bare TCP connect completes — the step every one of these clients
-        // takes first, and the one that was refused. The pair dialled is the
-        // published one: the port is the published port and the address is
-        // written as the loopback literal the assertion above pinned it to.
-        let probe = TcpStream::connect(("127.0.0.1", port)).await;
+        // takes first.
+        let probe = TcpStream::connect(("127.0.0.1", served_port)).await;
         assert!(
             probe.is_ok(),
-            "case {case}: expected a TCP connection to the published {address}:{port} to be \
+            "case {case}: expected a TCP connection to {served_address}:{served_port} to be \
              accepted, got {:?}",
             probe.err()
         );
         drop(probe);
 
         // And the wire behind it is the cluster's own database.
-        let mut session = postgres_login(
+        let mut session = postgres_login_over_socket(
             case,
-            &emulator,
-            &address,
-            port,
+            &served_address,
+            served_port,
             row.transport,
             MASTER_USER,
             MASTER_PASSWORD,
@@ -144,8 +155,8 @@ async fn the_published_pair_accepts_a_tcp_session_from_a_client_that_only_read_t
         .await
         .unwrap_or_else(|refusal| {
             panic!(
-                "case {case}: the admin credential must be admitted at the published \
-                 {address}:{port}, got {refusal:?}"
+                "case {case}: the admin credential must be admitted at \
+                 {served_address}:{served_port}, got {refusal:?}"
             )
         });
         for statement in [
@@ -179,21 +190,21 @@ async fn the_published_pair_accepts_a_tcp_session_from_a_client_that_only_read_t
     }
 }
 
-/// RULE: a credential `GetClusterCredentials` minted for the cluster logs on at
-/// the pair the cluster published, while the same credential's password
+/// RULE: a credential `GetClusterCredentials` minted for the cluster logs on
+/// over a socket to the cluster's database, while the same credential's password
 /// presented for ANOTHER minted user is refused as an IAM authentication —
 /// `invalid_authorization_specification` (28000), naming the user that was
 /// presented.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_minted_credential_logs_on_at_the_published_pair_and_a_cross_wired_one_does_not() {
+async fn a_minted_credential_logs_on_over_the_socket_and_a_cross_wired_one_does_not() {
     let emulator = Emulator::new();
-    let described = available_cluster(
+    available_cluster(
         &emulator,
         "dialable-credentials",
         &[("ClusterType", "single-node")],
     )
     .await;
-    let (address, port) = endpoint_of("credentials", &described);
+    let (address, port) = served_endpoint(&emulator, "dialable-credentials");
 
     // Two mints of the same cluster's database, for two different database
     // users, so each is a credential the cluster itself issued and neither is
@@ -229,12 +240,10 @@ async fn a_minted_credential_logs_on_at_the_published_pair_and_a_cross_wired_one
         minted.push((case, user, password));
     }
 
-    // Each mint logs on at the published pair and is the database user it stands
-    // for.
+    // Each mint logs on over the socket and is the database user it stands for.
     for (case, user, password) in &minted {
-        let mut session = postgres_login(
+        let mut session = postgres_login_over_socket(
             case,
-            &emulator,
             &address,
             port,
             Transport::Tls,
@@ -275,9 +284,8 @@ async fn a_minted_credential_logs_on_at_the_published_pair_and_a_cross_wired_one
         ("the first user with the second's password", first_user, second_password),
         ("the second user with the first's password", second_user, first_password),
     ] {
-        let refusal = postgres_login(
+        let refusal = postgres_login_over_socket(
             case,
-            &emulator,
             &address,
             port,
             Transport::Tls,
@@ -301,11 +309,11 @@ async fn a_minted_credential_logs_on_at_the_published_pair_and_a_cross_wired_one
     }
 }
 
-/// RULE: a pair is published only while it is bound — a cluster that is still
-/// being provisioned publishes none, and the pair a deleted cluster published
-/// stops accepting connections.
+/// RULE: a cluster publishes an endpoint only while it has one — a cluster that
+/// is still being provisioned publishes none, and the socket a deleted cluster
+/// was served on stops accepting connections.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_pair_is_published_that_is_not_bound() {
+async fn no_endpoint_is_published_that_is_not_served() {
     let emulator = Emulator::new();
     let created = emulator
         .call(
@@ -327,7 +335,7 @@ async fn no_pair_is_published_that_is_not_bound() {
     assert_eq!(
         (created.text("Address"), created.text("Port")),
         (None, None),
-        "case creating: a cluster that is not serving publishes no pair to dial, got {:?}:{:?}",
+        "case creating: a cluster that is not serving publishes no endpoint, got {:?}:{:?}",
         created.text("Address"),
         created.text("Port")
     );
@@ -347,10 +355,20 @@ async fn no_pair_is_published_that_is_not_bound() {
         )
         .await;
     let (address, port) = endpoint_of("available", &described);
-    let probe = TcpStream::connect(("127.0.0.1", port)).await;
+    assert_eq!(
+        port,
+        u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
+        "case available: expected the cluster to publish its configured port, got {port}"
+    );
+    let (served_address, served_port) = served_endpoint(&emulator, "dialable-lifecycle");
+    assert_eq!(
+        address, served_address,
+        "case available: expected the published host to be the one it is served at, got {address}"
+    );
+    let probe = TcpStream::connect(("127.0.0.1", served_port)).await;
     assert!(
         probe.is_ok(),
-        "case available: expected the published {address}:{port} to be accepted, got {:?}",
+        "case available: expected {served_address}:{served_port} to be accepted, got {:?}",
         probe.err()
     );
     drop(probe);
@@ -369,18 +387,17 @@ async fn no_pair_is_published_that_is_not_bound() {
         "case delete: expected the delete to be served, got {} with body {}",
         deleted.status, deleted.body
     );
-    // The port closes with the cluster. Waited for as a CONDITION — the socket
+    // The socket closes with the cluster. Waited for as a CONDITION — the socket
     // refusing a connection — rather than for a fixed time.
     let deadline = Instant::now() + WAIT_DEADLINE;
     loop {
-        // The published pair, which the delete closes.
-        if TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+        if TcpStream::connect(("127.0.0.1", served_port)).await.is_err() {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "case delete: expected the pair {address}:{port} the deleted cluster published to \
-             stop accepting connections"
+            "case delete: expected the socket {served_address}:{served_port} the deleted cluster \
+             was served on to stop accepting connections"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }

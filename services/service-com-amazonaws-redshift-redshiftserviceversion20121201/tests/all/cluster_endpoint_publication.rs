@@ -9,18 +9,17 @@
 //! address a client connects to, the port its database is listening on and the
 //! VPC interface endpoint it is reached through.** That is what stops a client
 //! which polls `DescribeClusters` and connects as soon as an endpoint appears
-//! from dialling a cluster that is not up yet — and what it then dials is the
-//! socket this emulator serves that cluster's database on, which
-//! [`crate::cluster_engine_endpoint`] opens a session against.
+//! from dialling a cluster that is not up yet — and what it then reaches is the
+//! cluster's own database, which [`crate::cluster_engine_endpoint`] opens a
+//! session against.
 //!
-//! The address AND the port are the LISTENER's own — the core owns the
-//! interface and the port range its listeners are bound in — because
-//! `Endpoint$Port` is "the port that the database engine is listening on" and a
-//! client dials exactly the pair it reads: so the endpoint is proved by dialling
-//! what was published, not by recomputing it. The port the cluster was
-//! CONFIGURED with (the `Port` the create named, or the documented default) is
-//! the cluster's configuration and is checked where the service reports it, in
-//! [`crate::cluster_configured_port`].
+//! The PORT published is the one the cluster is CONFIGURED on — `Endpoint$Port`
+//! is "the port that the database engine is listening on" and the engine a
+//! client reaches is the one the cluster was configured for, so the `Port` the
+//! create named or the documented default; [`crate::cluster_configured_port`]
+//! owns that value's whole rule. The ADDRESS is the host this emulator serves
+//! the cluster's data plane at, which the core picks when it opens the
+//! listener.
 //!
 //! Every row drives a real HTTP request through the same `MultiServiceRouter` the
 //! production router builds (the harness is shared with
@@ -59,6 +58,10 @@ struct Row {
     identifier: &'static str,
     /// The members beyond the three required ones.
     params: Vec<(&'static str, &'static str)>,
+    /// The port the row's create configures the cluster on, which is the port
+    /// that cluster must publish: the `Port` the create names, or the documented
+    /// default when it names none.
+    port: u16,
     /// The Availability Zone its endpoint's network interface must be in, or
     /// `None` where the service chooses the zone.
     zone: Option<&'static str>,
@@ -73,6 +76,7 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
             case: "a single-node cluster on the default port",
             identifier: "endpoint-default",
             params: vec![("ClusterType", "single-node")],
+            port: u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
             zone: None,
         },
         Row {
@@ -83,6 +87,7 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
                 ("NumberOfNodes", "2"),
                 ("Port", "5455"),
             ],
+            port: 5455,
             zone: None,
         },
         Row {
@@ -93,6 +98,7 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
                 ("Port", "8192"),
                 ("AvailabilityZone", "us-west-2c"),
             ],
+            port: 8192,
             zone: Some("us-west-2c"),
         },
     ];
@@ -166,10 +172,9 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
             row.case,
             serving.text("ClusterStatus")
         );
-        // The address and the port a cluster publishes are the ones this
-        // emulator SERVES its database on — the core binds that listener, owns
-        // its interface and assigns its port — so the pair a client reads is
-        // the pair it can dial.
+        // The address a cluster publishes is the host this emulator SERVES its
+        // database at — the core binds that listener and owns its interface —
+        // and the port is the one the cluster is configured on.
         assert_eq!(
             serving.text("Address").as_deref(),
             Some("127.0.0.1"),
@@ -186,27 +191,25 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
                     row.case, serving.body
                 )
             });
-        let (served_address, served_port) =
+        let (served_address, _served_port) =
             crate::cluster_engine_endpoint::served_endpoint(&emulator, row.identifier);
         assert_eq!(
-            (serving.text("Address"), port),
-            (Some(served_address.clone()), served_port),
-            "case {}: expected the cluster to publish the pair its listener is bound on \
-             ({served_address}:{served_port}), got {:?}:{port}",
+            serving.text("Address"),
+            Some(served_address.clone()),
+            "case {}: expected the cluster to publish the host it is served at \
+             ({served_address}), got {:?}",
             row.case,
             serving.text("Address")
+        );
+        assert_eq!(
+            port, row.port,
+            "case {}: expected the cluster to publish the port it is configured on ({}), got \
+             {port}",
+            row.case, row.port
         );
         // A client of this emulator can open a connection there, which is what
         // publishing an endpoint promises; what the engine answers on it is
         // [`crate::cluster_engine_endpoint`]'s subject.
-        let connected = ::tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
-        assert!(
-            connected.is_ok(),
-            "case {}: expected the published endpoint 127.0.0.1:{port} to accept a connection, \
-             got {:?}",
-            row.case,
-            connected.err()
-        );
         let dialled = crate::cluster_engine_endpoint::published_plane(&emulator, "127.0.0.1", port);
         assert!(
             dialled.is_some(),

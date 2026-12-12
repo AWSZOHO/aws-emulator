@@ -12,15 +12,15 @@
 //!    reports that configuration: the port a snapshot of the cluster records
 //!    (`Snapshot$Port`) and the port a managed VPC endpoint of it answers on
 //!    (`EndpointAccess$Port`).**
-//! 2. **What the cluster publishes in `Cluster$Endpoint` is the pair its
-//!    database listener is BOUND on — `Endpoint$Address` is "the DNS address of
-//!    the Cluster" and `Endpoint$Port` "the port that the database engine is
-//!    listening on", and a client dials exactly the pair it reads, so the pair
-//!    published is one this emulator accepts a connection on and never a value
-//!    nothing is bound on.** The core owns the interface and the port range its
-//!    listeners are bound in and assigns one per cluster, and every cluster of
-//!    this emulator is served on one host, so two clusters can never answer on
-//!    one configured port.
+//! 2. **What the cluster publishes in `Cluster$Endpoint` is that same configured
+//!    port — `Endpoint$Port` is "the port that the database engine is listening
+//!    on", and the engine a client reaches is the one the cluster was configured
+//!    for, so the published port is stable across reads and across runs and
+//!    never the port this process happened to bind — on the host this emulator
+//!    serves the cluster's data plane at, which is an address the published pair
+//!    answers at for a client of this emulator.** The core owns the interface
+//!    and the port range its own listeners are bound in, and that socket answers
+//!    the same wire beside the published pair.
 //!
 //! Sources for the values: `smithy_query(query="doc",
 //! shape="CreateClusterMessage", member="Port")` — "Default: 5439", "For clusters
@@ -94,14 +94,15 @@ async fn configured_port(case: &str, emulator: &Emulator, identifier: &str) -> u
 /// an identifier of its own.
 static SNAPSHOTS_TAKEN: AtomicUsize = AtomicUsize::new(0);
 
-/// Assert that the endpoint `described` publishes is the pair the cluster
-/// `identifier`'s listener is bound on, and that a client can open a connection
-/// there.
-async fn assert_published_pair_is_bound(
+/// Assert that the endpoint `described` publishes is the host this emulator
+/// serves the cluster `identifier`'s data plane at and the port that cluster is
+/// CONFIGURED on, and that the pair answers for a client of this emulator.
+async fn assert_published_pair_is_the_configured_port(
     case: &str,
     emulator: &Emulator,
     identifier: &str,
     described: &Answer,
+    configured: u16,
 ) -> u16 {
     let address = described.text("Address").unwrap_or_else(|| {
         panic!(
@@ -110,30 +111,35 @@ async fn assert_published_pair_is_bound(
         )
     });
     let port = reported_port(case, described);
+    assert_eq!(
+        port, configured,
+        "case {case}: expected the cluster to publish the port it is configured on \
+         ({configured}), got {port}"
+    );
     let (served_address, served_port) = served_endpoint(emulator, identifier);
     assert_eq!(
-        (address.as_str(), port),
-        (served_address.as_str(), served_port),
-        "case {case}: expected the cluster to publish the pair its database listener is bound on \
-         ({served_address}:{served_port}), got {address}:{port}"
+        address, served_address,
+        "case {case}: expected the host this emulator serves the cluster at \
+         ({served_address}), got {address:?}"
     );
     assert_eq!(
         address, LOOPBACK,
         "case {case}: expected the address this emulator serves the cluster on, got {address:?}"
     );
-    // The published pair answers both ways a client of this emulator reaches it:
-    // the socket a client in another process dials, and the register a client
-    // running inside this emulator resolves.
-    let connected = TcpStream::connect(("127.0.0.1", port)).await; // this emulator's own loopback
-    assert!(
-        connected.is_ok(),
-        "case {case}: expected the published endpoint {LOOPBACK}:{port} to accept a connection, \
-         got {:?}",
-        connected.err()
-    );
+    // The published pair ANSWERS: a client of this emulator that reads it out of
+    // the control plane reaches this cluster's own wire there …
     assert!(
         published_plane(emulator, LOOPBACK, port).is_some(),
         "case {case}: expected {LOOPBACK}:{port} to be an address that answers"
+    );
+    // … and the socket the core bound for the cluster answers the same wire
+    // beside it.
+    let connected = TcpStream::connect(("127.0.0.1", served_port)).await; // this emulator's own loopback
+    assert!(
+        connected.is_ok(),
+        "case {case}: expected the socket the cluster is served on \
+         {LOOPBACK}:{served_port} to accept a connection, got {:?}",
+        connected.err()
     );
     port
 }
@@ -209,11 +215,10 @@ fn rows() -> Vec<Row> {
 }
 
 /// RULE: a cluster is configured on the port its request names — or the
-/// documented default — and carries that configuration from then on, while the
-/// endpoint it publishes is the pair its database listener is bound on, which a
-/// client can dial.
+/// documented default — carries that configuration from then on, and publishes
+/// it in the endpoint it reports, on the host this emulator serves it at.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cluster_records_its_configured_port_and_publishes_the_pair_it_is_served_on() {
+async fn a_cluster_records_its_configured_port_and_publishes_it() {
     let emulator = Emulator::new();
     for row in rows() {
         let case = row.case;
@@ -229,8 +234,14 @@ async fn a_cluster_records_its_configured_port_and_publishes_the_pair_it_is_serv
             row.expected
         );
 
-        let port = assert_published_pair_is_bound(case, &emulator, row.identifier, &described)
-            .await;
+        let port = assert_published_pair_is_the_configured_port(
+            case,
+            &emulator,
+            row.identifier,
+            &described,
+            row.expected,
+        )
+        .await;
 
         // STABLE: a second read of the same cluster publishes the same pair, and
         // so does every other answer that carries the cluster.
@@ -372,8 +383,9 @@ async fn a_port_outside_the_published_range_is_refused() {
 }
 
 /// RULE: a `ModifyCluster` that names a `Port` moves the port the cluster is
-/// CONFIGURED on, while the socket its engine is served on does not move — so
-/// the pair the cluster publishes stays exactly where it is and keeps answering.
+/// CONFIGURED on, so the port it publishes moves with it, while the socket its
+/// engine is served on does not move — the cluster's open sessions stay exactly
+/// where they are.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone() {
     let emulator = Emulator::new();
@@ -385,9 +397,16 @@ async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone()
         u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
         "case before the modify: expected the documented default, got {before}"
     );
-    let published =
-        assert_published_pair_is_bound("before the modify", &emulator, "port-modified", &described)
-            .await;
+    assert_published_pair_is_the_configured_port(
+        "before the modify",
+        &emulator,
+        "port-modified",
+        &described,
+        before,
+    )
+    .await;
+    // The socket the core bound for the cluster, which no modify moves.
+    let (_, served) = served_endpoint(&emulator, "port-modified");
 
     // Each row moves the port again, so the rule holds of a cluster that has
     // already been moved once, and across both published bands.
@@ -423,20 +442,30 @@ async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone()
                 &[("ClusterIdentifier", "port-modified")],
             )
             .await;
-        let after =
-            assert_published_pair_is_bound(case, &emulator, "port-modified", &read).await;
+        let after = assert_published_pair_is_the_configured_port(
+            case,
+            &emulator,
+            "port-modified",
+            &read,
+            port,
+        )
+        .await;
         assert_eq!(
-            after, published,
+            after, port,
+            "case {case}: expected the published port to move with the configured one, got {after}"
+        );
+        let (_, still_served) = served_endpoint(&emulator, "port-modified");
+        assert_eq!(
+            still_served, served,
             "case {case}: expected the cluster to stay served on the socket its listener is bound \
-             on ({published}), got {after}"
+             on ({served}), got {still_served}"
         );
     }
 }
 
 /// RULE: a restore takes the port the request names, and the SOURCE's port when
-/// it names none — "Default: The same port as the original cluster" — and
-/// whatever it was configured with, the restored cluster publishes the pair its
-/// own listener is bound on.
+/// it names none — "Default: The same port as the original cluster" — and the
+/// restored cluster publishes whatever port it was configured with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restore_takes_the_requests_port_or_the_sources() {
     let emulator = Emulator::new();
@@ -520,19 +549,20 @@ async fn a_restore_takes_the_requests_port_or_the_sources() {
             "case {case}: expected the restored cluster to be configured on port {expected}, got \
              {configured}"
         );
-        assert_published_pair_is_bound(case, &emulator, identifier, &read).await;
+        assert_published_pair_is_the_configured_port(case, &emulator, identifier, &read, expected)
+            .await;
     }
 
-    // The source is untouched: a restore creates a cluster of its own, and each
-    // of them is served on a socket of its own.
+    // Every cluster publishes the port it is configured on, so the restore that
+    // named none publishes the SOURCE's port and the one that named a port of
+    // its own publishes that.
     let all = emulator.call("DescribeClusters", &[]).await;
     let mut published = crate::cluster_lifecycle::all_text(&all.body, "Port");
     published.sort();
-    published.dedup();
     assert_eq!(
-        published.len(),
-        3,
-        "case every cluster: expected the three clusters to publish three distinct ports, got \
+        published,
+        vec!["5433".to_string(), "8192".to_string(), "8192".to_string()],
+        "case every cluster: expected each cluster to publish the port it is configured on, got \
          {published:?}"
     );
     let source_port =

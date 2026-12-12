@@ -126,13 +126,15 @@ async fn a_pause_of_a_running_cluster_suspends_it_at_the_due_instant() {
             "case {case}: expected the paused cluster back, got {:?}",
             paused.text("ClusterIdentifier")
         );
-        // The span is never zero, so the caller of the pause sees the change
-        // being applied rather than a cluster that is already suspended.
+        // The span is never zero, so the caller of the pause sees the
+        // suspension being applied rather than a cluster that is already
+        // suspended — in the state a pause has of its own, which is what a
+        // client waiting for a pause keys on.
         assert_eq!(
             paused.text("ClusterStatus").as_deref(),
-            Some(state::STATUS_MODIFYING),
+            Some(state::STATUS_PAUSING),
             "case {case}: expected ClusterStatus={:?} while the pause is applied, got {:?}",
-            state::STATUS_MODIFYING,
+            state::STATUS_PAUSING,
             paused.text("ClusterStatus")
         );
         assert_eq!(
