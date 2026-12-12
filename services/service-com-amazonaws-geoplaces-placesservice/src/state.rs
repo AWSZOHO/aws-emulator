@@ -341,45 +341,59 @@ pub const AUTOCOMPLETE_DEFAULT_MAX_RESULTS: i32 = 5;
 /// `AutocompleteResultItemList` output (`len 0..20`).
 pub const AUTOCOMPLETE_MAX_RESULTS_CEILING: i32 = 20;
 
-/// One operation's `MaxResults` contract: the default its request shape documents
-/// and the inclusive maximum its modeled `range` declares.
+/// One limit member's contract: the member a refusal names, the default its
+/// request shape documents and the inclusive maximum its modeled `range`
+/// declares.
 ///
-/// Both halves of that contract are served from the same pair — [`check`] refuses
-/// a value outside `1..=ceiling`, and [`page_size`] sizes the page a request is
-/// answered at — so an operation states its default and its ceiling once and
-/// cannot validate against one bound while sizing a page by another.
+/// Both halves of that contract are served from the same triple — [`check`]
+/// refuses a value outside `1..=ceiling`, and [`page_size`] sizes the answer a
+/// request is served — so a limit member states its name, its default and its
+/// ceiling once and cannot validate against one bound while sizing by another.
 ///
-/// [`check`]: MaxResultsRule::check
-/// [`page_size`]: MaxResultsRule::page_size
+/// [`check`]: LimitMemberRule::check
+/// [`page_size`]: LimitMemberRule::page_size
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MaxResultsRule {
-    /// What a request that names no `MaxResults` is served, from the member's
+pub struct LimitMemberRule {
+    /// The input member this limit is read from, which is also the field a
+    /// refusal of an out-of-range value names.
+    member: &'static str,
+    /// What a request that names no limit is served, from the member's
     /// documented "Default value".
     default: i32,
     /// The inclusive maximum of the member's modeled `range`.
     ceiling: i32,
 }
 
-impl MaxResultsRule {
-    /// The rule of an operation documenting `default` and modeling `1..=ceiling`.
-    const fn new(default: i32, ceiling: i32) -> Self {
-        Self { default, ceiling }
+impl LimitMemberRule {
+    /// The rule of a limit member named `member`, documenting `default` and
+    /// modeling `1..=ceiling`.
+    const fn new(member: &'static str, default: i32, ceiling: i32) -> Self {
+        Self {
+            member,
+            default,
+            ceiling,
+        }
     }
 
-    /// Refuse a `MaxResults` outside `1..=ceiling`, the modeled `range` of the
-    /// operation being served: an operation's own ceiling is part of its contract
-    /// (Autocomplete's is 20 where its siblings' is 100), so each one is held to
-    /// the range its own model declares — whether or not the boundary validator
+    /// The rule of one operation's `MaxResults` member.
+    const fn max_results(default: i32, ceiling: i32) -> Self {
+        Self::new("MaxResults", default, ceiling)
+    }
+
+    /// Refuse a limit outside `1..=ceiling`, the modeled `range` of the member
+    /// being read: a member's own ceiling is part of its contract (Autocomplete's
+    /// `MaxResults` is 20 where its siblings' is 100), so each one is held to the
+    /// range its own model declares — whether or not the boundary validator
     /// caught it first, so an in-process caller gets the same answer as a client.
-    pub fn check(self, max_results: Option<i32>) -> Result<(), ValidationException> {
-        let Some(requested) = max_results else {
+    pub fn check(self, requested: Option<i32>) -> Result<(), ValidationException> {
+        let Some(requested) = requested else {
             return Ok(());
         };
         let broken = if requested < 1 {
-            Some(must_not_be_less_than("MaxResults", "1"))
+            Some(must_not_be_less_than(self.member, "1"))
         } else if requested > self.ceiling {
             Some(must_not_be_greater_than(
-                "MaxResults",
+                self.member,
                 &self.ceiling.to_string(),
             ))
         } else {
@@ -388,47 +402,49 @@ impl MaxResultsRule {
         match broken {
             Some(message) => Err(validation_exception(
                 REASON_FIELD_VALIDATION_FAILED,
-                "MaxResults",
+                self.member,
                 message,
             )),
             None => Ok(()),
         }
     }
 
-    /// How many results one request is served: the `MaxResults` the caller named,
-    /// this operation's documented default when the caller named none, held inside
-    /// the modeled `1..=ceiling`. The clamp is what keeps a page inside the bound
-    /// [`check`](MaxResultsRule::check) refuses outside of, for a caller that
+    /// How many items one request is served: the limit the caller named, this
+    /// member's documented default when the caller named none, held inside the
+    /// modeled `1..=ceiling`. The clamp is what keeps an answer inside the bound
+    /// [`check`](LimitMemberRule::check) refuses outside of, for a caller that
     /// reached a handler without passing it.
-    pub fn page_size(self, max_results: Option<i32>) -> usize {
-        max_results.unwrap_or(self.default).clamp(1, self.ceiling) as usize
+    pub fn page_size(self, requested: Option<i32>) -> usize {
+        requested.unwrap_or(self.default).clamp(1, self.ceiling) as usize
     }
 }
 
 /// Autocomplete's `MaxResults` rule ("Default value: 5", `range 1..20`).
-pub const AUTOCOMPLETE_MAX_RESULTS: MaxResultsRule =
-    MaxResultsRule::new(AUTOCOMPLETE_DEFAULT_MAX_RESULTS, AUTOCOMPLETE_MAX_RESULTS_CEILING);
+pub const AUTOCOMPLETE_MAX_RESULTS: LimitMemberRule = LimitMemberRule::max_results(
+    AUTOCOMPLETE_DEFAULT_MAX_RESULTS,
+    AUTOCOMPLETE_MAX_RESULTS_CEILING,
+);
 
 /// Geocode's `MaxResults` rule ("Default value: 20", `range 1..100`).
-pub const GEOCODE_MAX_RESULTS: MaxResultsRule =
-    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+pub const GEOCODE_MAX_RESULTS: LimitMemberRule =
+    LimitMemberRule::max_results(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
 
 /// ReverseGeocode's `MaxResults` rule ("Default value: 1", `range 1..100`): the
 /// one operation of the group whose default is not its siblings'.
-pub const REVERSE_GEOCODE_MAX_RESULTS: MaxResultsRule =
-    MaxResultsRule::new(DEFAULT_REVERSE_MAX_RESULTS, MAX_RESULTS_CEILING);
+pub const REVERSE_GEOCODE_MAX_RESULTS: LimitMemberRule =
+    LimitMemberRule::max_results(DEFAULT_REVERSE_MAX_RESULTS, MAX_RESULTS_CEILING);
 
 /// SearchNearby's `MaxResults` rule ("Default value: 20", `range 1..100`).
-pub const SEARCH_NEARBY_MAX_RESULTS: MaxResultsRule =
-    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+pub const SEARCH_NEARBY_MAX_RESULTS: LimitMemberRule =
+    LimitMemberRule::max_results(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
 
 /// SearchText's `MaxResults` rule ("Default value: 20", `range 1..100`).
-pub const SEARCH_TEXT_MAX_RESULTS: MaxResultsRule =
-    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+pub const SEARCH_TEXT_MAX_RESULTS: LimitMemberRule =
+    LimitMemberRule::max_results(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
 
 /// Suggest's `MaxResults` rule ("Default value: 20", `range 1..100`).
-pub const SUGGEST_MAX_RESULTS: MaxResultsRule =
-    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+pub const SUGGEST_MAX_RESULTS: LimitMemberRule =
+    LimitMemberRule::max_results(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
 
 /// The inclusive bounds of the modeled `QueryRadius` (`DistanceMeters`,
 /// `range 1..21000000`) on ReverseGeocode and SearchNearby.
@@ -444,6 +460,15 @@ pub const QUERY_RADIUS_MAX: i64 = 21_000_000;
 /// asks for no narrower bound is answered with as many refinements as the modeled
 /// list carries.
 pub const QUERY_REFINEMENTS_CEILING: i32 = 10;
+
+/// Suggest's `MaxQueryRefinements` rule (no documented default, so the modeled
+/// ceiling is also what an absent member is served, `range 1..10`): the same
+/// limit-member contract as a `MaxResults`, named after the member it reads.
+pub const SUGGEST_MAX_QUERY_REFINEMENTS: LimitMemberRule = LimitMemberRule::new(
+    "MaxQueryRefinements",
+    QUERY_REFINEMENTS_CEILING,
+    QUERY_REFINEMENTS_CEILING,
+);
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -3086,35 +3111,6 @@ pub fn violation_reason(violation: &::smithy_server_runtime::Violation) -> &'sta
 /// every operation that declares a filter.
 pub fn non_empty(values: Option<&[String]>) -> Option<&[String]> {
     values.filter(|values| !values.is_empty())
-}
-
-/// Refuse a `MaxQueryRefinements` outside Suggest's modeled `range 1..10`
-/// ([`QUERY_REFINEMENTS_CEILING`]), so an in-process caller is held to the same
-/// bound as a client on the wire.
-pub fn check_max_query_refinements(
-    max_query_refinements: Option<i32>,
-) -> Result<(), ValidationException> {
-    let Some(requested) = max_query_refinements else {
-        return Ok(());
-    };
-    let broken = if requested < 1 {
-        Some(must_not_be_less_than("MaxQueryRefinements", "1"))
-    } else if requested > QUERY_REFINEMENTS_CEILING {
-        Some(must_not_be_greater_than(
-            "MaxQueryRefinements",
-            &QUERY_REFINEMENTS_CEILING.to_string(),
-        ))
-    } else {
-        None
-    };
-    match broken {
-        Some(message) => Err(validation_exception(
-            REASON_FIELD_VALIDATION_FAILED,
-            "MaxQueryRefinements",
-            message,
-        )),
-        None => Ok(()),
-    }
 }
 
 /// Refuse a `QueryRadius` outside the modeled `DistanceMeters` range

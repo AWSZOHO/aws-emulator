@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // held to the same contract as a client on the wire.
         for invalid in [
             crate::state::SUGGEST_MAX_RESULTS.check(input.max_results),
-            crate::state::check_max_query_refinements(input.max_query_refinements),
+            crate::state::SUGGEST_MAX_QUERY_REFINEMENTS.check(input.max_query_refinements),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
             crate::state::check_query_text(Some(input.query_text.as_str()), "QueryText"),
@@ -428,10 +428,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let refinements = state.query_refinements(
             query_text,
             &candidates,
-            input
-                .max_query_refinements
-                .unwrap_or(crate::state::QUERY_REFINEMENTS_CEILING)
-                .clamp(1, crate::state::QUERY_REFINEMENTS_CEILING) as usize,
+            crate::state::SUGGEST_MAX_QUERY_REFINEMENTS.page_size(input.max_query_refinements),
         );
 
         Ok(SuggestOutput {
