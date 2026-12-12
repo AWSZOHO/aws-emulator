@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusal of an `AttributeValue` a request sends with NO datatype — or with several, or
-//! with a `null` standing where a SET member stands — stated behind the member it stands in.
+//! as a bare `null`, or with a `null` standing where a SET member stands — stated behind the
+//! member it stands in.
 //!
 //! What is wrong with such a value is one fact, worded once
-//! ([`EMPTY_ATTRIBUTE_VALUE_MESSAGE`] and its ambiguous twin), and most
+//! ([`EMPTY_ATTRIBUTE_VALUE_MESSAGE`], [`NULL_ATTRIBUTE_VALUE_MESSAGE`] and the ambiguous
+//! twin of the first), and most
 //! members state that fact alone. A member whose value is read as ONE THING rather than as a
 //! value in its own right states it behind the sentence for that thing — a resume token that
 //! carries an unreadable value is the invalid token it is
@@ -12,12 +14,16 @@
 //! member that is a TABLE of entries states it as that table carrying an invalid value under
 //! the key the value sits at.
 //!
-//! It is read HERE, off the request body, because a value the codec cannot read never becomes
-//! an input: the request is refused while it is being deserialized, before any handler could
+//! It is read HERE, off the request body AS SENT, because a value the codec cannot read never
+//! becomes an input: the request is refused while it is being deserialized, before any handler
+//! could
 //! say which member the value stood in — the codec's error names the union and not the rule the
-//! value broke (`vendor/smithy-macros` reports "union 'AttributeValue' had no member set"), and
-//! a value carrying SEVERAL datatypes is not a failure of that reader at all: it reads the last
-//! one and serves a request AWS refuses. So the body is read ahead of the dispatch, in the one
+//! value broke (`vendor/smithy-macros` reports "union 'AttributeValue' had no member set"), a
+//! value carrying SEVERAL datatypes is not a failure of that reader at all (it reads the last
+//! one and serves a request AWS refuses), and a position filled with a bare `null` is read as
+//! the ABSENCE of that position, which leaves the deserialized request carrying nothing of it
+//! at all ([`super::request_layer`] rewrites it away, which is why the body this walk reads is
+//! the one the caller sent). So the body is read ahead of the dispatch, in the one
 //! scope every request this service serves already passes through
 //! ([`super::OperationScopedClauseForm`]), over every position an `AttributeValue` stands in
 //! ([`VALUE_BEARING_MEMBERS`]).
@@ -44,6 +50,18 @@ const EMPTY_ATTRIBUTE_VALUE_MESSAGE: &str = crate::state::EMPTY_ATTRIBUTE_VALUE_
 /// constraint stated for the other way of breaking it, read from the same place.
 const AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE: &str = crate::state::AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE;
 
+/// AWS's fixed text for a position an `AttributeValue` stands in that the request filled with
+/// a bare JSON `null`: no datatype is named and none could be, so the position carries no
+/// value at all — a different fact from a value naming none of the ten, and read from the one
+/// place this service words it ([`crate::state::NULL_ATTRIBUTE_VALUE_MESSAGE`]).
+///
+/// It is answered HERE, with the body still in hand, for the reason the two sentences above
+/// are: the reader of the union turns such a position into a value carrying no datatype, so
+/// the request is served as one naming attributes the store cannot address and refused for
+/// whatever the HANDLER then makes of it — the key schema it does not match, the item it
+/// cannot store — instead of for the `null` the caller sent.
+const NULL_ATTRIBUTE_VALUE_MESSAGE: &str = crate::state::NULL_ATTRIBUTE_VALUE_MESSAGE;
+
 /// The datatypes one `AttributeValue` may carry, as the model spells them on the wire —
 /// exactly the ten `smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`
 /// declares (`S N B SS NS BS M L NULL BOOL`), which is the set the reader of that union
@@ -56,6 +74,22 @@ const DATATYPES: [&str; 10] = ["S", "N", "B", "SS", "NS", "BS", "M", "L", "NULL"
 /// same defect.
 const NESTED_MAP: &str = "M";
 const NESTED_LIST: &str = "L";
+
+/// How many of the union's datatypes one value STATES: the members of
+/// [`DATATYPES`] it carries a value for.
+///
+/// A datatype carried as an explicit `null` is one the value does not state, exactly as the
+/// reader of the body takes such a member ([`super::request_layer`]: "a member a body carries as
+/// `null` is a member that body does not state"), so a value whose only datatype is stated
+/// `null` states none at all. That is a different position from one filled with a bare `null`,
+/// which is the whole value rather than one member of it
+/// ([`NULL_ATTRIBUTE_VALUE_MESSAGE`]).
+fn stated_datatypes(stated: &Map<String, Value>) -> usize {
+    DATATYPES
+        .iter()
+        .filter(|datatype| stated.get(**datatype).is_some_and(|held| !held.is_null()))
+        .count()
+}
 
 /// The members whose values this service states a datatype defect BEHIND a sentence of their
 /// own, each with the FORM it states it in.
@@ -157,16 +191,18 @@ fn first_defect(carried: &Map<String, Value>) -> Option<(&str, &'static str)> {
 /// nesting deeper than that reader descends does not parse at all, so what this walk is handed
 /// is already no deeper than that reader's own limit.
 ///
-/// A value that is not a JSON object carries no datatype the reader could count: its class is
-/// what is wrong with it, which is the marshalling failure another layer answers
-/// ([`super::request_layer`]), so nothing is reported for it here.
+/// A value that is not a JSON object carries no datatype the reader could count: a bare
+/// `null` fills the position with no value at all ([`NULL_ATTRIBUTE_VALUE_MESSAGE`]), and
+/// every other class is what is wrong with it, which is the marshalling failure another layer
+/// answers ([`super::request_layer`]), so nothing is reported for those here. A DATATYPE of the
+/// union stated `null` is a datatype the value does not state, exactly as the reader of the body
+/// takes it ([`stated_datatypes`]).
 fn defect_in(value: &Value) -> Option<&'static str> {
+    if value.is_null() {
+        return Some(NULL_ATTRIBUTE_VALUE_MESSAGE);
+    }
     let stated = value.as_object()?;
-    match DATATYPES
-        .iter()
-        .filter(|datatype| stated.contains_key(**datatype))
-        .count()
-    {
+    match stated_datatypes(stated) {
         0 => return Some(EMPTY_ATTRIBUTE_VALUE_MESSAGE),
         1 => {}
         _ => return Some(AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE),
@@ -369,21 +405,21 @@ const NULL_SET_MEMBER_SENTENCES: [(&str, &str); 3] = [
 
 /// The defect of ONE value and of the values it nests, as the whole sentence for it.
 ///
-/// Two rules, over the same value: the union's own arity ([`defect_in`]), and a `null` listed
-/// as a member of a set. Both are stated in the class a refusal about a value the request
-/// CARRIED is stated in — the arity fact alone, and the set rule behind the parameter-value
-/// clause this service states such a rule in
+/// Three rules, over the same value: the position carries a value at all
+/// ([`NULL_ATTRIBUTE_VALUE_MESSAGE`]), the union's own arity ([`defect_in`]), and a `null`
+/// listed as a member of a set. All are stated in the class a refusal about a value the
+/// request CARRIED is stated in — the first two as the fact alone, and the set rule behind the
+/// parameter-value clause this service states such a rule in
 /// ([`crate::state::INVALID_PARAMETER_CLAUSE`]).
 ///
 /// Recursive, and bounded by the JSON reader rather than by the request, for the reason
 /// [`defect_in`] states.
 fn value_defect(value: &Value) -> Option<String> {
+    if value.is_null() {
+        return Some(NULL_ATTRIBUTE_VALUE_MESSAGE.to_string());
+    }
     let stated = value.as_object()?;
-    match DATATYPES
-        .iter()
-        .filter(|datatype| stated.contains_key(**datatype))
-        .count()
-    {
+    match stated_datatypes(stated) {
         0 => return Some(EMPTY_ATTRIBUTE_VALUE_MESSAGE.to_string()),
         1 => {}
         _ => return Some(AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE.to_string()),

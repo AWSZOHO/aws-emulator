@@ -1835,6 +1835,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             let Some((operation, op)) = routed else {
                 return self.answered(req, front_door::unknown_operation_response(req));
             };
+            // The request AS SENT, kept for the layers that read the body a caller WROTE rather
+            // than the body the reading below leaves: a `null` standing where an
+            // `AttributeValue` stands is a position with no value in it rather than a member
+            // whose absence the body states, so it is gone from the body that layer rewrites
+            // and can only be seen here ([`attribute_value_members`]).
+            let sent = req;
             // DESERIALIZATION precedes every later layer, and the BODY is where it starts:
             // bytes that are not one complete JSON object are no body of this protocol at
             // all; a value the protocol READS in another form than the one the model declares
@@ -1888,9 +1894,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // And the DATATYPE of one value the body carries, for the members that state a
             // defect of it behind a sentence of their own: such a value never becomes an
             // input, so the member it stood in is known only while the body is still in hand
-            // ([`attribute_value_members`]). Every other value keeps the codec's own refusal,
-            // which the dispatch below raises.
-            if let Some(message) = attribute_value_members::enveloped_refusal(operation, req) {
+            // ([`attribute_value_members`], read over the body AS SENT). Every other value
+            // keeps the codec's own refusal, which the dispatch below raises.
+            if let Some(message) = attribute_value_members::enveloped_refusal(operation, sent) {
                 return self.answered(req, validation_refusal(message));
             }
             // And the ELEMENT of a batched write that states neither of its two operations, or
@@ -1898,16 +1904,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // walk ahead of the handler reports nothing about it, and the element is what the
             // body states above the values it carries — so it is read here, ahead of those
             // values ([`attribute_value_members::write_request_refusal`]).
-            if let Some(message) = attribute_value_members::write_request_refusal(operation, req) {
+            if let Some(message) = attribute_value_members::write_request_refusal(operation, sent) {
                 return self.answered(req, validation_refusal(message));
             }
             // And the same rules over every OTHER position an attribute value stands in,
             // which state the fact alone rather than an envelope of a member's own
-            // ([`attribute_value_members::value_refusal`]): the union's arity, and a `null`
-            // listed as a member of a set. Such a value never becomes an input either \u2014 the
-            // codec names the union rather than the rule, or reads one of several datatypes
-            // and serves a request AWS refuses \u2014 so it is answered while the body is in hand.
-            if let Some(message) = attribute_value_members::value_refusal(operation, req) {
+            // ([`attribute_value_members::value_refusal`]): the union's arity, a position the
+            // body filled with a bare `null`, and a `null` listed as a member of a set. Such a
+            // value never becomes an input either: the codec names the union rather than the
+            // rule, reads one of several datatypes and serves a request AWS refuses, or takes
+            // the `null` for the absence of the position altogether. So it is answered off the
+            // body AS SENT.
+            if let Some(message) = attribute_value_members::value_refusal(operation, sent) {
                 return self.answered(req, validation_refusal(message));
             }
             // What serving this request TAKES is measured around the operation's own run,

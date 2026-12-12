@@ -367,6 +367,23 @@ impl KeySource {
         matches!(self, Self::BatchItem | Self::Key | Self::StartKey)
     }
 
+    /// Whether this source refuses an element carrying the NULL datatype as the null
+    /// ATTRIBUTE VALUE it is, rather than letting it fall through to the walk over the key
+    /// schema.
+    ///
+    /// A member that NAMES a key names a value for each element of it, and the NULL datatype
+    /// is no value: "An attribute of type Null" is the absence of one, so the position carries
+    /// nothing to address an item by and nothing the schema could be compared against
+    /// ([`NULL_ATTRIBUTE_VALUE_MESSAGE`]). A resume token is not such a member — a caller gets
+    /// it from the previous page rather than composing it — so every map that is no key of the
+    /// schema being paged, this one included, stays the invalid TOKEN it is
+    /// ([`START_KEY_INVALID_MESSAGE`]); and an `Item` a write stores carries a whole item, so a
+    /// key attribute of a type the schema does not declare for it is reported as the mismatch
+    /// between the two types, the NULL datatype included.
+    fn refuses_a_null_element(self) -> bool {
+        matches!(self, Self::Key)
+    }
+
     /// The one sentence a key that is not this table's primary key is refused
     /// with, in the terms the member it was read out of is stated in.
     fn mismatch(self) -> RequestError {

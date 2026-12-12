@@ -441,13 +441,14 @@ async fn a_key_schema_refusal_names_the_position_and_not_the_schema() {
 // 4. A key element carrying the NULL datatype names no key of the schema
 // ===========================================================================
 
-/// RULE: a `Key`-shaped member whose element carries the NULL datatype is refused as the key
-/// of another type than the schema declares that it is, wherever such a member stands — the
-/// schema declares a datatype for every key element it has, and NULL is none of them.
+/// RULE: a `Key`-shaped member whose element carries the NULL datatype states no key value at
+/// all — the schema declares a datatype for every key element it has and NULL is none of them, so
+/// there is nothing for an item to be addressed by — and AWS words it as the null attribute value
+/// it is, ahead of any comparison with the key schema, wherever such a member stands.
 #[tokio::test]
 async fn a_key_element_of_the_null_datatype_is_refused_as_the_null_value_it_is() {
     let router = seeded().await;
-    const MISMATCH: &str = "The provided key element does not match the schema";
+    const NULL_VALUE: &str = "The supplied Item contains a null AttributeValue";
 
     // Each row: the case, the operation, and the request whose key carries a NULL element —
     // in the partition key, in the sort key, and inside each surface that names a key.
@@ -479,10 +480,25 @@ async fn a_key_element_of_the_null_datatype_is_refused_as_the_null_value_it_is()
     for (case, operation, request) in rows {
         let stated = refusal(&router, case, operation, request).await;
         assert_eq!(
-            stated, MISMATCH,
-            "case {case:?}: expected the key-schema mismatch sentence, got {stated:?}"
+            stated, NULL_VALUE,
+            "case {case:?}: expected the null-attribute-value sentence, got {stated:?}"
         );
     }
+
+    // The CONTRAST: a key element of a datatype the schema DOES declare for some key, standing
+    // where another is declared, is the key-schema mismatch it is — so the rows above are about
+    // the NULL datatype naming no value and not about any wrong type.
+    let mistyped = refusal(
+        &router,
+        "a key element of a declared datatype the schema does not declare there",
+        "GetItem",
+        json!({"TableName": TABLE, "Key": {"pk": {"N": "1"}, "sk": {"N": "1"}}}),
+    )
+    .await;
+    assert_eq!(
+        mistyped, "The provided key element does not match the schema",
+        "case a mistyped key element: expected the key-schema mismatch sentence, got {mistyped:?}"
+    );
 
     // The CONTROL: the same key in the datatypes the schema declares is read as the key it
     // is, so the rows above are about the NULL datatype and not about the key's shape.

@@ -13,7 +13,7 @@
 //! `Get`s in, so a statement that selected pairs reports the map it projected to, a row it matched
 //! whose projection named nothing of it reports the member present and EMPTY, and only a key that
 //! held no item reports the slot with nothing in it. (`TransactGetItems` answers that same envelope
-//! on a rule of its own, carrying the member only where its get came to a pair.)
+//! on that same slot rule.)
 //!
 //! The transactional GET surface of the same rule — every reason a get comes to no pair, and
 //! the position of such a get among its neighbours — is `transactional_item_response_presence`;

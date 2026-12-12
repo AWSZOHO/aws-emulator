@@ -10,10 +10,12 @@
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
 //! attribute whose entry carried it — the one part taken from the request. WHERE that clause is
-//! stated follows the MEMBER the request stated its condition through, the same way on every
-//! write that carries the map: every clause an `Expected` entry earns — about the EXPECTATION
-//! it states (`Value` beside `Exists`) or about the COMPARISON it names — is stated inside the
-//! `<N> validation error(s) detected: ` envelope.
+//! stated follows the FAMILY it belongs to: a clause about the COMPARISON an entry names is
+//! stated inside the `<N> validation error(s) detected: ` envelope on every write that carries
+//! the map, because that envelope follows the MEMBER the condition arrived in, while a clause
+//! about the EXPECTATION the entry states (`Value` beside `Exists`) follows the OPERATION — the
+//! two writes that carry a PAYLOAD beside the condition state it inside the envelope and the
+//! DELETE states it bare.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -21,6 +23,7 @@
 //!   expectation of absence, an entry stating neither member, the two pairs that state one half
 //!   of the condition twice, a comparison with nothing to compare, and operands naming no
 //!   comparison;
+//! * both families, so the one clause set is read in both forms;
 //! * all three conditional writes, each carrying the payload its own model requires;
 //! * the ATTRIBUTE the entry is keyed by, which is the clause's only variable part — one row
 //!   per clause keys the entry by a different name, so a clause that hard-codes one fails;
@@ -111,42 +114,65 @@ impl Write {
         request
     }
 
-    /// The whole message this write answers `clause` with: inside the request-validation
-    /// envelope, which is where every clause about this map is stated.
-    fn message(self, clause: &str) -> String {
-        format!("{ENVELOPE}{clause}")
+    /// The whole message this write answers a clause of `family` with: inside the
+    /// request-validation envelope, except for the EXPECTATION family on the delete, which
+    /// states its clause bare.
+    fn message(self, family: Family, clause: &str) -> String {
+        let enveloped = match family {
+            Family::Comparison => true,
+            Family::Expectation => self != Self::Delete,
+        };
+        if enveloped {
+            format!("{ENVELOPE}{clause}")
+        } else {
+            clause.to_string()
+        }
     }
 }
 
-/// RULE: every clause of the `Expected`-entry shape family is stated the same way by every
-/// conditional write that carries the map — inside the request-validation envelope — with the
-/// attribute the entry was keyed by as the one variable part.
+/// Which part of an `Expected` entry a clause is about, which is what decides the form it is
+/// stated in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    /// The members an expectation is stated through: `Value` beside `Exists`.
+    Expectation,
+    /// The comparison an entry names, and the operands it names it over.
+    Comparison,
+}
+
+/// RULE: every clause of the `Expected`-entry shape family is stated in the form its own
+/// family calls for — the comparison family inside the request-validation envelope on all
+/// three writes, the expectation family inside it on the two writes that carry a payload and
+/// bare on the delete — with the attribute the entry was keyed by as the one variable part.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_same_way_on_every_write() {
     let router = seeded().await;
     let before = stored(&router).await;
 
-    // (case, the attribute the entry is keyed by, the entry, the clause it earns). Every row
-    // keys its entry by its own attribute name, so a clause that states some other name — or
-    // none — fails here.
-    let rows: Vec<(&str, &str, Value, String)> = vec![
+    // (case, the attribute the entry is keyed by, the entry, the clause it earns, the family it
+    // belongs to). Every row keys its entry by its own attribute name, so a clause that states
+    // some other name — or none — fails here.
+    let rows: Vec<(&str, &str, Value, String, Family)> = vec![
         (
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
             format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
+            Family::Expectation,
         ),
         (
             "a value beside an expectation of absence",
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
+            Family::Expectation,
         ),
         (
             "an entry stating neither member",
             "charlie",
             json!({}),
             format!("{INVALID}: Value must be provided when Exists is null for Attribute: charlie"),
+            Family::Expectation,
         ),
         (
             "an existence test beside a comparison",
@@ -156,6 +182,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_same_way_on_every_write()
                 "{INVALID}: Exists and ComparisonOperator cannot be used together for \
                  Attribute: delta"
             ),
+            Family::Comparison,
         ),
         (
             "a value beside the operands of a comparison",
@@ -166,6 +193,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_same_way_on_every_write()
                 "{INVALID}: Value and AttributeValueList cannot be used together for \
                  Attribute: echo"
             ),
+            Family::Comparison,
         ),
         (
             "a comparison with nothing to compare",
@@ -175,6 +203,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_same_way_on_every_write()
                 "{INVALID}: Value or AttributeValueList must be used with ComparisonOperator: \
                  EQ for Attribute: foxtrot"
             ),
+            Family::Comparison,
         ),
         (
             "operands naming no comparison",
@@ -184,13 +213,14 @@ async fn an_expected_entrys_shape_clause_is_stated_the_same_way_on_every_write()
                 "{INVALID}: AttributeValueList can only be used with a ComparisonOperator for \
                  Attribute: golf"
             ),
+            Family::Comparison,
         ),
     ];
 
-    for (case, attribute, entry, clause) in rows {
+    for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
             let case = format!("{case} on {}", write.operation());
-            let expected = write.message(&clause);
+            let expected = write.message(family, &clause);
             let stated = crate::probe::refusal(
                 &router,
                 &case,

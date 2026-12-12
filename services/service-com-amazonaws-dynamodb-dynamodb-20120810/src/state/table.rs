@@ -634,7 +634,9 @@ impl Table {
     /// first ([`check_collection_rules`]): a set that is empty or lists one member twice
     /// is no value this service accepts WHEREVER a request carries it, so it is refused
     /// as the invalid collection it is rather than as a key element of another type than
-    /// the schema declares.
+    /// the schema declares. An element carrying the NULL datatype is refused in the same
+    /// pass, as the null attribute value it is
+    /// ([`KeySource::refuses_a_null_element`]).
     ///
     /// WHICH side decided a refusal follows what had to be read to decide it
     /// ([`KeyRefusal`]): every way a map differs from the key schema it is read against —
@@ -653,6 +655,16 @@ impl Table {
         // below like every other map that is not this table's key.
         for value in key.values() {
             check_collection_rules(value).map_err(KeyRefusal::Request)?;
+            // An element of the NULL datatype carries no value to address an item by, so
+            // there is nothing for the schema to be compared against: the member that names
+            // the key is refused as the null attribute value it carries, ahead of every
+            // comparison with the key schema ([`KeySource::refuses_a_null_element`]).
+            // Deciding it needs no schema, so it is the request's own shape that was refused.
+            if source.refuses_a_null_element() && matches!(value, AttributeValue::Null(_)) {
+                return Err(KeyRefusal::Request(RequestError::Validation(
+                    NULL_ATTRIBUTE_VALUE_MESSAGE.to_string(),
+                )));
+            }
         }
         for name in key.keys() {
             if name != self.partition_key_name() && Some(name.as_str()) != self.sort_key_name() {

@@ -11,8 +11,8 @@
 //! of it reports the member PRESENT and empty, and only a key that held no item reports the slot
 //! with no member in it. A client asking "does this key hold an item" can therefore read the
 //! answer off a PROJECTING slot, which is what makes a read transaction an existence probe.
-//! (`TransactGetItems` answers the same envelope on a rule of its own — it carries the member
-//! only where its get came to a pair — so the two readers are not interchangeable.)
+//! (`TransactGetItems` answers the same envelope on the same slot rule, so a transactional get is
+//! that same probe.)
 //!
 //! The rows span the three reads the shape answers — an item carrying the projected attribute,
 //! an item carrying none of it, and a key holding no item — over what varies between them:

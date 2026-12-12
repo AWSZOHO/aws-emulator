@@ -3,28 +3,29 @@
 //! The BODY `TransactGetItems` answers for a get that produced no attribute, driven end to end
 //! over the wire.
 //!
-//! RULE under test: a `TransactGetItems` slot carries its one optional `Item` member wherever that
-//! get has an attribute to report — the map the retrieved item projected to, with at least one pair
-//! in it — and is the `ItemResponse` with nothing in it wherever the get produced no pair at all:
-//! a key that held no item, or an item whose projection named no location of it ("If a requested
-//! item could not be retrieved, the corresponding ItemResponse object
+//! RULE under test: a `TransactGetItems` slot carries its one optional `Item` member wherever its
+//! key RETRIEVED an item — holding the map that get's projection came to, the map with nothing in
+//! it included — and is the `ItemResponse` with nothing in it only where the key retrieved no item
+//! at all ("If a requested item could not be retrieved, the corresponding ItemResponse object
 //! is Null, or if the requested item has no projected attributes, the corresponding ItemResponse
-//! object is an empty Map", `TransactGetItems$Responses` — what is empty there is the ItemResponse
-//! OBJECT). So a client reading the slots positionally tells a get that reported attributes from
-//! one that reported none by that member, which is what the tests below drive.
+//! object is an empty Map", `TransactGetItems$Responses`: the first half is the slot with no
+//! member, the second the member holding the empty map). So a client reading the slots positionally
+//! tells a get that retrieved an item from one that retrieved none by that member, and what the
+//! member holds tells it how much of the item the projection came to — which is what the tests
+//! below drive.
 //!
 //! The rows span what the rule generalises over: WHY the get produced no pair (a key that holds
 //! no item, a top-level attribute the item does not hold, that attribute behind an alias, a
 //! nested document path that resolves to nothing, a list index past the end of a stored list, a
-//! path through a scalar, several such paths at once), BESIDE the gets that do produce something
-//! (one attribute, a nested path that resolves, an index the list holds, the whole item read with
-//! no projection at all), and how many such slots a transaction carries and in which position
-//! they sit (alone, two of them together, mixed with productive ones, in either order) — because
-//! each `ItemResponse` "corresponds to the TransactGetItem object in the same position".
+//! path through a scalar, several such paths at once), which of those two answers each of them
+//! earns, BESIDE the gets that do produce something (one attribute, a nested path that resolves,
+//! an index the list holds, the whole item read with no projection at all), and how many such
+//! slots a transaction carries and in which position they sit (alone, two of them together, mixed
+//! with productive ones, in either order) — because each `ItemResponse` "corresponds to the
+//! TransactGetItem object in the same position".
 //!
-//! The PartiQL read transaction answers the same envelope on a slot rule of its OWN — it carries
-//! the member wherever the statement's key RESOLVED, so a row it matched and selected nothing of
-//! carries the member present and empty — so the last test below reads that reader on that rule.
+//! The PartiQL read transaction answers the same envelope on the same slot rule, so the last test
+//! below reads that reader on it.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -96,7 +97,9 @@ impl Read {
 }
 
 /// Every reason a get of this table produces no name-value pair, each with the whole
-/// `ItemResponse` its slot must be: the object with no member, there being no attribute to report.
+/// `ItemResponse` its slot must be: the member holding the map with nothing in it for a get whose
+/// key RETRIEVED an item its projection named no location of, and the object with no member at all
+/// for a key that retrieved none.
 fn unproductive() -> Vec<(&'static str, Read, Value)> {
     vec![
         (
@@ -121,7 +124,7 @@ fn unproductive() -> Vec<(&'static str, Read, Value)> {
         (
             "an attribute the stored item does not hold",
             Read::of("seed", "absent"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "that attribute behind an alias",
@@ -130,27 +133,27 @@ fn unproductive() -> Vec<(&'static str, Read, Value)> {
                 projection: Some("#a"),
                 names: Some(json!({"#a": "absent"})),
             },
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a nested document path that resolves to nothing",
             Read::of("seed", "doc.nope"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a list index past the end of a stored list",
             Read::of("seed", "parts[9]"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a path through a scalar, which holds no member",
             Read::of("seed", "note.nope"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "several paths that all resolve to nothing",
             Read::of("seed", "absent, doc.nope, parts[9]"),
-            json!({}),
+            json!({"Item": {}}),
         ),
     ]
 }
@@ -233,14 +236,14 @@ async fn two_unproductive_gets_in_one_transaction_each_report_their_own_slot() {
     // its own slot, decided by its own outcome. Each addresses its own key, so the pair is a legal
     // transaction.
     for (case, read, slot) in unproductive() {
-        // The neighbour retrieved its item and projected no attribute of it either, so it is the
-        // slot with no member.
+        // The neighbour retrieved its item and projected no attribute of it, so it is the slot
+        // whose member holds the map with nothing in it.
         let beside = Read::of("other", "vanished");
         let responses = transacted(&router, &[read, beside]).await;
         assert_eq!(
             responses,
-            json!([slot.clone(), {}]),
-            "case {case:?}: expected the body [{slot},{{}}], got {responses}"
+            json!([slot.clone(), {"Item": {}}]),
+            "case {case:?}: expected the body [{slot},{{\"Item\":{{}}}}], got {responses}"
         );
     }
 }
@@ -273,12 +276,12 @@ async fn a_mixed_transaction_keeps_every_slot_in_request_order() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_answers_on_its_own_slot_rule() {
+async fn the_partiql_read_transaction_answers_on_the_same_slot_rule() {
     let router = seeded().await;
 
-    // The other reader of this envelope reports the member wherever the statement's key RESOLVED,
-    // so a row it matched and selected nothing of carries the member present and empty, and only
-    // a key that matched no row carries none — which is NOT the rule the gets above are read on.
+    // The other reader of this envelope answers on the same slot rule: a row it matched and
+    // selected nothing of carries the member present and empty, and only a key that matched no row
+    // carries none.
     for (case, projection, partition, expected) in [
         (
             "a row that matched and selected nothing",

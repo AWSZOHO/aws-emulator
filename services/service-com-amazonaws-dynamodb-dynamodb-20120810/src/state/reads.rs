@@ -16,13 +16,12 @@
 //! with nothing in it, when it names no location of the item it was applied to.
 //!
 //! The `ItemResponse` a TRANSACTIONAL read hands each read back through states what it reports in
-//! ONE optional member, and the two readers that answer in that envelope do NOT decide that member
-//! the same way: `TransactGetItems` carries it only where its get came to a pair
-//! ([`item_response_item`]), while a PartiQL read transaction carries it wherever the statement's
-//! key RESOLVED, the map with nothing in it included ([`selected_item_response_item`]).
+//! ONE optional member, and both readers that answer in that envelope — `TransactGetItems` and the
+//! PartiQL read transaction — decide it on the same fact: the member is there wherever the slot's
+//! key RETRIEVED an item, holding the map that read projected, the one with nothing in it included,
+//! and the slot is the empty object only where the key retrieved none ([`item_response_item`]).
 //!
-//! Neither reader transforms the map itself on the way out: what differs between them is only
-//! whether the member is carried at all for a read that came to no pair.
+//! Neither reader transforms the map itself on the way out.
 //!
 //! A file of its own beside the item store rather than inside it, for the reason the
 //! other read modules are: this is about what one REQUEST reports, not about what the
@@ -57,50 +56,29 @@ pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) ->
 
 /// The `Item` member of the `ItemResponse` a TRANSACTIONAL read reports for one slot — the slot of
 /// a `TransactGetItems` get and the slot of a PartiQL read transaction's statement alike — over the
-/// map `projected` holds: the map itself wherever the slot resolved to an item the projection named
-/// something of, and `None` wherever the slot has no attribute to report.
+/// item the slot's key addressed and the `projection` it was read under.
 ///
 /// `ItemResponse` carries one optional `Item` and nothing else
-/// (`smithy_query(query="shape", shape="ItemResponse")`), and the envelope's own doc states what a
-/// slot with nothing to report looks like: "If a requested item could not be retrieved, the
+/// (`smithy_query(query="shape", shape="ItemResponse")`), and the envelope's own doc states both
+/// answers a slot that reports no pair can take: "If a requested item could not be retrieved, the
 /// corresponding ItemResponse object is Null, or if the requested item has no projected attributes,
-/// the corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`). What is
-/// an empty map there is the ItemResponse OBJECT — the slot with no member at all — so a key that
-/// held no item and an item whose projection named no location of it are both reported as that
-/// empty object, and the `Item` member is carried only where there is an attribute to put in it.
+/// the corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`). The two
+/// halves of that sentence are two different wire shapes, and WHICH of them a slot takes follows
+/// whether its key RETRIEVED an item:
 ///
-/// `projected` is what a single-item read reports for the same key and projection: nothing at all
-/// for a key that held no item, and the map it projected to for one that did
-/// ([`reported_item`]). THIS reader reports the member only for a NON-empty map, which is the one
-/// place `TransactGetItems`'s slot rule is written down; a caller that inlines it away takes the
-/// rule out of the tree with it.
+/// * a key that held no item retrieved nothing, so the whole `ItemResponse` is the empty object —
+///   the member is left out altogether;
+/// * an item that WAS retrieved reports the member, holding the map its projection came to — the
+///   map with nothing in it included, which is the "empty Map" of that sentence, for a projection
+///   that named no location of the item it found.
 ///
-/// The PartiQL read transaction answers the SAME envelope under a rule of its own
-/// ([`selected_item_response_item`]): the two operations report a key that resolved to an item
-/// whose projection named nothing of it differently, so neither may be served by the other's
-/// function.
-#[inline]
-pub fn item_response_item(projected: Option<Item>) -> Option<Item> {
-    projected.filter(|item| !item.is_empty())
-}
-
-/// The `Item` member of the `ItemResponse` a PartiQL READ TRANSACTION reports for one statement,
-/// over the map `projected` holds: that map — the one with nothing in it included — wherever the
-/// statement's key RESOLVED to an item, and `None` only where it resolved to none.
-///
-/// So this envelope's member reports whether the statement MATCHED an item rather than how many
-/// pairs its projection came to, which is what makes a read transaction an existence probe: a
-/// `SELECT` of one attribute answers the member present and empty for a row that exists without
-/// that attribute, and no member at all for a row that does not exist. Reported behaviour of this
-/// surface; the model contributes the member's optionality
-/// (`smithy_query(query="shape", shape="ItemResponse")`), which is what makes present-and-empty
-/// and absent two different answers to a caller.
-///
-/// A function of its own beside [`item_response_item`] because the two readers of this envelope
-/// decide the member on two different facts, and one shared rule can serve only one of them.
-#[inline]
-pub fn selected_item_response_item(projected: Option<Item>) -> Option<Item> {
-    projected
+/// So the member reports whether the slot's key resolved to an item, and its CONTENTS report what
+/// the read projected of it — the same map a single-item read of that key and projection reports
+/// ([`reported_item`]), so no two readers narrow one item differently. This is the one place the
+/// slot rule of this envelope is written down, for both readers that answer in it; a caller that
+/// inlines it away takes the rule out of the tree with it.
+pub fn item_response_item(item: Option<Item>, projection: Option<&[DocumentPath]>) -> Option<Item> {
+    reported_item(item, projection)
 }
 
 #[cfg(test)]
@@ -126,46 +104,89 @@ mod tests {
         })
     }
 
-    /// RULE: what a single-item read reports of an addressed item and what a `TransactGetItems`
-    /// slot carries differ on exactly one condition — the map with NOTHING in it. The single-item
-    /// reader reports that map, because its member says whether the key held an item; a slot of
-    /// that envelope carries its member only where the get came to at least one
-    /// PAIR, because what the envelope states of a slot with nothing to report is about the
-    /// object.
+    /// One case: what the key held (as the number of pairs the stored item has, `None` for a key
+    /// that holds no item), what the read projected (`None` for a whole-item read), and the names
+    /// the slot's member carries (`None` where it carries no member at all).
+    type Case = (
+        &'static str,
+        Option<usize>,
+        Option<Vec<DocumentPath>>,
+        Option<Vec<&'static str>>,
+    );
+
+    /// RULE: a transactional slot carries its `Item` member wherever the slot's key RETRIEVED an
+    /// item — holding the map the read projected, the map with nothing in it included — and is the
+    /// `ItemResponse` with no member at all only where the key retrieved none. The single-item
+    /// reader of the same key and projection is read beside it, because the member's CONTENTS are
+    /// that reader's map.
     ///
-    /// The cases span what the rule generalises over: a key that held no item, an item that
-    /// projected to no pair, and items that projected to one pair and to several.
+    /// The cases span what the rule generalises over: what the key held (no item, an item of one
+    /// pair, an item of several), and what the read projected (the whole item, a projection the
+    /// item answers, a projection it answers nothing of, one that answers part of it).
     #[test]
-    fn a_transactional_slot_carries_its_member_only_for_a_read_that_came_to_a_pair() {
-        // (case, how many pairs the single-item read came to, whether the slot carries a member)
-        let cases: [(&str, Option<usize>, bool); 4] = [
-            ("a key that held no item", None, false),
+    fn a_transactional_slot_carries_the_member_its_key_retrieved() {
+        let answered = DocumentPath::attribute_named("attr0");
+        let unanswered = DocumentPath::attribute_named("nowhere");
+        let cases: [Case; 7] = [
+            ("a whole-item get of a key that held no item", None, None, None),
             (
-                "an item whose projection named no location of it",
-                Some(0),
-                false,
+                "a whole-item get of an item of one pair",
+                Some(1),
+                None,
+                Some(vec!["attr0"]),
             ),
-            ("an item that projected one pair", Some(1), true),
-            ("an item that projected several pairs", Some(4), true),
+            (
+                "a whole-item get of an item of several pairs",
+                Some(4),
+                None,
+                Some(vec!["attr0", "attr1", "attr2", "attr3"]),
+            ),
+            (
+                "a projected get of a key that held no item",
+                None,
+                Some(vec![answered.clone()]),
+                None,
+            ),
+            (
+                "a projection naming no location of the item it found",
+                Some(1),
+                Some(vec![unanswered.clone()]),
+                Some(vec![]),
+            ),
+            (
+                "a projection naming one location of the item it found",
+                Some(1),
+                Some(vec![answered.clone()]),
+                Some(vec!["attr0"]),
+            ),
+            (
+                "a projection naming a location beside one the item does not hold",
+                Some(4),
+                Some(vec![answered.clone(), unanswered.clone()]),
+                Some(vec!["attr0"]),
+            ),
         ];
-        for (case, came_to, carries) in cases {
-            let reported = came_to.map(pairs);
-            let slot = item_response_item(reported.clone());
-            let expected = carries.then(|| reported.clone().unwrap_or_default());
+        for (case, held, projection, carries) in cases {
+            let stored = held.map(pairs);
+            let slot = item_response_item(stored.clone(), projection.as_deref());
+            let expected: Option<Vec<String>> =
+                carries.map(|names| names.into_iter().map(str::to_string).collect());
             assert_eq!(
                 names(slot.as_ref()),
-                names(expected.as_ref()),
-                "case {case:?}: expected the slot to carry {:?}, got {:?}",
-                names(expected.as_ref()),
+                expected,
+                "case {case:?}: expected the slot to carry {expected:?}, got {:?}",
                 names(slot.as_ref())
             );
-            // The single-item reader's own member is the map as it stands, which is the half of
-            // the pair of rules this one is read against.
+            // The member is carried exactly where the key retrieved an item, which is the fact the
+            // single-item reader's own member reports.
+            let single = reported_item(stored.clone(), projection.as_deref());
             assert_eq!(
-                names(reported_item(reported.clone(), None).as_ref()),
-                names(reported.as_ref()),
-                "case {case:?}: a single-item read reports the map it was handed, got {:?}",
-                names(reported.as_ref())
+                (slot.is_some(), single.is_some()),
+                (stored.is_some(), stored.is_some()),
+                "case {case:?}: both readers report a member exactly for a key that held an item, \
+                 got the slot {:?} and the single-item read {:?}",
+                names(slot.as_ref()),
+                names(single.as_ref())
             );
         }
     }

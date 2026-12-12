@@ -4,16 +4,15 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and WHEN there is no member at all is decided per reader of that envelope:
-//! `TransactGetItems` carries it only where its get has an attribute to report, so a get whose
-//! projection named no location of the item it FOUND and one whose key held no item alike are the
-//! object with no member there, while the PartiQL read transaction carries it wherever the
-//! statement's key RESOLVED, so only the key that held no item is that object. One transaction
+//! read projected to, and both readers of that envelope decide WHEN there is no member at all on
+//! the same fact: the member is carried wherever the slot's key RETRIEVED an item — a get whose
+//! projection named no location of the item it FOUND carries it holding no pair — and only a key
+//! that retrieved no item is the object with no member there. One transaction
 //! answers every slot shape at once.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
-//! `item_response_item_is_pair_backed`); what is pinned HERE is the BODY a client parses —
+//! `item_response_item_is_key_backed`); what is pinned HERE is the BODY a client parses —
 //! every slot of one answer, in request order, compared whole rather than member by member —
 //! over the slot shapes, their positions, and both readers.
 
@@ -87,11 +86,11 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot each reader reports for an item that was FOUND and projected to no pair: the get
-    // has no attribute to report, while the statement's key resolved, so the two differ.
-    let unprojected_get = json!({});
+    // The slot BOTH readers report for an item that was RETRIEVED and projected to no pair: the
+    // member present, holding the map the projection came to.
+    let unprojected_get = json!({"Item": {}});
     let unprojected_statement = json!({"Item": {}});
-    // The slot BOTH readers report for a key that holds no item: nothing resolved, so neither
+    // The slot BOTH readers report for a key that holds no item: nothing was retrieved, so neither
     // carries the member.
     let no_item = json!({});
     // Each row: the reads, the whole body `TransactGetItems` must answer with, and the whole body
