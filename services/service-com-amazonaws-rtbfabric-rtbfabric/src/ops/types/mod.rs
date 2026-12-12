@@ -38,6 +38,7 @@ pub mod get_link_types;
 pub mod get_outbound_external_link_types;
 pub mod get_requester_gateway_types;
 pub mod get_responder_gateway_types;
+pub mod get_update_types;
 pub mod list_available_module_versions_types;
 pub mod list_available_modules_types;
 pub mod list_certificate_associations_types;
@@ -106,6 +107,8 @@ pub use get_outbound_external_link_types::*;
 pub use get_requester_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_responder_gateway_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_update_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_available_module_versions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

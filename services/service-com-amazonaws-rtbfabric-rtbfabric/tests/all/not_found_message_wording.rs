@@ -16,7 +16,8 @@
 //! requester gateway opens and the inbound links a responder gateway takes, each
 //! read, created and deleted), the routing-rule surface (read, create, update, delete
 //! and the per-link listing), the certificate surface (associate, read, disassociate
-//! and the per-gateway listing), the change ledger of a gateway and the module
+//! and the per-gateway listing), the change ledger of a gateway (its listing and one
+//! record of it) and the module
 //! catalog (a module, one of its versions and its version listing) — so a refusal is
 //! pinned for every KIND of resource the store holds and for every kind of call that
 //! resolves one (read, create, update, delete, list). Each is addressed with ids that
@@ -30,8 +31,7 @@
 //! reads the operation files of this crate and fails on a handler answering this
 //! refusal that no row drives, as well as on a row naming an operation that does not
 //! answer it. So an operation implemented later is either driven here or it fails that
-//! guard. The one modelled operation with no handler at all is named in
-//! `src/ops/SKIPPED_STUBS.md`; nothing else of this crate is absent except the three
+//! guard. Nothing of this crate is absent except the three
 //! tagging operations, which do not answer this refusal at all: there an ARN naming no
 //! stored resource is answered with the unmodelled code
 //! `crate::state::TAGGING_UNRESOLVED_CODE` carries, pinned where that surface is
@@ -73,6 +73,8 @@ struct Unknown {
     /// `SemanticVersion`: pattern `^(0|[1-9]\d{0,9})\.(0|[1-9]\d{0,9})\.(0|[1-9]\d{0,9})$`,
     /// length ..64.
     version: &'static str,
+    /// `UpdateId`: pattern `^update-[a-z0-9]{1,57}$`, length 8..64.
+    update_id: &'static str,
 }
 
 /// Addresses no create ever minted and no catalog holds, in several forms: ids of the
@@ -88,6 +90,7 @@ const UNKNOWN_IDS: &[Unknown] = &[
         rule_id: "rule-0123456789abcdef01",
         module_id: "module-0123456789abcdef01",
         version: "1.0.0",
+        update_id: "update-0123456789abcdef01",
     },
     Unknown {
         case: "the shortest ids the patterns admit",
@@ -96,6 +99,7 @@ const UNKNOWN_IDS: &[Unknown] = &[
         rule_id: "rule-a",
         module_id: "module-a",
         version: "0.0.0",
+        update_id: "update-a",
     },
     Unknown {
         case: "every character class the patterns admit",
@@ -104,6 +108,7 @@ const UNKNOWN_IDS: &[Unknown] = &[
         rule_id: "rule-a9-z",
         module_id: "module-aZ9",
         version: "9999999999.9999999999.9999999999",
+        update_id: "update-a9z",
     },
 ];
 
@@ -185,6 +190,7 @@ fn calls(ids: &Unknown) -> Vec<(String, &'static str, String, Option<Value>)> {
         rule_id,
         module_id,
         version,
+        update_id,
         ..
     } = *ids;
     let certificate = format!(
@@ -396,11 +402,19 @@ fn calls(ids: &Unknown) -> Vec<(String, &'static str, String, Option<Value>)> {
             None,
         ),
         // The ledger of changes accepted on one gateway: a gateway the store never
-        // held has no ledger to report, rather than an empty one.
+        // held has no ledger to report, rather than an empty one, and one record of
+        // that ledger is this same refusal whether nothing minted the id or the
+        // gateway addressed never existed.
         (
             "ListUpdates".to_string(),
             "GET",
             format!("/gateway/{gateway_id}/updates"),
+            None,
+        ),
+        (
+            "GetUpdate".to_string(),
+            "GET",
+            format!("/gateway/{gateway_id}/updates/{update_id}"),
             None,
         ),
         // The module catalog, which is read rather than stored: a module id nothing

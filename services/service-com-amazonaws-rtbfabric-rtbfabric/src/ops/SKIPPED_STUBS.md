@@ -18,4 +18,8 @@ union can be declared as `{Op}Output`. A `@required` union member and a
 `@required`-member reference cycle are NOT decline reasons — a scaffolded
 handler returns an error, so it never has to construct a value.
 
-// SKIPPED: GetUpdate — shape missing from model: smithy.api#Unit
+// `GetUpdate` was the one entry this file carried. It is now hand-authored in
+// `ops/get_update.rs`, with the union member the generator could not type
+// (`UpdateTarget$gateway`, whose target is `smithy.api#Unit`) written out in
+// `ops/types/get_update_types.rs`, so no operation of this service is left
+// modeled-but-unwired.

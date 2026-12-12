@@ -257,6 +257,20 @@ impl ComAmazonawsRtbfabricRtbfabricState {
             .collect()
     }
 
+    /// The one update `gateway_id`'s ledger retains under `update_id`, which is
+    /// what [`GetUpdate`](crate::ops::get_update) answers from.
+    ///
+    /// The record is addressed THROUGH its gateway, exactly as the listing is: an
+    /// id this service never minted, one whose record the ledger has since let go
+    /// of, and one minted on another gateway are all `None` here — one not-found,
+    /// indistinguishable in the answer, which is what `GetUpdate` documents for an
+    /// id past the service's retention window.
+    pub fn find_update(&self, gateway_id: &str, update_id: &str) -> Option<&Update> {
+        self.updates
+            .iter()
+            .find(|update| update.gateway_id == gateway_id && update.update_id == update_id)
+    }
+
     /// Let go of `gateway_id`'s oldest updates until its ledger holds at most
     /// `retained` of them.
     fn forget_oldest_updates(&mut self, gateway_id: &str, retained: usize) {
