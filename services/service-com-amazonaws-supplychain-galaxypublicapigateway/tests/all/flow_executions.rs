@@ -24,10 +24,11 @@
 //! * the read changes nothing a later caller sees;
 //! * a flow WRITE begins the runs the flow's new definition owes — one over each distinct
 //!   data-lake dataset the flow comes to read, in progress from that write and settling to
-//!   SUCCEEDED when the clock owes it — and a source this service holds no data at begins
-//!   none;
-//! * a run is begun by a WRITE and by nothing else, so no reporting call begins one however
-//!   often a client polls it — not even once the data its flow's source names has appeared;
+//!   SUCCEEDED when the clock owes it — and a source whose data has not appeared yet begins
+//!   none at the write;
+//! * no REPORTING call begins a run, however often a client polls it — not even once the data
+//!   its flow's source names has appeared (what the arrival of an object under an S3 source's
+//!   prefix begins is `flow_s3_source_ingestion`'s subject);
 //! * a dataset an end names by identifier is resolved against the data lake of the INSTANCE
 //!   the call addresses, so an identifier naming a dataset of another instance's lake
 //!   resolves to nothing — no `datasetId` on that end and no run over it — exactly as an
@@ -1541,9 +1542,10 @@ async fn listed_runs(emulator: &Emulator, case: &str, instance_id: &str, flow: &
 /// RULE: a flow a caller writes is triggered by a change at its source, and the data a
 /// data-lake dataset ALREADY holds is the first such change — so the write begins exactly
 /// one run over each distinct dataset of this instance's data lake the flow comes to read,
-/// and the listing reports them. A source this service holds no data at — an S3 prefix,
-/// whose run would have to report an object key no object has yet produced, or an identifier
-/// naming no dataset of the lake — has no run.
+/// and the listing reports them. A source whose data the write cannot see — an S3 prefix,
+/// whose run reports an object key, so it waits for an object to be put there
+/// (`flow_s3_source_ingestion` covers that trigger), or an identifier naming no dataset of
+/// the lake — has no run at the write.
 #[tokio::test]
 async fn a_flow_write_begins_one_run_per_dataset_source_the_service_already_holds() {
     let emulator = Emulator::new();

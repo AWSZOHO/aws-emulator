@@ -26,7 +26,10 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+# `time`: the pause between two listings of a flow's S3 sources
+# (`state::flow_s3_ingestion`), which paces the task that follows them. Nothing sleeps on a
+# request path.
+tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -56,6 +59,14 @@ tokio = { workspace = true, features = ["time"] }
 # role, its policies and the session the tagging operations' authorization gate reads.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# ... and the Amazon S3 object store, mounted beside this one by the S3-source ingestion
+# suite: an object put under a flow source's prefix is what triggers that flow's ingestion,
+# so the suite stages the objects where S3 holds them.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+# ... through Amazon S3's own SDK client, driven over the in-process callback — the same seam
+# the ingestion lists those objects through. Only the generated client is needed: the
+# emulator supplies the transport.
+aws-sdk-s3 = { version = "1", default-features = false }
 
 [lints]
 workspace = true

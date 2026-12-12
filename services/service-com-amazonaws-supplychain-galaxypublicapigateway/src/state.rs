@@ -123,6 +123,12 @@ pub use instance_domains::*;
 mod page_token;
 pub use page_token::*;
 
+/// What TRIGGERS a flow that reads an S3 source: the objects put under that source's
+/// `s3://<bucketName>/<prefix>/`, each of which begins one run of the flow. The producer of
+/// a run no flow WRITE can begin, because the object the run reads appears after the write.
+mod flow_s3_ingestion;
+pub use flow_s3_ingestion::*;
+
 /// The number of instances this store holds.
 ///
 /// A generated emulator keeps its resources in memory for the life of the process and
@@ -1309,13 +1315,13 @@ pub const MAX_FLOWS_PER_INSTANCE: usize = 100;
 /// the store keeps every run for the life of the flow it belongs to, so the entry COUNT per
 /// instance is the growth term a caller controls — each record's size is already bounded by
 /// the modelled `@length` constraints on its members, while the number of runs grows with
-/// every source a caller writes into a flow it owns. The bound therefore belongs at the one
-/// site that ADDS a run
-/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::start_due_flow_runs`]), which
-/// holds the instance to it before each insert; a run begun at the cap EVICTS the
-/// instance's oldest run rather than being dropped itself, so what a client can read is
-/// always the most recent runs and no caller can grow this store without limit. Nothing a
-/// caller sends is refused by the cap: no operation of this model starts a run.
+/// every source a caller writes into a flow it owns and with every object put under an S3
+/// source of one. The bound therefore belongs at the one site that ADDS a run
+/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::begin_flow_run`]), which holds the
+/// instance to it before each insert; a run begun at the cap EVICTS the instance's oldest
+/// run rather than being dropped itself, so what a client can read is always the most recent
+/// runs and no caller can grow this store without limit. Nothing a caller sends is refused by
+/// the cap: no operation of this model starts a run.
 ///
 /// Together with the reclamation on flow and instance deletion
 /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::remove_flow`],
@@ -1425,6 +1431,29 @@ pub fn flow_execution_key(
         instance_id.to_string(),
         flow_name.to_string(),
         execution_id.to_string(),
+    )
+}
+
+/// WHICH source one run reports, as a value two runs can be compared by: its type, the
+/// dataset it names and the S3 object it names.
+///
+/// What makes two runs runs over the SAME source change — the question
+/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::flow_has_run_over`] puts before it
+/// begins one. A dataset source is named by its identifier alone, so a flow re-stated over
+/// one dataset is one source change; an S3 source is named by the OBJECT a run read, bucket
+/// and key, so each object put under a source's prefix is a source change of its own and the
+/// object already read is not a second one.
+fn flow_run_source_identity(
+    info: &DataIntegrationFlowExecutionSourceInfo,
+) -> (String, Option<String>, Option<(String, String)>) {
+    (
+        info.source_type.clone(),
+        info.dataset_source
+            .as_ref()
+            .map(|source| source.dataset_identifier.clone()),
+        info.s3_source
+            .as_ref()
+            .map(|source| (source.bucket_name.clone(), source.key.clone())),
     )
 }
 
@@ -1718,6 +1747,15 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// two places that can move it — the site that begins a run, and the scan itself, which
     /// recomputes it from the runs that remain pending.
     pub next_flow_run_settlement: Option<SystemTime>,
+    /// The task FOLLOWING the S3 sources of one flow, for each flow that has any, keyed by
+    /// the flow it follows ([`FlowKey`]).
+    ///
+    /// Held beside the records rather than on one, because a [`DataIntegrationFlowRecord`] is
+    /// cloned by every read and a running task is not a value to copy. The flow WRITES
+    /// register one here ([`Self::register_flow_watcher`]) and the deletions stop it
+    /// ([`Self::abort_flow_watcher`]), so no ingestion goes on for a flow that is gone and a
+    /// flow is followed by exactly one task however often it is written.
+    pub flow_watchers: BTreeMap<FlowKey, ::tokio::task::JoinHandle<()>>,
 }
 
 impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
@@ -2250,7 +2288,8 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// every operation that reads one: a later read of the pair misses, a re-create of the
     /// name is free to take it again, and no execution outlives the flow it belongs to
     /// (an execution is addressed THROUGH its flow, the same cascade reason as
-    /// [`Self::drop_instance_flow_executions`]).
+    /// [`Self::drop_instance_flow_executions`]) and the ingestion that followed its S3
+    /// sources stops with it ([`Self::abort_flow_watcher`]).
     pub fn remove_flow(&mut self, instance_id: &str, name: &str) -> bool {
         let removed = self.flows.remove(&flow_key(instance_id, name)).is_some();
         if removed {
@@ -2258,15 +2297,18 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
                 .retain(|(instance, flow_name, _), _| {
                     instance != instance_id || flow_name != name
                 });
+            self.abort_flow_watcher(instance_id, name);
         }
         removed
     }
 
     /// Drop every flow of `instance_id`, for the same reason as
     /// [`Self::drop_instance_datasets`]: a flow is addressed by its instance, so it does
-    /// not outlive the instance whose deletion removed it.
+    /// not outlive the instance whose deletion removed it — nor does the ingestion that
+    /// followed its S3 sources.
     pub fn drop_instance_flows(&mut self, instance_id: &str) {
         self.flows.retain(|(instance, _), _| instance != instance_id);
+        self.abort_instance_flow_watchers(instance_id);
     }
 
     /// The stored run `execution_id` of flow `flow_name` of instance `instance_id`, or
@@ -2298,9 +2340,12 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// An S3 source is different in KIND, not merely unresolved: a run over it reports the
     /// OBJECT it read (`DataIntegrationFlowS3Source` requires a `key`, "The S3 object key of
     /// the S3 source", where the flow's own configuration carries only a bucket and a
-    /// prefix), and such an object exists only once one has been put under that prefix —
-    /// which is what the `prefix` member documents as the trigger for ingestion — so an S3
-    /// source has no run until then.
+    /// prefix), and such an object is named by the OBJECT STORE rather than by the flow's
+    /// definition — putting one under that prefix is what the `prefix` member documents as
+    /// the trigger for ingestion. So an S3 source's runs are begun one per object as the
+    /// objects appear, by the ingestion this service follows that source with
+    /// ([`crate::state::flow_s3_ingestion`]), and this helper — which answers from the
+    /// DEFINITION alone — reports no run for it.
     pub fn flow_source_run_info(
         &self,
         instance_id: &str,
@@ -2328,39 +2373,34 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         flow_name: &str,
         source_info: &DataIntegrationFlowExecutionSourceInfo,
     ) -> bool {
-        let dataset_of = |info: &DataIntegrationFlowExecutionSourceInfo| {
-            info.dataset_source
-                .as_ref()
-                .map(|source| source.dataset_identifier.clone())
-        };
-        let source = (source_info.source_type.clone(), dataset_of(source_info));
+        let source = flow_run_source_identity(source_info);
         self.flow_executions_from(instance_id, flow_name, "")
             .any(|record| {
-                record.source_info.as_ref().is_some_and(|stored| {
-                    (stored.source_type.clone(), dataset_of(stored)) == source
-                })
+                record
+                    .source_info
+                    .as_ref()
+                    .is_some_and(|stored| flow_run_source_identity(stored) == source)
             })
     }
 
-    /// Begin the runs flow `flow_name` of `instance_id` is owed at `now`, and report how
-    /// many began.
+    /// Begin the runs flow `flow_name` of `instance_id` is owed BY ITS DEFINITION at `now`,
+    /// and report how many began.
     ///
     /// A flow a caller creates is triggered by a change at its source
     /// ([`FLOW_TRIGGER_TYPE_SOURCE_CHANGE`]) and the model binds no operation that starts a
-    /// run, so this is the only producer of one: a flow that comes to READ a data-lake
-    /// dataset — at the create that defined it over that dataset, or at the update that
-    /// pointed it there — reads the data that dataset already holds, which is the first
-    /// source change the flow sees, so one run begins over each such source
-    /// ([`Self::flow_source_run_info`] decides which sources those are). A source the flow is
-    /// already running over starts nothing further, so re-stating a definition adds no run
-    /// and a flow's runs stay one per source it has come to read.
+    /// run, so a run begins where a source change happens. One of those is the WRITE itself,
+    /// which is what this does: a flow that comes to READ a data-lake dataset — at the create
+    /// that defined it over that dataset, or at the update that pointed it there — reads the
+    /// data that dataset already holds, which is the first source change the flow sees, so one
+    /// run begins over each such source ([`Self::flow_source_run_info`] decides which sources
+    /// those are). A source the flow is already running over starts nothing further, so
+    /// re-stating a definition adds no run and a flow's runs stay one per source it has come
+    /// to read.
     ///
-    /// Growth is bounded at this one site: the instance's run count is held to
-    /// [`MAX_FLOW_EXECUTIONS_PER_INSTANCE`] before each insert, evicting the oldest run when
-    /// a new one is begun at the cap, so no sequence of writes a caller makes — a flow
-    /// pointed at one dataset after another included — grows this store without limit. A run
-    /// also does not outlive its flow ([`Self::remove_flow`]) or its instance
-    /// ([`Self::drop_instance_flow_executions`]).
+    /// The other producer is the OBJECT STORE: an object put under an S3 source's prefix is a
+    /// source change the write cannot see, and it begins its own run as it appears
+    /// ([`crate::state::flow_s3_ingestion`]). Both reach the store through
+    /// [`Self::begin_flow_run`], which is where a run is bounded and recorded.
     pub fn start_due_flow_runs(
         &mut self,
         instance_id: &str,
@@ -2378,47 +2418,82 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .collect();
         let mut started = 0;
         for source_info in sources {
-            // Checked inside the loop, so two sources naming one dataset are one source
-            // change and get one run, exactly as a re-stated definition does.
-            if self.flow_has_run_over(instance_id, flow_name, &source_info) {
-                continue;
+            // Each source is offered on its own, so two sources naming one dataset are one
+            // source change and get one run, exactly as a re-stated definition does.
+            if self.begin_flow_run(instance_id, flow_name, source_info, now) {
+                started += 1;
             }
-            // The store keeps every run for the life of its flow, so the one site that adds
-            // one holds the instance to its cap: a run begun at the cap makes room by
-            // dropping the instance's oldest, which is what keeps the stored population
-            // bounded however many sources a caller writes over a flow's life.
-            while self.instance_flow_execution_count(instance_id) >= MAX_FLOW_EXECUTIONS_PER_INSTANCE
-            {
-                let Some(oldest) = self.oldest_instance_flow_run(instance_id) else {
-                    break;
-                };
-                self.flow_executions.remove(&oldest);
-            }
-            let Some(execution_id) = self.fresh_flow_execution_id(instance_id, flow_name) else {
-                continue;
-            };
-            let record = DataIntegrationFlowExecutionRecord::started(
-                instance_id,
-                flow_name,
-                &execution_id,
-                source_info,
-                now,
-            );
-            // The instant this run's settlement falls due, kept beside the store so the
-            // clock's pass over the runs runs only when one is actually owed.
-            if let Some(due) = record.settle_due {
-                self.next_flow_run_settlement = Some(
-                    self.next_flow_run_settlement
-                        .map_or(due, |held| held.min(due)),
-                );
-            }
-            self.flow_executions.insert(
-                flow_execution_key(instance_id, flow_name, &execution_id),
-                record,
-            );
-            started += 1;
         }
         started
+    }
+
+    /// Begin ONE run of flow `flow_name` of `instance_id` over the source `source_info`
+    /// describes, at `now`, and report whether one began.
+    ///
+    /// The ONE site that adds a run to this store, whichever source change is owed one — the
+    /// flow write that came to read a dataset ([`Self::start_due_flow_runs`]) and the object
+    /// put under an S3 source's prefix ([`Self::begin_flow_s3_runs`]) alike — so the two
+    /// cannot disagree about what a run that begins looks like, when it settles, or what the
+    /// store holds once it is at its cap.
+    ///
+    /// Nothing begins for a flow this store no longer holds, and nothing begins over a source
+    /// the flow is already running over ([`Self::flow_has_run_over`]), so a source change
+    /// offered twice adds one run.
+    ///
+    /// Growth is bounded here: the instance's run count is held to
+    /// [`MAX_FLOW_EXECUTIONS_PER_INSTANCE`] before the insert, evicting the oldest run when a
+    /// new one is begun at the cap, so neither the writes a caller makes nor the objects it
+    /// puts under a source grow this store without limit. A run also does not outlive its flow
+    /// ([`Self::remove_flow`]) or its instance ([`Self::drop_instance_flow_executions`]).
+    pub fn begin_flow_run(
+        &mut self,
+        instance_id: &str,
+        flow_name: &str,
+        source_info: DataIntegrationFlowExecutionSourceInfo,
+        now: SystemTime,
+    ) -> bool {
+        // A run belongs to a flow: one is never recorded for a name this store holds none
+        // under, which is also what keeps a watcher that outlived its flow by a round from
+        // recording anything.
+        if self.flow(instance_id, flow_name).is_none() {
+            return false;
+        }
+        if self.flow_has_run_over(instance_id, flow_name, &source_info) {
+            return false;
+        }
+        // The store keeps every run for the life of its flow, so the one site that adds one
+        // holds the instance to its cap: a run begun at the cap makes room by dropping the
+        // instance's oldest, which is what keeps the stored population bounded however many
+        // source changes a flow sees over its life.
+        while self.instance_flow_execution_count(instance_id) >= MAX_FLOW_EXECUTIONS_PER_INSTANCE {
+            let Some(oldest) = self.oldest_instance_flow_run(instance_id) else {
+                break;
+            };
+            self.flow_executions.remove(&oldest);
+        }
+        let Some(execution_id) = self.fresh_flow_execution_id(instance_id, flow_name) else {
+            return false;
+        };
+        let record = DataIntegrationFlowExecutionRecord::started(
+            instance_id,
+            flow_name,
+            &execution_id,
+            source_info,
+            now,
+        );
+        // The instant this run's settlement falls due, kept beside the store so the clock's
+        // pass over the runs runs only when one is actually owed.
+        if let Some(due) = record.settle_due {
+            self.next_flow_run_settlement = Some(
+                self.next_flow_run_settlement
+                    .map_or(due, |held| held.min(due)),
+            );
+        }
+        self.flow_executions.insert(
+            flow_execution_key(instance_id, flow_name, &execution_id),
+            record,
+        );
+        true
     }
 
     /// A fresh `executionId` for a run of flow `flow_name` of `instance_id`: a lowercase-hex

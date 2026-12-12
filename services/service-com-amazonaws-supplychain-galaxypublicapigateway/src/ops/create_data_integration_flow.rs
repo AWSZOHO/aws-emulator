@@ -157,7 +157,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateDataIntegrationFlowErrorModeled::InternalServerException(
                 InternalServerException {
@@ -286,10 +285,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A flow a caller creates carries no trigger of its own: it runs when the data at
         // its source changes, and the data a data-lake source ALREADY holds is the first
         // such change this flow sees. So the runs the new definition owes begin here — the
-        // only producer of a flow execution, since the model binds no operation that starts
-        // one — and a client polling the flow's runs finds the one it is waiting for
-        // instead of an empty page.
+        // model binds no operation that starts one — and a client polling the flow's runs
+        // finds the one it is waiting for instead of an empty page.
         store.start_due_flow_runs(&output.instance_id, &output.name, now);
+
+        // An S3 source's own changes arrive LATER, as objects are put under the prefix the
+        // model documents as the trigger for ingestion, so a flow that reads one is followed
+        // from here on and each object it comes to hold begins its own run.
+        crate::state::watch_written_flow(
+            &mut store,
+            &self.engine,
+            ctx.callback(),
+            &crate::state::request_region(ctx),
+            &output.instance_id,
+            &output.name,
+        );
 
         Ok(output)
     }

@@ -150,7 +150,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateDataIntegrationFlowErrorModeled::InternalServerException(
                 InternalServerException {
@@ -259,6 +258,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here, on the same rule as the create. A source it was already running over starts
         // nothing further, so an update that re-states the same pipeline adds no run.
         store.start_due_flow_runs(&instance_id, &name, now);
+
+        // ... and the write may equally have pointed it at another S3 source, or taken its S3
+        // source away: the flow is followed at the source it reads NOW, each object put under
+        // that source's prefix beginning its own run, and a flow left reading no S3 source is
+        // followed no longer.
+        crate::state::watch_written_flow(
+            &mut store,
+            &self.engine,
+            ctx.callback(),
+            &crate::state::request_region(ctx),
+            &instance_id,
+            &name,
+        );
 
         // Projected from the record that is now stored — with its dataset ends resolved
         // against this store's data lake — so nothing in the response can differ from what a
