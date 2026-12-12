@@ -8,8 +8,9 @@
 //! filters the operation
 //! documents for a request that names none, and the default key-algorithm filter it
 //! documents for a request that supplied no `Includes` structure at all —
-//! `SortBy`/`SortOrder` ordering, and `MaxItems` paging with a `NextToken` that
-//! resumes where the previous page stopped.
+//! `SortBy`/`SortOrder` ordering by any of the sort keys the service accepts
+//! ([`SORT_KEYS`], which is wider than this model's `SortBy` enum), and `MaxItems`
+//! paging with a `NextToken` that resumes where the previous page stopped.
 //!
 //! Reporting, not mutating: the only write it makes is
 //! [`crate::state::ComAmazonawsAcmCertificatemanagerState::materialize_due`], which
@@ -179,6 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The sort key comes first: a value outside the set this operation accepts names
+        // no field to order by, so it is refused before anything of the request or the
+        // store is looked at — the same place the framework's validating walk refuses a
+        // value outside a modelled set, and the reason that walk does not refuse this one
+        // is on [`SORT_KEYS`].
+        let requested_key = match input.sort_by.as_deref() {
+            None => None,
+            Some(name) => Some(sort_key(name)?),
+        };
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListCertificatesErrorModeled::ValidationException(
                 ValidationException {
@@ -216,10 +227,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The order this response is built in: the requested key with the ARN as the
+        // tie-break, else the store's own ARN order. The same value decides where a
+        // `NextToken` resumes, so the order a page is cut in and the order it is resumed
+        // in cannot drift apart.
+        let order = PageOrder {
+            key: requested_key,
+            descending: input.sort_order.as_deref() == Some(crate::state::SORT_ORDER_DESCENDING),
+        };
+
         let resume_after = input
             .next_token
             .as_deref()
-            .map(decode_next_token)
+            .map(|token| decode_next_token(token, &order))
             .transpose()?;
 
         let mut store = state.lock();
@@ -238,36 +258,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             associations.certificates_in_use()
         };
 
-        // The order this response is built in: `CREATED_AT` with the ARN as the
-        // tie-break when the request asked for it, else the store's own ARN order.
-        // The same value decides where a `NextToken` resumes, so the order a page is
-        // cut in and the order it is resumed in cannot drift apart.
-        let order = if input.sort_by.as_deref() == Some(crate::state::SORT_BY_CREATED_AT) {
-            PageOrder::CreatedAt {
-                descending: input.sort_order.as_deref()
-                    == Some(crate::state::SORT_ORDER_DESCENDING),
-            }
-        } else {
-            PageOrder::Arn
-        };
-
-        // Every live certificate the filters keep, in that order.
+        // Every live certificate the filters keep, sorted on the requested key with the
+        // ARN as the tie-break — so equal values, and every certificate when the request
+        // named no key at all, order the same way on every call.
         let mut matching: Vec<&crate::state::Certificate> = store
             .certificates
             .values()
             .filter(|cert| matches_filters(cert, &input))
             .collect();
-        if let PageOrder::CreatedAt { descending } = order {
-            // Ties on the creation instant keep the ARN order, so one page boundary
-            // resolves the same way on every call.
-            matching.sort_by(|a, b| {
-                a.created_at
-                    .cmp(&b.created_at)
-                    .then_with(|| a.arn.cmp(&b.arn))
-            });
-            if descending {
-                matching.reverse();
-            }
+        matching.sort_by_cached_key(|cert| {
+            (
+                order.sort_value(cert, in_use.contains(&cert.arn)),
+                cert.arn.clone(),
+            )
+        });
+        if order.descending {
+            matching.reverse();
         }
 
         // `NextToken` carries the position of the last certificate the previous page
@@ -279,7 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => 0,
             Some(cursor) => matching
                 .iter()
-                .position(|cert| order.is_after(cursor, cert))
+                .position(|cert| order.is_after(cursor, cert, in_use.contains(&cert.arn)))
                 .unwrap_or(matching.len()),
         };
         let page = &matching[start.min(matching.len())..];
@@ -306,7 +312,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A token is issued only when this page stopped short of the matches, and it
         // names the last certificate the page emitted.
         let next_token = if emitted < page.len() {
-            page[..emitted].last().map(|cert| encode_next_token(cert))
+            page[..emitted]
+                .last()
+                .map(|cert| order.encode_next_token(cert, in_use.contains(&cert.arn)))
         } else {
             None
         };
@@ -331,6 +339,94 @@ const MAX_PAGE_SIZE: usize = 1000;
 /// caller sent nor which half of the pair arrived.
 const SORT_PAIR_REQUIRED: &str = "Request contains either SortBy or SortOrder. Both SortBy \
                                       and SortOrder parameters need to specified in the request.";
+
+/// The input member a sort key arrives on, as the model spells it
+/// (`ListCertificatesRequest$SortBy`); a refusal names it in the wire spelling
+/// ([`crate::service::lower_camel`]).
+const SORT_BY_MEMBER: &str = "SortBy";
+
+/// Every `SortBy` value `ListCertificates` accepts, in the order this service states the
+/// set in, each paired with the summary member it orders the listing by.
+///
+/// The SERVICE's value set, not this model's: the on-disk `SortBy` enum declares
+/// `CREATED_AT` alone, while ACM takes a key for each ordered member of the
+/// `CertificateSummary` it lists and states this whole set when it refuses a value outside
+/// it. Where the model and the values the service really takes disagree, the service's are
+/// the contract (the reading [`crate::state::PREVALIDATION_TYPE_DNS`] is carried under),
+/// so the set lives here, with the member's validation, rather than being read off the
+/// stale enum — which is also why `SortBy` is left out of the framework's validating walk
+/// (`skip_validation` on [`ListCertificatesInput`]) and checked by this operation
+/// ([`sort_key`]).
+///
+/// Pairing each name with a [`SortKey`] rather than listing the names alone is what keeps
+/// the accepted set and the orderings one table: every value this operation admits has a
+/// rendering ([`PageOrder::sort_value`]), checked by the compiler.
+const SORT_KEYS: [(&str, SortKey); 16] = [
+    ("EXPORT_OPTION", SortKey::ExportOption),
+    ("CERTIFICATE_TYPE", SortKey::Type),
+    ("RENEWAL_ELIGIBILITY", SortKey::RenewalEligibility),
+    ("DOMAIN_NAME", SortKey::DomainName),
+    ("ISSUED_AT", SortKey::IssuedAt),
+    ("CREATED_AT", SortKey::CreatedAt),
+    ("NOT_BEFORE", SortKey::NotBefore),
+    ("IN_USE", SortKey::InUse),
+    ("IMPORTED_AT", SortKey::ImportedAt),
+    ("NOT_AFTER", SortKey::NotAfter),
+    ("STATUS", SortKey::Status),
+    ("EXPORTED", SortKey::Exported),
+    ("REVOKED_AT", SortKey::RevokedAt),
+    ("CERTIFICATE_ARN", SortKey::CertificateArn),
+    ("MANAGED_BY", SortKey::ManagedBy),
+    ("KEY_TYPE", SortKey::KeyAlgorithm),
+];
+
+/// The summary member one accepted sort key orders the listing by — one variant per entry
+/// of [`SORT_KEYS`], named for the `CertificateSummary` member it reads
+/// (`smithy_query(query="shape", shape="com.amazonaws.acm#CertificateSummary")`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    ExportOption,
+    Type,
+    RenewalEligibility,
+    DomainName,
+    IssuedAt,
+    CreatedAt,
+    NotBefore,
+    InUse,
+    ImportedAt,
+    NotAfter,
+    Status,
+    Exported,
+    RevokedAt,
+    CertificateArn,
+    ManagedBy,
+    KeyAlgorithm,
+}
+
+/// The entry of [`SORT_KEYS`] a request's `SortBy` names, or the 400
+/// `ValidationException` for a value outside that set.
+///
+/// The refusal is built by the one builder every value-set refusal of this surface is
+/// built by ([`crate::service::enum_value_refusal`]), so a key outside the set is refused
+/// in the same envelope, against the same position and with the same stated set whichever
+/// seam judged the value: the position that failed, nothing of the value that arrived
+/// there, and the whole accepted set — which is how a caller discovers the keys there are.
+fn sort_key(name: &str) -> Result<(&'static str, SortKey), ListCertificatesError> {
+    SORT_KEYS
+        .iter()
+        .find(|(accepted, _)| *accepted == name)
+        .map(|(accepted, key)| (*accepted, *key))
+        .ok_or_else(|| {
+            let accepted: Vec<&str> = SORT_KEYS.iter().map(|(accepted, _)| *accepted).collect();
+            ListCertificatesErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::service::enum_value_refusal(
+                    &crate::service::lower_camel(SORT_BY_MEMBER),
+                    &accepted,
+                )),
+            })
+            .into()
+        })
+}
 
 /// Whether a certificate passes every filter the request set.
 ///
@@ -445,70 +541,128 @@ fn names(requested: &[String], value: &str) -> bool {
 /// The order one `ListCertificates` response is built in, and therefore the order a
 /// `NextToken` from it resumes against.
 ///
-/// A cursor compared against the wrong key would land before or after the position
-/// the page actually stopped at, repeating or skipping certificates, so the two are
-/// decided once, together.
+/// A cursor compared against another key or another direction would land before or after
+/// the position the page actually stopped at, repeating or skipping certificates, so the
+/// page order and its `NextToken` are both read off this one value.
 #[derive(Debug, Clone, Copy)]
-enum PageOrder {
-    /// The store's own order: by certificate ARN, ascending. This is the order a
-    /// request that names no `SortBy` is answered in, and `SortOrder` cannot be given
-    /// without `SortBy`, so it has no descending form.
-    Arn,
-    /// `SortBy=CREATED_AT`, with the ARN as the tie-break so equal instants order the
-    /// same way on every call.
-    CreatedAt { descending: bool },
+struct PageOrder {
+    /// The requested sort key and the `SortBy` value naming it ([`SORT_KEYS`]), or
+    /// `None` for a request that named none — the store's own ARN order.
+    key: Option<(&'static str, SortKey)>,
+    /// `SortOrder=DESCENDING`. `SortOrder` cannot be given without `SortBy`, so the
+    /// unsorted order has no descending form.
+    descending: bool,
 }
 
 impl PageOrder {
+    /// The sorted-on value of `cert` in this order, rendered so that comparing the
+    /// renderings compares the values: an instant and a flag through the renderings this
+    /// crate orders them by ([`crate::state::instant_sort_key`],
+    /// [`crate::state::flag_sort_key`]), anything else as the string the summary reports.
+    ///
+    /// Every key reads the SAME value the `CertificateSummary` reports for it, so the
+    /// sequence a caller is handed is the order of the values it can see. A value the
+    /// record does not carry renders as the empty string, which sorts before every other
+    /// rendering — so certificates missing the sorted-on field come first ascending and
+    /// last descending, and keep their ARN order among themselves. A request that named no
+    /// key renders that same empty value for every certificate, leaving the ARN tie-break
+    /// to decide: the store's own order.
+    fn sort_value(&self, cert: &crate::state::Certificate, in_use: bool) -> String {
+        let Some((_, key)) = self.key else {
+            return String::new();
+        };
+        match key {
+            SortKey::CertificateArn => cert.arn.clone(),
+            SortKey::DomainName => cert.domain_name.clone(),
+            SortKey::Status => cert.status.clone(),
+            SortKey::Type => cert.cert_type.clone(),
+            // The algorithm as the SUMMARY states it (the X.509 descriptor spelling),
+            // which is the value this listing orders by.
+            SortKey::KeyAlgorithm => crate::state::reported_key_algorithm(&cert.key_algorithm),
+            SortKey::RenewalEligibility => cert.renewal_eligibility().to_string(),
+            SortKey::ExportOption => crate::state::export_option(cert),
+            SortKey::ManagedBy => cert.managed_by.clone().unwrap_or_default(),
+            SortKey::Exported => crate::state::flag_sort_key(cert.exported),
+            // Whether anything is using the certificate is the referencing services'
+            // fact, taken from the snapshot this whole response is built from, so the
+            // order and the `InUse` each summary reports cannot disagree.
+            SortKey::InUse => crate::state::flag_sort_key(in_use),
+            SortKey::CreatedAt => crate::state::instant_sort_key(Some(cert.created_at)),
+            SortKey::IssuedAt => crate::state::instant_sort_key(cert.issued_at),
+            SortKey::ImportedAt => crate::state::instant_sort_key(cert.imported_at),
+            SortKey::NotBefore => crate::state::instant_sort_key(cert.not_before),
+            SortKey::NotAfter => crate::state::instant_sort_key(cert.not_after),
+            SortKey::RevokedAt => crate::state::instant_sort_key(cert.revoked_at),
+        }
+    }
+
     /// Whether `cert` sorts strictly after `cursor` in this order, i.e. whether it
     /// belongs on the page that resumes from it.
-    fn is_after(self, cursor: &Cursor, cert: &crate::state::Certificate) -> bool {
-        match self {
-            Self::Arn => cert.arn > cursor.arn,
-            Self::CreatedAt { descending } => {
-                let here = (cursor.created_at, cursor.arn.as_str());
-                let there = (cert.created_at, cert.arn.as_str());
-                if descending {
-                    there < here
-                } else {
-                    there > here
-                }
-            }
+    fn is_after(
+        &self,
+        cursor: &Cursor,
+        cert: &crate::state::Certificate,
+        in_use: bool,
+    ) -> bool {
+        let here = (cursor.sort_value.as_str(), cursor.arn.as_str());
+        let value = self.sort_value(cert, in_use);
+        let there = (value.as_str(), cert.arn.as_str());
+        if self.descending {
+            there < here
+        } else {
+            there > here
         }
+    }
+
+    /// The `SortBy` value this order was asked for by, and the empty name for a request
+    /// that named none — what a `NextToken` records so a page is only ever resumed in the
+    /// order it was cut in.
+    fn name(&self) -> &'static str {
+        match self.key {
+            Some((name, _)) => name,
+            None => "",
+        }
+    }
+
+    /// This order's direction, as a `NextToken` records it.
+    fn direction(&self) -> &'static str {
+        if self.descending {
+            "D"
+        } else {
+            "A"
+        }
+    }
+
+    /// The opaque `NextToken` naming the last certificate a page emitted: that
+    /// certificate's ARN, the order the page was cut in and the certificate's sorted-on
+    /// value — everything the next page needs to resume even if that certificate is gone.
+    ///
+    /// Hex-encoded so the token is opaque to the caller and satisfies the member's
+    /// `^[\u0009\u000A\u000D\u0020-\u00FF]*$` pattern whatever the values contain.
+    fn encode_next_token(&self, cert: &crate::state::Certificate, in_use: bool) -> String {
+        hex::encode(format!(
+            "{}{CURSOR_SEPARATOR}{}{CURSOR_SEPARATOR}{}{CURSOR_SEPARATOR}{}",
+            cert.arn,
+            self.name(),
+            self.direction(),
+            self.sort_value(cert, in_use)
+        ))
     }
 }
 
-/// Where a page stopped: the position of the last certificate it emitted, which is
+/// Where a page stopped: the sorted-on value of the last certificate it emitted and that
+/// certificate's ARN, the pair every [`PageOrder`] is a total order on — which is
 /// everything the next page needs to resume even if that certificate is gone.
-///
-/// Both keys are carried because [`PageOrder`] has two forms: the ARN order uses the
-/// ARN alone, `CREATED_AT` uses the instant with the ARN as the tie-break.
 #[derive(Debug)]
 struct Cursor {
     arn: String,
-    created_at: std::time::SystemTime,
+    sort_value: String,
 }
 
-/// The byte that separates a token's two keys. Outside the `Arn` pattern
-/// (`^arn:[\w+=/,.@-]+:acm:...`), so it cannot occur inside the ARN it follows.
+/// The byte that separates a token's fields. Outside the `Arn` pattern
+/// (`^arn:[\w+=/,.@-]+:acm:...`) and outside every rendering [`PageOrder::sort_value`]
+/// produces, so it cannot occur inside any field it separates.
 const CURSOR_SEPARATOR: char = '\u{1f}';
-
-/// The opaque `NextToken` for the last certificate a page emitted.
-///
-/// Hex-encoded so the token is opaque to the caller and satisfies the member's
-/// `^[\u0009\u000A\u000D\u0020-\u00FF]*$` pattern whatever the ARN contains.
-fn encode_next_token(cert: &crate::state::Certificate) -> String {
-    let since_epoch = cert
-        .created_at
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    hex::encode(format!(
-        "{}{CURSOR_SEPARATOR}{}.{:09}",
-        cert.arn,
-        since_epoch.as_secs(),
-        since_epoch.subsec_nanos()
-    ))
-}
 
 /// The sentence `ListCertificates` refuses a `NextToken` it did not issue with.
 ///
@@ -524,14 +678,18 @@ fn invalid_next_token_message(token: &str) -> String {
     format!("Invalid Next Token received {token}")
 }
 
-/// The [`Cursor`] inside a `NextToken`, or `InvalidArgsException` when the token did
-/// not come from [`encode_next_token`].
+/// The [`Cursor`] inside a `NextToken`, or `InvalidArgsException` when the token did not
+/// come from [`PageOrder::encode_next_token`] in THIS order.
 ///
-/// Every step is fallible on purpose: the token is caller-supplied, so no value read
-/// out of it may panic the handler. In particular the instant is built with
-/// `checked_add`, since `SystemTime + Duration` panics on overflow and the seconds
-/// field of a forged token can name any `u64`.
-fn decode_next_token(token: &str) -> Result<Cursor, ListCertificatesError> {
+/// Every step is fallible on purpose: the token is caller-supplied, so no value read out
+/// of it may panic the handler. The ARN is checked as well as the encoding, so a
+/// forged-but-well-encoded token is refused instead of silently answering an empty page —
+/// and so is a token cut in another `SortBy` or `SortOrder`, whose position was recorded
+/// against a different field and would skip or repeat certificates if it were compared
+/// against this order's values. A token that names no position in the order being paged is
+/// not a token this operation issued for it, so it is refused in the one sentence this
+/// operation words that class in ([`invalid_next_token_message`]).
+fn decode_next_token(token: &str, order: &PageOrder) -> Result<Cursor, ListCertificatesError> {
     let invalid = || {
         ListCertificatesErrorModeled::InvalidArgsException(InvalidArgsException {
             message: Some(invalid_next_token_message(token)),
@@ -539,24 +697,27 @@ fn decode_next_token(token: &str) -> Result<Cursor, ListCertificatesError> {
     };
     let bytes = hex::decode(token).map_err(|_| invalid())?;
     let decoded = String::from_utf8(bytes).map_err(|_| invalid())?;
-    // A token this service issued always decodes to a certificate ARN and the
-    // creation instant of that certificate. Checking both here refuses a
-    // forged-but-well-encoded token instead of silently answering an empty page.
-    let (arn, created_at) = decoded.split_once(CURSOR_SEPARATOR).ok_or_else(invalid)?;
+    // A token this operation issued always decodes to a certificate ARN, the order the
+    // page was cut in and the sorted-on value of that certificate — four fields, no more
+    // and no fewer.
+    let mut fields = decoded.split(CURSOR_SEPARATOR);
+    let (Some(arn), Some(name), Some(direction), Some(sort_value), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return Err(invalid().into());
+    };
     if crate::state::certificate_id_from_arn(arn).is_none() {
         return Err(invalid().into());
     }
-    let (secs, nanos) = created_at.split_once('.').ok_or_else(invalid)?;
-    let secs: u64 = secs.parse().map_err(|_| invalid())?;
-    let nanos: u32 = nanos.parse().map_err(|_| invalid())?;
-    if nanos >= 1_000_000_000 {
+    if name != order.name() || direction != order.direction() {
         return Err(invalid().into());
     }
-    let created_at = std::time::SystemTime::UNIX_EPOCH
-        .checked_add(std::time::Duration::new(secs, nanos))
-        .ok_or_else(invalid)?;
     Ok(Cursor {
         arn: arn.to_string(),
-        created_at,
+        sort_value: sort_value.to_string(),
     })
 }

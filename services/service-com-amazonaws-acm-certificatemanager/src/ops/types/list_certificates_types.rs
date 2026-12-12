@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-acm-certificatemanager.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.acm#ListCertificatesRequest")]
+/// `SortBy` is left out of the framework's validating walk because the value set this
+/// operation accepts is WIDER than the one this model declares for it: the service takes a
+/// sort key for each ordered member of the summary it lists, while the on-disk `SortBy`
+/// enum declares `CREATED_AT` alone. The operation itself holds the member to the set the
+/// service accepts and states that set when it refuses a value outside it
+/// (`crate::ops::list_certificates::SORT_KEYS`), in the same envelope, against the same
+/// position and through the same message builder as a refusal the walk raises — so the
+/// member is validated, by the one seam that knows what the values are.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.acm#ListCertificatesRequest",
+    skip_validation = ["SortBy"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListCertificatesInput {
     pub certificate_statuses: Option<Vec<String>>,

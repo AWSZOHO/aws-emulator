@@ -880,40 +880,13 @@ impl ResultOrder {
     }
 }
 
-/// A flag as a sort key: `false` before `true` ascending.
-fn flag_key(value: bool) -> String {
-    if value { "1" } else { "0" }.to_string()
-}
-
-/// An instant as a sort key: fixed-width epoch seconds and nanoseconds, so comparing
-/// the renderings compares the instants. An absent instant renders as the empty
-/// string, which sorts before every rendered instant.
-///
-/// Read off the STORED instant at its own resolution, not at the resolution a response
-/// publishes it at ([`crate::state::to_date_time`], thousandths of a second): an ORDER is
-/// a total order this service imposes, so two records whose instants fall in one
-/// published millisecond still order by the instants they were actually recorded at,
-/// while a FILTER compares a record against a bound the CALLER named and therefore keeps
-/// comparing what the caller can see ([`stored_epoch_pair`]).
-///
-/// The seconds are biased into the unsigned range before they are padded, so the
-/// rendering stays monotonic over the whole signed domain: a negative decimal does not
-/// sort lexicographically in instant order. (An instant before the epoch renders as the
-/// epoch itself, exactly as a response reports one, so no stored record reaches the
-/// negative range — the bias is what keeps this key correct if one ever does.)
-fn instant_key(at: Option<::std::time::SystemTime>) -> String {
-    match at {
-        None => String::new(),
-        Some(at) => {
-            let since_epoch = at
-                .duration_since(::std::time::SystemTime::UNIX_EPOCH)
-                .unwrap_or_default();
-            let secs = i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX);
-            let biased = i128::from(secs) - i128::from(i64::MIN);
-            format!("{biased:020}.{:09}", since_epoch.subsec_nanos())
-        }
-    }
-}
+// A flag as a sort key, and an instant as one: both rendered by the one place this
+// crate renders a sorted-on value (`crate::state::flag_sort_key`,
+// `crate::state::instant_sort_key`), so this operation and `ListCertificates` put the
+// same two certificates in the same sequence when they order on the same stored member.
+// The instant key is read off the stored instant at its own resolution, while a FILTER
+// keeps comparing what the caller can see (`stored_epoch_pair`).
+use crate::state::{flag_sort_key as flag_key, instant_sort_key as instant_key};
 
 /// Where a page stopped: the sorted-on value of the last certificate it emitted and
 /// that certificate's ARN, the pair the page order is a total order on.

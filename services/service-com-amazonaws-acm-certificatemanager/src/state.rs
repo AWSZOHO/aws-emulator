@@ -110,6 +110,7 @@ mod private_ca;
 mod projections;
 mod public_delegation;
 mod public_issuance;
+mod sort_keys;
 mod validation_zone;
 
 pub use amazon_n2::*;
@@ -118,6 +119,7 @@ pub use leaf_key_material::*;
 pub use private_ca::*;
 pub use projections::*;
 pub use public_issuance::*;
+pub use sort_keys::*;
 pub use validation_zone::*;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -697,9 +699,6 @@ pub const DEFAULT_LISTED_KEY_ALGORITHMS: &[&str] = &["RSA_1024", "RSA_2048"];
 /// action does not return certificates with a CertificateKeyPairOrigin of ACME"
 /// (`ListCertificates` doc).
 pub const DEFAULT_LISTED_KEY_PAIR_ORIGINS: &[&str] = &["AWS_MANAGED", "CUSTOMER_PROVIDED"];
-
-/// `SortBy=CREATED_AT`, the only sort key `ListCertificates` models.
-pub const SORT_BY_CREATED_AT: &str = "CREATED_AT";
 
 /// `SortOrder=DESCENDING`.
 pub const SORT_ORDER_DESCENDING: &str = "DESCENDING";
