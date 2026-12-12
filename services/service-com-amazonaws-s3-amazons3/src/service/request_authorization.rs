@@ -303,8 +303,10 @@ pub struct ServicePrincipalCall {
 /// whose access key id the shared directory holds no live record of, and one on an engine
 /// carrying no such directory.
 ///
-/// The record is read for the access key id the request PRESENTS, which the emulator's
-/// verifier resolves and checks the signature against when request authentication is on, and
+/// The record is read for the access key id the request PRESENTS, read WHEREVER SigV4 put it
+/// ([`::service_common::request_access_key_id`]: the `Authorization` header of a header-signed
+/// request, the `X-Amz-Credential` scope of a query-signed one), which the emulator's verifier
+/// resolves and checks the signature against when request authentication is on, and
 /// only for a call of the account this service serves
 /// ([`::service_common::service_principal_calls::ServicePrincipalCalls::call`] carries both
 /// bounds).
@@ -318,7 +320,7 @@ pub fn service_principal_call<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Option<ServicePrincipalCall> {
     let directory = in_flight_service_principal_calls(engine)?;
-    let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
+    let access_key_id = ::service_common::request_access_key_id(ctx.parts());
     let held = directory.lock();
     let call = held.call(
         &access_key_id,

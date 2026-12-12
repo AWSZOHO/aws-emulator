@@ -203,7 +203,7 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
     // all: without the secret of the key it names, nothing below is this surface's to answer
     // — and nothing of the request is read for it, so a request this surface says nothing
     // about costs it nothing.
-    let Some(scope) = super::sigv4::credential_scope(req) else {
+    let Some(scope) = super::sigv4::request_credential_scope(req) else {
         return Verdict::NotThisService;
     };
     let Some(secret) = resolvable_secret(&scope.access_key_id) else {

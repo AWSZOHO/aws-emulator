@@ -132,14 +132,18 @@ pub enum PresentedSession {
     Credential(String),
 }
 
-/// The session `headers` presents, or `None` for a request presenting neither a session token
+/// The session `parts` presents, or `None` for a request presenting neither a session token
 /// nor a credential this emulator can read a key id out of.
 ///
-/// The reader a HANDLER uses, over the `http::HeaderMap` its `OperationContext` carries; the
-/// routing seam reads the same two places off the runtime request
-/// ([`crate::service::express_session::presented_token`]).
-pub fn presented_session(headers: &::http::HeaderMap) -> Option<PresentedSession> {
-    let token = headers
+/// The reader a HANDLER uses, over the head its `OperationContext` carries; the routing seam
+/// reads the same two places off the runtime request
+/// ([`crate::service::express_session::presented_token`]). The CREDENTIAL is read wherever its
+/// scope travelled ([`super::request_credential_scope`]), so a request that presents one in a
+/// presigned URL's query string rather than in an `Authorization` header presents the session
+/// its own key pair belongs to.
+pub fn presented_session(parts: &::http::request::Parts) -> Option<PresentedSession> {
+    let token = parts
+        .headers
         .get(SESSION_TOKEN_HEADER)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
@@ -148,6 +152,6 @@ pub fn presented_session(headers: &::http::HeaderMap) -> Option<PresentedSession
         return Some(PresentedSession::Token(token.to_string()));
     }
     Some(PresentedSession::Credential(
-        ::emulator_server::sigv4_credential_scope(headers)?.access_key_id,
+        super::request_credential_scope(parts)?.access_key_id,
     ))
 }

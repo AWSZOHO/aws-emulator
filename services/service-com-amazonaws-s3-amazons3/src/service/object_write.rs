@@ -502,10 +502,10 @@ pub fn directory_bucket_only_refusal<E>(
 pub fn committed_encryption(
     store: &state::ComAmazonawsS3Amazons3State,
     bucket: &str,
-    headers: &::http::HeaderMap,
+    parts: &::http::request::Parts,
     now: ::std::time::SystemTime,
 ) -> Option<state::ObjectEncryption> {
-    let presented = state::presented_session(headers)?;
+    let presented = state::presented_session(parts)?;
     let scope = store.presented_session_scope(&presented, now)?;
     if scope.bucket != bucket {
         return None;

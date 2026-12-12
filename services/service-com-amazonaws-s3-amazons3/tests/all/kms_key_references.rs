@@ -86,15 +86,30 @@ pub(crate) async fn kms(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
+    kms_in_region(router, REGION, operation, body).await
+}
+
+/// [`kms`] addressed to — and signed for — `region` instead of [`REGION`], which is how a
+/// caller reaches the keys of ANOTHER endpoint: a KMS key is a regional resource, so the
+/// endpoint a call is made at is what decides which keys it can see.
+///
+/// `pub(crate)`: the suite that drives one write per Region ([`super::presigned_request_region`])
+/// asks each Region's endpoint what key it holds through this one dispatcher.
+pub(crate) async fn kms_in_region(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
-        .uri(format!("https://kms.{REGION}.amazonaws.com/"))
+        .uri(format!("https://kms.{region}.amazonaws.com/"))
         .header("content-type", "application/x-amz-json-1.1")
         .header("x-amz-target", format!("TrentService.{operation}"))
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=emulator-test-key/20260101/{REGION}/kms/\
+                "AWS4-HMAC-SHA256 Credential=emulator-test-key/20260101/{region}/kms/\
                  aws4_request, SignedHeaders=host;x-amz-target, Signature=not-verified"
             ),
         )
@@ -300,6 +315,27 @@ pub(crate) async fn described_key_member(
 /// [`described_key_member`] for the one member every caller of it needs: the key's ARN.
 pub(crate) async fn described_key_arn(router: &MultiServiceRouter, reference: &str) -> String {
     described_key_member(router, reference, "Arn").await
+}
+
+/// [`described_key_arn`] asked of `region`'s own endpoint ([`kms_in_region`]), for a reference
+/// whose key is that Region's: the managed key behind a predefined alias is a key per Region,
+/// so which endpoint is asked is what names the key.
+pub(crate) async fn described_key_arn_in_region(
+    router: &MultiServiceRouter,
+    region: &str,
+    reference: &str,
+) -> String {
+    let (status, payload) = kms_in_region(router, region, "DescribeKey", &json!({"KeyId": reference}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "describing {reference:?} at the {region} endpoint must succeed, got {status} with \
+         {payload}"
+    );
+    payload["KeyMetadata"]["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("DescribeKey must answer Arn for {reference:?}, got {payload}"))
+        .to_string()
 }
 
 #[tokio::test]

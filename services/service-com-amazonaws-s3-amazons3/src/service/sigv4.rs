@@ -249,27 +249,40 @@ pub(super) fn remember(request: &Request, addressed_bucket: Option<&str>) {
     });
 }
 
-/// The SigV4 credential scope `request` presents — `<access key id>/<date>/<region>/<AWS
-/// service>/aws4_request` — however it travelled, or `None` for a request that presents none
+/// The SigV4 credential scope a request presenting `authorization` as its `Authorization`
+/// header (`None` for one sending none) and `query` as its query string carries — `<access key
+/// id>/<date>/<region>/<AWS service>/aws4_request` — or `None` for a request that presents none
 /// this emulator can read.
 ///
-/// The SPLITTING is `emulator_server::sigv4_credential_scope`'s, "the single source of SigV4
-/// scope parsing" this whole emulator reads a scope with (this service already reads a
-/// request's Region through it — [`crate::state::request_region`]), so the five fields, the
-/// `aws4_request` terminator and the emptiness checks are applied in exactly one place and a
-/// truncated or malformed scope names nothing. What this adds is WHERE the scope travelled: a
-/// presigned request carries it in `X-Amz-Credential` rather than in an `Authorization`
-/// header, which that parser reads none of, so the value this module's own query reader takes
-/// out of the query string is handed to the same parser in the one shape it reads.
+/// The ONE reading of a request's credential scope in this service: its WHERE and its
+/// splitting together, so no caller can read a scope out of one presentation alone. A scope
+/// travels in the `Authorization` header of a header-signed request and in the
+/// `X-Amz-Credential` query parameter of a query-signed (presigned) one — "`X-Amz-Credential`:
+/// … `<your-access-key-id>/<date>/<AWS Region>/<AWS service>/aws4_request`" (AWS General
+/// Reference, *Authenticating requests: using query parameters*) — and a presigned request
+/// carries no `Authorization` header at all, so a reader of that header alone sees nothing of
+/// it. A header carrying only whitespace states no scope either, which leaves the query the
+/// request's only presentation of one.
 ///
-/// `pub(super)`: the routing seam reads which ENDPOINT a request reached and which CREDENTIAL
-/// it is signed with from here, so nothing re-splits a credential scope.
-pub(super) fn credential_scope(request: &Request) -> Option<::emulator_server::SigV4Scope> {
-    let presented = match request.headers().get(http::header::AUTHORIZATION.as_str()) {
+/// The SPLITTING is `emulator_server::sigv4_credential_scope`'s, "the single source of SigV4
+/// scope parsing" this whole emulator reads a scope with, so the five fields, the
+/// `aws4_request` terminator and the emptiness checks are applied in exactly one place and a
+/// truncated or malformed scope names nothing. The value this module's own query reader takes
+/// out of the query string is handed to that same parser in the one shape it reads.
+///
+/// `pub(crate)`: the routing seam reads which ENDPOINT a request reached and which CREDENTIAL
+/// it is signed with from here, and the store reads a request's REGION from here
+/// ([`crate::state::request_region`]), so nothing re-splits a credential scope and no two of
+/// them disagree about where one travelled.
+pub(crate) fn credential_scope(
+    authorization: Option<&str>,
+    query: &str,
+) -> Option<::emulator_server::SigV4Scope> {
+    let presented = match authorization.filter(|header| !header.trim().is_empty()) {
         Some(header) => header.to_string(),
         None => format!(
             "{SIGV4_ALGORITHM} Credential={}",
-            query_parameter(wire::request_query(request.uri()), CREDENTIAL_PARAMETER)?
+            query_parameter(query, CREDENTIAL_PARAMETER)?
         ),
     };
     let mut headers = ::http::HeaderMap::new();
@@ -278,6 +291,18 @@ pub(super) fn credential_scope(request: &Request) -> Option<::emulator_server::S
         ::http::HeaderValue::from_str(&presented).ok()?,
     );
     ::emulator_server::sigv4_credential_scope(&headers)
+}
+
+/// The scope `request` presents, read off the two places it travels through the one reader
+/// above ([`credential_scope`]) — the form the ROUTING seam asks it in, which is handed the
+/// runtime request rather than a head.
+pub(super) fn request_credential_scope(
+    request: &Request,
+) -> Option<::emulator_server::SigV4Scope> {
+    credential_scope(
+        request.headers().get(http::header::AUTHORIZATION.as_str()),
+        wire::request_query(request.uri()),
+    )
 }
 
 /// The query parameter a PRESIGNED request carries its credential scope in — the

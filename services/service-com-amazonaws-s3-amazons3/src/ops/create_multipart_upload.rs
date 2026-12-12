@@ -725,7 +725,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 true => crate::service::object_write::committed_encryption(
                     &store,
                     &input.bucket,
-                    &ctx.parts().headers,
+                    ctx.parts(),
                     ::std::time::SystemTime::now(),
                 ),
                 false => None,

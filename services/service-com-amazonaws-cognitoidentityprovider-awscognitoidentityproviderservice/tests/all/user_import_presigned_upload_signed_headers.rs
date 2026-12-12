@@ -121,19 +121,19 @@ fn csv_of(case_index: usize, records: usize) -> String {
     file
 }
 
-/// Whether `value` addresses a KMS key of the account every emulated resource belongs to:
-/// `arn:aws:kms:<region>:<account>:key/<key-id>`, with a Region, that account and a key id.
+/// Whether `value` addresses a KMS key of `region` and of the account every emulated resource
+/// belongs to: `arn:aws:kms:<region>:<account>:key/<key-id>`.
 ///
 /// Written out here rather than read off any service, so what the answer is required to carry
-/// is stated independently of how the store resolved it. The Region of the key is not asserted
-/// because a query-presigned request's own Region is not yet read from its credential scope
-/// (`issues/things-that-do-not-work/20261207T000000Z-s3-the-region-of-a-query-presigned-request.md`).
-fn names_a_kms_key(value: &str) -> bool {
+/// is stated independently of how the store resolved it. The Region is the one the address was
+/// signed for: a KMS key is a regional resource, and an upload made through an address signed
+/// for one Region is encrypted under a key of that Region.
+fn names_a_kms_key(value: &str, region: &str) -> bool {
     let fields: Vec<&str> = value.split(':').collect();
-    let ["arn", "aws", "kms", region, account, resource] = fields[..] else {
+    let ["arn", "aws", "kms", key_region, account, resource] = fields[..] else {
         return false;
     };
-    !region.is_empty()
+    key_region == region
         && account == ::engine::emulator_account_id()
         && resource.strip_prefix("key/").is_some_and(|id| !id.is_empty())
 }
@@ -212,11 +212,12 @@ async fn a_put_sending_the_headers_the_address_signs_is_taken_and_reports_its_en
         let key_id = key_of(case, &answer);
         // The value is a KEY this emulator holds, addressed the way a KMS key is addressed —
         // `arn:aws:kms:<region>:<account>:key/<key-id>`, a regional resource of the account
-        // every emulated resource belongs to — rather than a value invented for the answer.
+        // every emulated resource belongs to, in the Region the address was signed for —
+        // rather than a value invented for the answer.
         assert!(
-            names_a_kms_key(&key_id),
+            names_a_kms_key(&key_id, region),
             "case {case:?}: expected {KEY_ID_RESPONSE_HEADER} to name a KMS key of this \
-             account (arn:aws:kms:<region>:{account}:key/<key-id>), got {key_id:?}",
+             account in {region} (arn:aws:kms:{region}:{account}:key/<key-id>), got {key_id:?}",
             account = ::engine::emulator_account_id(),
         );
         keys_by_region.entry(region).or_default().insert(key_id);

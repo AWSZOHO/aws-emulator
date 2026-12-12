@@ -210,7 +210,7 @@ const S3_EXPRESS_SIGNING_NAME: &str = "s3express";
 /// Whether `req`'s SigV4 credential scope names the S3 EXPRESS signing name
 /// ([`S3_EXPRESS_SIGNING_NAME`]).
 ///
-/// The scope is read through [`sigv4::credential_scope`], which reads it with the one parser
+/// The scope is read through [`sigv4::request_credential_scope`], which reads it with the one parser
 /// this whole emulator reads a credential scope with, so a truncated or malformed scope names
 /// no endpoint at all. The signing name it carries is compared the way the framework's own
 /// routing key compares one — trimmed and case-insensitively, so `S3Express` and `s3express`
@@ -221,7 +221,7 @@ const S3_EXPRESS_SIGNING_NAME: &str = "s3express";
 /// endpoint (`s3express-control.<region>.amazonaws.com`) and the general purpose one bind the
 /// same method and path for two different operations.
 fn signed_for_s3_express(req: &RtRequest) -> bool {
-    sigv4::credential_scope(req).is_some_and(|scope| {
+    sigv4::request_credential_scope(req).is_some_and(|scope| {
         scope
             .service
             .trim()
@@ -2424,7 +2424,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Read-only in the stores it asks, and it answers `false` for every credential the
     /// account still accepts.
     fn presents_a_withdrawn_credential(&self, req: &RtRequest) -> bool {
-        let Some(scope) = sigv4::credential_scope(req) else {
+        let Some(scope) = sigv4::request_credential_scope(req) else {
             return false;
         };
         withdrawn_credential::presents_a_withdrawn_credential(
@@ -2530,7 +2530,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         let presented = match express_session::presented_token(req) {
             Some(token) => crate::state::PresentedSession::Token(token.to_string()),
             None => crate::state::PresentedSession::Credential(
-                sigv4::credential_scope(req)?.access_key_id,
+                sigv4::request_credential_scope(req)?.access_key_id,
             ),
         };
         let (verdict, read_only) = {

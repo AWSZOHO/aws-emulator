@@ -1249,16 +1249,41 @@ pub fn addressed_global_endpoint(parts: &::http::request::Parts) -> bool {
             .is_some_and(|label| label.ends_with('.'))
 }
 
+/// The SigV4 credential scope `parts` presents — `<access key id>/<date>/<region>/<AWS
+/// service>/aws4_request` — however it travelled, or `None` for a request presenting none this
+/// emulator can read.
+///
+/// The reader a HANDLER and the store use, over the head its `OperationContext` carries; the
+/// reading itself is the one this service reads every credential scope with
+/// ([`crate::service::sigv4::credential_scope`]), which takes the scope from the
+/// `Authorization` header of a header-signed request and from the `X-Amz-Credential` query
+/// parameter of a query-signed (presigned) one, so a request's scope is read wherever it
+/// travelled.
+pub fn request_credential_scope(
+    parts: &::http::request::Parts,
+) -> Option<::emulator_server::SigV4Scope> {
+    crate::service::sigv4::credential_scope(
+        parts
+            .headers
+            .get(::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        parts.uri.query().unwrap_or_default(),
+    )
+}
+
 /// The Region the request was signed for: the third field of its SigV4 credential scope,
 /// which is the endpoint a client addressed this emulator as.
 ///
-/// The parsing lives in `emulator_server::sigv4_credential_scope`, the one place this
-/// whole emulator reads a credential scope, so no service re-splits the header. A request
-/// carrying no parseable scope is read as the Region the unspecified location constraint
-/// means ([`DEFAULT_BUCKET_REGION`]), which is the endpoint a client that named none
-/// reached.
+/// The scope is read wherever it travelled ([`request_credential_scope`]), so a presigned
+/// request — which carries its scope in `X-Amz-Credential` and no `Authorization` header at
+/// all — is served in the Region ITS own scope names: "`X-Amz-Credential`: …
+/// `<your-access-key-id>/<date>/<AWS Region>/<AWS service>/aws4_request`" (AWS General
+/// Reference, *Authenticating requests: using query parameters*), and that Region is the one
+/// every per-Region resolution the call makes is made in. A request carrying no parseable
+/// scope at all is read as the Region the unspecified location constraint means
+/// ([`DEFAULT_BUCKET_REGION`]), which is the endpoint a client that named none reached.
 pub fn request_region(parts: &::http::request::Parts) -> String {
-    ::emulator_server::sigv4_credential_scope(&parts.headers)
+    request_credential_scope(parts)
         .map(|scope| scope.region)
         .unwrap_or_else(|| DEFAULT_BUCKET_REGION.to_string())
 }
