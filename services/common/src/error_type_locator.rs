@@ -54,7 +54,10 @@
 //! from the service's own Smithy shape id and [`namespace_locator`] states it for a service
 //! whose wire declares its shapes under a namespace its model does not carry;
 //! [`with_error_type_locator`] completes a rendered response with it,
-//! [`QualifiedErrorTypeOperation`] covers everything the service's operations answer, and
+//! [`QualifiedErrorTypeOperation`] covers everything the service's operations answer —
+//! [`QualifiedErrorTypeLayer`] does the same for a service whose operations are already
+//! served through layers of its own, by HOLDING the operation instead of re-reading the
+//! routing table — and
 //! [`QualifiedErrorTypeDefinition`] covers the responses no operation produced. A service
 //! opts in by wrapping its generated definition and routing its operations' responses through
 //! the same locator; nothing here decides whether a service's wire carries the form.
@@ -330,6 +333,86 @@ impl ErasedOperation for QualifiedErrorTypeOperation {
     /// wrapping cannot weaken them.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         None
+    }
+}
+
+/// ONE operation served so that every failure it answers names its error shape in the
+/// QUALIFIED form ([`with_error_type_locator`]): the shape's name, the separator, and the
+/// locator of the namespace that declares the serving service's shapes.
+///
+/// It HOLDS the operation it completes, so it composes with whatever other layer a service
+/// already serves that operation through (a front door, a layer in front of the framework's
+/// constraint walk) — which [`QualifiedErrorTypeOperation`] cannot, since that one re-reads
+/// the service's own routing table and would serve the UNwrapped operation the table holds.
+/// [`QualifiedErrorTypeDefinition`] is the sibling covering the responses no operation
+/// produced.
+///
+/// The locator is read off the SERVING service's own identity ([`shape_locator`]), so nothing
+/// about the value is restated at the call site and this layer and that definition wrapper
+/// cannot report two locators for one wire. Qualifying is idempotent, so an answer that
+/// already carries the locator is not doubled.
+///
+/// [`Operation`](smithy_server_runtime::Operation) is delegated unchanged — the same input,
+/// output, error, name, schemas and status — so a layer wrapped around this one reads the
+/// wrapped operation's own input schema through it. A success is returned byte for byte.
+pub struct QualifiedErrorTypeLayer<O> {
+    operation: O,
+}
+
+impl<O> QualifiedErrorTypeLayer<O> {
+    /// Serve `operation` with the error shape of whatever it answers qualified.
+    #[must_use]
+    pub fn new(operation: O) -> Self {
+        Self { operation }
+    }
+}
+
+impl<O: smithy_server_runtime::Operation> smithy_server_runtime::Operation
+    for QualifiedErrorTypeLayer<O>
+{
+    type Input = O::Input;
+    type Output = O::Output;
+    type Error = O::Error;
+
+    const NAME: &'static str = O::NAME;
+    const INPUT_SCHEMA: &'static aws_smithy_schema::Schema = O::INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static aws_smithy_schema::Schema = O::OUTPUT_SCHEMA;
+    const SUCCESS_STATUS: u16 = O::SUCCESS_STATUS;
+
+    /// The wrapped operation's own handler: this layer decides the FORM a failure names its
+    /// shape in, never what the operation answers.
+    fn handle(
+        &self,
+        input: Self::Input,
+        ctx: &OperationContext<'_>,
+    ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + Send {
+        self.operation.handle(input, ctx)
+    }
+}
+
+impl<O> ErasedOperation for QualifiedErrorTypeLayer<O>
+where
+    O: smithy_server_runtime::Operation + ErasedOperation,
+{
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            // Read off the definition BEFORE any await: `&dyn ErasedServiceDefinition` is not
+            // `Sync`, so holding one across an await would make this future non-`Send`.
+            let locator = shape_locator(svc.definition().identity().shape_id());
+            let served = self.operation.run(svc, req, ctx).await;
+            with_error_type_locator(served, &locator)
+        })
+    }
+
+    /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
+    /// which schemes sign it.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.operation.auth_schemes()
     }
 }
 

@@ -58,8 +58,8 @@ pub mod body_rejection;
 /// How this data plane words a `ChannelARN` it cannot serve — the one wording both
 /// routes and this file's boundary refusal state.
 pub mod channel_refusal;
-/// Where a failure of this endpoint names its error shape, and which shape each layer names
-/// there.
+/// Where a failure of this endpoint names its error shape, which shape each layer names
+/// there, and the form this endpoint's wire writes it in.
 pub mod error_type_locator;
 /// What the body of a failure this endpoint answers carries, and where it names its error
 /// shape.
@@ -74,6 +74,7 @@ pub mod unenforced_member_patterns;
 pub mod wss;
 
 use channel_refusal::INVALID_ARGUMENT;
+use error_type_locator::{ErrorTypeLocatorDefinition, QualifiedErrorType};
 use rest_json_error_body::{ServedErrorBody, ServedErrorBodyDefinition};
 use unenforced_member_patterns::Relaxed;
 
@@ -124,9 +125,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with the error body of every response it renders itself — the
     /// front door's refusal of a body, this service's own wording for a refusal the framework
     /// raised, a routing failure, a transport failure — carrying the error shape's modelled
-    /// members and nothing else ([`rest_json_error_body`]); which shape each of them names is
-    /// [`error_type_locator`]'s.
-    entry: ServedErrorBodyDefinition<crate::ServiceDefinition<Eng>>,
+    /// members and nothing else ([`rest_json_error_body`]), and naming that shape in the
+    /// qualified form this endpoint's wire writes it in ([`error_type_locator`]), which also
+    /// owns which shape each of them names.
+    entry: ErrorTypeLocatorDefinition<ServedErrorBodyDefinition<crate::ServiceDefinition<Eng>>>,
     /// The same two modelled operations, each served behind this endpoint's FRONT DOOR and,
     /// behind that door, in front of the framework's constraint walk ([`Relaxed`]) and then
     /// behind the layer that serves this endpoint's error body ([`ServedErrorBody`]) — keyed
@@ -153,20 +155,24 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// modelled name; the wrapped one is what [`Service::override_operation`] answers from,
     /// so every request is served through it. Innermost of that stack is [`ServedErrorBody`],
     /// so each of the two operations' own answers — a success untouched, each modelled error —
-    /// carries the error body this endpoint's wire carries ([`rest_json_error_body`]).
+    /// carries the error body this endpoint's wire carries ([`rest_json_error_body`]), and
+    /// around that the layer that names its error shape the way this endpoint's wire names one
+    /// ([`error_type_locator`]).
     pub fn new(engine: Arc<Eng>) -> Self {
         let mut front_door = FrontDoorTable::worded(body_rejection::applied_body_wording);
         front_door
-            .serve(ServedErrorBody::new(Relaxed::new(
+            .serve(QualifiedErrorType::new(ServedErrorBody::new(Relaxed::new(
                 crate::ops::get_ice_server_config::GetIceServerConfig::new(Arc::clone(&engine)),
-            )))
-            .serve(ServedErrorBody::new(Relaxed::new(
+            ))))
+            .serve(QualifiedErrorType::new(ServedErrorBody::new(Relaxed::new(
                 crate::ops::send_alexa_offer_to_master::SendAlexaOfferToMaster::new(Arc::clone(
                     &engine,
                 )),
-            )));
+            ))));
         Self {
-            entry: ServedErrorBodyDefinition::new(crate::ServiceDefinition::new(engine)),
+            entry: ErrorTypeLocatorDefinition::new(ServedErrorBodyDefinition::new(
+                crate::ServiceDefinition::new(engine),
+            )),
             front_door: front_door.finish(),
             protocol: stated_output_members::StatedOutputRestJson::new(),
         }

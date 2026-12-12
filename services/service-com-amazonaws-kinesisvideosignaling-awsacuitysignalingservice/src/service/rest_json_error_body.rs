@@ -16,7 +16,7 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: BadRequestException
+//! x-amzn-errortype: BadRequestException:http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/
 //!
 //! {"message":"Invalid request body"}
 //! ```
@@ -45,7 +45,9 @@
 //!   a routing failure, and a transport failure detected up front.
 //!
 //! Nothing else about a response changes: the status, the sentence, the error shape named in
-//! the header and every other header stay as the renderer wrote them. The rewriting itself is
+//! the header and every other header stay as the renderer wrote them — the FORM that header
+//! writes the shape in is [`super::error_type_locator`]'s, applied at these same two layers.
+//! The rewriting itself is
 //! [`service_common::error_type_locator`]'s — the one place in the tree that owns where a
 //! rendered JSON failure names its shape — so this module only names the two layers this
 //! endpoint serves its answers through.

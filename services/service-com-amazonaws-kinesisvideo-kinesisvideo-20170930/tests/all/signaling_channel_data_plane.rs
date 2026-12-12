@@ -47,15 +47,20 @@ struct Answer {
 impl Answer {
     /// The wire error code of a failure body, from `__type` or from the envelope header
     /// the boundary path sets.
+    ///
+    /// The SHAPE a client resolves, which is what every row here compares: a value may
+    /// arrive bare, namespaced, or — as the signaling data plane's wire writes one — with
+    /// the locator of the namespace declaring its shapes appended after a separator, no part
+    /// of the shape's name (`service_common::error_type_locator::header_shape_named`, the
+    /// workspace's one reading of that).
     fn error_code(&self) -> String {
-        self.body
-            .get("__type")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .rsplit(['#', '/'])
-            .next()
-            .unwrap_or("")
-            .to_string()
+        service_common::error_type_locator::header_shape_named(
+            self.body
+                .get("__type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+        )
+        .to_string()
     }
 
     /// The `Message` member a modelled failure carries.

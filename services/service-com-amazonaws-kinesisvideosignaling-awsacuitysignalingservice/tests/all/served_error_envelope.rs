@@ -7,7 +7,7 @@
 //!
 //! > This endpoint speaks `restJson1`, so a failure names its error SHAPE in the
 //! > `x-amzn-errortype` response header — the header a client of that protocol resolves the
-//! > shape from, carrying the shape's bare name — and its BODY carries that shape's own
+//! > shape from — and its BODY carries that shape's own
 //! > modelled members and nothing else: no `__type` discriminator beside them, which belongs
 //! > to the AWS JSON protocol family and which no client generated from this model can read.
 //! > A refusal the layer AHEAD of the service states for a body it would not accept is
@@ -26,6 +26,11 @@
 //! Requests go through the same `MultiServiceRouter` `core/router` builds, so routing, the
 //! validator ahead of the service, `restJson1` (de)serialization, the handler and
 //! serialization all run as they do in production.
+//!
+//! WHICH shape each layer names is this suite's; the FORM the header writes that shape in —
+//! the name, then the locator of the namespace declaring this service's shapes — is
+//! `error_type_header_form`'s, so a row here asserts the shape a client RESOLVES from the
+//! header and the two suites do not pin one fact twice.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -73,6 +78,12 @@ const NOT_FOUND_SHAPE: &str = "ResourceNotFoundException";
 /// The discriminator member that must NEVER appear in this endpoint's error bodies.
 const SHAPE_DISCRIMINATOR: &str = "__type";
 
+/// The locator this endpoint names every error shape under in `x-amzn-errortype`: the
+/// separator, the locator root of the service stack, and the namespace that declares this
+/// service's shapes (`src/service/error_type_locator.rs`).
+const ERROR_SHAPE_LOCATOR: &str =
+    ":http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/";
+
 /// Upper bound of the modelled `@length` on `ClientId` and on `Username`
 /// (`smithy_query(query="shape", shape="ClientId,Username")`: len 1..256).
 const CLIENT_ID_MAX: usize = 256;
@@ -116,6 +127,20 @@ struct Answered {
 }
 
 impl Answered {
+    /// The shape a client RESOLVES from what the header named, asserted first to be named in
+    /// this endpoint's own qualified FORM (`error_type_header_form` owns that rule; a row here
+    /// pins the whole value so neither half can drift alone).
+    fn shape(&self) -> Option<String> {
+        let named = self.error_type.as_deref()?;
+        let resolved = service_common::error_type_locator::header_shape_named(named);
+        assert_eq!(
+            named,
+            format!("{resolved}{ERROR_SHAPE_LOCATOR}"),
+            "an error shape must be named in this endpoint's qualified form, got {named:?}"
+        );
+        Some(resolved.to_string())
+    }
+
     /// The member names the body document carries, or `None` when it is not an object.
     fn members(&self) -> Option<BTreeSet<String>> {
         Some(self.body.as_object()?.keys().cloned().collect())
@@ -312,9 +337,9 @@ async fn a_refused_body_carries_the_front_doors_sentence_and_nothing_else() {
             row.case, row.status, answered
         );
         assert_eq!(
-            answered.error_type.as_deref(),
+            answered.shape().as_deref(),
             Some(row.shape),
-            "case {:?}: expected the bare shape {:?} in the header restJson1 resolves one \
+            "case {:?}: expected the shape {:?} named in the header restJson1 resolves one \
              from, got {:?}",
             row.case,
             row.shape,
@@ -456,9 +481,9 @@ async fn a_refusal_the_service_states_carries_its_modelled_message_alone() {
             row.case, row.status, answered
         );
         assert_eq!(
-            answered.error_type.as_deref(),
+            answered.shape().as_deref(),
             Some(row.shape),
-            "case {:?}: expected the bare modelled shape {:?} in the header, got {:?}",
+            "case {:?}: expected the modelled shape {:?} named in the header, got {:?}",
             row.case,
             row.shape,
             answered

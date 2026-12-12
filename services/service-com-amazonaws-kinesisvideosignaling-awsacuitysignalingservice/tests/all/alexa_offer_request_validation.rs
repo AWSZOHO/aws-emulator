@@ -54,6 +54,12 @@ const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/validated
 const BODY_REJECTION_CODE: &str = service_common::front_door::BAD_REQUEST_EXCEPTION;
 const INVALID_REQUEST_BODY: &str = service_common::front_door::INVALID_REQUEST_BODY;
 
+/// The locator this endpoint names every error shape under in `x-amzn-errortype`: the
+/// separator, the locator root of the service stack, and the namespace that declares this
+/// service's shapes (`src/service/error_type_locator.rs`).
+const ERROR_SHAPE_LOCATOR: &str =
+    ":http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/";
+
 /// Upper bound of the modelled `@length` on `MessagePayload`
 /// (`smithy_query(query="operation",operation="SendAlexaOfferToMaster")`: len 1..10000).
 const MESSAGE_PAYLOAD_MAX: usize = 10_000;
@@ -110,14 +116,22 @@ impl Answered {
     }
 
     /// The error shape the answer names, as the header `restJson1` resolves one from carries
-    /// it, or as the body's own discriminator does.
+    /// it, or as the body's own discriminator does — the bare name a client RESOLVES, asserted
+    /// first to be named in this endpoint's own qualified FORM.
     fn code(&self) -> Option<String> {
-        self.errortype.clone().or_else(|| {
+        let named = self.errortype.clone().or_else(|| {
             self.body
                 .get("__type")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)
-        })
+        })?;
+        let resolved = service_common::error_type_locator::header_shape_named(&named);
+        assert_eq!(
+            named,
+            format!("{resolved}{ERROR_SHAPE_LOCATOR}"),
+            "an error shape must be named in this endpoint's qualified form, got {named:?}"
+        );
+        Some(resolved.to_string())
     }
 }
 
@@ -506,20 +520,12 @@ async fn a_body_member_outside_its_modelled_length_is_refused_as_an_invalid_body
             case.case, answered.status, answered.body
         );
         assert_eq!(
-            answered.errortype.as_deref(),
+            answered.code().as_deref(),
             Some(BODY_REJECTION_CODE),
             "case {:?}: expected the refusing layer's own code in the header restJson1 \
              resolves a shape from, got {:?} with {}",
             case.case,
             answered.errortype,
-            answered.body
-        );
-        assert_eq!(
-            answered.code().as_deref(),
-            Some(BODY_REJECTION_CODE),
-            "case {:?}: expected that layer's own code, got {:?} with {}",
-            case.case,
-            answered.code(),
             answered.body
         );
         let message = answered
