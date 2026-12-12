@@ -92,26 +92,59 @@ pub fn archive_creation_frequency_violation(
     schedule.archive_rule.as_ref()?;
     let rule = schedule.create_rule.as_ref()?;
     let floor = ::chrono::TimeDelta::try_days(ARCHIVE_CREATION_FREQUENCY_MIN_DAYS)?;
+    let stated = stated_creation_frequency(rule)?;
+    (stated.span < floor)
+        .then(|| creation_frequency_refused(label, stated.member, &stated.stated))
+}
 
-    // The form the rule stated is the form its frequency is read from. A rule
-    // that states neither form, or both, is refused for its form before this
-    // ([`create_rule_violation`]), so at most one of the two is read here.
+/// The creation frequency a schedule's creation rule states: the member it was
+/// stated in, the value of that member as the request spelled it, and the span
+/// of time between two snapshots it names.
+pub(super) struct StatedCreationFrequency {
+    /// The `CreateRule` member the frequency was stated in, which a refusal
+    /// naming the frequency names.
+    pub(super) member: &'static str,
+    /// That member's value as the request stated it, which such a refusal
+    /// reports.
+    pub(super) stated: String,
+    /// The span between two of the instants the rule creates a snapshot at.
+    pub(super) span: ::chrono::TimeDelta,
+}
+
+/// The creation frequency `rule` states, or `None` when it states none this
+/// service can read.
+///
+/// It is read by every sentence about how often a schedule creates the snapshots
+/// another of its rules acts on: the floor above, and how long a count of
+/// archived snapshots keeps each one in the archive tier
+/// ([`super::archive_tier_magnitude`]).
+///
+/// The form the rule stated is the form its frequency is read from. A rule that
+/// states neither form, or both, is refused for its form before any of those
+/// sentences is asked ([`create_rule_violation`]), so at most one of the two is
+/// read here.
+pub(super) fn stated_creation_frequency(rule: &CreateRule) -> Option<StatedCreationFrequency> {
     if let Some(interval) = stated_create_interval(rule) {
-        // An interval the member does not support states no frequency this
-        // sentence can be asked about: it is refused on its own terms, by the
+        // An interval the member does not support states no frequency these
+        // sentences can be asked about: it is refused on its own terms, by the
         // member's documented domain
         // ([`schedule_with_unsupported_create_interval`], which both write paths
         // run beside this), whether or not the schedule archives anything.
         if !SUPPORTED_CREATE_RULE_INTERVALS.contains(&interval) {
             return None;
         }
-        let frequency = interval_frequency(interval, rule.interval_unit.as_deref())?;
-        return (frequency < floor)
-            .then(|| creation_frequency_refused(label, "Interval", &interval.to_string()));
+        return Some(StatedCreationFrequency {
+            member: "Interval",
+            stated: interval.to_string(),
+            span: interval_frequency(interval, rule.interval_unit.as_deref())?,
+        });
     }
     let expression = rule.cron_expression.as_deref()?;
-    let frequency = cron_frequency(expression)?;
-    (frequency < floor).then(|| creation_frequency_refused(label, "CronExpression", expression))
+    Some(StatedCreationFrequency {
+        member: "CronExpression",
+        stated: expression.to_string(),
+        span: cron_frequency(expression)?,
+    })
 }
 
 /// The creation frequency an INTERVAL-form creation rule states — `interval` of

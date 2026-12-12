@@ -692,6 +692,22 @@ fn either_or_rows(
     rows
 }
 
+/// The magnitudes a row states its two forms in: a count of resources, and an
+/// interval in one of the `RetentionIntervalUnitValues` units.
+///
+/// Each rule publishes its own sentences about HOW MUCH it may act on beside the
+/// sentence about which FORM it states, so the magnitudes a row states are ones
+/// those other sentences admit — for the archive tier, the documented minimum of
+/// "90 days" in the tier, which `tests/all/documented_period_bounds.rs` is about
+/// — and a row the service accepts is then accepted for its form alone, which is
+/// this file's subject.
+#[derive(Debug, Clone, Copy)]
+struct Magnitudes {
+    count: i64,
+    interval: i64,
+    unit: &'static str,
+}
+
 /// The rows of a rule whose form follows the retention mode of the schedule
 /// carrying it: every form crossed with every mode a schedule can state.
 fn mode_bound_rows(
@@ -699,7 +715,13 @@ fn mode_bound_rows(
     path: &'static str,
     policy: PolicyKind,
     carry: fn(Value) -> Value,
+    magnitudes: Magnitudes,
 ) -> Vec<FormCase> {
+    let Magnitudes {
+        count,
+        interval,
+        unit,
+    } = magnitudes;
     // The form the schedule's mode requires, as a refusal names the members of
     // it that were omitted.
     let count_form = vec![format!("{path}.Count")];
@@ -709,7 +731,7 @@ fn mode_bound_rows(
         let forms: Vec<(String, Value, Owed)> = vec![
             (
                 "a count".to_string(),
-                json!({"Count": 3}),
+                json!({"Count": count}),
                 match mode {
                     Mode::Age => Owed::Required(interval_form.clone()),
                     _ => Owed::Accepted,
@@ -717,7 +739,7 @@ fn mode_bound_rows(
             ),
             (
                 "a complete interval".to_string(),
-                json!({"Interval": 3, "IntervalUnit": "DAYS"}),
+                json!({"Interval": interval, "IntervalUnit": unit}),
                 match mode {
                     Mode::Count => Owed::Required(count_form.clone()),
                     _ => Owed::Accepted,
@@ -726,7 +748,7 @@ fn mode_bound_rows(
             (
                 // The request the issue reproduced.
                 "an interval and no unit".to_string(),
-                json!({"Interval": 3}),
+                json!({"Interval": interval}),
                 match mode {
                     Mode::Count => Owed::Required(count_form.clone()),
                     _ => Owed::Required(vec![format!("{path}.IntervalUnit")]),
@@ -752,12 +774,12 @@ fn mode_bound_rows(
             ),
             (
                 "a count beside a complete interval".to_string(),
-                json!({"Count": 3, "Interval": 3, "IntervalUnit": "DAYS"}),
+                json!({"Count": count, "Interval": interval, "IntervalUnit": unit}),
                 Owed::BothForms,
             ),
             (
                 "a count beside an interval alone".to_string(),
-                json!({"Count": 3, "Interval": 3}),
+                json!({"Count": count, "Interval": interval}),
                 Owed::BothForms,
             ),
         ];
@@ -815,6 +837,13 @@ async fn a_deprecate_rule_deprecates_in_the_schedules_retention_mode() {
         "DeprecateRule",
         PolicyKind::Image,
         |rule| json!({"DeprecateRule": rule}),
+        // Within the retention each mode of [`Mode::retain_rule`] states, which
+        // is what `tests/all/deprecate_magnitude.rs` is about.
+        Magnitudes {
+            count: 3,
+            interval: 3,
+            unit: "DAYS",
+        },
     ))
     .await;
 }
@@ -828,6 +857,15 @@ async fn an_archive_tier_retains_in_the_schedules_retention_mode() {
         "ArchiveRule.RetainRule.RetentionArchiveTier",
         PolicyKind::Snapshot,
         |rule| json!({"ArchiveRule": {"RetainRule": {"RetentionArchiveTier": rule}}}),
+        // Above the documented minimum of 90 days each form must keep an
+        // archived snapshot for: 90 days outright for the age form, and for the
+        // count form a count that multiplied by the monthly creation frequency
+        // of [`create_rule_for`] (whose shortest month is 28 days) reaches it.
+        Magnitudes {
+            count: 4,
+            interval: 90,
+            unit: "DAYS",
+        },
     ))
     .await;
 }

@@ -45,30 +45,12 @@
 //!
 //! The periods are compared as spans of time rather than as member values, so a
 //! deprecation and a retention stated in different units of
-//! `RetentionIntervalUnitValues` are comparable: a week is 7 days and a year is
-//! 365 days, and a month is a twelfth of that year — the equivalence the members
-//! themselves publish, "10 years ... equivalent to 120 months, 520 weeks, or 3650
-//! days".
+//! `RetentionIntervalUnitValues` are comparable: that comparison, and the
+//! equivalence between the units it rests on, are
+//! [`super::documented_period`]'s.
 
+use super::documented_period::{stated_period, Period, YEAR};
 use super::*;
-
-/// One DAY, in the unit periods are compared in.
-///
-/// That unit is a twelfth of a day, so that a MONTH — a twelfth of the year the
-/// members' own equivalence states ("10 years ... equivalent to 120 months, 520
-/// weeks, or 3650 days") — is a whole number of them, and the four units the
-/// documented equivalence equates stay equal to each other after conversion.
-const DAY: i64 = 12;
-
-/// One WEEK: 7 days, as the same equivalence states (520 weeks for 3650 days).
-const WEEK: i64 = 7 * DAY;
-
-/// One YEAR: 365 days, as the same equivalence states (10 years for 3650 days).
-const YEAR: i64 = 365 * DAY;
-
-/// One MONTH: a twelfth of a year, as the same equivalence states (120 months
-/// for 10 years).
-const MONTH: i64 = YEAR / 12;
 
 /// The longest period a deprecation rule may state, in YEARS: both deprecation
 /// members document "it can't be greater than 10 years".
@@ -169,58 +151,6 @@ fn copy_rule_deprecation_violation(
                 retained.as_ref(),
             )
         })
-}
-
-/// A span of time one of these rules states: an `Interval` in the `IntervalUnit`
-/// beside it, measured in the unit the periods are compared in.
-struct Period<'a> {
-    /// The interval as the request stated it, which a refusal reports.
-    interval: i32,
-    /// The unit as the request stated it, which a refusal reports.
-    unit: &'a str,
-    /// The same span in the comparison unit ([`DAY`]).
-    measured: i64,
-}
-
-impl ::std::fmt::Display for Period<'_> {
-    /// A period as a refusal reports it: the two members that state it, in the
-    /// order and the spelling the request used.
-    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        write!(formatter, "{} {}", self.interval, self.unit)
-    }
-}
-
-/// The span `interval` of `unit` states, or `None` when the pair states no span
-/// this check can measure.
-///
-/// A rule states a period only by stating BOTH members, and the interval it
-/// states is read through [`stated_interval`], the one reading of such a value:
-/// the interval this service itself materializes is not a period the request
-/// asked for. A unit outside `RetentionIntervalUnitValues` cannot reach a
-/// handler, the member being validated against that enum, so no span is measured
-/// for one.
-fn stated_period<'a>(interval: Option<i32>, unit: Option<&'a str>) -> Option<Period<'a>> {
-    let interval = stated_interval(interval)?;
-    let unit = unit?;
-    let measured = i64::from(interval).checked_mul(unit_span(unit)?)?;
-    Some(Period {
-        interval,
-        unit,
-        measured,
-    })
-}
-
-/// How long one `unit` is in the comparison unit, or `None` when it is not one of
-/// `RetentionIntervalUnitValues` (`smithy_query(query="shape",
-/// shape="RetentionIntervalUnitValues")`: `DAYS`, `WEEKS`, `MONTHS`, `YEARS`).
-fn unit_span(unit: &str) -> Option<i64> {
-    match unit {
-        "DAYS" => Some(DAY),
-        "WEEKS" => Some(WEEK),
-        "MONTHS" => Some(MONTH),
-        "YEARS" => Some(YEAR),
-        _ => None,
-    }
 }
 
 /// Why `deprecated` is refused for exceeding the documented ceiling on a

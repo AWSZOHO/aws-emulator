@@ -30,6 +30,11 @@ pub use archive_creation_frequency::{
     archive_creation_frequency_violation, ARCHIVE_CREATION_FREQUENCY_MIN_DAYS,
 };
 
+/// A span of time a schedule rule states, and the arithmetic every documented
+/// bound on such a span — the ceilings and the floors the modules below judge —
+/// compares it by.
+mod documented_period;
+
 /// How MUCH a deprecation rule may deprecate — the sentence bounding each
 /// deprecation by the retention it deprecates within, and by the ceiling the same
 /// sentence publishes — which [`schedule_rule_violation`] judges beside the form
@@ -37,6 +42,22 @@ pub use archive_creation_frequency::{
 mod deprecate_magnitude;
 
 pub use deprecate_magnitude::{deprecate_magnitude_violation, DEPRECATE_PERIOD_MAX_YEARS};
+
+/// How long an archive tier must keep each snapshot it archives — the documented
+/// minimum, stated for each of the two forms the tier can be stated in — which
+/// [`schedule_rule_violation`] judges beside the form rules.
+mod archive_tier_magnitude;
+
+pub use archive_tier_magnitude::{archive_tier_magnitude_violation, ARCHIVE_TIER_MIN_DAYS};
+
+/// The longest period a schedule's retention, fast-restore and cross-Region copy
+/// retention rules may state — the one ceiling all three members publish — which
+/// [`schedule_rule_violation`] judges beside the form rules.
+mod retention_period_ceiling;
+
+pub use retention_period_ceiling::{
+    retention_period_ceiling_violation, RETENTION_PERIOD_MAX_YEARS,
+};
 
 /// Where a schedule that specifies cross-Region copy rules may create the
 /// snapshots those rules copy — the sentence relating `CreateRule$Location` to
@@ -2934,7 +2955,14 @@ fn plural(count: usize) -> (&'static str, &'static str) {
 ///   way, on the archive-tier retention nested inside the schedule's
 ///   `ArchiveRule` (`ArchiveRule$RetainRule` and
 ///   `ArchiveRetainRule$RetentionArchiveTier` are both `@required`, so a
-///   schedule carrying an `ArchiveRule` carries the tier).
+///   schedule carrying an `ArchiveRule` carries the tier). How LONG that tier
+///   keeps each snapshot it archives is the other half of the same shape's
+///   documentation — "The archive retention rule must retain snapshots in the
+///   archive tier for a minimum of 90 days", with `RetentionArchiveTier$Count`
+///   stating the arithmetic for the count form ("The count must ensure that each
+///   snapshot remains in the archive tier for at least 90 days") — see
+///   [`archive_tier_magnitude_violation`]. It too is judged after the forms,
+///   since the retention is read from the form the tier stated.
 /// * `CreateRule` again, for the SECOND bullet of its note — "If you need to
 ///   specify an ArchiveRule for the schedule, then you must specify a creation
 ///   frequency of at least 28 days." A schedule carrying an `ArchiveRule` states
@@ -2949,6 +2977,15 @@ fn plural(count: usize) -> (&'static str, &'static str) {
 /// own pair of forms. A schedule rule the documentation gives no alternative
 /// forms (a `ShareRule`, a `CrossRegionCopyRule`'s own retention and deprecation
 /// rules) has no form for either of them to judge.
+///
+/// One more documented magnitude is NOT judged here either: the ceiling
+/// `RetainRule$Interval`, `FastRestoreRule$Interval` and
+/// `CrossRegionCopyRetainRule$Interval` each publish on the period they state
+/// ("The maximum is 100 years"). That one is a sentence of the MEMBERS rather
+/// than of a schedule, and the last of them is reached outside `Schedules` as
+/// well — by an event-based policy's `Actions` — so it is judged over the whole
+/// configuration, in [`retention_period_ceiling_violation`], which both write
+/// paths run beside this.
 ///
 /// One documented cross-member rule of a schedule is NOT judged here: whether
 /// the destination its `CreateRule` creates snapshots in admits the
@@ -2972,6 +3009,7 @@ pub fn schedule_rule_violation(details: Option<&PolicyDetails>) -> Option<Invali
                 .or_else(|| deprecate_magnitude_violation(&label, schedule))
                 .or_else(|| archive_tier_violation(&label, &path, schedule))
                 .or_else(|| archive_creation_frequency_violation(&label, schedule))
+                .or_else(|| archive_tier_magnitude_violation(&label, schedule))
         })
 }
 

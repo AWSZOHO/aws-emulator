@@ -479,6 +479,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And the ceiling each of the period members publishes on itself — "The
+        // maximum is 100 years" on a retention, on a fast-restore period and on a
+        // cross-Region copy retention, wherever this configuration carries one
+        // (an event-based policy's `Actions` carry the last of them outside
+        // `Schedules`). Refused before anything is stored too.
+        if let Some(refusal) =
+            crate::state::retention_period_ceiling_violation(input.policy_details.as_ref())
+        {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // And the documented domain of a custom schedule's creation interval:
         // `CreateRule$Interval`'s supported value set, which the boundary walk
         // does not judge for this member at all (`skip_validation` on
