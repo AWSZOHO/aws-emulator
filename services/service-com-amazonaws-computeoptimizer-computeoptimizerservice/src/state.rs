@@ -3983,6 +3983,27 @@ impl ExportJobStore {
             .collect()
     }
 
+    /// Place the job named `job_id` `elapsed` seconds into the lifecycle the clock owes it, by
+    /// writing the creation instant that much before now, and answer whether the store held
+    /// such a job. TEST SUPPORT, not emulator behaviour: no operation of this service calls it,
+    /// and none may — a request never chooses where a job sits in its lifecycle.
+    ///
+    /// A job's `JobStatus` is DERIVED from its creation instant rather than stored
+    /// ([`ExportJob::status_at`]), so moving that one instant is how a suite reaches a step of
+    /// the lifecycle without waiting for the clock, exactly as a suite that needs the analysis
+    /// an enrollment owes moves the enrollment record's own stored instant. A NEGATIVE `elapsed`
+    /// writes an instant ahead of the clock, which holds the job at the start of its lifecycle
+    /// for that long. It lives on the store because the jobs it holds are private to it.
+    pub fn set_elapsed(&mut self, job_id: &str, elapsed: f64) -> bool {
+        match self.jobs.iter_mut().find(|job| job.job_id == job_id) {
+            Some(job) => {
+                job.created_at = now_secs() - elapsed;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Record `reason` as why the job named `job_id` failed, which is what its
     /// `failureReason` reports and what makes its terminal status `Failed`.
     pub fn fail(&mut self, job_id: &str, reason: String) {
