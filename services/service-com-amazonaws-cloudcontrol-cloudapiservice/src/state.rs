@@ -1413,8 +1413,18 @@ pub enum PatchRefusal {
         /// or a `copy`, the operation's own path everywhere else.
         path: String,
     },
+    /// One of its operations ASSERTED a value the model it is applied to does not hold:
+    /// the operation, as the document spells it.
+    ///
+    /// The reader states this verdict as a value mismatch and nothing else, so the path
+    /// and the two values are not carried here — there is nowhere in the verdict to put
+    /// them ([`value_mismatch_message`]).
+    ValueMismatch {
+        /// The operation RFC 6902 name of the step whose assertion did not hold.
+        operation: &'static str,
+    },
     /// One of its operations could not be applied to the model for a reason other than an
-    /// absent pointer — a `test` whose value does not hold, a `move` into its own subtree:
+    /// absent pointer or an assertion that did not hold — a `move` into its own subtree:
     /// the operation, as the document spells it, and the path it names.
     NotApplicable {
         /// The operation RFC 6902 name of the step that failed.
@@ -1441,9 +1451,15 @@ impl PatchRefusal {
             // itself states it in: WHICH operation of the document found nothing, and the
             // path the request provided ([`no_such_path_message`]).
             Self::NoSuchPath { operation, path } => no_such_path_message(operation, path),
-            // Naming the operation and the path it failed on is what tells this refusal
-            // from every other reason a document may be rejected: the caller has to know
-            // WHICH step of its document the resource model would not take.
+            // An assertion that did not hold is likewise stated in the patch reader's own
+            // terms — WHICH operation of the document did not hold, and nothing else
+            // ([`value_mismatch_message`]).
+            Self::ValueMismatch { operation } => value_mismatch_message(operation),
+            // The reader reaches no verdict of its own for the remaining reasons a step
+            // would not apply, so this one is worded here: naming the operation and the
+            // path it failed on is what tells this refusal from every other reason a
+            // document may be rejected, since the caller has to know WHICH step of its
+            // document the resource model would not take.
             Self::NotApplicable { operation, path } => format!(
                 "the {operation} operation at path '{path}' could not be applied to the \
                  resource model"
@@ -1469,17 +1485,18 @@ impl PatchRefusal {
     ///
     /// A patch operation that could not be applied to the model it was computed against
     /// cannot be applied to any model, so it is the front door's refusal. WHICH sentence it
-    /// is stated with follows from the rule it broke: a pointer the model does not carry is
-    /// the patch reader's own `noSuchPath` verdict, which names the operation and the path
-    /// the request provided and is the whole message, while every other reason a document
-    /// would not apply is stated behind the prefix Cloud Control API carries an unusable
-    /// `PatchDocument` under. The remaining refusals are about what applying the document
+    /// is stated with follows from the rule it broke: a verdict the patch READER itself
+    /// reached — a pointer the model does not carry, an assertion that did not hold — is
+    /// that reader's own sentence and is the whole message
+    /// ([`patch_operation_message`]), while every other reason a document would not apply
+    /// is stated behind the prefix Cloud Control API carries an unusable `PatchDocument`
+    /// under. The remaining refusals are about what applying the document
     /// WOULD leave behind — a value that is not a resource model, one past the length the
     /// model can report — or about this emulator's own cap on the work one document may
     /// drive ([`MAX_PATCH_OPERATIONS`]), none of which the front door decides.
     pub fn document_message(&self) -> Option<String> {
         match self {
-            Self::NoSuchPath { .. } => Some(self.detail()),
+            Self::NoSuchPath { .. } | Self::ValueMismatch { .. } => Some(self.detail()),
             Self::NotApplicable { .. } => Some(invalid_patch_document_message(&self.detail())),
             Self::TooManyOperations | Self::NotAnObject | Self::TooLarge | Self::TooDeep => None,
         }
@@ -1643,6 +1660,11 @@ pub fn apply_patch(properties: &mut Value, patch: &::json_patch::Patch) -> Resul
                     operation: named,
                     path: operation_source(operation),
                 },
+                // The step asserted a value the model does not hold: the reader's other
+                // own verdict, which it states as a value mismatch and nothing more.
+                ::json_patch::PatchErrorKind::TestFailed => {
+                    PatchRefusal::ValueMismatch { operation: named }
+                }
                 _ => PatchRefusal::NotApplicable {
                     operation: named,
                     path,
@@ -2548,10 +2570,32 @@ pub fn invalid_patch_document_message(detail: &str) -> String {
 /// behind the root separator it reads them from — so a document's own `/X` is stated as
 /// `//X`, the reader's separator before the document's own.
 pub fn no_such_path_message(operation: &str, path: &str) -> String {
-    format!(
-        "[{} Operation] noSuchPath in source, path provided : /{path}",
-        operation.to_ascii_uppercase()
+    patch_operation_message(
+        operation,
+        &format!("noSuchPath in source, path provided : /{path}"),
     )
+}
+
+/// How the patch reader states a step that ASSERTED a value the model it was applied to
+/// does not hold.
+///
+/// The verdict is the reason alone: it names neither the pointer the step asserted on nor
+/// either of the values that did not match, so the whole sentence is fixed for every such
+/// step of every document.
+pub fn value_mismatch_message(operation: &str) -> String {
+    patch_operation_message(operation, "value mismatch")
+}
+
+/// How the patch reader states ANY verdict it reaches about one operation of a patch
+/// document: the operation RFC 6902 names, spelled the way the reader spells it, and the
+/// reason that step did not hold.
+///
+/// A verdict in this form is the whole `Message` the refusal carries — the reader's own
+/// sentence is what Cloud Control API reports, with none of the prefixes a refusal decided
+/// elsewhere is stated behind ([`invalid_patch_document_message`],
+/// [`invalid_request_message`]).
+pub fn patch_operation_message(operation: &str, reason: &str) -> String {
+    format!("[{} Operation] {reason}", operation.to_ascii_uppercase())
 }
 
 /// What the document reader states about a `PatchDocument` it could not read as a list

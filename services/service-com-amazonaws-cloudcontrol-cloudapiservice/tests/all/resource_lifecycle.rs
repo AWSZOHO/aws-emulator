@@ -741,7 +741,7 @@ async fn an_update_applies_the_patch_and_refuses_one_that_cannot_be() {
     // model the handler would have been asked to store is the handler's own. A pointer
     // that resolved to nothing is stated in the patch reader's own `noSuchPath` terms
     // (`patch_path_refusals` holds the whole class to that), and a `test` that did not
-    // hold — whose pointer DID resolve — is not.
+    // hold — whose pointer DID resolve — in the reader's own value-mismatch terms.
     let before = emulator.properties(TABLE, &identifier).await;
     let refusals: [(&str, &str, &str, String); 7] = [
         (
@@ -785,9 +785,7 @@ async fn an_update_applies_the_patch_and_refuses_one_that_cannot_be() {
             "a test operation that does not hold",
             "[{\"op\":\"test\",\"path\":\"/TableName\",\"value\":\"other\"}]",
             "ValidationException",
-            "Invalid PatchDocument: the test operation at path '/TableName' could not be \
-             applied to the resource model"
-                .to_string(),
+            "[TEST Operation] value mismatch".to_string(),
         ),
         (
             "a patch that would leave something other than a resource model",

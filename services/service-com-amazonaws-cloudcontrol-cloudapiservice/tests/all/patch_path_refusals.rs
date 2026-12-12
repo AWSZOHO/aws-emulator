@@ -7,11 +7,12 @@
 //! message is the only thing that tells a client which rule it broke. The two rules each
 //! suite here holds the service to:
 //!
-//! * **a patch operation whose pointer resolves to nothing in the resource model it is
-//!   applied to is refused in the patch reader's own terms — the operation RFC 6902 names,
-//!   uppercased, and the path the request provided behind the reader's root separator — so
-//!   an absent path is distinguishable from every other reason a document would not
-//!   apply**, and
+//! * **a verdict the patch READER itself reaches about one operation of the document is
+//!   reported as that reader's own sentence, whole: `[<OPERATION> Operation] <reason>`,
+//!   with no prefix and nothing in it the reason does not name — a pointer that resolved
+//!   to nothing carries the path the request provided, an assertion that did not hold
+//!   carries nothing at all — so each is distinguishable from every other reason a
+//!   document would not apply**, and
 //! * **a property the resource type's schema declares write-only may only be `add`ed: any
 //!   other operation naming one is refused for naming it, whatever the stored model
 //!   carries, because the type's read handler reports nothing there to update in place.**
@@ -194,8 +195,8 @@ async fn a_patch_operation_whose_pointer_resolves_to_nothing_is_refused_as_no_su
         );
     }
 
-    // The neighbouring rule: an operation whose pointer DID resolve is not an absent path,
-    // so it keeps the wording for a document that would not apply — which is what makes the
+    // The neighbouring verdict: an operation whose pointer DID resolve is not an absent
+    // path, so the reader states its own other verdict for it — which is what makes the
     // absent-path refusal above tell a client something.
     let (status, body) = emulator
         .update(
@@ -211,10 +212,163 @@ async fn a_patch_operation_whose_pointer_resolves_to_nothing_is_refused_as_no_su
     );
     assert_eq!(
         message(&body),
-        "Invalid PatchDocument: the test operation at path '/TableName' could not be applied \
-         to the resource model",
+        "[TEST Operation] value mismatch",
         "a test that does not hold: unexpected wording, got {:?}",
         message(&body)
+    );
+}
+
+/// One row of the asserted-value table: what it is about, the type that owns the resource,
+/// and the patch document whose `test` step does not hold.
+struct ValueMismatch {
+    /// What this row is about.
+    case: &'static str,
+    /// The resource type the patch is applied to.
+    type_name: &'static str,
+    /// The patch document the request carries.
+    patch: Value,
+}
+
+#[tokio::test]
+async fn a_test_operation_whose_asserted_value_does_not_hold_is_refused_as_a_value_mismatch() {
+    let emulator = Emulator::new();
+    let queue = emulator
+        .provision(QUEUE, &json!({ "QueueName": "value-mismatch-queue" }))
+        .await;
+    let table = emulator
+        .provision(
+            TABLE,
+            &json!({
+                "TableName": "value-mismatch-table",
+                "Tags": [{ "Key": "team", "Value": "ops" }],
+                "PointInTimeRecoverySpecification": { "PointInTimeRecoveryEnabled": true },
+            }),
+        )
+        .await;
+
+    // The rows differ along everything the verdict generalises over and does not report:
+    // the type of the asserted value, the depth and form of the pointer it is asserted on,
+    // whether the value is of the wrong type or merely the wrong value, which operation of
+    // the document asserts it, and which resource type owns the resource.
+    let rows = [
+        ValueMismatch {
+            case: "asserting a string a top-level property does not hold",
+            type_name: QUEUE,
+            patch: json!([{ "op": "test", "path": "/QueueName", "value": "other" }]),
+        },
+        ValueMismatch {
+            case: "asserting a value of another type altogether",
+            type_name: QUEUE,
+            patch: json!([{ "op": "test", "path": "/QueueName", "value": 7 }]),
+        },
+        ValueMismatch {
+            case: "asserting null where the model holds a value",
+            type_name: QUEUE,
+            patch: json!([{ "op": "test", "path": "/QueueName", "value": null }]),
+        },
+        ValueMismatch {
+            case: "asserting a member of a nested object",
+            type_name: TABLE,
+            patch: json!([{
+                "op": "test",
+                "path": "/PointInTimeRecoverySpecification/PointInTimeRecoveryEnabled",
+                "value": false,
+            }]),
+        },
+        ValueMismatch {
+            case: "asserting a member of an entry of a list",
+            type_name: TABLE,
+            patch: json!([{ "op": "test", "path": "/Tags/0/Value", "value": "finance" }]),
+        },
+        ValueMismatch {
+            case: "asserting a whole object the model holds something else at",
+            type_name: TABLE,
+            patch: json!([{
+                "op": "test",
+                "path": "/PointInTimeRecoverySpecification",
+                "value": { "PointInTimeRecoveryEnabled": false },
+            }]),
+        },
+        ValueMismatch {
+            case: "asserting the WHOLE model at the empty pointer",
+            type_name: TABLE,
+            patch: json!([{ "op": "test", "path": "", "value": {} }]),
+        },
+        ValueMismatch {
+            case: "a document whose SECOND operation is the assertion that does not hold",
+            type_name: TABLE,
+            patch: json!([
+                { "op": "add", "path": "/TableClass", "value": "STANDARD" },
+                { "op": "test", "path": "/TableName", "value": "other" },
+            ]),
+        },
+        ValueMismatch {
+            case: "a document whose assertion guards the replace behind it",
+            type_name: TABLE,
+            patch: json!([
+                {
+                    "op": "test",
+                    "path": "/PointInTimeRecoverySpecification/PointInTimeRecoveryEnabled",
+                    "value": false,
+                },
+                { "op": "replace", "path": "/Tags/0/Value", "value": "finance" },
+            ]),
+        },
+    ];
+
+    for row in rows {
+        let identifier = if row.type_name == QUEUE { &queue } else { &table };
+        let before = emulator.properties(row.type_name, identifier).await;
+        let (status, body) = emulator
+            .update(row.type_name, identifier, &row.patch, None)
+            .await;
+        let case = row.case;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
+        );
+        assert!(
+            code(&body).contains("ValidationException"),
+            "case {case:?}: expected ValidationException, got {:?}",
+            code(&body)
+        );
+        // The verdict is the reader's own sentence, whole: no prefix, and nothing of the
+        // pointer or of either value interpolated into it.
+        assert_eq!(
+            message(&body),
+            "[TEST Operation] value mismatch",
+            "case {case:?}: unexpected wording, got {:?}",
+            message(&body)
+        );
+        let after = emulator.properties(row.type_name, identifier).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused patch must change nothing, got {after:?}"
+        );
+    }
+
+    // An assertion that DOES hold is no verdict at all: the document behind it applies, so
+    // the refusals above are about the asserted value rather than about `test` itself.
+    let settled = emulator
+        .update_and_settle(
+            TABLE,
+            &table,
+            &json!([
+                { "op": "test", "path": "/TableName", "value": "value-mismatch-table" },
+                { "op": "replace", "path": "/Tags/0/Value", "value": "finance" },
+            ]),
+        )
+        .await;
+    assert_eq!(
+        text(&settled, "OperationStatus"),
+        STATUS_SUCCESS,
+        "a patch behind an assertion that holds must succeed, got {settled:?}"
+    );
+    let model = emulator.properties(TABLE, &table).await;
+    assert_eq!(
+        model.get("Tags"),
+        Some(&json!([{ "Key": "team", "Value": "finance" }])),
+        "the patch behind the assertion must be the model read back, got {model:?}"
     );
 }
 
