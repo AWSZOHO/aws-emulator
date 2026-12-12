@@ -60,7 +60,11 @@
 //! identity-based policies as well, where either grant suffices, so refusing it here would
 //! deny a call AWS permits — that decision is
 //! [`super::invoke::execute_api_authorization`]'s, which is why the unstated case is read
-//! fail-OPEN here and fail-closed for a method that authorizes nobody.
+//! fail-OPEN here and fail-closed for a method that authorizes nobody. A request to a method
+//! an `Authorizer` of the api decided ([`Caller::Authorized`]) is read fail-OPEN for the same
+//! reason: the policy that authorizer RETURNED is itself a grant of `execute-api:Invoke` on the
+//! method, so the document is not the only grant there is and only an explicit `Deny` in it
+//! refuses a call the authorizer admitted.
 
 use ::service_common::iam_authorization::{self as iam, Decision, PreparedDocument};
 
@@ -115,6 +119,16 @@ pub enum Caller<'a> {
     /// request — only the whole-element `"*"` is — and the document is the only grant there
     /// can be.
     Anonymous,
+    /// The method is authorized by an `Authorizer` of the api, which has ADMITTED this call.
+    ///
+    /// The request still speaks for no principal a statement can name — API Gateway
+    /// authenticates none for such a method, and a refusal names the same
+    /// [`ANONYMOUS_PRINCIPAL`] — but the api's document is NOT the only grant there is: the
+    /// policy the authorizer returned is itself a grant of `execute-api:Invoke` on this
+    /// method, and AWS admits a call its authorizer allowed unless the document DENIES it. So
+    /// an unstated document is read fail-OPEN for such a call and fail-closed for one the
+    /// method authorizes nobody for ([`refuses`]).
+    Authorized,
     /// The method is authorized by IAM and the emulator verified the credential, so the
     /// request speaks for this principal — whose identity-based policies are evaluated
     /// beside the document by [`super::invoke::execute_api_authorization`].
@@ -288,7 +302,7 @@ impl Call<'_> {
     /// The principal a refusal of this call names.
     fn principal_named(&self) -> &str {
         match self.caller {
-            Caller::Anonymous => ANONYMOUS_PRINCIPAL,
+            Caller::Anonymous | Caller::Authorized => ANONYMOUS_PRINCIPAL,
             Caller::Signed { named, .. } => named,
         }
     }
@@ -299,7 +313,7 @@ impl Call<'_> {
     /// `"*"` is about the request.
     fn principals(&self) -> Vec<String> {
         match self.caller {
-            Caller::Anonymous => Vec::new(),
+            Caller::Anonymous | Caller::Authorized => Vec::new(),
             Caller::Signed { named, spellings: [], .. } => vec![named.to_string()],
             Caller::Signed { spellings, .. } => spellings.to_vec(),
         }
@@ -334,7 +348,7 @@ impl Call<'_> {
     /// principal to be decided against.
     fn caller_conditions(&self) -> &[(String, String)] {
         match self.caller {
-            Caller::Anonymous => &[],
+            Caller::Anonymous | Caller::Authorized => &[],
             Caller::Signed { conditions, .. } => conditions,
         }
     }
@@ -385,6 +399,24 @@ fn refused_by_document(stated: Decision, action: &str, call: &Call<'_>) -> Strin
             iam::not_authorized_by_resource_policy(principal, action, &resource)
         }
     }
+}
+
+/// The sentence this call is refused with when `policy` EXPLICITLY DENIES the invoke, or
+/// `None` when the document states no such deny.
+///
+/// Asked BEFORE the method's own authorization runs, for a call an `Authorizer` of the api
+/// would decide ([`Caller::Authorized`]): AWS evaluates the api's document first, and an
+/// explicit `Deny` in it refuses the invoke whatever any other grant says — so the authorizer
+/// is never called and the refusal states the DOCUMENT's own sentence rather than the one an
+/// authorizer's returned policy earns. What an unstated document does is the caller kind's own
+/// question ([`refuses`]), which is why this reports the deny alone.
+///
+/// `policy` is `None` for an api carrying no document, which denies nothing.
+#[must_use]
+pub fn explicit_denial(policy: Option<&str>, call: &Call<'_>) -> Option<String> {
+    let stated = invoke_decision(policy, call);
+    (stated == Decision::Denied)
+        .then(|| refused_by_document(stated, INVOKE_ACTION, call))
 }
 
 /// Whether the document the api carries explicitly ALLOWS this call to invoke the method.
@@ -465,8 +497,10 @@ pub fn invalidation_not_authorized(policy: Option<&str>, call: &Call<'_>) -> Str
 /// Whether what the document STATED about this call refuses it.
 ///
 /// See the module docs: for a method that authorizes nobody the document is the only grant
-/// there can be, so an unstated one refuses, while an IAM-authorized caller may hold an
-/// identity-based grant, which [`super::invoke::execute_api_authorization`] decides.
+/// there can be, so an unstated one refuses, while a call another grant admits — an
+/// IAM-authorized caller's own identity-based policies ([`super::invoke::execute_api_authorization`]
+/// decides those), and the policy an `Authorizer` of the api returned ([`Caller::Authorized`])
+/// — is refused by an explicit `Deny` alone.
 fn refuses(stated: Decision, call: &Call<'_>) -> bool {
     match stated {
         Decision::Denied => true,

@@ -106,7 +106,12 @@ def lambda_handler(event, context):
     token = event.get("authorizationToken")
     if token is None:
         headers = event.get("headers") or {}
-        token = headers.get("Authorization") or ""
+        # The event names a header under the name THE REQUEST carried it, which API Gateway
+        # canonicalises nowhere, so the lookup is case-insensitive as an HTTP field name is.
+        token = ""
+        for name, value in headers.items():
+            if name.lower() == "authorization" and value:
+                token = value
     if token == "raise-unauthorized":
         raise Exception("Unauthorized")
     if token == "raise-other":

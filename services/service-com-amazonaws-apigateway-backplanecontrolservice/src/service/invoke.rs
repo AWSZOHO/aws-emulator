@@ -1626,13 +1626,19 @@ async fn serving<Eng: Send + Sync + 'static>(
                 // Who the request speaks for: the principal a refusal names, and EVERY
                 // spelling a statement's `Principal` element may name that caller by — the
                 // ARN of the IAM role behind a session included, since a resource-based
-                // statement naming a role is about every session of that role.
+                // statement naming a role is about every session of that role. A method an
+                // `Authorizer` of the api decides authenticates no principal either, but the
+                // policy that authorizer RETURNS is a grant of its own, which is what an
+                // unstated document is read against ([`resource_policy::Caller::Authorized`]).
                 caller: match signing.as_ref() {
                     Some(signing) => resource_policy::Caller::Signed {
                         named: &signing.arn,
                         spellings: signing.spellings(),
                         conditions: &caller_conditions,
                     },
+                    None if AUTHORIZATION_BY_AUTHORIZER.contains(&authorization_type) => {
+                        resource_policy::Caller::Authorized
+                    }
                     None => resource_policy::Caller::Anonymous,
                 },
             };
@@ -1725,6 +1731,30 @@ async fn serving<Eng: Send + Sync + 'static>(
                 },
                 &mut carried_trace,
             );
+
+            // The api's own RESOURCE POLICY, consulted BEFORE the method's own `Authorizer`
+            // where one decides this call: an explicit `Deny` in the document refuses the
+            // invoke whatever any other grant says, so the authorizer is not called at all and
+            // the refusal states the DOCUMENT's own sentence rather than the one an
+            // authorizer's returned policy earns ([`resource_policy::explicit_denial`]). What
+            // an unstated document does is decided below, where the caller kind says whether
+            // the document was the only grant there was.
+            if matches!(call_of.caller, resource_policy::Caller::Authorized) {
+                if let Some(message) = resource_policy::explicit_denial(attached_policy, &call_of)
+                {
+                    tracing::warn!(
+                        api_id = %api.id,
+                        stage = %stage.stage_name,
+                        "the api's resource policy denies this invoke, so its authorizer was \
+                         not called"
+                    );
+                    break 'planned Planned::answered(refusal_response_of_call(
+                        Some(deployed_responses),
+                        Some(&call.inputs),
+                        access_denied(message),
+                    ));
+                }
+            }
 
             // What the METHOD's own authorization makes of the call. A `CUSTOM` authorizer
             // the stage holds no result for stops the resolution here: its function has to

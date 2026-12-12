@@ -7,15 +7,17 @@
 //! announces what the response is ahead of its first byte — the runtime's
 //! `awslambda.HttpResponseStream.from(stream, metadata)` writes the metadata document
 //! followed by the eight NUL bytes that end it. A deployed method whose integration is of
-//! type `AWS_PROXY` relays that answer: the prelude's `statusCode`, `headers` and `cookies`
-//! are the status and the headers the caller is served, every byte after the terminator is
-//! the body, and what a stream carries is relayed rather than buffered — so it passes the
-//! stage whatever the quota ONE PAYLOAD of a REST API is (10,485,760 bytes) and whatever the
-//! quota one buffered Lambda response is (`InvokeMode`: "BUFFERED … The maximum payload size
-//! is 6 MB" against "RESPONSE_STREAM … The maximum response payload size is 200 MB"). An
-//! answer that announced a prelude describing no response at all earns the method the same
-//! `502` with the fixed `{"message": "Internal server error"}` body that a returned document
-//! which is no proxy response earns.
+//! type `AWS_PROXY` and whose `uri` names Lambda's RESPONSE-STREAMING invocation resource
+//! (`InvokeWithResponseStream`, which is what asks for a streamed payload at all) relays that
+//! answer: the prelude's `statusCode`, `headers` and `cookies` are the status and the headers
+//! the caller is served, every byte after the terminator is the body, and what a stream carries
+//! is relayed rather than buffered — so it passes the stage whatever the quota ONE PAYLOAD of a
+//! REST API is (10,485,760 bytes) and whatever the quota one buffered Lambda response is
+//! (`InvokeMode`: "BUFFERED … The maximum payload size is 6 MB" against "RESPONSE_STREAM … The
+//! maximum response payload size is 200 MB"). An answer that announced a prelude describing no
+//! response at all earns the method the same `502` with the fixed
+//! `{"message": "Internal server error"}` body that a returned document which is no proxy
+//! response earns.
 //!
 //! The rows span what the rule generalises over: the FORM of the prelude (a status, a status
 //! it names none of, headers, cookies, a prelude that describes no response), whether the
@@ -96,6 +98,15 @@ exports.handler = awslambda.streamifyResponse(async (event, responseStream, cont
         });
         described.write('first ');
         described.write('second');
+        return;
+    }
+    if (path === '/stream/maps') {
+        var mapped = awslambda.HttpResponseStream.from(responseStream, {
+            statusCode: 200,
+            headers: { 'content-type': 'text/plain', 'x-repeat': 'same' },
+            multiValueHeaders: { 'x-repeat': ['same', 'extra'] }
+        });
+        mapped.write('mapped');
         return;
     }
     if (path === '/stream/nostatus') {
@@ -429,9 +440,12 @@ async fn deployed(router: &MultiServiceRouter) -> String {
         Some(json!({
             "type": "AWS_PROXY",
             "httpMethod": "POST",
+            // The RESPONSE-STREAMING invocation resource, which is the invocation that
+            // delivers what a handler wrote: `InvokeWithResponseStream` is bound to
+            // `POST /2021-11-15/functions/{FunctionName}/response-streaming-invocations`.
             "uri": format!(
-                "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/\
-                 {function_arn}/invocations"
+                "arn:aws:apigateway:{REGION}:lambda:path/2021-11-15/functions/\
+                 {function_arn}/response-streaming-invocations"
             ),
         })),
         201,
@@ -517,6 +531,17 @@ async fn a_streamed_answer_is_relayed_as_the_prelude_describes_it() {
                 ("x-written-by", &["the handler"]),
                 ("set-cookie", &["first=1", "second=2; Path=/"]),
             ],
+        },
+        Row {
+            case: "a prelude naming the same header in both of its header maps",
+            path: "/stream/maps",
+            status: 200,
+            body: "mapped",
+            content_type: "text/plain",
+            // A proxy response's two header maps are MERGED into every value a name carries,
+            // with a key-value pair given in both listed once — so the name keeps both of its
+            // distinct values.
+            headers: &[("x-repeat", &["same", "extra"])],
         },
         Row {
             case: "a prelude naming no status, so the response is the inferred one",

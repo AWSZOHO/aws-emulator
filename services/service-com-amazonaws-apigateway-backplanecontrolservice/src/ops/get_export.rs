@@ -247,7 +247,10 @@ const INTEGRATION_EXTENSION: &str = "x-amazon-apigateway-integration";
 
 /// The document key an `Authorizer` is exported under, on the security scheme the
 /// methods it authorizes name.
-const AUTHORIZER_EXTENSION: &str = "x-amazon-apigateway-authorizer";
+///
+/// Reached from the IMPORT side, which reads the same extension back into the same record
+/// ([`super::put_rest_api::SCHEME_AUTHORIZER_EXTENSION`]), so one spelling serves both.
+const AUTHORIZER_EXTENSION: &str = super::put_rest_api::SCHEME_AUTHORIZER_EXTENSION;
 
 /// The document key the API's own gateway responses are exported under — API Gateway's
 /// own OpenAPI extension, keyed by `responseType`; see [`gateway_responses_extension`].

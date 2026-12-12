@@ -156,7 +156,7 @@ def lambda_handler(event, context):
                 "pathParameters": event.get("pathParameters"),
                 "query": event.get("queryStringParameters"),
                 "multiQuery": event.get("multiValueQueryStringParameters"),
-                "trace": event.get("multiValueHeaders", {}).get("X-Trace"),
+                "trace": event.get("multiValueHeaders", {}).get("x-trace"),
                 "stage": event["requestContext"]["stage"],
                 "apiId": event["requestContext"]["apiId"],
                 "requestId": event["requestContext"]["requestId"],

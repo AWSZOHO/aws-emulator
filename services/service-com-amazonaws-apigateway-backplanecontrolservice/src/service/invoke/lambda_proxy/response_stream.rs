@@ -30,8 +30,6 @@
 //! other. (The function-URL plane serves an un-announced stream as the opaque bytes it is,
 //! because there the stream IS the response; that difference is the plane's, not the reading's.)
 
-use std::collections::BTreeMap;
-
 use ::service_common::response_stream_prelude as prelude;
 
 use super::{IntegratedResponse, CONTENT_TYPE_HEADER};
@@ -69,11 +67,17 @@ pub(super) fn relayed(answered: &[u8]) -> Relayed {
     };
     // Under the name the announcement wrote, which is the spelling a proxy response carries a
     // header in, and with every value one name carries beside it — the `set-cookie` of each
-    // cookie among them.
-    let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // cookie among them. An announcement describes the same response a RETURNED document does,
+    // so it names headers in the same two maps, and the multi-valued one is MERGED into what
+    // the single-valued one declared ([`super::MergedHeaders`]).
+    let mut merged = super::MergedHeaders::default();
     for (name, value) in described {
-        headers.entry(name).or_default().push(value);
+        merged.add(&name, value);
     }
+    if let Err(reason) = merged_multi_valued(&metadata, &mut merged) {
+        return Relayed::Malformed(reason);
+    }
+    let mut headers = merged.into_headers();
     // The media type is one of the headers the announcement declared, and what a stream that
     // declared none carries is opaque bytes.
     let named = headers
@@ -93,6 +97,47 @@ pub(super) fn relayed(answered: &[u8]) -> Relayed {
         body: answered.get(body_at..).unwrap_or_default().to_vec(),
         headers,
     })
+}
+
+/// Merge the headers an announcement's `multiValueHeaders` names into `headers`, or what about
+/// that member describes no response.
+///
+/// The member is a proxy response's own ([`super::MULTI_VALUE_HEADERS_MEMBER`]), so what it may
+/// carry is what a returned document may carry it as — an object of lists of header values —
+/// and a value no header can carry describes no response, exactly as it does in the
+/// announcement's `headers`.
+fn merged_multi_valued(
+    metadata: &::serde_json::Value,
+    merged: &mut super::MergedHeaders,
+) -> Result<(), String> {
+    let member = super::MULTI_VALUE_HEADERS_MEMBER;
+    let named = match metadata.get(member) {
+        None | Some(::serde_json::Value::Null) => return Ok(()),
+        Some(::serde_json::Value::Object(named)) => named,
+        Some(other) => {
+            return Err(format!(
+                "the function's response names {member} that are not an object: {other}"
+            ))
+        }
+    };
+    for (name, carried) in named {
+        let ::serde_json::Value::Array(values) = carried else {
+            return Err(format!(
+                "the function's response names the {member} of {name} as something that is not \
+                 a list of values: {carried}"
+            ));
+        };
+        for value in values {
+            let Some(rendered) = super::header_value(value) else {
+                return Err(format!(
+                    "the function's response names the header {name} with a value no header \
+                     can carry: {value}"
+                ));
+            };
+            super::MergedHeaders::add(merged, name, rendered);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -312,6 +357,89 @@ mod tests {
             assert_eq!(
                 is_response, *described,
                 "case {case:?}: expected a response described {described}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: an announcement names headers in the same TWO maps a returned document does, and
+    /// the multi-valued one is merged into the single-valued one — every value a name carries,
+    /// with a pair given in both listed once — while a `multiValueHeaders` that is no such map
+    /// describes no response.
+    ///
+    /// The rows differ along which map declares a name, whether the two declare the same value,
+    /// the JSON type a value is given as, and the ways the member itself is unusable.
+    #[test]
+    fn the_announcements_two_header_maps_merge_into_every_value_a_name_carries() {
+        // (case, the announcement, the header name, every value it must carry)
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static [&'static str],
+        );
+        let rows: &[Row] = &[
+            (
+                "a name only the multi-valued map declares",
+                r#"{"statusCode":200,"multiValueHeaders":{"x-one":["a","b"]}}"#,
+                "x-one",
+                &["a", "b"],
+            ),
+            (
+                "a name both maps declare, with another value in the multi-valued one",
+                r#"{"statusCode":200,"headers":{"x-one":"a"},
+                    "multiValueHeaders":{"x-one":["b"]}}"#,
+                "x-one",
+                &["a", "b"],
+            ),
+            (
+                "a name both maps declare, the repeated pair listed once",
+                r#"{"statusCode":200,"headers":{"x-one":"a"},
+                    "multiValueHeaders":{"x-one":["a","b"]}}"#,
+                "x-one",
+                &["a", "b"],
+            ),
+            (
+                "a value given as a number, which is its text",
+                r#"{"statusCode":200,"multiValueHeaders":{"x-one":[7]}}"#,
+                "x-one",
+                &["7"],
+            ),
+        ];
+        for (case, metadata, name, expected) in rows {
+            let answered = written(metadata, b"body");
+            let Relayed::Response(response) = relayed(&answered) else {
+                panic!("case {case:?}: expected the stream to describe a response");
+            };
+            let carried = response.headers.get(*name).cloned().unwrap_or_default();
+            let expected: Vec<String> =
+                expected.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                carried, expected,
+                "case {case:?}: expected the header {name} to carry {expected:?}, got \
+                 {carried:?} of {:?}",
+                response.headers
+            );
+        }
+
+        for (case, metadata) in [
+            (
+                "a multiValueHeaders that is not an object",
+                r#"{"statusCode":200,"multiValueHeaders":["x-one"]}"#,
+            ),
+            (
+                "a multiValueHeaders entry that is not a list",
+                r#"{"statusCode":200,"multiValueHeaders":{"x-one":"a"}}"#,
+            ),
+            (
+                "a multiValueHeaders value no header can carry",
+                r#"{"statusCode":200,"multiValueHeaders":{"x-one":[{"a":1}]}}"#,
+            ),
+        ] {
+            let answered = written(metadata, b"body");
+            let read = relayed(&answered);
+            assert!(
+                matches!(read, Relayed::Malformed(_)),
+                "case {case:?}: expected an announcement describing no response, got {read:?}"
             );
         }
     }

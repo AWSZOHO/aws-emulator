@@ -6,13 +6,18 @@
 //! The rule under test: an `AWS_PROXY` integration's `uri` names the Lambda data-plane path of
 //! the function-invoking action, and Lambda publishes that action at TWO resources over the
 //! same `FunctionName` — `/{version}/functions/{function}/invocations`, which asks for the
-//! answer buffered, and `/{version}/functions/{function}/response-streaming-invocations`,
-//! which asks for it delivered as a stream. A `uri` naming either resource therefore names the
-//! function the method invokes, and the answer that run produced becomes the method response
-//! the same way for both: a returned proxy document is that response, an answer the handler
-//! WROTE is relayed as the announcement ahead of its first byte describes it (so it passes the
-//! stage at sizes one buffered payload could not carry), and an answer that describes no
-//! response at all earns the `502` with the fixed `{"message": "Internal server error"}` body.
+//! answer buffered (`Invoke`), and
+//! `/{version}/functions/{function}/response-streaming-invocations`, which asks for it
+//! delivered as a stream (`InvokeWithResponseStream`, the only operation of the Lambda model
+//! whose output carries an event stream). A `uri` naming either resource therefore names the
+//! function the method invokes, and WHICH it names decides what of the answer reaches the
+//! caller: a returned proxy document is the method response either way, an answer the handler
+//! WROTE announces the response it describes ahead of its first byte either way — but the bytes
+//! that announcement precedes are DELIVERED only by the invocation that asks for a stream, so
+//! the buffered one answers the status and the headers the function declared with no body,
+//! while the streaming one relays the written bytes whole (at sizes one buffered payload could
+//! not carry). An answer that describes no response at all earns the `502` with the fixed
+//! `{"message": "Internal server error"}` body under either resource.
 //!
 //! The rows span what the rule generalises over: the invocation RESOURCE the `uri` names, and —
 //! for each of them — the FORM of the function's answer (an announced prelude, a streamed body
@@ -503,6 +508,7 @@ async fn deployed(router: &MultiServiceRouter) -> String {
 }
 
 /// What a row's body must be.
+#[derive(Clone, Copy)]
 enum Expected {
     /// Exactly this text.
     Text(&'static str),
@@ -516,10 +522,15 @@ struct Row {
     /// The one path segment the api's `{case}` resource binds.
     path: &'static str,
     status: u16,
+    /// The body the STREAMING invocation resource answers with. A row whose answer is an
+    /// ANNOUNCED one ([`Row::announced`]) answers no body at all under the buffered resource.
     body: Expected,
     content_type: &'static str,
     /// The header the answer declared beside the content type, where it declared one.
     header: Option<(&'static str, &'static str)>,
+    /// Whether the function ANNOUNCED the response it describes and then wrote its body, which
+    /// is the answer only the streaming invocation delivers.
+    announced: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -530,6 +541,7 @@ const ROWS: &[Row] = &[
         body: Expected::Text("first second"),
         content_type: "text/plain",
         header: Some(WRITTEN_BY),
+        announced: true,
     },
     Row {
         case: "an announced body past the payload quota of a REST API",
@@ -538,6 +550,7 @@ const ROWS: &[Row] = &[
         body: Expected::Bytes(LARGE_CHUNKS * MEBIBYTE),
         content_type: "text/plain",
         header: None,
+        announced: true,
     },
     Row {
         case: "an announcement that describes no response",
@@ -546,6 +559,7 @@ const ROWS: &[Row] = &[
         body: Expected::Text(BAD_GATEWAY.1),
         content_type: "application/json",
         header: None,
+        announced: false,
     },
     Row {
         case: "a returned proxy response document",
@@ -554,20 +568,32 @@ const ROWS: &[Row] = &[
         body: Expected::Text(r#"{"returned":true}"#),
         content_type: "application/json",
         header: Some(RETURNED_BY),
+        announced: false,
     },
 ];
 
 /// RULE: a `uri` naming EITHER resource Lambda publishes the function-invoking action at names
-/// the function the method invokes, and the answer that run produced becomes the method
-/// response the same way for both.
+/// the function the method invokes, and WHICH it names decides whether the bytes an announcement
+/// precedes are delivered: the streaming invocation relays them, the buffered one answers the
+/// announced status and headers with no body, and every other answer becomes the same method
+/// response under both.
 #[tokio::test]
 async fn either_lambda_invocation_resource_names_the_function_the_method_invokes() {
     let router = emulator();
     let api = deployed(&router).await;
 
     for resource in [BUFFERED_RESOURCE, STREAMING_RESOURCE] {
+        let relays = resource == STREAMING_RESOURCE;
         for row in ROWS {
             let case = format!("the {} resource, {}", resource.1, row.case);
+            // What a buffered invocation delivers of an ANNOUNCED answer is the status and the
+            // headers it declared, and no body: the bytes are reachable only through the
+            // invocation that asks for the stream.
+            let expected = if row.announced && !relays {
+                Expected::Text("")
+            } else {
+                row.body
+            };
             let answered = invoke(&router, &api, &format!("/{}/{}", resource.1, row.path)).await;
             assert_eq!(
                 answered.status,
@@ -584,7 +610,7 @@ async fn either_lambda_invocation_resource_names_the_function_the_method_invokes
                 row.content_type,
                 answered.header("content-type")
             );
-            match row.body {
+            match expected {
                 Expected::Text(expected) => assert_eq!(
                     answered.text(),
                     expected,

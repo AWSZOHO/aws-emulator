@@ -8,7 +8,8 @@
 //! RULE: **a Lambda handler may deliver its answer AS A STREAM, announcing what the response
 //! is ahead of its first byte — the runtime's `awslambda.HttpResponseStream.from(stream,
 //! metadata)` writes the metadata document followed by the eight NUL bytes that end it — and
-//! an `AWS_PROXY` integration RELAYS that answer: the prelude's `statusCode` and `headers`
+//! an `AWS_PROXY` integration whose `uri` names Lambda's RESPONSE-STREAMING invocation
+//! resource RELAYS that answer: the prelude's `statusCode` and `headers`
 //! are the status and the headers the caller is served, every byte after the terminator is the
 //! body, and what the stream carries is relayed rather than buffered, so it passes the stage
 //! whatever the quota ONE buffered payload is. An answer whose prelude describes no response,
@@ -378,9 +379,14 @@ fn a_started_emulator_relays_a_streamed_proxy_answer_to_an_unsigned_client() {
         Some(json!({
             "type": "AWS_PROXY",
             "httpMethod": "POST",
+            // The RESPONSE-STREAMING invocation resource, which is the invocation that
+            // delivers what a handler WROTE: `InvokeWithResponseStream` is bound to
+            // `POST /2021-11-15/functions/{FunctionName}/response-streaming-invocations`,
+            // while the buffered `Invoke` beside it answers one payload and delivers no
+            // streamed body.
             "uri": format!(
-                "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/{function_arn}/\
-                 invocations"
+                "arn:aws:apigateway:{REGION}:lambda:path/2021-11-15/functions/{function_arn}/\
+                 response-streaming-invocations"
             ),
         })),
         201,

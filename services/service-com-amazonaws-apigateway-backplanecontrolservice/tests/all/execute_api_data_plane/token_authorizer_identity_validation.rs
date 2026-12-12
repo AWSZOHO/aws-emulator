@@ -69,7 +69,12 @@ const HANDLER_SOURCE: &str = r#"
 def lambda_handler(event, context):
     token = event.get("authorizationToken")
     if token is None:
-        token = (event.get("headers") or {}).get("Authorization") or ""
+        # The event names a header under the name THE REQUEST carried it, so the lookup is
+        # case-insensitive as an HTTP field name is.
+        token = ""
+        for name, value in (event.get("headers") or {}).items():
+            if name.lower() == "authorization" and value:
+                token = value
     if token.endswith("raise"):
         raise Exception("the authorizer itself failed")
     return {

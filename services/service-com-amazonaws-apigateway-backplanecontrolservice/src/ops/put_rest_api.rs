@@ -561,6 +561,10 @@ pub struct ImportedDefinition {
     /// The models the schemas the document NAMES become, in document order; empty when the
     /// document names none.
     pub models: Vec<ImportedModel>,
+    /// The `Authorizer` records the document's security schemes declare through
+    /// [`SCHEME_AUTHORIZER_EXTENSION`], in document order; empty when the document declares
+    /// none.
+    pub authorizers: Vec<ImportedAuthorizer>,
     /// What the import could not carry over — reported in the response's `warnings`, and
     /// what `failOnWarnings` rolls the update back for.
     pub warnings: Vec<String>,
@@ -1244,6 +1248,7 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
         gateway_responses: BTreeMap::new(),
         request_validators: Vec::new(),
         models: Vec::new(),
+        authorizers: Vec::new(),
         warnings: Vec::new(),
     };
 
@@ -1266,6 +1271,9 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
     // cannot. `securityDefinitions` is Swagger 2.0's spelling of the set, replaced by
     // `components.securitySchemes` from OpenAPI 3 on.
     let mut sigv4_schemes: BTreeSet<String> = BTreeSet::new();
+    // ...and which of them declare an AUTHORIZER of their own, which the import CREATES and a
+    // method naming the scheme is then guarded by ([`imported_authorizer`]).
+    let mut authorizer_schemes: BTreeMap<String, String> = BTreeMap::new();
     for (name, scheme) in declared_security_schemes(document) {
         let kind = scheme.string_member("type").unwrap_or_default();
         if !IMPORTABLE_SECURITY_SCHEME_TYPES.contains(&kind.as_str()) {
@@ -1279,14 +1287,24 @@ fn read_definition(document: &Node, scope: &ImportScope) -> Result<ImportedDefin
         // own authentication type is what says so. Held as a SET, so a requirement naming a
         // scheme is answered by one lookup rather than by a scan of every declared scheme.
         if scheme.string_member(AUTHTYPE_EXTENSION).as_deref() == Some(AUTHTYPE_SIGV4) {
-            sigv4_schemes.insert(name);
+            sigv4_schemes.insert(name.clone());
+        }
+        if let Some(declared) = scheme.member(SCHEME_AUTHORIZER_EXTENSION) {
+            match imported_authorizer(&name, scheme, declared, scope) {
+                Ok(authorizer) => {
+                    authorizer_schemes
+                        .insert(name.clone(), authorizer.authorization_type.clone());
+                    definition.authorizers.push(authorizer);
+                }
+                Err(reason) => warn(&mut definition.warnings, reason),
+            }
         }
     }
 
     // What the DOCUMENT says about security, answered ONCE: every operation that declares no
     // requirement of its own is imported under it, so the document's own list is read here
     // rather than per operation ([`DocumentSecurity`]).
-    let document_security = DocumentSecurity::of(document, &sigv4_schemes);
+    let document_security = DocumentSecurity::of(document, &sigv4_schemes, &authorizer_schemes);
 
     // The REQUEST VALIDATORS the document's own extension declares, and the SCHEMAS it
     // names: each is a record of the api rather than of one of its paths, so both are read
@@ -1925,6 +1943,194 @@ fn warn(warnings: &mut Vec<String>, message: String) {
 /// become.
 const IMPORTABLE_SECURITY_SCHEME_TYPES: &[&str] = &["apiKey", "oauth2"];
 
+/// The extension a SECURITY SCHEME declares the `Authorizer` it stands for in:
+/// `"x-amazon-apigateway-authorizer": { "type": "request", "authorizerUri": … }`.
+///
+/// `pub` because the EXPORT side writes the same extension out of the same record
+/// ([`super::get_export`]): one spelling and one set of member names, so a definition this
+/// service exported re-imports to the authorizers it was exported from.
+pub const SCHEME_AUTHORIZER_EXTENSION: &str = "x-amazon-apigateway-authorizer";
+
+/// The `Authorizer` one security scheme's [`SCHEME_AUTHORIZER_EXTENSION`] declares, as the
+/// import reads it — every member of the record but the id and the creation rank, which only
+/// the materialisation holds ([`ReservedIds`]).
+///
+/// `name` is the SCHEME's own name, which is both the name the created `Authorizer` carries
+/// and what a method's security requirement names it by ([`DocumentSecurity`]).
+#[derive(Debug, Clone)]
+pub struct ImportedAuthorizer {
+    /// The scheme's name, which is the created authorizer's `name`.
+    pub name: String,
+    /// `Authorizer$type`, from the extension's own `type` member.
+    pub r#type: String,
+    /// `Authorizer$authType`: the scheme's own [`AUTHTYPE_EXTENSION`] where it declares one,
+    /// and the label the authorizer's `type` implies otherwise — the same filling-in
+    /// `CreateAuthorizer` does.
+    pub auth_type: Option<String>,
+    /// `Authorizer$authorizerUri`.
+    pub authorizer_uri: Option<String>,
+    /// `Authorizer$authorizerCredentials`.
+    pub authorizer_credentials: Option<String>,
+    /// `Authorizer$identitySource`: the extension's own where it declares one, and the
+    /// mapping expression of the HEADER the scheme itself names otherwise.
+    pub identity_source: Option<String>,
+    /// `Authorizer$identityValidationExpression`.
+    pub identity_validation_expression: Option<String>,
+    /// `Authorizer$providerARNs`.
+    pub provider_arns: Vec<String>,
+    /// `Authorizer$authorizerResultTtlInSeconds`, the documented default where the extension
+    /// states none.
+    pub result_ttl: i32,
+    /// The `Method$authorizationType` a method whose security requirement names this scheme
+    /// is imported under: `CUSTOM` for a Lambda authorizer, `COGNITO_USER_POOLS` for one that
+    /// authorizes against a user pool.
+    pub authorization_type: String,
+}
+
+/// The member of the extension that names which KIND of authorizer it declares. The extension
+/// writes the `AuthorizerType` in lower case, which is the spelling the export side writes
+/// too ([`super::get_export`]), so the value is read without case.
+const AUTHORIZER_TYPE_MEMBER: &str = "type";
+
+/// The `Method$authorizationType` of a method a Lambda authorizer guards, and of one an
+/// Amazon Cognito user pool authorizer guards — the two values of the catalog
+/// [`super::put_method::AUTHORIZATION_BY_AUTHORIZER`].
+const IMPORTED_CUSTOM_AUTHORIZATION_TYPE: &str = "CUSTOM";
+const IMPORTED_COGNITO_AUTHORIZATION_TYPE: &str = "COGNITO_USER_POOLS";
+
+/// The location a security scheme names its header in, and the prefix of the mapping
+/// expression a method request's header is named by — the one spelling of each, shared with
+/// the export that writes such a scheme.
+const HEADER_LOCATION: &str = super::get_export::HEADER_LOCATION;
+const HEADER_MAPPING_PREFIX: &str = "method.request.header.";
+
+/// The `Authorizer$type` the extension's `type` names, with the `Method$authorizationType` a
+/// method it guards is imported under; `None` for a value that names no authorizer this
+/// service can create.
+fn declared_authorizer_type(declared: &str) -> Option<(&'static str, &'static str)> {
+    use super::create_authorizer::{
+        AUTHORIZER_TYPE_COGNITO_USER_POOLS, AUTHORIZER_TYPE_REQUEST, AUTHORIZER_TYPE_TOKEN,
+    };
+    for (named, authorization_type) in [
+        (AUTHORIZER_TYPE_TOKEN, IMPORTED_CUSTOM_AUTHORIZATION_TYPE),
+        (AUTHORIZER_TYPE_REQUEST, IMPORTED_CUSTOM_AUTHORIZATION_TYPE),
+        (
+            AUTHORIZER_TYPE_COGNITO_USER_POOLS,
+            IMPORTED_COGNITO_AUTHORIZATION_TYPE,
+        ),
+    ] {
+        if declared.eq_ignore_ascii_case(named) {
+            return Some((named, authorization_type));
+        }
+    }
+    None
+}
+
+/// The `Authorizer` the security scheme `name` declares, or what about its declaration an
+/// import reports instead of creating one.
+///
+/// Every member is the extension's own, under the names it writes them (which are the names
+/// the export side writes out of the same record, [`super::get_export`]), with two filled in
+/// from the scheme that carries the extension, exactly as `CreateAuthorizer` fills them in for
+/// a request that supplies neither:
+///
+/// * `identitySource` — a `TOKEN` or `COGNITO_USER_POOLS` authorizer reads one value from a
+///   header, and the SCHEME is what names that header (`"name": "Authorization", "in":
+///   "header"`), so the mapping expression of that header is the source where the extension
+///   states none;
+/// * `authType` — the scheme's own [`AUTHTYPE_EXTENSION`], and the label the authorizer's type
+///   implies where the scheme declares none ([`super::create_authorizer::implied_auth_type`]).
+///
+/// Every ARN the extension names is read in the IMPORT's own scope, like an integration's:
+/// a document written with API Gateway's pseudo parameters names the function of the account
+/// and Region it is imported INTO.
+///
+/// The record is held to the SAME coherence rule a created one is
+/// ([`super::create_authorizer::require_members_of_type`], plus the user pools a
+/// `COGNITO_USER_POOLS` authorizer's `providerARNs` have to name): a declaration that would
+/// store an authorizer able to authorize nothing is reported rather than stored, and a method
+/// that named it is then imported open — the outcome the import's own warning states.
+fn imported_authorizer(
+    name: &str,
+    scheme: &Node,
+    declared: &Node,
+    scope: &ImportScope,
+) -> Result<ImportedAuthorizer, String> {
+    let kind = declared
+        .string_member(AUTHORIZER_TYPE_MEMBER)
+        .unwrap_or_default();
+    let Some((authorizer_type, authorization_type)) = declared_authorizer_type(&kind) else {
+        return Err(format!(
+            "Unsupported authorizer type '{kind}' for '{name}'. Ignoring."
+        ));
+    };
+    // The header the SCHEME names, as the mapping expression an authorizer reads a presented
+    // token by — the inverse of the header the export writes out of that expression.
+    let scheme_header = scheme
+        .string_member("name")
+        .filter(|_| {
+            scheme
+                .string_member("in")
+                .is_none_or(|location| location.eq_ignore_ascii_case(HEADER_LOCATION))
+        })
+        .map(|header| format!("{HEADER_MAPPING_PREFIX}{header}"));
+    let entry = crate::state::AuthorizerEntry {
+        id: String::new(),
+        name: name.to_string(),
+        r#type: authorizer_type.to_string(),
+        provider_arns: declared
+            .member("providerARNs")
+            .and_then(Node::items)
+            .map(|arns| {
+                arns.iter()
+                    .filter_map(|arn| arn.text().map(|text| scope.resolved(text)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        auth_type: scheme.string_member(AUTHTYPE_EXTENSION).or_else(|| {
+            super::create_authorizer::implied_auth_type(authorizer_type).map(str::to_string)
+        }),
+        authorizer_uri: declared
+            .string_member("authorizerUri")
+            .map(|uri| scope.resolved(&uri)),
+        authorizer_credentials: declared
+            .string_member("authorizerCredentials")
+            .map(|credentials| scope.resolved(&credentials)),
+        identity_source: declared.string_member("identitySource").or(scheme_header),
+        identity_validation_expression: declared.string_member("identityValidationExpression"),
+        authorizer_result_ttl_in_seconds: declared
+            .member("authorizerResultTtlInSeconds")
+            .and_then(Node::text)
+            .and_then(|ttl| ttl.trim().parse::<i32>().ok())
+            .unwrap_or(crate::state::DEFAULT_AUTHORIZER_RESULT_TTL_SECONDS),
+        // No security scheme declares the trusted issuers a `JWT` authorizer verifies a token
+        // against, and that type is not one this extension names.
+        jwt_configuration: None,
+        sequence: 0,
+    };
+    super::create_authorizer::require_members_of_type(&entry)
+        .and_then(|()| crate::state::user_pool_state::require_provider_user_pools(&entry))
+        .map_err(|reason| {
+            format!(
+                "Unable to create the authorizer '{name}' the extension \
+                 {SCHEME_AUTHORIZER_EXTENSION} declares: {reason} This method will be not be \
+                 secured."
+            )
+        })?;
+    Ok(ImportedAuthorizer {
+        name: entry.name,
+        r#type: entry.r#type,
+        auth_type: entry.auth_type,
+        authorizer_uri: entry.authorizer_uri,
+        authorizer_credentials: entry.authorizer_credentials,
+        identity_source: entry.identity_source,
+        identity_validation_expression: entry.identity_validation_expression,
+        provider_arns: entry.provider_arns,
+        result_ttl: entry.authorizer_result_ttl_in_seconds,
+        authorization_type: authorization_type.to_string(),
+    })
+}
+
 /// The document key API Gateway's OpenAPI extensions use for an operation's integration.
 const INTEGRATION_EXTENSION: &str = "x-amazon-apigateway-integration";
 
@@ -2012,11 +2218,12 @@ pub fn imported_method(
         integration: None,
     };
 
-    // An operation that specifies security needs the authorizer its security scheme named
-    // to have been created for the method to keep that authorization. This import creates
-    // no authorizer, so the method is imported OPEN, and the diagnostic reports that
-    // OUTCOME — the method is left unsecured — rather than only that the declaration was
-    // dropped.
+    // An operation that specifies security is guarded by the AUTHORIZER its security scheme
+    // named, which this import creates from that scheme's own extension
+    // ([`imported_authorizer`]) — so the method is imported under that authorization. A
+    // requirement naming a scheme that declared no authorizer the import could create leaves
+    // the method OPEN, and the diagnostic reports that OUTCOME — the method is left unsecured
+    // — rather than only that the declaration was dropped.
     //
     // A security requirement is the DOCUMENT's unless the operation declares one of its
     // own: an OpenAPI document's `security` applies across the API, and an operation
@@ -2027,12 +2234,17 @@ pub fn imported_method(
     // to the method, which is then imported under it rather than open. Each operation's OWN
     // requirement is read once here and the document's was read once for the document, so
     // this costs one pass over the definition however the two are sized.
-    let (states_a_requirement, requires_sigv4) = match required_schemes(operation) {
+    let (states_a_requirement, requires_sigv4, guarded_by) = match required_schemes(operation) {
         Some(requirement) => (
             !requirement.is_empty(),
             security.names_a_sigv4_scheme(requirement),
+            security.names_an_authorizer(requirement),
         ),
-        None => (security.states_a_requirement, security.requires_sigv4),
+        None => (
+            security.states_a_requirement,
+            security.requires_sigv4,
+            security.document_authorizer(),
+        ),
     };
     // ...and so is the authorization API Gateway's OWN extension states: an operation
     // carrying `x-amazon-apigateway-auth` with the IAM type states that authorization
@@ -2040,6 +2252,18 @@ pub fn imported_method(
     // ([`states_the_iam_authorization`]), and it needs nothing created for it either.
     if requires_sigv4 || states_the_iam_authorization(operation) {
         method.authorization_type = IMPORTED_SIGV4_AUTHORIZATION_TYPE.to_string();
+    } else if let Some(guarded_by) = guarded_by {
+        method.authorization_type = guarded_by.authorization_type;
+        // The authorizer's NAME, which the materialisation resolves to the id of the record it
+        // created, exactly as the validator this method names is resolved
+        // ([`ImportedPath::methods`]).
+        method.authorizer_id = Some(guarded_by.name);
+        // "A list of authorization scopes configured on the method … used with a
+        // `COGNITO_USER_POOLS` authorizer" (`Method$authorizationScopes`), which is what the
+        // requirement's own list is for an authorization that has scopes.
+        if method.authorization_type == IMPORTED_COGNITO_AUTHORIZATION_TYPE {
+            method.authorization_scopes = guarded_by.scopes;
+        }
     } else if states_a_requirement && operation.member(AUTHORIZER_EXTENSION).is_none() {
         warn(
             warnings,
@@ -2373,18 +2597,49 @@ pub struct DocumentSecurity {
     requires_sigv4: bool,
     /// The schemes that stand for that credential ([`AUTHTYPE_SIGV4`]).
     sigv4_schemes: BTreeSet<String>,
+    /// The schemes that declare an AUTHORIZER the import creates, each with the
+    /// `Method$authorizationType` a method naming it is imported under
+    /// ([`ImportedAuthorizer`]).
+    authorizer_schemes: BTreeMap<String, String>,
+    /// What the DOCUMENT's own requirement names of THOSE, read once for the whole document:
+    /// the authorizer every operation that states no requirement of its own is guarded by.
+    required_authorizer: Option<RequiredAuthorizer>,
+}
+
+/// The authorizer one security requirement names, as a method is imported under it: the
+/// SCHEME's name — which the materialisation resolves to the id of the record it created
+/// ([`materialise_definition`]) — the `Method$authorizationType` it implies, and the scopes
+/// the requirement listed beside it.
+#[derive(Debug, Clone)]
+pub struct RequiredAuthorizer {
+    /// The scheme's name, which is the imported authorizer's name.
+    name: String,
+    /// The `Method$authorizationType` a method naming it carries.
+    authorization_type: String,
+    /// The requirement's own list, which is what `Method$authorizationScopes` carries for an
+    /// authorization that has scopes — "a list of authorization scopes configured on the
+    /// method … used with a `COGNITO_USER_POOLS` authorizer" — and is empty for the Lambda
+    /// authorizer that has none.
+    scopes: Vec<String>,
 }
 
 impl DocumentSecurity {
     /// What `document` says about its operations' authorization, against the `sigv4_schemes`
-    /// its own scheme set declared.
-    fn of(document: &Node, sigv4_schemes: &BTreeSet<String>) -> Self {
+    /// and the `authorizer_schemes` its own scheme set declared.
+    fn of(
+        document: &Node,
+        sigv4_schemes: &BTreeSet<String>,
+        authorizer_schemes: &BTreeMap<String, String>,
+    ) -> Self {
         let required = required_schemes(document);
         Self {
             states_a_requirement: required.is_some_and(|requirement| !requirement.is_empty()),
             requires_sigv4: required
                 .is_some_and(|requirement| names_a_scheme_of(requirement, sigv4_schemes)),
             sigv4_schemes: sigv4_schemes.clone(),
+            authorizer_schemes: authorizer_schemes.clone(),
+            required_authorizer: required
+                .and_then(|requirement| named_authorizer(requirement, authorizer_schemes)),
         }
     }
 
@@ -2393,6 +2648,48 @@ impl DocumentSecurity {
     fn names_a_sigv4_scheme(&self, requirement: &[Node]) -> bool {
         names_a_scheme_of(requirement, &self.sigv4_schemes)
     }
+
+    /// The authorizer `requirement` — one operation's own — names, or `None` where it names
+    /// none this import created.
+    fn names_an_authorizer(&self, requirement: &[Node]) -> Option<RequiredAuthorizer> {
+        named_authorizer(requirement, &self.authorizer_schemes)
+    }
+
+    /// The authorizer the DOCUMENT's own requirement names, which an operation that states no
+    /// requirement of its own is imported under.
+    fn document_authorizer(&self) -> Option<RequiredAuthorizer> {
+        self.required_authorizer.clone()
+    }
+}
+
+/// The authorizer one security `requirement` names out of `schemes`, with the scopes the
+/// requirement listed beside it: the FIRST entry that names one, since the entries of one
+/// requirement object all have to be satisfied and a method carries one authorization.
+fn named_authorizer(
+    requirement: &[Node],
+    schemes: &BTreeMap<String, String>,
+) -> Option<RequiredAuthorizer> {
+    requirement.iter().find_map(|entry| {
+        entry
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .find_map(|(name, scopes)| {
+                schemes.get(name).map(|authorization_type| RequiredAuthorizer {
+                    name: name.clone(),
+                    authorization_type: authorization_type.clone(),
+                    scopes: scopes
+                        .items()
+                        .map(|listed| {
+                            listed
+                                .iter()
+                                .filter_map(|scope| scope.text().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+            })
+    })
 }
 
 /// The `security` requirement `node` states, as the list the document wrote, or `None` where
@@ -2575,6 +2872,32 @@ pub struct PlannedResource {
 #[derive(Debug)]
 pub struct Inconsistent;
 
+/// Refuse a definition whose security schemes would grow the api past the number of
+/// `Authorizer` records it may hold.
+///
+/// `held` is what the api holds NOW: an imported scheme restates the authorizer of its own name
+/// ([`materialise_definition`] keeps that record's id), so only a name the api does not hold
+/// yet adds a record — and the quota is enforced against the stored count exactly as
+/// `CreateAuthorizer` enforces it, so the store cannot grow past it however many imports
+/// arrive. `Err` carries that refusal's message, which is a `LimitExceededException` on either
+/// operation that imports a definition, as the resource plan's is ([`plan_resources`]).
+pub fn plan_authorizers(
+    held: &BTreeMap<String, crate::state::AuthorizerEntry>,
+    definition: &ImportedDefinition,
+) -> Result<(), String> {
+    let mut names: BTreeSet<&str> = held.values().map(|entry| entry.name.as_str()).collect();
+    let mut holding = held.len();
+    for declared in &definition.authorizers {
+        if names.insert(declared.name.as_str()) {
+            holding += 1;
+            if holding > crate::state::MAX_AUTHORIZERS_PER_API {
+                return Err(crate::state::quota_reached("Authorizers", "API"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The resources `definition`'s paths ask for beyond the full paths `known` already
 /// names, in document order, each ancestor before the path that needs it:
 /// `/pets/{petId}` plans `/pets` first, exactly as `CreateResource` would have to. Every
@@ -2632,6 +2955,8 @@ pub struct ReservedIds {
     pub request_validators: Vec<(String, u64)>,
     /// One `(id, creation rank)` per declared model, in document order.
     pub models: Vec<(String, u64)>,
+    /// One `(id, creation rank)` per declared authorizer, in document order.
+    pub authorizers: Vec<(String, u64)>,
 }
 
 impl ReservedIds {
@@ -2652,6 +2977,13 @@ impl ReservedIds {
                 .collect(),
             models: definition
                 .models
+                .iter()
+                .map(|_| (store.mint_sub_resource_id(), store.next_sequence()))
+                .collect(),
+            // An authorizer is a record held UNDER an api, so it is minted at the width
+            // `CreateAuthorizer` mints one at.
+            authorizers: definition
+                .authorizers
                 .iter()
                 .map(|_| (store.mint_sub_resource_id(), store.next_sequence()))
                 .collect(),
@@ -2738,6 +3070,43 @@ pub fn materialise_definition(
             },
         );
     }
+    // The `Authorizer` records the document's security schemes declare, keyed — as every
+    // stored authorizer is — by a minted id, which is what a method's `authorizerId` names.
+    // An authorizer the api ALREADY holds under the declared name keeps its own id and
+    // creation rank, the way a validator and a model of a re-imported name do: the scheme's
+    // name is what the document addresses it by, so re-importing restates what that name
+    // means rather than leaving a second record behind under a new id.
+    let mut authorizer_ids: BTreeMap<String, String> = BTreeMap::new();
+    for (index, declared) in definition.authorizers.iter().enumerate() {
+        let (minted, next_rank) = reserved.authorizers.get(index).ok_or(Inconsistent)?.clone();
+        let held = api
+            .authorizers
+            .values()
+            .find(|held| held.name == declared.name)
+            .map(|held| (held.id.clone(), held.sequence));
+        let (id, sequence) = held.unwrap_or((minted, next_rank));
+        authorizer_ids.insert(declared.name.clone(), id.clone());
+        api.authorizers.insert(
+            id.clone(),
+            crate::state::AuthorizerEntry {
+                id,
+                name: declared.name.clone(),
+                r#type: declared.r#type.clone(),
+                provider_arns: declared.provider_arns.clone(),
+                auth_type: declared.auth_type.clone(),
+                authorizer_uri: declared.authorizer_uri.clone(),
+                authorizer_credentials: declared.authorizer_credentials.clone(),
+                identity_source: declared.identity_source.clone(),
+                identity_validation_expression: declared
+                    .identity_validation_expression
+                    .clone(),
+                authorizer_result_ttl_in_seconds: declared.result_ttl,
+                // Not a type a security scheme declares; see [`imported_authorizer`].
+                jwt_configuration: None,
+                sequence,
+            },
+        );
+    }
     let mut by_path: BTreeMap<String, String> = api
         .resources
         .values()
@@ -2787,6 +3156,21 @@ pub fn materialise_definition(
                 .request_validator_id
                 .as_deref()
                 .and_then(|name| validator_ids.get(name).cloned());
+            // The AUTHORIZER the document's security requirement named for this method, as
+            // the id the record it became is held under ([`imported_method`] carries the
+            // scheme's name until here). A name no authorizer was created for leaves the
+            // method naming none, which is what its own warning reports.
+            method.authorizer_id = method
+                .authorizer_id
+                .as_deref()
+                .and_then(|name| authorizer_ids.get(name).cloned());
+            if method.authorizer_id.is_none()
+                && super::put_method::AUTHORIZATION_BY_AUTHORIZER
+                    .contains(&method.authorization_type.as_str())
+            {
+                method.authorization_type = IMPORTED_AUTHORIZATION_TYPE.to_string();
+                method.authorization_scopes = Vec::new();
+            }
             if let Some(integration) = &mut method.integration {
                 // The one member of an imported integration that depends on where the
                 // method landed: "By default, API Gateway uses the resource ID as the
@@ -2899,6 +3283,37 @@ pub fn bound_definition(definition: &ImportedDefinition) -> Result<(), String> {
             &model.schema,
             super::create_model::MAX_MODEL_SCHEMA_CHARS,
         )?;
+    }
+    // The `Authorizer` records the document's security schemes declare, bounded as
+    // `CreateAuthorizer` bounds the same members of its request and by the same per-API quota.
+    bound_entries(
+        SCHEME_AUTHORIZER_EXTENSION,
+        definition.authorizers.len(),
+        crate::state::MAX_AUTHORIZERS_PER_API,
+    )?;
+    for authorizer in &definition.authorizers {
+        bound_chars("name", &authorizer.name, MAX_STRING_CHARS)?;
+        for (member, value) in [
+            ("authorizerUri", &authorizer.authorizer_uri),
+            ("authorizerCredentials", &authorizer.authorizer_credentials),
+            ("identitySource", &authorizer.identity_source),
+            (
+                "identityValidationExpression",
+                &authorizer.identity_validation_expression,
+            ),
+        ] {
+            if let Some(value) = value {
+                bound_chars(member, value, MAX_STRING_CHARS)?;
+            }
+        }
+        bound_entries(
+            "providerARNs",
+            authorizer.provider_arns.len(),
+            MAX_COLLECTION_ENTRIES,
+        )?;
+        for arn in &authorizer.provider_arns {
+            bound_chars("providerARNs", arn, MAX_STRING_CHARS)?;
+        }
     }
     // A gateway response is keyed by a `responseType` the model declares as an enum, so
     // their COUNT needs no cap of its own; what a caller sizes is each one's two maps.
@@ -3265,6 +3680,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(crate::state::no_such_rest_api(&input.rest_api_id)),
                 })
             })?;
+            // ...and the AUTHORIZERS the definition's security schemes declare, under the
+            // per-API quota against what the api holds now ([`plan_authorizers`]), before any
+            // record is touched.
+            plan_authorizers(&api.authorizers, &definition).map_err(|message| {
+                PutRestApiErrorModeled::LimitExceededException(LimitExceededException {
+                    retry_after_seconds: None,
+                    message: Some(message),
+                })
+            })?;
             let kept: BTreeSet<String> = match mode {
                 PutModeKind::Merge => api
                     .resources
@@ -3317,7 +3741,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // not part of the definition the api now holds. The MODELS are not cleared with
             // them: an api is never empty of models — every one holds the two API Gateway
             // seeds it with — and a model is addressed by name, so a name this document
-            // declares restates that name and one it does not say nothing about.
+            // declares restates that name and one it does not say nothing about. The
+            // AUTHORIZERS are not cleared for that same reason: a security scheme addresses
+            // one by NAME, so a scheme this document declares restates the authorizer of that
+            // name ([`materialise_definition`] keeps its id) and one it does not declare is
+            // left as the records hold it, for `DeleteAuthorizer` to remove.
             api.request_validators.clear();
         }
 

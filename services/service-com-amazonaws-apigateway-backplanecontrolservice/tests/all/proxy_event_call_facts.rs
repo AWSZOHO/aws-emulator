@@ -85,6 +85,16 @@ impl Answered {
             .map(str::to_string)
     }
 
+    /// EVERY value the response carries under `name`, in order — which is what a header a
+    /// proxy response names in both of its header maps carries.
+    pub(crate) fn header_values(&self, name: &str) -> Vec<String> {
+        self.headers
+            .get_all(name)
+            .iter()
+            .filter_map(|value| value.to_str().ok().map(str::to_string))
+            .collect()
+    }
+
     pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }

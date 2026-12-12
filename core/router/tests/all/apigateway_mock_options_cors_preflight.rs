@@ -83,18 +83,22 @@ const KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
 
 /// The handler the real request reaches: it answers a proxy response whose body reports the
 /// `Origin` the event carried, so what is asserted is that the integration ran and was handed
-/// the request's own header. The `1.0` proxy event spells a header name the way HTTP
-/// capitalises a field name, so the handler reads `Origin`.
+/// the request's own header. The `1.0` proxy event names a header as the REQUEST named it, so
+/// the handler looks the name up without case, as an HTTP field name compares.
 const HANDLER_SOURCE: &str = r#"
 import json
 
 
 def handler(event, context):
     headers = event.get("headers") or {}
+    sent = None
+    for name, value in headers.items():
+        if name.lower() == "origin":
+            sent = value
     return {
         "statusCode": 200,
         "headers": {"Content-Type": "application/json"},
-        "body": json.dumps({"origin": headers.get("Origin")}),
+        "body": json.dumps({"origin": sent}),
     }
 "#;
 

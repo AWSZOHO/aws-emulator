@@ -33,8 +33,8 @@
 //! are text, and base64-encoded with `isBase64Encoded` set where they are not, which is the
 //! encoding the member documents. A name the request REPEATS is reported in both forms: every
 //! value it carries in the multi-valued member, and the LAST of them in the single-valued one
-//! beside it — each under the spelling HTTP capitalises a field name in
-//! ([`canonical_header_name`]).
+//! beside it — each under the name the REQUEST carried it, which API Gateway canonicalises
+//! nowhere ([`event_headers`]).
 //!
 //! What comes back the other way is bounded by the same records: `RestApi$binaryMediaTypes`
 //! is "the list of binary media types supported by the RestApi. By default, the RestApi
@@ -159,7 +159,47 @@ const FUNCTIONS_SEGMENT: &str = "/functions/";
 /// the Lambda model). The two resources carry the SAME `FunctionName` label and invoke the
 /// same function — one asks for the answer buffered and the other for it delivered as a
 /// stream — so a `uri` naming either of them names the function this integration invokes.
-const INVOCATION_SUFFIXES: [&str; 2] = ["/response-streaming-invocations", "/invocations"];
+const INVOCATION_SUFFIXES: [&str; 2] = [STREAMED_INVOCATION_SUFFIX, BUFFERED_INVOCATION_SUFFIX];
+
+/// The resource `InvokeWithResponseStream` is published at, which is the one that asks for the
+/// answer DELIVERED AS A STREAM; see [`INVOCATION_SUFFIXES`] and [`Delivery`].
+const STREAMED_INVOCATION_SUFFIX: &str = "/response-streaming-invocations";
+
+/// The resource `Invoke` is published at, which is the one that asks for the answer BUFFERED;
+/// see [`INVOCATION_SUFFIXES`] and [`Delivery`].
+const BUFFERED_INVOCATION_SUFFIX: &str = "/invocations";
+
+/// WHICH of those two resources an integration's `uri` names, which is what the invocation ASKS
+/// FOR — the answer buffered, or the answer delivered as a stream.
+///
+/// The distinction is the invoked ACTION's: `Invoke` answers one buffered payload, while
+/// `InvokeWithResponseStream` is the only operation of the Lambda model whose output carries an
+/// event stream (`smithy_query(query="operation",
+/// operation="Invoke,InvokeWithResponseStream")`), so a streamed payload is delivered through
+/// that action alone. A handler that WROTE its answer still ANNOUNCES the response it describes
+/// ahead of its first byte whichever action invoked it ([`response_stream`]), so what the two
+/// differ in is whether the bytes that announcement precedes reach the caller at all
+/// ([`invoked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    /// The `uri` names `Invoke`: the answer is one buffered payload, and no streamed payload is
+    /// delivered through it.
+    Buffered,
+    /// The `uri` names `InvokeWithResponseStream`: what the handler wrote is delivered.
+    Streamed,
+}
+
+/// Which delivery the invocation resource `uri` names asks for ([`Delivery`]).
+///
+/// Read off the `uri` the integration stored, which is the only thing that says which of
+/// Lambda's two invoking resources this method's invocation is made against.
+fn delivery_asked_for(uri: &str) -> Delivery {
+    if uri.ends_with(STREAMED_INVOCATION_SUFFIX) {
+        Delivery::Streamed
+    } else {
+        Delivery::Buffered
+    }
+}
 
 /// The VERB Lambda publishes that action at, which is the only verb an integration naming it
 /// can be performed through: both resources above are bound to `POST`, so Lambda's data plane
@@ -465,6 +505,10 @@ pub(super) async fn performed(
                 // through as-is, and the type of the call that carries it is no part of that
                 // request.
                 kind: invocation_type::asked_for(integration, &call.inputs),
+                // ...and WHICH invocation of the function is made is the `uri`'s to say: the
+                // two resources Lambda publishes the invoking action at ask for the answer
+                // buffered and for it delivered as a stream ([`Delivery`]).
+                delivery: delivery_asked_for(uri),
             },
         )
         .await,
@@ -483,6 +527,9 @@ struct Invocation {
     credentials: Option<String>,
     /// The `InvocationType` the integration asks for ([`invocation_type::asked_for`]).
     kind: ::aws_sdk_lambda::types::InvocationType,
+    /// Which of Lambda's two invoking resources the integration's `uri` names, which is what
+    /// the call asks the answer to be delivered as ([`Delivery`]).
+    delivery: Delivery,
 }
 
 /// The two parts of an `AWS_PROXY` `uri` that decide the invocation: the Region of the
@@ -764,7 +811,15 @@ async fn invoked(
     // answer this stage is not holding to that quota.
     let read = response_stream::relayed(&returned);
     match read {
-        response_stream::Relayed::Response(response) => {
+        response_stream::Relayed::Response(mut response) => {
+            // What the announcement PRECEDES is delivered by the invoking action that carries a
+            // stream, and by no other: a `uri` naming Lambda's buffered resource invokes
+            // `Invoke`, whose answer is one buffered payload, so the method response is the
+            // status and the headers the function declared and NO body — the written bytes are
+            // reachable only through the invocation that asks for them ([`Delivery`]).
+            if invocation_made.delivery == Delivery::Buffered {
+                response.body.clear();
+            }
             return Ok(ProxyAnswer {
                 response,
                 configuration_error: None,
@@ -1290,7 +1345,7 @@ fn proxy_event(call: &MethodRequest) -> Value {
 /// `Authorization` header is the source such an authorizer is usually declared with, so
 /// withholding it would withhold the very value the authorizer is asked about.
 pub(super) fn request_authorizer_event(call: &MethodRequest, method_arn: &str) -> Value {
-    let mut event = described(call, canonical_headers(&call.proxy.multi_value_header));
+    let mut event = described(call, call.proxy.multi_value_header.clone());
     // Every MAP of this event is an object, empty where the request binds no entry for it:
     // AWS's own example of the input a `REQUEST` authorizer receives states `pathParameters`,
     // `queryStringParameters` and `stageVariables` as objects, and `{}` for a request that
@@ -1592,40 +1647,18 @@ fn withheld<V: Clone>(headers: &BTreeMap<String, V>) -> BTreeMap<String, V> {
 }
 
 /// The request's headers as the EVENT reports them: the ones it carries at all
-/// ([`withheld`]), each under the HTTP-canonical spelling of its name.
+/// ([`withheld`]), each under the name THE REQUEST CARRIED IT.
 ///
-/// The names are canonicalised because the wire layer a request arrives over normalises
-/// every header name to lower case, while the event reports the spelling HTTP itself
-/// capitalises a field name in — `User-Agent`, `X-Forwarded-For`, `Content-Type` — which is
-/// the form a client writes and the form API Gateway hands the function. A function reading
-/// the event by name therefore finds the header it would find on AWS.
+/// A proxy integration passes "the client request … through as-is", and that holds of a header
+/// NAME as much as of its value: API Gateway canonicalises none of them — its own documented
+/// example of the input an authorizer is handed reports `X-AMZ-Date` and `HeaderAuth1` beside
+/// `Accept`, spellings no capitalisation rule produces — so the event names a header exactly as
+/// the request named it. What reaches this endpoint is the name the wire layer holds, which
+/// HTTP/2 requires to be lower case, and that is the name the event reports: a function reading
+/// the event by name finds the header under the name the request sent rather than under a
+/// spelling this emulator invented for it.
 fn event_headers(headers: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
-    canonical_headers(&withheld(headers))
-}
-
-/// `headers` under the HTTP-canonical spelling of each name; see [`event_headers`].
-fn canonical_headers(headers: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
-    headers
-        .iter()
-        .map(|(name, values)| (canonical_header_name(name), values.clone()))
-        .collect()
-}
-
-/// `name` in the capitalisation HTTP spells a field name with: every `-`-separated token's
-/// first letter upper-cased and the rest lower-cased (`x-multi` -> `X-Multi`).
-fn canonical_header_name(name: &str) -> String {
-    name.split('-')
-        .map(|token| {
-            let mut glyphs = token.chars();
-            match glyphs.next() {
-                Some(first) => {
-                    first.to_ascii_uppercase().to_string() + &glyphs.as_str().to_ascii_lowercase()
-                }
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<String>>()
-        .join("-")
+    withheld(headers)
 }
 
 /// One multi-valued map of the call as a JSON object of arrays.
@@ -1676,15 +1709,27 @@ fn proxy_response(
     let Ok(Value::Object(document)) = ::serde_json::from_slice::<Value>(returned) else {
         return Err("the function returned no JSON object".to_string());
     };
+    // A proxy response is the documented envelope and nothing else, so a member that is no
+    // member of it describes no response this integration can pass through: the answer is as
+    // unusable as one whose `statusCode` is not a status, and earns the same `502`.
+    if let Some(unknown) = document
+        .keys()
+        .find(|name| !PROXY_RESPONSE_MEMBERS.contains(&name.as_str()))
+    {
+        return Err(format!(
+            "the function's returned document carries the member {unknown}, which no proxy \
+             response declares"
+        ));
+    }
     let status = status_code(document.get(STATUS_CODE_MEMBER))
         .ok_or_else(|| format!("the function's {STATUS_CODE_MEMBER} is not an HTTP status"))?;
 
-    let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut merged = MergedHeaders::default();
     for (name, value) in object_of(document.get(HEADERS_MEMBER), HEADERS_MEMBER)? {
         let text = header_value(value)
             .ok_or_else(|| format!("the function's {HEADERS_MEMBER}.{name} is not a value a \
                                     header carries"))?;
-        headers.insert(name.clone(), vec![text]);
+        merged.add(name, text);
     }
     for (name, value) in object_of(
         document.get(MULTI_VALUE_HEADERS_MEMBER),
@@ -1695,19 +1740,19 @@ fn proxy_response(
                 "the function's {MULTI_VALUE_HEADERS_MEMBER}.{name} is not a list of values"
             ));
         };
-        let mut values = Vec::with_capacity(carried.len());
         for one in carried {
-            values.push(header_value(one).ok_or_else(|| {
+            let text = header_value(one).ok_or_else(|| {
                 format!(
                     "the function's {MULTI_VALUE_HEADERS_MEMBER}.{name} carries a value no \
                      header carries"
                 )
-            })?);
+            })?;
+            // MERGED with what the single-valued member said about the same name rather than
+            // replacing it ([`MergedHeaders`]).
+            merged.add(name, text);
         }
-        // The multi-valued member is the complete set of values for the names it declares,
-        // so it REPLACES what the single-valued member said about the same name.
-        headers.insert(name.clone(), values);
     }
+    let mut headers = merged.into_headers();
 
     // The media type is one of the headers the function declared, and `application/json` is
     // what API Gateway sends for a proxy response that declares none.
@@ -1817,6 +1862,68 @@ fn header_value(carried: &Value) -> Option<String> {
         Value::Number(number) => Some(number.to_string()),
         Value::Bool(flag) => Some(flag.to_string()),
         _ => None,
+    }
+}
+
+/// The members a proxy response document declares, which are the only ones it may carry:
+/// `statusCode`, `headers`, `multiValueHeaders`, `body` and `isBase64Encoded`.
+const PROXY_RESPONSE_MEMBERS: [&str; 5] = [
+    STATUS_CODE_MEMBER,
+    HEADERS_MEMBER,
+    MULTI_VALUE_HEADERS_MEMBER,
+    BODY_MEMBER,
+    BASE64_MEMBER,
+];
+
+/// The headers of a proxy response as its TWO header maps are MERGED into the one set of
+/// headers the caller is served.
+///
+/// A proxy response names headers in `headers` and in `multiValueHeaders`, and the two are
+/// merged into a single list per name rather than one replacing the other: a name declared in
+/// both carries the values of both, and a key-value PAIR declared twice appears once — so a
+/// repeated name keeps every distinct value it was given and no value is dropped or doubled.
+///
+/// A name is matched without case, because an HTTP field name is case-insensitive and the two
+/// maps are the function's own spellings of one header; the spelling kept is the one the
+/// response first declared the name under. Both the name match and the "is this pair already
+/// listed" question are LOOKUPS rather than scans of what is already held, so merging a
+/// response's headers costs a logarithmic factor per value however many names that response
+/// declares and however many values it declares for one name — which is what bounds this
+/// merge on the path that reads an ANNOUNCED answer, where neither the announcement's size nor
+/// its header count is held to the quota one buffered payload is ([`MAX_PROXY_PAYLOAD_BYTES`]).
+///
+/// `pub(super)` because the answer a handler DELIVERED AS A STREAM announces the same two maps
+/// and is merged the same way ([`response_stream`]): one merge, so the two forms of a proxy
+/// response cannot disagree about what a repeated name carries.
+#[derive(Debug, Default)]
+pub(super) struct MergedHeaders {
+    /// Every value a name carries, under the spelling the response first declared it in.
+    carried: BTreeMap<String, Vec<String>>,
+    /// Which spelling each name is held under, keyed by that name lower-cased — the one form
+    /// an HTTP field name compares in.
+    held_as: BTreeMap<String, String>,
+    /// Every `(name, value)` pair already listed, keyed the same way, so a pair the two maps
+    /// both declare is recognised by a lookup rather than by scanning the values held for it.
+    listed: ::std::collections::BTreeSet<(String, String)>,
+}
+
+impl MergedHeaders {
+    /// Add the header `name` carries `value`, merging it with what either map already declared
+    /// for that name.
+    pub(super) fn add(&mut self, name: &str, value: String) {
+        let key = name.to_ascii_lowercase();
+        let spelling = self
+            .held_as
+            .entry(key.clone())
+            .or_insert_with(|| name.to_string());
+        if self.listed.insert((key, value.clone())) {
+            self.carried.entry(spelling.clone()).or_default().push(value);
+        }
+    }
+
+    /// Every value each name carries, which is what the method response is served with.
+    pub(super) fn into_headers(self) -> BTreeMap<String, Vec<String>> {
+        self.carried
     }
 }
 
@@ -1955,6 +2062,101 @@ mod tests {
                 read, row.names,
                 "case {:?}: expected {:?}, got {read:?}",
                 row.case, row.names
+            );
+        }
+    }
+
+    /// RULE: the TWO header maps of a proxy response are merged into every value a name
+    /// carries — a name declared in both carries the values of both, with a key-value pair
+    /// given in both listed once — and a document carrying a member the envelope does not
+    /// declare describes no response at all.
+    ///
+    /// The rows differ along which map declares a name, how many values each declares for it,
+    /// whether the two declare the same value, the case the two spell one name in, and the
+    /// member that makes a document no envelope.
+    #[test]
+    fn the_header_maps_merge_and_a_member_no_envelope_declares_is_malformed() {
+        let no_binary_types: [String; 0] = [];
+        // (case, the returned document, the header name, every value it must carry)
+        type Row = (&'static str, &'static str, &'static str, &'static [&'static str]);
+        let rows: &[Row] = &[
+            (
+                "a name the single-valued map alone declares",
+                r#"{"statusCode":200,"headers":{"x-one":"a"}}"#,
+                "x-one",
+                &["a"],
+            ),
+            (
+                "a name the multi-valued map alone declares",
+                r#"{"statusCode":200,"multiValueHeaders":{"x-one":["a","b"]}}"#,
+                "x-one",
+                &["a", "b"],
+            ),
+            (
+                "a name both maps declare, with another value in the multi-valued one",
+                r#"{"statusCode":200,"headers":{"x-one":"a"},
+                    "multiValueHeaders":{"x-one":["b"]}}"#,
+                "x-one",
+                &["a", "b"],
+            ),
+            (
+                "a name both maps declare, the repeated pair listed once",
+                r#"{"statusCode":200,"headers":{"x-one":"a"},
+                    "multiValueHeaders":{"x-one":["a","b"]}}"#,
+                "x-one",
+                &["a", "b"],
+            ),
+            (
+                "the same pair in both maps and nothing else",
+                r#"{"statusCode":200,"headers":{"x-one":"a"},
+                    "multiValueHeaders":{"x-one":["a"]}}"#,
+                "x-one",
+                &["a"],
+            ),
+            (
+                "the two maps spelling one name differently, which is one header",
+                r#"{"statusCode":200,"headers":{"X-One":"a"},
+                    "multiValueHeaders":{"x-one":["b"]}}"#,
+                "X-One",
+                &["a", "b"],
+            ),
+        ];
+        for (case, returned, name, expected) in rows {
+            let read = proxy_response(returned.as_bytes(), &no_binary_types)
+                .unwrap_or_else(|reason| panic!("case {case:?}: expected it to be read: {reason}"));
+            let carried = read.headers.get(*name).cloned().unwrap_or_default();
+            let expected: Vec<String> =
+                expected.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                carried, expected,
+                "case {case:?}: expected the header {name} to carry {expected:?}, got \
+                 {carried:?} of {:?}",
+                read.headers
+            );
+        }
+
+        // A member the envelope does not declare: every one of the five it DOES declare is
+        // read above, so what is left is a document that describes no response.
+        for (case, returned) in [
+            (
+                "an envelope carrying an unrecognised top-level key",
+                &br#"{"statusCode":200,"body":"ok","bogusKey":1}"#[..],
+            ),
+            (
+                "an envelope carrying the HTTP-API cookies member a REST proxy response has \
+                 none of",
+                &br#"{"statusCode":200,"cookies":["a=1"]}"#[..],
+            ),
+            (
+                "an envelope whose unrecognised key is only a case away from a declared one",
+                &br#"{"statusCode":200,"StatusCode":200}"#[..],
+            ),
+        ] {
+            let read = proxy_response(returned, &no_binary_types);
+            assert!(
+                read.is_err(),
+                "case {case:?}: expected no proxy response to be read, got {:?}",
+                read.map(|response| response.status)
             );
         }
     }

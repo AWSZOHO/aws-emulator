@@ -104,16 +104,17 @@ const ROLE_ID: &str = "ApiGatewayInvokeRole";
 
 /// The authorizer function every row deploys. It reads the presented token out of whichever
 /// event its authorizer type hands it — a `TOKEN` authorizer's `authorizationToken`, a
-/// `REQUEST` authorizer's `Authorization` header — and returns a policy that allows the
-/// invoked method for one token and explicitly denies it for anything else, so each leg a
-/// client sees is this function's own answer.
+/// `REQUEST` authorizer's own identity header, which the event names as the REQUEST named it,
+/// so the lookup is case-insensitive as an HTTP field name is — and returns a policy that
+/// allows the invoked method for one token and explicitly denies it for anything else, so each
+/// leg a client sees is this function's own answer.
 const AUTHORIZER_SOURCE: &str = r#"
 def lambda_handler(event, context):
     token = event.get("authorizationToken")
     if token is None:
-        headers = event.get("headers")
-        if headers is not None:
-            token = headers.get("Authorization")
+        for name, value in (event.get("headers") or {}).items():
+            if name.lower() == "authorization" and value:
+                token = value
     effect = "Allow" if token == "allow-me" else "Deny"
     return {
         "principalId": "caller",

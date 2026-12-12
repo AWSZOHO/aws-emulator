@@ -7,19 +7,19 @@
 //! RULE: a proxy integration's event reports a request's query string and headers TWICE —
 //! `multiValueQueryStringParameters` and `multiValueHeaders` carry every value a name
 //! carries, in the order sent, while `queryStringParameters` and `headers` carry one value
-//! per name, the LAST of them — and every header name is reported in the capitalisation HTTP
-//! spells a field name in (`X-Multi`, `User-Agent`), which is the spelling the wire layer
-//! normalises away and the one API Gateway hands the function.
+//! per name, the LAST of them — and every header name is reported under the name THE REQUEST
+//! CARRIED IT: a proxy integration passes the client request through as-is, and API Gateway
+//! canonicalises no field name, so the event names a header as the request named it rather
+//! than under a capitalisation the service invented.
 //!
 //! RULE: `requestContext.identity.sourceIp` is the address the call came from: the first hop
 //! a forwarder recorded where the request reached the emulator through one, and the loopback
 //! interface this emulator is reached over otherwise.
 //!
 //! The rows differ along what the rules generalise over: a name sent once, twice and three
-//! times, in the query string and in a header, a header name whose canonical spelling has
-//! one token and several, and a request that carries a forwarded address and one that carries
-//! none. The handler reports the members back verbatim, so what is asserted is the event the
-//! function was handed.
+//! times, in the query string and in a header, a header name of one token and of several, and
+//! a request that carries a forwarded address and one that carries none. The handler reports
+//! the members back verbatim, so what is asserted is the event the function was handed.
 //!
 //! The wire harness is the sibling `proxy_binary_media_types` suite's, reused rather than
 //! stood up a second way.
@@ -183,9 +183,9 @@ async fn a_proxy_event_carries_every_value_a_repeated_name_sent_and_the_last_of_
         // The LAST value of a repeated name, in both single-valued maps.
         ("query", "twice", json!("2")),
         ("query", "thrice", json!("c")),
-        ("headers", "X-Multi", json!("two")),
-        ("headers", "X-Single-Header", json!("only")),
-        ("headers", "Accept", json!("application/json")),
+        ("headers", "x-multi", json!("two")),
+        ("headers", "x-single-header", json!("only")),
+        ("headers", "accept", json!("application/json")),
     ];
     for (member_name, name, expected) in single {
         let read = event
@@ -203,8 +203,8 @@ async fn a_proxy_event_carries_every_value_a_repeated_name_sent_and_the_last_of_
         ("multiQuery", "single", json!(["x"])),
         ("multiQuery", "twice", json!(["1", "2"])),
         ("multiQuery", "thrice", json!(["a", "b", "c"])),
-        ("multiHeaders", "X-Multi", json!(["one", "two"])),
-        ("multiHeaders", "X-Single-Header", json!(["only"])),
+        ("multiHeaders", "x-multi", json!(["one", "two"])),
+        ("multiHeaders", "x-single-header", json!(["only"])),
     ];
     for (member_name, name, expected) in every {
         let read = event
@@ -222,7 +222,7 @@ async fn a_proxy_event_carries_every_value_a_repeated_name_sent_and_the_last_of_
     for member_name in ["headers", "multiHeaders"] {
         let carried = event.get(member_name).cloned().unwrap_or(Value::Null);
         assert!(
-            carried.get("Authorization").is_none(),
+            carried.get("authorization").is_none(),
             "case {member_name:?}: expected the caller's credential to be withheld, got \
              {carried}"
         );
