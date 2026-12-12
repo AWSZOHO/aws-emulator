@@ -292,8 +292,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every source must name a view this account holds, or the association
         // would point at nothing: the rule every writer of this field shares,
-        // `ComAmazonawsBillingAwsbillingState::unknown_source_view`.
-        if let Some(missing) = state.unknown_source_view(&input.source_views) {
+        // `ComAmazonawsBillingAwsbillingState::unknown_source_view`. The views
+        // this account holds are the stored ones AND the projected
+        // `BILLING_GROUP` ones already resolved above, which is the same set the
+        // `arn` target is resolved against — one request cannot give two
+        // existence answers for one ARN.
+        //
+        // These entries are not the resource the request modifies — `arn` is,
+        // which is why the caller-account boundary above is decided for that
+        // member alone — they are the views it draws its data FROM, and the
+        // model has a source owned by another account:
+        // `BillingViewElement$sourceAccountId` is "The Amazon Web Services
+        // account ID that owns the source billing view, if this is a derived
+        // billing view". So a source is decided on one question, whether a
+        // billing view of this plane answers to it, and never on whose account
+        // id its ARN embeds.
+        if let Some(missing) = state.unknown_source_view(&input.source_views, &billing_group_views) {
             return Err(source_view_not_found(missing));
         }
 

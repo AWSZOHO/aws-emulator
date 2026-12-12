@@ -19,8 +19,9 @@
 //! stored.
 //!
 //! The view is minted OVER the billing views `sourceViews` names, so each of
-//! them must be a view this service holds: a request naming an ARN no view is
-//! stored under is refused with `ResourceNotFoundException` (404) — the rule
+//! them must be a view this account has — the stored views and the projected
+//! `BILLING_GROUP` ones alike: a request naming an ARN that resolves to no view
+//! of this plane is refused with `ResourceNotFoundException` (404) — the rule
 //! every writer of a view's source list shares
 //! ([`crate::state::ComAmazonawsBillingAwsbillingState::unknown_source_view`]),
 //! so nothing a read reports as a source resolves to nothing.
@@ -291,6 +292,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(|why| invalid_field("dataFilterExpression", why))?;
         }
 
+        // The `BILLING_GROUP` views this account has are Billing Conductor's
+        // billing groups seen from this plane, read off that service's store
+        // before this one is locked, exactly as every other ARN-addressed path
+        // of this plane reads them: a `sourceViews` entry naming one resolves to
+        // the view every read of this plane reports.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateBillingViewErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
@@ -371,15 +378,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The view is minted OVER the source views the request names, so every
-        // one of them must be a billing view this service holds: a source
-        // nothing is stored under would leave the new record drawing from
-        // nothing, and its own reads would report a source this same store
-        // answers 404 for. The rule is the one every writer of a view's source
-        // list shares — see
+        // one of them must be a billing view this account has: a source that
+        // resolves to no view of this plane would leave the new record drawing
+        // from nothing, and its own reads would report a source this same plane
+        // answers 404 for. The views this account has are the stored records and
+        // the projected `BILLING_GROUP` ones together — the same set every read
+        // of this plane resolves an ARN against. The rule is the one every
+        // writer of a view's source list shares — see
         // `ComAmazonawsBillingAwsbillingState::unknown_source_view`. Decided
         // before anything is minted or stored, so the refusal leaves no view
         // behind and records no idempotency token.
-        if let Some(missing) = state.unknown_source_view(&source_views) {
+        //
+        // A source is decided on that one question and never on whose account id
+        // its ARN embeds: the model has a source owned by another account
+        // (`BillingViewElement$sourceAccountId` — "The Amazon Web Services
+        // account ID that owns the source billing view, if this is a derived
+        // billing view", which `ListBillingViewsRequest$sourceAccountId` filters
+        // views by), and the view this call mints is minted under an ARN of the
+        // CALLER's own account whatever the sources say (`mint_view_arn`).
+        if let Some(missing) = state.unknown_source_view(&source_views, &billing_group_views) {
             return Err(source_view_not_found(missing));
         }
 

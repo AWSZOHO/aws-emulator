@@ -1461,20 +1461,48 @@ impl ComAmazonawsBillingAwsbillingState {
         false
     }
 
-    /// The first entry of `sources` that names no billing view this store
-    /// holds, or `None` when every one of them resolves.
+    /// The first entry of `sources` that names no billing view this account
+    /// has, or `None` when every one of them resolves.
     ///
     /// A billing view draws its data from OTHER billing views, so a
-    /// `sourceViews` entry under which no view is stored names nothing to draw
-    /// from. Every writer of a view's source list — the create that mints a view
-    /// over them and the association that adds one later — refuses such a
-    /// request with the modeled `ResourceNotFoundException`, built by
-    /// [`billing_view_not_found`], so no read can report a source the same
-    /// store answers 404 for.
-    pub fn unknown_source_view<'a>(&self, sources: &'a [String]) -> Option<&'a str> {
+    /// `sourceViews` entry that resolves to no view of this account names
+    /// nothing to draw from. Every writer of a view's source list — the create
+    /// that mints a view over them and the association that adds one later —
+    /// refuses such a request with the modeled `ResourceNotFoundException`,
+    /// built by [`billing_view_not_found`], so no read can report a source the
+    /// same plane answers 404 for.
+    ///
+    /// Which ARNs resolve is the same question every ARN-addressed path of this
+    /// plane asks, so it is answered from the same views: the records this store
+    /// holds AND the `BILLING_GROUP` views projected off Billing Conductor's
+    /// groups, passed in by the caller before this store was locked
+    /// ([`billing_group_views`]). A view of that type is one this account has —
+    /// `GetBillingView` serves it and the `sourceViews` doc names it as one of
+    /// the types a source view may be — so it is no more absent here than it is
+    /// to a read.
+    ///
+    /// The account a source's ARN embeds is NOT a gate here, unlike the `arn`
+    /// member every writer resolves through [`is_caller_account_arn`]: that
+    /// member names the resource the request MODIFIES, while these name the
+    /// views the modified one draws its data FROM, and the model states a source
+    /// may be owned elsewhere — `BillingViewElement$sourceAccountId` is "The
+    /// Amazon Web Services account ID that owns the source billing view, if this
+    /// is a derived billing view", which `ListBillingViewsRequest$sourceAccountId`
+    /// then filters views by. Gating the member by the caller's own account id
+    /// would make a derived billing view impossible to express, so an entry is
+    /// decided on one question only: does a billing view of this plane answer to
+    /// it.
+    pub fn unknown_source_view<'a>(
+        &self,
+        sources: &'a [String],
+        billing_group_views: &::std::collections::BTreeMap<String, BillingView>,
+    ) -> Option<&'a str> {
         sources
             .iter()
-            .find(|source| !self.billing_views.contains_key(*source))
+            .find(|source| {
+                !self.billing_views.contains_key(*source)
+                    && !billing_group_views.contains_key(*source)
+            })
             .map(String::as_str)
     }
 
@@ -2475,7 +2503,8 @@ pub fn not_a_custom_view(arn: &str, action: &str) -> ValidationException {
 }
 
 /// The modeled `ResourceNotFoundException` payload (HTTP 404) for a billing-view
-/// ARN no stored view answers to, named by the request member that carried it.
+/// ARN no view of this account answers to, named by the request member that
+/// carried it.
 ///
 /// Shared by every operation that resolves a billing-view ARN a request names
 /// BESIDE the view it acts on —
