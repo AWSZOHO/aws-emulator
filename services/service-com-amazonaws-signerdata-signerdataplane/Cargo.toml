@@ -38,6 +38,14 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Real certificates for the unit tests of `ops::get_revocation_status`: the
+# certificate whose identifier a revocation check resolves is built by this
+# library, something other than the code under test.
+rcgen = "0.13"
+# The DER reader those tests take a certificate's own `TBSCertificate` bytes with,
+# so the identifier they expect is read off the certificate rather than computed by
+# the code under test.
+x509-cert = "0.2"
 
 [lints]
 workspace = true

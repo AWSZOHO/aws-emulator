@@ -13,10 +13,15 @@
 //! A profile's revocation names the instant it becomes effective, so it covers
 //! the signatures its versions produced at or after that instant; a signature's
 //! own revocation names no such instant, so a revoked signing job's signature is
-//! untrusted whenever it was made. Nothing in AWS Signer revokes a CERTIFICATE —
-//! the service models revocation of a signing profile and of a signing job's
-//! signature, and of nothing else — so no stored record can make one of the
-//! request's certificate hashes revoked, and none is reported.
+//! untrusted whenever it was made. A CERTIFICATE is covered by the revocation of
+//! the signing profile version it is the signing material of: that material is
+//! what the version's signatures were made under, so the record that ends trust in
+//! them ends trust in the certificate they were made with, from the same instant.
+//! Which certificate a request's hash identifies is decided by the certificate's
+//! own material, held by the service that holds the certificate
+//! ([`crate::state::signing_certificates`]), so a hash naming a certificate no
+//! revoked version signs with — or none the account holds at all — is answered as
+//! a certificate that is simply not revoked.
 //!
 //! A revocation check is a security decision, so IAM decides the call before
 //! anything is read: the action is `signer:GetRevocationStatus` and the resource
@@ -356,16 +361,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so Signer's data-plane endpoint reports the same revocations for the
         // same request.
         //
-        // No certificate hash is ever reported: this service revokes signing
-        // profiles and signing jobs' signatures and models no revocation of a
-        // certificate, so there is no record one of these hashes could resolve
-        // to. A request carrying them is answered on the entities that do have
-        // records rather than refused for asking (see this module's header).
+        // A certificate hash is answered on these same records: the certificate a
+        // signature was made under is the signing material of the profile version
+        // that made it, so a hash identifying the certificate of a version this
+        // store revokes is reported alongside that version. WHICH certificate a
+        // hash identifies is decided by the certificate's own material, which
+        // belongs to the service that holds the certificate rather than to this
+        // one ([`crate::state::signing_certificates`]).
+        let signing_certificates =
+            crate::state::signing_certificates::SigningCertificates::of_engine(&*self.engine);
         let revoked_entities = state.lock().revoked_entities(
             &region,
             &input.signature_timestamp,
             &input.profile_version_arn,
             &input.job_arn,
+            &input.certificate_hashes,
+            &signing_certificates,
         );
 
         // Always present, and empty when nothing the request named is revoked:

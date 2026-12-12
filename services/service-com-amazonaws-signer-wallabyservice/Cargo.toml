@@ -48,6 +48,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # The IAM store, for the identity-based policy documents in force on that principal
 # and the permissions boundary that caps them.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The X.509 reader that states a certificate's own `TBSCertificate` bytes back:
+# the identifier a revocation check names a certificate by is the digest of those
+# bytes, so the certificate is decoded by this library rather than by anything
+# written here (`state::signing_certificates`).
+x509-cert = "0.2"
 # The source of a code-signing job is a .zip archive, and the signed artifact is
 # that archive with the signature envelope added as one entry. Read and written
 # with `deflate` alone — no other compression method is linked in — and never
@@ -55,6 +60,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+# Real certificates for the unit tests of `state::signing_certificates`: the
+# material whose identifier is under test is built by this library, something
+# other than the code under test.
+rcgen = "0.13"
 # Amazon S3 beside signer in the test router: a code-signing job reads the object
 # it signs out of S3 and writes the signed artifact back there, so the suites that
 # start a job seed and read those objects through S3's own front door

@@ -750,6 +750,10 @@ pub mod code_signing;
 /// `AccessDeniedException` runs before it reads or writes anything.
 pub mod authorization;
 
+/// The certificate a signing profile signs with, and the identifier a revocation
+/// check names that certificate by.
+pub mod signing_certificates;
+
 /// Per-service state for com-amazonaws-signer-wallabyservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsSignerWallabyserviceState {
@@ -1087,21 +1091,28 @@ impl ComAmazonawsSignerWallabyserviceState {
     /// `region` is the region whose endpoint is answering, which is the only
     /// region whose resources it holds. Each revoked entity is reported by the
     /// identifier the REQUEST carried for it, in the order the route's input names
-    /// them — the profile version, then the signing job. A value that is not a
+    /// them — the profile version, then the signing job, then the certificates. A
+    /// value that is not a
     /// well-formed ARN of the resource its own member names, and one naming a
     /// resource this endpoint holds none of (another account's, another region's,
     /// a name or id nothing was created under), resolves to no record at all and
     /// is therefore simply not revoked.
     ///
-    /// No certificate hash is ever reported: this service revokes signing profiles
-    /// and signing jobs' signatures and models no revocation of a certificate, so
-    /// there is no record one of a request's hashes could resolve to.
+    /// A `certificateHashes` entry is answered on the same records, since the
+    /// certificate a signature was made under is the signing material of the
+    /// profile version that made it: an entry is reported when it identifies the
+    /// certificate of a version whose revocation covers `signature_timestamp`
+    /// ([`Self::revoked_certificate_hashes`]). `signing_certificates` is what
+    /// resolves an identifier to a certificate the account holds, so a hash naming
+    /// no such certificate resolves to nothing and is simply not revoked.
     pub fn revoked_entities(
         &self,
         region: &str,
         signature_timestamp: &::aws_smithy_types::DateTime,
         profile_version_arn: &str,
         job_arn: &str,
+        certificate_hashes: &[String],
+        signing_certificates: &signing_certificates::SigningCertificates,
     ) -> Vec<String> {
         let mut revoked: Vec<String> = Vec::new();
         // A profile's revocation names the instant it becomes effective, so it
@@ -1133,7 +1144,105 @@ impl ComAmazonawsSignerWallabyserviceState {
         if job_revoked {
             revoked.push(job_arn.to_string());
         }
+        // The certificates last, as the route's input names them last.
+        revoked.extend(self.revoked_certificate_hashes(
+            region,
+            signature_timestamp,
+            certificate_hashes,
+            signing_certificates,
+        ));
         revoked
+    }
+
+    /// Of `certificate_hashes`, the entries identifying a certificate this store's
+    /// records revoke for a signature made at `signature_timestamp` — each reported
+    /// exactly as the request spelled it, in the order the request names them.
+    ///
+    /// A certificate is revoked here when it is the SIGNING MATERIAL of a signing
+    /// profile version whose revocation leaves a signature made at that instant
+    /// untrusted: the material is what that version's signatures were made under,
+    /// so the record that ends trust in them ends trust in the certificate they
+    /// were made with, from the same instant and no earlier. Nothing else in this
+    /// service revokes a certificate, so a certificate no revoked version signs
+    /// with is not revoked.
+    ///
+    /// WHICH certificate an entry identifies is decided by the certificate's own
+    /// material, never by this store ([`signing_certificates`]): a profile naming a
+    /// certificate the account holds no material for names a certificate nothing is
+    /// known about, and an entry matching no revoked version's certificate resolves
+    /// to no record at all. The comparison is case-insensitive, because the two
+    /// hexadecimal spellings of one digest name one certificate; one certificate is
+    /// reported ONCE, by the first spelling the request used, however many of its
+    /// entries name it.
+    ///
+    /// Scoped to `region` like the rest of the answer: a revocation is a record of
+    /// the region whose endpoint holds the profile, and no other region's endpoint
+    /// reports it.
+    ///
+    /// The work one read costs is bounded before any certificate is read: one walk
+    /// of the region's profiles, as a listing of them costs, and then at most ONE
+    /// certificate reading per DISTINCT certificate a revoked version names — which
+    /// the shared directory's own ceiling bounds, since a certificate it holds no
+    /// material for is never read. The walk stops as soon as every entry the request
+    /// carries is answered, and the entries themselves are capped by the rule that
+    /// admitted them ([`MAX_CERTIFICATE_HASHES`]).
+    fn revoked_certificate_hashes(
+        &self,
+        region: &str,
+        signature_timestamp: &::aws_smithy_types::DateTime,
+        certificate_hashes: &[String],
+        signing_certificates: &signing_certificates::SigningCertificates,
+    ) -> Vec<String> {
+        if certificate_hashes.is_empty() {
+            return Vec::new();
+        }
+        // Which ENTRY a revoked certificate identifies, by position, so the answer
+        // keeps the order the request names them in whichever certificate resolved
+        // first.
+        let mut answered = vec![false; certificate_hashes.len()];
+        // The certificates already read, so two profiles signing with one
+        // certificate read it once.
+        let mut read: Vec<&str> = Vec::new();
+        for (_profile_name, profile) in self.profiles_in(region) {
+            if answered.iter().all(|answered| *answered) {
+                // Every entry is answered; no further certificate can decide one.
+                break;
+            }
+            if !profile.version_revoked_at(&profile.profile_version, signature_timestamp) {
+                continue;
+            }
+            let Some(material) = profile.signing_material.as_ref() else {
+                continue;
+            };
+            let certificate_arn = material.certificate_arn.as_str();
+            if read.contains(&certificate_arn) {
+                continue;
+            }
+            read.push(certificate_arn);
+            let Some(identifier) = signing_certificates.identifier(certificate_arn) else {
+                continue;
+            };
+            for (entry, answered) in certificate_hashes.iter().zip(answered.iter_mut()) {
+                if identifier.eq_ignore_ascii_case(entry) {
+                    *answered = true;
+                }
+            }
+        }
+
+        let mut reported: Vec<String> = Vec::new();
+        for (entry, answered) in certificate_hashes.iter().zip(&answered) {
+            // One certificate, one entry in the answer: two entries spelling one
+            // digest differently name the same certificate, so the first spelling
+            // the request used is the one reported.
+            if *answered
+                && !reported
+                    .iter()
+                    .any(|already| already.eq_ignore_ascii_case(entry))
+            {
+                reported.push(entry.clone());
+            }
+        }
+        reported
     }
 
     /// The profile name a tagging call's `resourceArn` names, for a call `region`

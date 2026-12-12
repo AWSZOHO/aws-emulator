@@ -23448,6 +23448,7 @@ dependencies = [
  "chrono",
  "hex",
  "http",
+ "rcgen",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
@@ -23456,6 +23457,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "x509-cert",
  "zip",
 ]
 
@@ -23476,12 +23478,14 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "rcgen",
  "serde_json",
  "service-com-amazonaws-signer-wallabyservice",
  "service-common",
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]

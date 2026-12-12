@@ -258,8 +258,9 @@ fn a_revocation_written_through_the_control_plane_is_reported_at_both_signer_end
             // `arn:aws:signer:<region>:<account>:/signing-jobs/<jobId>`, the resource
             // form Signer's profile ARNs carry.
             let job_arn = format!("arn:aws:signer:{REGION}:{ACCOUNT_ID}:/signing-jobs/{job_id}");
-            // A certificate hash, in the composite hex form the member documents. No
-            // operation revokes a certificate, so no read below reports it.
+            // A certificate hash, in the composite hex form the member documents, taken
+            // over a label rather than over certificate bytes: it identifies no
+            // certificate the account holds material for, so no read below reports it.
             let certificate_hash = "ab".repeat(96);
 
             // Nothing is revoked yet, at either endpoint host.
@@ -413,7 +414,8 @@ fn a_revocation_written_through_the_control_plane_is_reported_at_both_signer_end
                 );
                 assert!(
                     !reported.contains(&certificate_hash),
-                    "case {case:?}: no certificate hash can be revoked, got {reported:?}"
+                    "case {case:?}: this hash identifies no certificate the account holds \
+                     material for, got {reported:?}"
                 );
             }
 

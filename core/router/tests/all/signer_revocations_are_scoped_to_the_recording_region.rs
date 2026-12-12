@@ -130,9 +130,10 @@ fn string_member(body: &Value, member: &str, case: &str) -> String {
 }
 
 /// A certificate identifier, as `certificateHashes` documents one: the subject
-/// certificate's TBS hash in hex followed by its parent CA's. No record can ever cover one
-/// — Signer revokes profiles and signatures and models no revocation of a certificate — so
-/// every read below carries one to prove it is answered rather than refused.
+/// certificate's TBS hash in hex followed by its parent CA's. The digests are taken over
+/// the labels rather than over certificate bytes, so the value identifies no certificate
+/// the account holds material for — every read below carries one to prove it is answered
+/// rather than refused.
 fn certificate_hash(child: &str, parent: &str) -> String {
     use sha2::Digest;
     format!(

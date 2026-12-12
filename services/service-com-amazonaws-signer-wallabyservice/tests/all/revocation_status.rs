@@ -17,8 +17,10 @@
 //!   profile has had;
 //! * a signing job's signature, once `RevokeSignature` has revoked it, is
 //!   untrusted whenever it was made — its record names no effective instant;
-//! * no certificate hash is ever reported: this service revokes profiles and
-//!   signatures and models no revocation of a certificate;
+//! * a certificate hash naming no certificate a revoked profile version signs
+//!   with is not reported: the certificates these rows ask about identify no
+//!   certificate the account holds material for (what IS reported when one does
+//!   is the data plane crate's own case);
 //! * an entity this endpoint holds no record for — another region's resource,
 //!   another account's ARN, an id nothing was created under, a profile version
 //!   the profile does not hold — is not revoked, while a value that is not a
@@ -182,6 +184,10 @@ fn timestamp_param(at: DateTime) -> String {
 /// documents it (`smithy_query(query="doc",shape="GetRevocationStatusRequest",
 /// member="certificateHashes")`): the hex SHA-384 of a subject certificate's TBS
 /// bytes followed by the hex SHA-384 of its parent CA's.
+///
+/// The digests are taken over the row's own labels rather than over certificate
+/// bytes, so the value is a well-formed identifier of NO certificate the account
+/// holds — which is what the rows here ask about.
 fn certificate_hash(child: &str, parent: &str) -> String {
     use sha2::Digest;
     format!(
@@ -575,8 +581,8 @@ async fn only_the_entities_this_endpoint_revoked_are_reported() {
             for hash in &hashes {
                 assert!(
                     !reported.contains(hash),
-                    "case {case:?}: no certificate hash can be revoked, yet {hash:?} was \
-                     reported in {reported:?}"
+                    "case {case:?}: these hashes identify no certificate the account holds \
+                     material for, yet {hash:?} was reported in {reported:?}"
                 );
             }
         }

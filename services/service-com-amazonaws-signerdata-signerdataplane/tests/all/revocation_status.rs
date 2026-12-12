@@ -136,6 +136,10 @@ pub(crate) fn profile_version_arn_of_length(total: usize) -> String {
 /// which is the composite the control plane's model documents an entry as (the subject
 /// certificate's TBS hash followed by its parent CA's). `CertificateHash` is
 /// `@length(1, 2048)` in THIS model, which the value also satisfies.
+///
+/// The digests are taken over `name` rather than over certificate bytes, so the value
+/// identifies NO certificate the account holds material for — a hash the answer can
+/// only leave out.
 pub(crate) fn certificate_hash(name: &str) -> String {
     use sha2::Digest;
     format!(
@@ -173,6 +177,10 @@ pub(crate) struct SeededProfile {
 /// front door uses.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    /// The one store every service above is mounted on, so a suite can hold the
+    /// material of a certificate the account owns in the shared directory the
+    /// service that HOLDS a certificate records it in.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -184,8 +192,8 @@ impl Emulator {
         // control plane holds the profiles and jobs its revoke operations write, and
         // this endpoint reports those records.
         router.register_service(SignerControlPlane::new(Arc::clone(&engine)));
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
     }
 
     /// One restJson1 call at the Signer CONTROL plane's endpoint, as the status and the
@@ -227,13 +235,26 @@ impl Emulator {
     /// `platform_id`, with the version and the version ARN read back off the service's
     /// own answer rather than built here.
     pub(crate) async fn put_profile(&self, name: &str, platform_id: &str) -> SeededProfile {
+        self.put_profile_signing_with(name, platform_id, CERTIFICATE_ARN)
+            .await
+    }
+
+    /// [`Self::put_profile`], for a profile that signs with the certificate
+    /// `certificate_arn` names — the `signingMaterial` a revocation check resolves a
+    /// certificate hash against.
+    pub(crate) async fn put_profile_signing_with(
+        &self,
+        name: &str,
+        platform_id: &str,
+        certificate_arn: &str,
+    ) -> SeededProfile {
         let (status, body) = self
             .control_plane(
                 "PUT",
                 &format!("/signing-profiles/{name}"),
                 Some(json!({
                     "platformId": platform_id,
-                    "signingMaterial": { "certificateArn": CERTIFICATE_ARN },
+                    "signingMaterial": { "certificateArn": certificate_arn },
                 })),
             )
             .await;
@@ -568,10 +589,12 @@ fn error_of(body: &Value, case: &str) -> (String, String) {
 /// job), and is empty when neither is revoked — however many certificate hashes the
 /// request carries along.
 ///
-/// No certificate hash is ever reported: Signer revokes signing profiles and signing
-/// jobs' signatures and models no revocation of a certificate, so there is no record one
-/// of the hashes could resolve to. Every row seeds its own profile and job through the
-/// control plane, so an answer built from anything but those records cannot pass.
+/// None of the hashes these rows carry is reported: each is a well-formed certificate
+/// identifier taken over the row's own labels, so it identifies no certificate the
+/// account holds material for and no revoked profile version signs with one. (The hash
+/// of a certificate a revoked version DOES sign with is reported — see this crate's
+/// `ops::get_revocation_status` cases.) Every row seeds its own profile and job through
+/// the control plane, so an answer built from anything but those records cannot pass.
 #[tokio::test]
 async fn revoked_entities_are_the_revoked_entities_and_only_those() {
     let emulator = Emulator::new();
@@ -2413,6 +2436,240 @@ async fn the_platform_rule_takes_its_place_in_the_order_the_model_declares_the_m
             (other_status, other_code.as_str(), other_message.as_str()),
             (status, code.as_str(), message.as_str()),
             "case {case:?}: both endpoints of the route must refuse one request alike, got \
+             {other_status} with {other_body}"
+        );
+    }
+}
+
+/// A certificate authority and the leaves it issues, as `rcgen` builds them — real
+/// X.509 material, built by something other than the code under test, so a certificate
+/// identifier the emulator resolves cannot be one this suite handed it.
+struct Authority {
+    certificate: rcgen::Certificate,
+    key: rcgen::KeyPair,
+}
+
+impl Authority {
+    /// A self-signed root authority named `common_name`.
+    fn root(common_name: &str) -> Self {
+        let key = rcgen::KeyPair::generate().expect("a key pair");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("parameters");
+        params.distinguished_name = distinguished_name(common_name);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let certificate = params.self_signed(&key).expect("a root authority");
+        Self { certificate, key }
+    }
+
+    /// A leaf this authority issued, as the certificate and chain PEM bodies the
+    /// account's certificate is held as, plus the identifier the published recipe gives
+    /// that certificate.
+    fn issues(&self, common_name: &str) -> (String, String, String) {
+        let key = rcgen::KeyPair::generate().expect("a key pair");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("parameters");
+        params.distinguished_name = distinguished_name(common_name);
+        params.is_ca = rcgen::IsCa::ExplicitNoCa;
+        let leaf = params
+            .signed_by(&key, &self.certificate, &self.key)
+            .expect("a leaf certificate");
+        let identifier = format!(
+            "{}{}",
+            tbs_digest(leaf.der()),
+            tbs_digest(self.certificate.der())
+        );
+        (leaf.pem(), self.certificate.pem(), identifier)
+    }
+}
+
+/// The distinguished name `common_name` names: one CommonName.
+fn distinguished_name(common_name: &str) -> rcgen::DistinguishedName {
+    let mut name = rcgen::DistinguishedName::new();
+    name.push(rcgen::DnType::CommonName, common_name);
+    name
+}
+
+/// The SHA-384 of the `TBSCertificate` of the DER certificate `der`, as lowercase
+/// hexadecimal — the half of a certificate identifier one certificate contributes,
+/// computed the way the control plane's model documents a `certificateHashes` entry
+/// (`smithy_query(query="doc", shape="GetRevocationStatusRequest",
+/// member="certificateHashes")`).
+///
+/// A certificate is a DER sequence whose FIRST element is that structure, which is what
+/// the published recipe's `openssl asn1parse -in cert.pem -strparse 4` writes out. The
+/// DER itself is read by the maintained reader — the outer header, then that element's
+/// own bytes whole — rather than by the X.509 decoder the emulator uses, so the
+/// expectation is taken from the certificate's bytes without re-using the code under
+/// test.
+fn tbs_digest(der: &[u8]) -> String {
+    use sha2::Digest as _;
+    use x509_cert::der::{Decode as _, Header, Reader as _, SliceReader};
+    let mut reader = SliceReader::new(der).expect("the certificate's DER is readable");
+    Header::decode(&mut reader).expect("the outer sequence header");
+    let tbs = reader.tlv_bytes().expect("the TBSCertificate element");
+    hex::encode(sha2::Sha384::digest(tbs))
+}
+
+/// Hold the material of the account's certificate `certificate_arn` in the ONE shared
+/// directory the service that HOLDS a certificate records it in — where an import and an
+/// issuance both record it, and where this route resolves a certificate identifier from.
+fn hold_certificate(
+    emulator: &Emulator,
+    certificate_arn: &str,
+    certificate_pem: &str,
+    chain_pem: &str,
+) {
+    let directory = service_com_amazonaws_signer_wallabyservice::state::signing_certificates::certificate_key_material_directory(
+        &*emulator.engine,
+    )
+    .expect("the shared certificate directory");
+    directory.lock().record(
+        certificate_arn,
+        service_common::acm_certificate_key_material::CertificateKeyMaterial {
+            certificate_pem: certificate_pem.to_string(),
+            certificate_chain_pem: Some(chain_pem.to_string()),
+            // A revocation check reads no key: a certificate identifier is a fact of the
+            // certificate itself.
+            private_key_pem: String::new(),
+            domain_names: Vec::new(),
+        },
+    );
+}
+
+/// RULE: of the `certificateHashes` a read carries, the answer reports each one
+/// identifying the certificate a signing profile version the records revoke signs with —
+/// spelled as the request spelled it, after the resources the input names before it — and
+/// both endpoints of the one route report it alike.
+///
+/// The rows span what the rule generalises over: whose certificate the hash names, where
+/// the signature's instant falls relative to the revocation, how the hash is spelled, and
+/// how many hashes one read carries. Every certificate is real `rcgen` material whose
+/// identifier is computed from its own bytes here, and the revocation is written by a
+/// call at the control plane's own endpoint, so an answer built from anything else cannot
+/// pass.
+#[tokio::test]
+async fn a_revoked_profiles_certificate_is_reported_at_either_endpoint() {
+    let emulator = Emulator::new();
+    let authority = Authority::root("signer-certificate-probe-ca.example.net");
+    let (revoked_pem, revoked_chain, revoked_hash) = authority.issues("revoked.example.net");
+    let (live_pem, live_chain, live_hash) = authority.issues("live.example.net");
+    let account = engine::emulator_account_id();
+    let revoked_certificate = format!("arn:aws:acm:{REGION}:{account}:certificate/revoked");
+    let live_certificate = format!("arn:aws:acm:{REGION}:{account}:certificate/live");
+    hold_certificate(&emulator, &revoked_certificate, &revoked_pem, &revoked_chain);
+    hold_certificate(&emulator, &live_certificate, &live_pem, &live_chain);
+
+    // Two profiles, each signing with one of those certificates; only the first is
+    // revoked, effective at the base instant.
+    let revoked_profile = emulator
+        .put_profile_signing_with("Certificate_Revoked", PLATFORM, &revoked_certificate)
+        .await;
+    let live_profile = emulator
+        .put_profile_signing_with("Certificate_Live", PLATFORM, &live_certificate)
+        .await;
+    // A well-formed signing-job ARN naming no job, so the job half of every answer below
+    // is empty and the certificate half is what the rows are about.
+    let job = job_arn("no-such-job");
+
+    let before = emulator
+        .get(&params(
+            base_instant(),
+            PLATFORM,
+            &revoked_profile.version_arn,
+            &job,
+            std::slice::from_ref(&revoked_hash),
+        ))
+        .await;
+    assert!(
+        revoked_entities(before.0, &before.1, "before any revocation").is_empty(),
+        "case \"before any revocation\": nothing is revoked yet, got {}",
+        before.1
+    );
+
+    emulator
+        .revoke_profile(&revoked_profile, base_instant())
+        .await;
+
+    // (case, the signature's instant, the profile version the read names, the hashes it
+    //  carries, what the answer must report)
+    type Row<'a> = (&'a str, SystemTime, &'a str, Vec<String>, Vec<String>);
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "the revoked certificate, at the instant the revocation became effective",
+            base_instant(),
+            revoked_profile.version_arn.as_str(),
+            vec![revoked_hash.clone()],
+            vec![revoked_profile.version_arn.clone(), revoked_hash.clone()],
+        ),
+        (
+            "the revoked certificate, a day after",
+            base_instant() + Duration::from_secs(86_400),
+            revoked_profile.version_arn.as_str(),
+            vec![revoked_hash.clone()],
+            vec![revoked_profile.version_arn.clone(), revoked_hash.clone()],
+        ),
+        (
+            "the revoked certificate, one millisecond before",
+            base_instant() - Duration::from_millis(1),
+            revoked_profile.version_arn.as_str(),
+            vec![revoked_hash.clone()],
+            Vec::new(),
+        ),
+        (
+            "the certificate of the profile nothing revoked",
+            base_instant(),
+            live_profile.version_arn.as_str(),
+            vec![live_hash.clone()],
+            Vec::new(),
+        ),
+        (
+            "the revoked certificate, asked about beside another version's ARN",
+            base_instant(),
+            live_profile.version_arn.as_str(),
+            vec![revoked_hash.clone()],
+            vec![revoked_hash.clone()],
+        ),
+        (
+            "the revoked certificate spelled in upper case",
+            base_instant(),
+            live_profile.version_arn.as_str(),
+            vec![revoked_hash.to_uppercase()],
+            vec![revoked_hash.to_uppercase()],
+        ),
+        (
+            "three hashes, the revoked certificate among them",
+            base_instant(),
+            live_profile.version_arn.as_str(),
+            vec![
+                live_hash.clone(),
+                revoked_hash.clone(),
+                certificate_hash("no-such-certificate"),
+            ],
+            vec![revoked_hash.clone()],
+        ),
+        (
+            "a hash identifying no certificate the account holds",
+            base_instant(),
+            live_profile.version_arn.as_str(),
+            vec![certificate_hash("no-such-certificate")],
+            Vec::new(),
+        ),
+    ];
+
+    for (case, at, profile_version_arn, hashes, expected) in rows {
+        let request = params(at, PLATFORM, profile_version_arn, &job, &hashes);
+        let (status, body) = emulator.get(&request).await;
+        let reported = revoked_entities(status, &body, case);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected:?}, got {reported:?}"
+        );
+
+        // One request, asked at the other endpoint of the one route: the two report the
+        // same revocations, certificates included.
+        let (other_status, other_body) = emulator.get_at_control_plane(&request).await;
+        let other_reported = revoked_entities(other_status, &other_body, case);
+        assert_eq!(
+            other_reported, reported,
+            "case {case:?}: both endpoints of the route must report one request alike, got \
              {other_status} with {other_body}"
         );
     }

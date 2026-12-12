@@ -345,11 +345,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Computed by the ONE reading of those records both endpoints of this route
         // share, so a revocation the control plane recorded is reported here and
-        // neither endpoint can report an entity the other does not. The certificate
-        // hashes the request asks about name no record that reading could resolve —
-        // Signer revokes signing profiles and signing jobs' signatures and models no
-        // revocation of a certificate — so they are answered on the entities that do
-        // have records rather than refused for asking.
+        // neither endpoint can report an entity the other does not. A certificate
+        // hash is answered on those same records: the certificate a signature was
+        // made under is the signing material of the profile version that made it,
+        // so a hash identifying the certificate of a version the control plane
+        // revoked is reported alongside that version, and one naming a certificate
+        // no revoked version signs with is answered as not revoked rather than
+        // refused for asking.
         //
         // Every modelled constraint (the `platformId` pattern, the 20..2048 ARN
         // lengths, the required query parameters) has already been refused with a 400
@@ -375,11 +377,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = signer_revocations::mounted_service_state(&*self.engine)
             .ok_or_else(|| server_error(crate::state::NO_REVOCATION_RECORDS))?;
 
+        // WHICH certificate a `certificateHashes` entry identifies is decided by
+        // that certificate's own material, which belongs to the service that holds
+        // the certificate rather than to either endpoint of this route — so it is
+        // resolved through the control plane's own reading of it, the same one that
+        // endpoint resolves a hash with.
+        let signing_certificates =
+            signer_revocations::signing_certificates::SigningCertificates::of_engine(&*self.engine);
+
         let revoked_entities = state.lock().revoked_entities(
             &region,
             &input.signature_timestamp,
             &input.profile_version_arn,
             &input.job_arn,
+            &input.certificate_hashes,
+            &signing_certificates,
         );
 
         // Always present, even when nothing is revoked: the model documents
@@ -432,3 +444,4 @@ const PLATFORM_ID_QUERY: &str = "platformId";
 /// The `code` member of this operation's 400: the modelled error shape's own
 /// name, which is what a refusal of the request's values reports.
 const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
+
