@@ -230,6 +230,13 @@ impl ComAmazonawsEksauthEksauthfrontendState {
     /// and about nothing else, so it needs no cluster to have been resolved. WHICH cluster
     /// publishes a key id that does resolve is [`Cluster::publishes_signing_key`]'s
     /// question, asked once the cluster the request addresses has itself resolved.
+    ///
+    /// Resolution is a READ of the key material this service holds: it compares the
+    /// presented id against the key each cluster has already minted
+    /// ([`Cluster::minted_signing_key_id`]) and mints none, so a request addressed to one
+    /// cluster leaves every other cluster's key material exactly as it found it. Nothing
+    /// is lost by not minting: a key id names a key only by being that key's own
+    /// thumbprint, so a key that does not exist yet has no id any presenter could name.
     pub fn resolves_signing_key(&self, key_id: &str) -> bool {
         self.clusters
             .values()
@@ -437,14 +444,20 @@ pub struct Cluster {
     /// `kid` is its own thumbprint, so the entry the key set publishes and the header of a
     /// token signed with it cannot name different keys ([`Self::signing_key_id`]).
     ///
-    /// Generated ONCE, on the first call that needs it — the first token this cluster
-    /// signs, the first fetch of its key set, or the first token presented to it — and the
-    /// same key for the rest of the cluster's life. A key pair is CPU-bound work measured
-    /// in milliseconds, and most clusters never have a token asked of them, so it is not
-    /// minted on the registration that creates the cluster: that would make every
-    /// `CreateCluster` pay for key material nothing reads. It never leaves this record
-    /// either: only the PUBLIC half is published, and only a signature — never the key —
-    /// comes back out of it.
+    /// Generated ONCE, on the first call that NEEDS a key — the first token this cluster
+    /// signs ([`Self::issue_service_account_token`]) and the first publication of its key
+    /// set ([`Self::jwks`], [`Self::signing_key_id`]) — and the same key for the rest of
+    /// the cluster's life. A key pair is CPU-bound work measured in milliseconds, and most
+    /// clusters never have a token asked of them, so it is not minted on the registration
+    /// that creates the cluster: that would make every `CreateCluster` pay for key
+    /// material nothing reads. It never leaves this record either: only the PUBLIC half is
+    /// published, and only a signature — never the key — comes back out of it.
+    ///
+    /// RESOLVING a presented key id is not such a call: it reads what this record already
+    /// holds ([`Self::minted_signing_key_id`]) and mints nothing, because an id names a key
+    /// only by being that key's own thumbprint — so a key nothing has minted yet has no id
+    /// a presented header could name, and asking about one cannot be an answer that needs
+    /// a key to exist.
     ///
     /// Holds `None` only when the cryptography library could not generate a key, in which
     /// case this cluster publishes no key and issues no token rather than one nothing
@@ -497,12 +510,33 @@ impl Cluster {
     /// set publishes for that key ([`Self::jwks`]). Empty only for a cluster that holds no
     /// key at all.
     ///
+    /// Publishing: this is the id of the key this cluster announces, so it mints the key on
+    /// the first call, exactly as [`Self::jwks`] does. A caller that only has to RESOLVE an
+    /// id somebody else presented asks [`Self::minted_signing_key_id`] instead.
+    ///
     /// It identifies a key; it does not authenticate a token. A caller can copy it into a
     /// token of its own and that token still names nobody, because the identity comes from
     /// [`Self::issued_tokens`].
     #[must_use]
     pub fn signing_key_id(&self) -> &str {
         self.signing_key().map_or("", |key| key.kid())
+    }
+
+    /// The id of the key this cluster has ALREADY minted, or `None` for a cluster that has
+    /// not minted one yet — the reading half of [`Self::signing_key_id`], which never mints
+    /// a key of its own.
+    ///
+    /// This is what resolving an id somebody else presented asks: resolution has to say
+    /// whether the presented id is a key this cluster publishes, and a key id is that key's
+    /// own thumbprint, so an id can only ever name a key that was minted. A cluster holding
+    /// no key therefore publishes none, which is `None` rather than the empty id — so an
+    /// empty presented value resolves to nothing instead of matching every keyless cluster.
+    #[must_use]
+    pub fn minted_signing_key_id(&self) -> Option<&str> {
+        self.signing_key
+            .get()?
+            .as_ref()
+            .map(::service_common::jws_signing::SigningKey::kid)
     }
 
     /// The JSON Web Key Set (RFC 7517 §5) this cluster's OIDC provider publishes: the
@@ -711,8 +745,12 @@ impl Cluster {
     /// even when another cluster publishes it. It identifies a key; it does not
     /// authenticate the token, which [`Self::verify_service_account_token`] does from
     /// this cluster's record.
+    ///
+    /// Reading only: it compares against the key this cluster has already minted
+    /// ([`Self::minted_signing_key_id`]) and mints none, since a presented id can only
+    /// name a key that exists — the id IS that key's thumbprint.
     pub fn publishes_signing_key(&self, key_id: &str) -> bool {
-        self.signing_key_id() == key_id
+        self.minted_signing_key_id() == Some(key_id)
     }
 
     /// Report whose service account `token` names, as of `now`.
