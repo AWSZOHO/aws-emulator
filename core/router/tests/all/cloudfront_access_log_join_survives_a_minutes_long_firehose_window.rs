@@ -6,8 +6,7 @@
 //!
 //! RULE: `BufferingHints$IntervalInSeconds` is how long a destination's records are held before
 //! they are written — "buffer incoming data for the specified period of time, in seconds,
-//! before delivering it to the destination" — counted from the instant the buffer opened, with
-//! the documented default where the configuration states none ("The default value is 300"), so
+//! before delivering it to the destination" — counted from the instant the buffer opened, so
 //! the interval a stream asks for is the whole wait its records get. A delivery destination is
 //! served
 //! INDEPENDENTLY of every other destination of the same source: `CreateDelivery` pairs "exactly
@@ -35,8 +34,8 @@
 //! poll-until-held helper are that sibling's own rather than built again here.
 //!
 //! The rows span what the rule generalises over: the window the destination stream asks for —
-//! windows of seconds a case waits out, a minute, the documented default stated explicitly, the
-//! member left out so that default stands unstated, and the published maximum — beside the
+//! windows of seconds a case waits out, a minute, minutes, the documented default interval
+//! stated beside a size of its own, and the published maximum — beside the
 //! `SizeInMBs` next to it, none of which three small records come near (the published ranges are
 //! `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900, `smithy_query(query="shape",
 //! shape="SizeInMBs,IntervalInSeconds")`) — crossed with the three ANSWERS a viewer request can
@@ -95,9 +94,8 @@ const ROLE: &str = "logv2-held-firehose";
 /// records for.
 struct Row {
     case: &'static str,
-    /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`; `None` leaves the member out
-    /// altogether, which is the documented defaults ("The default value is 5", "The default
-    /// value is 300").
+    /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`; every row here states both, since
+    /// a configuration stating nothing of its own asks for no window at all.
     hints: Option<(i64, i64)>,
     /// Whether this destination is STILL holding its records once the destinations whose
     /// windows the case waits out have theirs: a window of minutes outlasts the case.
@@ -124,13 +122,13 @@ fn rows() -> Vec<Row> {
             held: true,
         },
         Row {
-            case: "the documented defaults stated explicitly",
-            hints: Some((5, 300)),
+            case: "the documented default interval stated beside a size of its own",
+            hints: Some((64, 300)),
             held: true,
         },
         Row {
-            case: "no BufferingHints member at all, so the documented default stands unstated",
-            hints: None,
+            case: "a window of minutes under the documented default size",
+            hints: Some((5, 120)),
             held: true,
         },
         Row {

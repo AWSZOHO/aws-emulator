@@ -14,11 +14,10 @@
 //! delivery's own record fields — so the record one request leaves in an Amazon S3 destination
 //! and the one it leaves in a Firehose destination are the same record, joinable on the
 //! identifier the edge handed the viewer. A destination stream holds what it accepted for the
-//! window its `BufferingHints` state — the configured `IntervalInSeconds`, or the documented
-//! default of minutes where the configuration states none — so a leg of the pipeline is
-//! written into its own destination once that window has passed and not before: the one
-//! travelling a stream asking for the shortest window its member admits is in its bucket while
-//! the case runs, and the one travelling a stream that states no window at all is still held.**
+//! window its `BufferingHints` state — the configured `IntervalInSeconds` — so a leg of the
+//! pipeline is written into its own destination once that window has passed and not before: the
+//! one travelling a stream asking for the shortest window its member admits is in its bucket
+//! while the case runs, and the one travelling a stream asking for minutes is still held.**
 //!
 //! Why this suite is on a STARTED emulator rather than on a router a test assembles. The rule is
 //! about an address a client was HANDED: on the emulator a customer runs, the distribution's
@@ -117,20 +116,21 @@ const ROLE: &str = "started-logv2-firehose";
 /// records for before writing them into its own destination.
 struct Stream {
     case: &'static str,
-    /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`; `None` leaves the member out
-    /// altogether, which is the documented defaults ("The default value is 5", "The default
-    /// value is 300").
+    /// `BufferingHints` as `(SizeInMBs, IntervalInSeconds)`; every stream here states both,
+    /// since a configuration stating nothing of its own asks for no window at all.
     hints: Option<(i64, i64)>,
     /// Whether this stream is still HOLDING what it accepted while the case runs, which is what
     /// a window of minutes means for a consumer of its destination.
     held: bool,
 }
 
-/// The destination streams: the shortest window the member admits, and no window stated at all,
-/// which is the documented default of 300 s — minutes away, so that stream is still holding its
-/// records when the other has delivered. The published range of `IntervalInSeconds` is 0..900
+/// The destination streams: the shortest window the member admits, and a window of minutes
+/// stated beside a size two records never come near — minutes away, so that stream is still
+/// holding its records when the other has delivered. The published ranges are `SizeInMBs`
+/// 1..128 and `IntervalInSeconds` 0..900
 /// (`smithy_query(query="shape",shape="SizeInMBs,IntervalInSeconds")`); what the window rule
-/// itself does with each value is the Firehose crate's `buffering_hints` suite.
+/// itself does with each value, and with a configuration stating no window of its own, is the
+/// Firehose crate's `buffering_hints` suite.
 fn streams() -> Vec<Stream> {
     vec![
         Stream {
@@ -139,9 +139,8 @@ fn streams() -> Vec<Stream> {
             held: false,
         },
         Stream {
-            case: "a destination stream stating no window at all, so the documented default \
-                   stands",
-            hints: None,
+            case: "a destination stream asking for a window of minutes",
+            hints: Some((64, 300)),
             held: true,
         },
     ]

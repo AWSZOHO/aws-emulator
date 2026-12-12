@@ -16,8 +16,8 @@
 //!
 //! * WHEN — `BufferingHints`, whose `SizeInMBs` and `IntervalInSeconds` decide when a
 //!   buffer is flushed ([`delivery_window`]): the interval a destination asks for is the
-//!   whole wait its records get, to the second, and the documented default where the
-//!   configuration asks for none — which is the PERIOD of the stream's own flush cadence
+//!   whole wait its records get, to the second, and the window this emulator chooses where the
+//!   configuration asks for none at all — which is the PERIOD of the stream's own flush cadence
 //!   rather than a wait charged to an arrival, so a record that arrives while an interval is
 //!   already running rides the flush that interval ends in and waits only what is left of it
 //!   ([`due_at`]). A buffer that has reached `SizeInMBs` is flushed before the interval
@@ -238,6 +238,20 @@ const DEFAULT_BUFFER_SIZE_IN_MIB: usize = 5;
 /// `BufferingHints$IntervalInSeconds` when the configuration names none: "The default
 /// value is 300."
 const DEFAULT_BUFFER_INTERVAL: Duration = Duration::from_secs(300);
+
+/// The window a destination that asked for no buffering of its own is flushed on — no
+/// `BufferingHints` member, or its two parameters stated at the values the service applies
+/// anyway ([`states_no_buffering`]).
+///
+/// `BufferingHints` "are treated as hints, and therefore Firehose might choose to use different
+/// values when it is optimal", so the two parameters are what a destination ASKS for and not
+/// what it is promised, and their documented defaults are the service's own values rather than
+/// anything a caller stated. A configuration that names nothing else therefore leaves the window
+/// to the service, which here is a CHOSEN span: long enough that the put which opened the buffer
+/// leaves its records held, and short enough that a producer reading the destination back sees
+/// the delivery its put was accepted for. An interval a configuration does state is honoured as
+/// stated ([`delivery_window`]).
+const UNSTATED_BUFFER_WINDOW: Duration = Duration::from_secs(3);
 
 /// How long after a stream's buffer opens — the instant the oldest record it holds landed
 /// — the delivery comes due once the buffer holds at least `BufferingHints$SizeInMBs` of
@@ -939,18 +953,41 @@ fn buffer_limits(hints: Option<&BufferingHints>) -> (usize, Duration) {
     (size, interval)
 }
 
+/// Whether `hints` state no buffering of their own — the member left out, or each of its two
+/// parameters stated at the value Firehose itself applies where a configuration states none
+/// ([`DEFAULT_BUFFER_SIZE_IN_MIB`], [`DEFAULT_BUFFER_INTERVAL`]).
+///
+/// The two parameters are one unit — "if specify a value for one of them, you must also provide
+/// a value for the other" (`BufferingHints`) — so a configuration carrying nothing but their
+/// documented defaults is the same configuration as one carrying no `BufferingHints` at all:
+/// it names the values the service would have applied anyway, and so asks for no window of its
+/// own ([`UNSTATED_BUFFER_WINDOW`]).
+fn states_no_buffering(hints: Option<&BufferingHints>) -> bool {
+    let Some(hints) = hints else {
+        return true;
+    };
+    let default_size = i32::try_from(DEFAULT_BUFFER_SIZE_IN_MIB).unwrap_or_default();
+    let default_interval = i32::try_from(DEFAULT_BUFFER_INTERVAL.as_secs()).unwrap_or_default();
+    hints.size_in_m_bs.is_none_or(|size| size == default_size)
+        && hints
+            .interval_in_seconds
+            .is_none_or(|interval| interval == default_interval)
+}
+
 /// How long a buffer holding `buffered_bytes` under these hints is held at the longest —
 /// the PERIOD of the cadence its destination is flushed on ([`destination_due`]).
 ///
-/// The configured `IntervalInSeconds` is the window the destination asked for — "buffer
+/// A configured `IntervalInSeconds` is the window the destination asked for — "buffer
 /// incoming data for the specified period of time, in seconds, before delivering it to the
 /// destination" (`BufferingHints$IntervalInSeconds`) — so that interval is the WHOLE window
 /// its records are held for, to the second and anywhere across that member's published
-/// range, and [`DEFAULT_BUFFER_INTERVAL`] is the interval of a destination whose
-/// configuration names none. Nothing shortens it but another condition in force on the same
-/// buffer: a buffer that has reached `SizeInMBs` is due at [`FULL_BUFFER_DELIVERY_SPAN`]
-/// instead, whichever interval was configured, and a buffer the destination is going to
-/// TRANSFORM has the processor's own conditions beside those two
+/// range. A destination that asked for NO window of its own — no `BufferingHints`, or the two
+/// parameters stated at the values the service applies anyway ([`states_no_buffering`]) — is
+/// flushed on [`UNSTATED_BUFFER_WINDOW`] instead, the window this emulator chooses where the
+/// configuration expresses no preference. Nothing else shortens a window but another condition
+/// in force on the same buffer: a buffer that has reached `SizeInMBs` is due at
+/// [`FULL_BUFFER_DELIVERY_SPAN`] instead, whichever interval was configured, and a buffer the
+/// destination is going to TRANSFORM has the processor's own conditions beside those two
 /// ([`transformed_delivery_window`]) — because the first condition satisfied is what flushes a
 /// buffer. That span also floors the window: `IntervalInSeconds` admits 0,
 /// and a zero window would hand a caller a delivery its own put had not yet returned from.
@@ -959,6 +996,8 @@ pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) ->
     let (size, interval) = buffer_limits(hints);
     let window = if buffered_bytes >= size {
         FULL_BUFFER_DELIVERY_SPAN
+    } else if states_no_buffering(hints) {
+        UNSTATED_BUFFER_WINDOW
     } else {
         interval
     };
@@ -4431,3 +4470,6 @@ fn next_due_or_poll(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod window_tests;

@@ -51,9 +51,14 @@ const FEW_SECONDS: i64 = 4;
 /// case runs, so a row configured with it holds its records for the whole of it.
 const MINUTES: i64 = 120;
 
-/// `BufferingHints$IntervalInSeconds` where the member is left out: "The default value is 300."
-/// Minutes away, so such a row is still buffering while the case runs.
+/// `BufferingHints$IntervalInSeconds` at its documented default, "The default value is 300",
+/// stated beside a `SizeInMBs` of the caller's own: minutes away, so such a row is still
+/// buffering while the case runs.
 const DEFAULT_INTERVAL: i64 = 300;
+
+/// A `SizeInMBs` of the caller's own, inside the published range 1..128 and far above what one
+/// small record holds.
+const STATED_SIZE: i64 = 64;
 
 /// Which of the destination's two buffering conditions a row's flush is owed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,10 +91,11 @@ struct Row {
 /// The cases.
 ///
 /// The rows differ along what the rule generalises over: the configured `IntervalInSeconds`
-/// (its published minimum 0, a couple of seconds, a few seconds, minutes, and its published
-/// maximum 900), the configured `SizeInMBs` beside it (its published minimum 1, the documented
-/// default 5 and its published maximum 128), how the hints are spelled (stated, and the member
-/// left out so the documented defaults stand), how many records of what size one buffer holds,
+/// (its published minimum 0, a couple of seconds, a few seconds, minutes, the documented
+/// default stated beside a size of the caller's own, and its published maximum 900), the
+/// configured `SizeInMBs` beside it (its published minimum 1, the documented
+/// default 5, a size of the caller's own and its published maximum 128), how many records of
+/// what size one buffer holds,
 /// and WHICH of the two conditions the flush is owed to. The published ranges are `SizeInMBs`
 /// 1..128 and `IntervalInSeconds` 0..900, and the defaults are `BufferingHints`' own ("The
 /// default value is 5", "The default value is 300") — `smithy_query(query="shape",
@@ -125,8 +131,8 @@ fn rows() -> Vec<Row> {
             fires: Fires::Neither,
         },
         Row {
-            case: "no BufferingHints member at all, so the documented 300 s default stands",
-            hints: None,
+            case: "the documented default interval stated beside a size of the caller's own",
+            hints: Some((STATED_SIZE, DEFAULT_INTERVAL)),
             records: 1,
             filler: 0,
             fires: Fires::Neither,

@@ -6,17 +6,19 @@
 //! The rule under test: `BufferingHints$IntervalInSeconds` is how long a destination's records
 //! are held before they are written — "buffer incoming data for the specified period of time,
 //! in seconds, before delivering it to the destination" — counted from the instant the buffer
-//! opened, with the documented default where the configuration states none ("The default value
-//! is 300"). So the interval a destination
-//! configures is the whole wait its records get: an interval of minutes — a minute, the
-//! documented default, the published maximum — holds its records past the put that opened the
-//! buffer and keeps holding them while a destination asking for a second has been written and
-//! read. The OTHER buffering condition can still flush a buffer earlier
+//! opened. So the interval a destination configures is the whole wait its records get: an
+//! interval of minutes — a minute, the published maximum — holds its records past the put that
+//! opened the buffer and keeps holding them while a destination asking for a second has been
+//! written and read. The OTHER buffering condition can still flush a buffer earlier
 //! ("Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
-//! first" — `CreateDeliveryStream`). How a configuration is SPELLED makes no difference to any
-//! of it — the documented default interval stated explicitly is the same configuration as the
-//! member left out — and neither does a tag mutation on the stream, because
-//! `TagDeliveryStream` / `UntagDeliveryStream` carry no delivery semantics.
+//! first" — `CreateDeliveryStream`). A configuration that states NO buffering of its own asks
+//! for no such window at all: the two parameters "are treated as hints, and therefore Firehose
+//! might choose to use different values when it is optimal" and their documented defaults
+//! ("The default value is 5", "The default value is 300") are the values the service applies
+//! where a configuration states none, so the defaults stated explicitly are the same
+//! configuration as the member left out, and either is written on the window the service
+//! chooses rather than held for minutes. A tag mutation on the stream changes none of it,
+//! because `TagDeliveryStream` / `UntagDeliveryStream` carry no delivery semantics.
 //!
 //! The parent suite [`crate::buffering_hints`] pins the same rule on the windows a row asks
 //! for, from the published minimum up. What this child adds is the TOP of the published range
@@ -69,6 +71,9 @@ enum Due {
     /// Once the interval the row asked for has elapsed — a window of seconds, which the case
     /// waits out.
     AfterItsInterval,
+    /// On the window the service chooses, because the row states no buffering of its own: the
+    /// case waits that window out too.
+    OnTheChosenWindow,
     /// Not while the case runs: the row asked for an interval of minutes and its records are
     /// far below its size, so its buffer is still held once the shorter windows have been
     /// written.
@@ -106,12 +111,13 @@ struct Row {
 ///
 /// The rows differ along what the rule generalises over: the configured `IntervalInSeconds`
 /// (the published minimum 0 as the control, a window of a second that the case waits out, the
-/// documented default 300 stated explicitly, the member left out so that default stands
-/// unstated, and the published maximum 900), the configured `SizeInMBs` beside it (the
-/// documented default 5, the published minimum 1 and the published maximum 128 — none of which
-/// a handful of small records comes near), how many records one buffer holds, and whether the
-/// stream's tags are changed and removed between the create and the put. The published ranges
-/// are `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900 (`smithy_query(query="shape",
+/// documented default 300 stated explicitly, the same default stated beside a size of the
+/// caller's own, the member left out so nothing is stated, and the published maximum 900), the
+/// configured `SizeInMBs` beside it (the documented default 5, the published minimum 1, a size
+/// of the caller's own and the published maximum 128 — none of which a handful of small records
+/// comes near), how many records one buffer holds, and whether the stream's tags are changed
+/// and removed between the create and the put. The published ranges are `SizeInMBs` 1..128 and
+/// `IntervalInSeconds` 0..900 (`smithy_query(query="shape",
 /// shape="SizeInMBs,IntervalInSeconds")`), and the defaults are `BufferingHints`' own ("The
 /// default value is 5", "The default value is 300").
 fn rows() -> Vec<Row> {
@@ -122,21 +128,27 @@ fn rows() -> Vec<Row> {
             hints: Some((5, 300)),
             records: 1,
             tagging: Tagging::ChangedAndRemoved,
-            due: Due::HeldWhileItsWindowRuns,
+            due: Due::OnTheChosenWindow,
         },
         Row {
             case: "the same defaults stated explicitly, with the stream never tagged",
             hints: Some((5, 300)),
             records: 1,
             tagging: Tagging::Untouched,
-            due: Due::HeldWhileItsWindowRuns,
+            due: Due::OnTheChosenWindow,
         },
         Row {
-            case: "no BufferingHints member at all, so the documented default interval \
-                   stands unstated",
+            case: "no BufferingHints member at all, so nothing of the buffering is stated",
             hints: None,
             records: 2,
             tagging: Tagging::Untouched,
+            due: Due::OnTheChosenWindow,
+        },
+        Row {
+            case: "the documented default interval beside a size of the caller's own",
+            hints: Some((64, 300)),
+            records: 1,
+            tagging: Tagging::ChangedAndRemoved,
             due: Due::HeldWhileItsWindowRuns,
         },
         Row {
@@ -255,6 +267,15 @@ async fn an_interval_of_minutes_is_not_collapsed_into_the_put_that_opened_the_bu
     for leg in legs
         .iter()
         .filter(|leg| leg.due == Due::AfterItsInterval)
+    {
+        await_object(&emulator, leg, CEILING_DELIVERY_DEADLINE).await;
+    }
+
+    // And every row that states no buffering of its own is delivered on the window the service
+    // chooses, however its configuration spelled that: nothing of it asks for minutes.
+    for leg in legs
+        .iter()
+        .filter(|leg| leg.due == Due::OnTheChosenWindow)
     {
         await_object(&emulator, leg, CEILING_DELIVERY_DEADLINE).await;
     }

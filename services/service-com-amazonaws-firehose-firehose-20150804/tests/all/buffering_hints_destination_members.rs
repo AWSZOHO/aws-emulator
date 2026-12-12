@@ -6,9 +6,9 @@
 //! The rule under test is the one the `buffering_hints` suite states and whose table-driver
 //! these rows reuse — a buffer is delivered once the FIRST of the two conditions its
 //! destination's own `BufferingHints` state is met, `IntervalInSeconds` after it opened (the
-//! whole interval, to the second) or as soon as it holds `SizeInMBs`, with the documented
-//! defaults (300 s, 5 MiB) where the
-//! configuration names neither. What these rows vary is the MEMBER carrying those hints:
+//! whole interval, to the second) or as soon as it holds `SizeInMBs`, on the window the service
+//! chooses where the configuration states no buffering of its own. What these rows vary is the
+//! MEMBER carrying those hints:
 //! every destination member with an Amazon S3 location that every ingested record passes
 //! through buffers by its own hints — the plain `S3DestinationConfiguration`, the extended
 //! one, and the `S3Configuration` of an Amazon Redshift destination ("Firehose first
@@ -32,11 +32,11 @@ const BUCKET: &str = "buffering-member-bucket";
 ///
 /// The rows differ along what the rule generalises over: WHICH member carries the Amazon S3
 /// location and its hints, the configured `IntervalInSeconds` (its published minimum 0, a
-/// short one, a minutes-long one, its published maximum 900, and the member left out for the
-/// documented default of 300), the configured `SizeInMBs` (1, its published maximum 128, and
-/// the member left out for the documented default of 5), whether the records put CROSS that
-/// size, how many records there are and how big each is, and whether they are put in one
-/// batch or one call each.
+/// short one, a minutes-long one, its published maximum 900, and the member left out so
+/// nothing of the buffering is stated), the configured `SizeInMBs` (1, its published maximum
+/// 128, and the member left out for the documented default of 5), whether the records put
+/// CROSS that size, how many records there are and how big each is, and whether they are put
+/// in one batch or one call each.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -49,13 +49,13 @@ fn rows() -> Vec<Row> {
             due: Due::HeldWhileItsWindowRuns,
         },
         Row {
-            case: "the plain Amazon S3 member with no BufferingHints at all, so the \
-                   documented 300 s default decides",
+            case: "the plain Amazon S3 member with no BufferingHints at all, so nothing of \
+                   the buffering is stated",
             member: Member::PlainS3,
             hints: None,
             records: (2, 0),
             put: Put::OneBatch,
-            due: Due::HeldWhileItsWindowRuns,
+            due: Due::OnTheChosenWindow,
         },
         Row {
             case: "the plain Amazon S3 member at a short interval, with a payload far below \

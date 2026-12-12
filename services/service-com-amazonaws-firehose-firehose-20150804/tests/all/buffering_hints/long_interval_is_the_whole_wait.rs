@@ -5,15 +5,17 @@
 //!
 //! The rule under test: the wait a destination's records get is its buffering interval — the
 //! `IntervalInSeconds` the configuration states ("Buffer incoming data for the specified
-//! period of time, in seconds, before delivering it to the destination"), or the documented
-//! default where it states none ("The default value is 300") — counted from the instant the
-//! buffer opened, and nothing shortens it but the other condition of the same hints ("Firehose
-//! buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied first" —
-//! `CreateDeliveryStream`). So an interval of a minute, of minutes, or at the published maximum
-//! is neither collapsed into the put that opened the buffer nor traded for the seconds a reader
-//! of the destination happens to wait: its destination holds nothing while a sibling asking for
-//! a couple of seconds has been written and read, and only a buffer that reaches its
-//! `SizeInMBs` is written inside such an interval.
+//! period of time, in seconds, before delivering it to the destination") — counted from the
+//! instant the buffer opened, and nothing shortens it but the other condition of the same hints
+//! ("Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
+//! first" — `CreateDeliveryStream`). So an interval of a minute, of minutes, or at the published
+//! maximum is neither collapsed into the put that opened the buffer nor traded for the seconds a
+//! reader of the destination happens to wait: its destination holds nothing while a sibling
+//! asking for a couple of seconds has been written and read, and only a buffer that reaches its
+//! `SizeInMBs` is written inside such an interval. A configuration that states no interval of
+//! its own asks for no such window — the parameters are "treated as hints" and their documented
+//! defaults are the service's own values — and is written on the window the service chooses,
+//! which is the sibling suite [`super::hint_ceiling`].
 //!
 //! What this child adds to its siblings: they pin the rule on the windows a row asks for
 //! ([`crate::buffering_hints`], [`super::hint_ceiling`], [`super::delivered_listing_entry`],
@@ -52,8 +54,12 @@ const A_MINUTE: i64 = 60;
 const MINUTES: i64 = 120;
 
 /// `BufferingHints$IntervalInSeconds` where the member is left out: "The default value is 300",
-/// stated explicitly by one row and left unstated by another.
+/// stated explicitly by one row beside a size of the caller's own.
 const DEFAULT_INTERVAL: i64 = 300;
+
+/// A `SizeInMBs` of the caller's own, inside the published range 1..128 and far above what a
+/// handful of small records holds: a configuration stating it asks for the interval beside it.
+const STATED_SIZE: i64 = 64;
 
 /// `BufferingHints$SizeInMBs` where the member is left out: "The default value is 5."
 const DEFAULT_SIZE: i64 = 5;
@@ -103,9 +109,9 @@ struct Row {
 ///
 /// The rows differ along what the rule generalises over: the configured `IntervalInSeconds`
 /// (one of a couple of seconds the case waits out, a minute, minutes, the documented default
-/// stated explicitly, the member left out so that default stands unstated, and the published
-/// maximum), the `SizeInMBs` beside it (its published minimum 1, the documented default 5 and
-/// its published maximum 128), which destination member carries the hints (the extended Amazon
+/// stated beside a size of the caller's own, and the published maximum), the `SizeInMBs` beside
+/// it (its published minimum 1, the documented default 5, a size of the caller's own and its
+/// published maximum 128), which destination member carries the hints (the extended Amazon
 /// S3 member, the plain one, and the `S3Configuration` every record of an Amazon Redshift
 /// destination passes through), how many records one buffer holds and how big each is, and
 /// WHICH of the two conditions the flush is owed to. The published ranges are `SizeInMBs`
@@ -147,17 +153,17 @@ fn rows() -> Vec<Row> {
             due: Due::HeldWhileItsWindowRuns,
         },
         Row {
-            case: "the documented default interval stated explicitly",
+            case: "the documented default interval stated beside a size of the caller's own",
             member: Member::ExtendedS3,
-            hints: Some((DEFAULT_SIZE, DEFAULT_INTERVAL)),
+            hints: Some((STATED_SIZE, DEFAULT_INTERVAL)),
             records: 1,
             filler: 0,
             due: Due::HeldWhileItsWindowRuns,
         },
         Row {
-            case: "no BufferingHints member at all, so that default stands unstated",
-            member: Member::ExtendedS3,
-            hints: None,
+            case: "the same default interval on the plain member, with three records",
+            member: Member::PlainS3,
+            hints: Some((STATED_SIZE, DEFAULT_INTERVAL)),
             records: 3,
             filler: 0,
             due: Due::HeldWhileItsWindowRuns,

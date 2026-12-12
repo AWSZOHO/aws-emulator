@@ -7,9 +7,12 @@
 //! buffer opened ("Buffer incoming data for the specified period of time, in seconds, before
 //! delivering it to the destination") or as soon as the buffer holds `SizeInMBs` ("Buffer
 //! incoming data to the specified size, in MiBs, before delivering it to the destination"),
-//! with the documented defaults (300 s, 5 MiB) where the configuration states neither. The
+//! with the documented size default (5 MiB) where the configuration states neither. The
 //! configured interval is the WHOLE wait its records get, to the second: a destination asking
-//! for minutes is still holding its buffer while one asking for seconds has delivered. Each
+//! for minutes is still holding its buffer while one asking for seconds has delivered, and a
+//! destination that states no buffering of its own is written on the window the service chooses,
+//! since the two parameters "are treated as hints" and their documented defaults are the values
+//! the service applies anyway. Each
 //! flushed buffer becomes ONE object. The hints that decide a window are the
 //! ones of the destination member the stream was created with, whichever member carries the
 //! Amazon S3 location every record passes through: the plain `S3DestinationConfiguration`,
@@ -75,6 +78,13 @@ mod long_interval_is_the_whole_wait;
 /// for the same reason as the modules above.
 #[path = "buffering_hints/window_the_emulator_chooses.rs"]
 mod window_the_emulator_chooses;
+
+/// That a destination which states NO buffering of its own — the member left out, or its two
+/// parameters at the values the service applies anyway — delivers a LISTABLE object on the
+/// window the service chooses, read back the way a producer verifies its own delivery. A child
+/// of THIS suite for the same reason as the modules above.
+#[path = "buffering_hints/unstated_window_delivers.rs"]
+mod unstated_window_delivers;
 
 use std::time::{Duration, Instant};
 
@@ -149,6 +159,9 @@ pub(crate) enum Due {
     AtOnce,
     /// Only once [`SHORT_INTERVAL`] has passed.
     AfterItsInterval,
+    /// On the window the service chooses, because the destination states no buffering of its
+    /// own: the case waits that window out too.
+    OnTheChosenWindow,
     /// Not while the case runs: the row asks for a minutes-long interval and its records never
     /// reach its size, so its buffer is still held when every window the case waits out has
     /// been written.
@@ -181,8 +194,9 @@ pub(crate) struct Row {
 /// The buffering cases.
 ///
 /// The rows differ along what the rule generalises over: the configured `IntervalInSeconds`
-/// (its published minimum 0, a short one, its published maximum 900, and the member left out
-/// for the documented default of 300), the configured `SizeInMBs` (1, the published maximum
+/// (its published minimum 0, a short one, its published maximum 900, the documented default of
+/// 300 stated beside a size of the caller's own, and the member left out so nothing is stated),
+/// the configured `SizeInMBs` (1, a size of the caller's own, the published maximum
 /// 128, and the member left out for the documented default of 5), whether the records put
 /// CROSS that size, how many records there are and how big each is, and whether they are put
 /// in one batch or one call each. The MEMBER carrying the hints is varied by the sibling
@@ -214,9 +228,17 @@ fn rows() -> Vec<Row> {
             due: Due::AfterItsInterval,
         },
         Row {
-            case: "no BufferingHints at all, so the documented 300 s default interval stands",
+            case: "no BufferingHints at all, so nothing of the buffering is stated",
             member: Member::ExtendedS3,
             hints: None,
+            records: (1, 0),
+            put: Put::OneBatch,
+            due: Due::OnTheChosenWindow,
+        },
+        Row {
+            case: "the documented default interval stated beside a size of the caller's own",
+            member: Member::ExtendedS3,
+            hints: Some((64, 300)),
             records: (1, 0),
             put: Put::OneBatch,
             due: Due::HeldWhileItsWindowRuns,
@@ -358,8 +380,10 @@ pub(crate) async fn assert_window_rule(bucket: &str, stream_prefix: &str, rows: 
     // interval their member admits, are objects now.
     await_delivered(&emulator, &watches(&legs, Due::AtOnce)).await;
 
-    // The buffers configured with the short interval become objects once it has elapsed.
+    // The buffers configured with the short interval become objects once it has elapsed, and so
+    // do the ones whose configuration stated no buffering of its own.
     await_delivered(&emulator, &watches(&legs, Due::AfterItsInterval)).await;
+    await_delivered(&emulator, &watches(&legs, Due::OnTheChosenWindow)).await;
 
     // And the ones asking for a minutes-long interval are STILL holding their records now that
     // those windows have been written: the configured interval is the whole wait its records
