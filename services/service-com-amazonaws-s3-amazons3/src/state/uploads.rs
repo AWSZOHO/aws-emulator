@@ -1800,6 +1800,15 @@ pub enum IntegrityRejection {
     /// operation that binds that member) — the request declares an integrity check it then
     /// supplies no value for, so there is nothing to check the payload against.
     DeclaredAlgorithmWithoutChecksum,
+    /// A request whose `x-amz-sdk-checksum-algorithm` names a value outside the set the
+    /// model's `ChecksumAlgorithm` publishes ([`crate::ops::types::CHECKSUM_ALGORITHM_VALUES`]).
+    ///
+    /// The header carries that member on every operation the model marks
+    /// `httpChecksum { requestAlgorithmMember: ChecksumAlgorithm }`, and the member is an
+    /// enum: a value it does not publish names no algorithm a checksum of the payload could be
+    /// computed under, so the integrity check the request asked for is one S3 cannot perform
+    /// and the request is refused before anything is deleted, stored or configured.
+    UnpublishedChecksumAlgorithm,
     /// A write that asks for a RETENTION PERIOD under S3 Object Lock and declares no
     /// integrity value at all.
     ///
@@ -1827,6 +1836,7 @@ impl IntegrityRejection {
             Self::MalformedChecksum { .. }
             | Self::MultipleChecksumTypes
             | Self::DeclaredAlgorithmWithoutChecksum
+            | Self::UnpublishedChecksumAlgorithm
             | Self::ObjectLockWithoutIntegrityCheck => INVALID_REQUEST_CODE,
             Self::MalformedContentMd5 => INVALID_DIGEST_CODE,
             Self::ChecksumMismatch { .. } | Self::ContentMd5Mismatch => BAD_DIGEST_CODE,
@@ -1861,6 +1871,9 @@ impl std::fmt::Display for IntegrityRejection {
             Self::DeclaredAlgorithmWithoutChecksum => {
                 write!(f, "{DECLARED_ALGORITHM_WITHOUT_CHECKSUM_MESSAGE}")
             }
+            Self::UnpublishedChecksumAlgorithm => {
+                write!(f, "{UNPUBLISHED_CHECKSUM_ALGORITHM_MESSAGE}")
+            }
             Self::ObjectLockWithoutIntegrityCheck => {
                 write!(f, "{OBJECT_LOCK_WITHOUT_INTEGRITY_CHECK_MESSAGE}")
             }
@@ -1887,6 +1900,16 @@ pub const INVALID_DIGEST_MESSAGE: &str = "The Content-MD5 you specified was inva
 pub const DECLARED_ALGORITHM_WITHOUT_CHECKSUM_MESSAGE: &str =
     "x-amz-sdk-checksum-algorithm specified, but no corresponding x-amz-checksum-* or \
      x-amz-trailer headers were found.";
+
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a request whose
+/// `x-amz-sdk-checksum-algorithm` names a value the model's `ChecksumAlgorithm` does not
+/// publish ([`IntegrityRejection::UnpublishedChecksumAlgorithm`]).
+///
+/// Fixed text naming the header whose value could not be read: it carries no variable part at
+/// all, neither the offending value nor the set that would have been accepted — which is why
+/// it is stated here once rather than built from the request.
+pub const UNPUBLISHED_CHECKSUM_ALGORITHM_MESSAGE: &str =
+    "Value for x-amz-sdk-checksum-algorithm header is invalid.";
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for an upload that configures an
 /// Object Lock retention period and declares no integrity value

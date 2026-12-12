@@ -2325,38 +2325,28 @@ const HEADERS_JUDGED_BY_THE_HANDLER: [&str; 4] = [
 /// is never charged).
 const ACKNOWLEDGEMENT_HEADERS: [&str; 1] = [REQUEST_PAYER_HEADER];
 
-/// The request header carrying the SDK's own CHOICE of which request-payload checksum to
-/// compute, WITHHELD from the codec when its value is outside the value set the model
-/// publishes for it.
+/// The request header naming the algorithm of a REQUEST-PAYLOAD checksum, WITHHELD from the
+/// codec when its value is outside the value set the model publishes for it, because the
+/// service seam ahead of every handler judges that value itself.
 ///
 /// `x-amz-sdk-checksum-algorithm` is the one: the header every operation the model marks
 /// `httpChecksum {requestAlgorithmMember: ChecksumAlgorithm}` binds that member from
-/// ([`crate::service::request_checksum::REQUEST_CHECKSUM_OPERATIONS`] catalogues them). It
-/// "indicates the algorithm used to create the checksum for the object when you use the SDK"
-/// and "will not provide any additional functionality if you don't use the SDK"
-/// (`PutObjectRequest$ChecksumAlgorithm`): the value is read by the CLIENT, to decide which
-/// `x-amz-checksum-*` header to compute over the body, and the published set is a constraint
-/// that client applies before sending. What reaches the service is the checksum header
-/// itself, which is what S3 recomputes over the payload received and refuses for not
-/// describing it ([`crate::state::IntegrityRejection::ChecksumMismatch`]). So a value this
-/// enum does not publish names nothing S3 would have to carry out, and refusing the request
-/// for it would make a call AWS serves unavailable to every client whose signing, proxy or
-/// SDK layer spells the hint its own way.
-///
-/// Withheld rather than folded onto a published value, for the reason the acknowledgement
-/// header above is: the member states nothing worth recovering here, because the algorithm a
-/// payload's checksum was computed under is read from the `x-amz-checksum-*` value the
-/// request actually carried — "if you provide an individual checksum, Amazon S3 ignores any
-/// provided ChecksumAlgorithm parameter" (the same member) — and that the request still owes
-/// a value for the check it declared is judged from the request's own headers
-/// (`crate::service::request_checksum`), ahead of any handler.
+/// ([`crate::service::request_checksum::REQUEST_CHECKSUM_OPERATIONS`] catalogues them). The
+/// member is an enum, so a value outside it names no algorithm a checksum of the payload
+/// could be computed under, and such a request is refused with S3's own code and sentence
+/// before any state is touched
+/// ([`crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm`], raised where the
+/// whole request is in hand, `crate::service::request_checksum`) — the reason the value is
+/// withheld here rather than left for the codec to answer with its generic
+/// enum-constraint error, exactly as the headers the OPERATION judges are
+/// ([`HEADERS_JUDGED_BY_THE_HANDLER`]).
 ///
 /// NOT the `x-amz-checksum-algorithm` the two copies and the multipart initiation bind: that
 /// member names the algorithm S3 is to COMPUTE and store for the OBJECT, a parameter of the
 /// operation, so a value outside the published set names an algorithm S3 does not implement
 /// and is refused with the sentence S3 publishes for one
 /// ([`crate::service::published_refusal`]).
-const CLIENT_CHOSEN_CHECKSUM_HEADERS: [&str; 1] =
+const REQUEST_CHECKSUM_ALGORITHM_HEADERS: [&str; 1] =
     [crate::service::request_checksum::SDK_CHECKSUM_ALGORITHM_HEADER];
 
 /// The header a requester confirms it accepts the charges for the request in — the
@@ -3066,8 +3056,8 @@ fn states_a_date_condition(name: &str) -> bool {
 /// * a CONDITION whose date is no date at all is dropped, the way HTTP says a recipient
 ///   treats one ([`CONDITIONAL_DATE_HEADERS`]);
 /// * a value the OPERATION judges is withheld ([`HEADERS_JUDGED_BY_THE_HANDLER`]), as is one
-///   that only ACKNOWLEDGES something ([`ACKNOWLEDGEMENT_HEADERS`]) and one that is the
-///   CLIENT's own choice of checksum to compute ([`CLIENT_CHOSEN_CHECKSUM_HEADERS`]).
+///   that only ACKNOWLEDGES something ([`ACKNOWLEDGEMENT_HEADERS`]) and the one naming the
+///   algorithm of a REQUEST-PAYLOAD checksum ([`REQUEST_CHECKSUM_ALGORITHM_HEADERS`]).
 ///
 /// The rules are applied over ONE pass of the headers, in place, in that order, so a request
 /// that needs several is served and one that needs none allocates nothing beyond the pairs
@@ -3108,7 +3098,7 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
         } else if (HEADERS_JUDGED_BY_THE_HANDLER
             .iter()
             .chain(ACKNOWLEDGEMENT_HEADERS.iter())
-            .chain(CLIENT_CHOSEN_CHECKSUM_HEADERS.iter()))
+            .chain(REQUEST_CHECKSUM_ALGORITHM_HEADERS.iter()))
         .any(|judged| judged.eq_ignore_ascii_case(name))
             && permitted_values(member).is_some_and(|permitted| !permitted.contains(&value.as_str()))
         {

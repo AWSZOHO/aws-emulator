@@ -23,18 +23,25 @@
 //!   with the HTTP status code 400 Bad Request" (`PutObjectRequest$ChecksumAlgorithm`, and
 //!   the same sentence on every operation that binds the member).
 //!
+//! and, ahead of both,
+//!
+//! * a request whose `x-amz-sdk-checksum-algorithm` names a value the member's enum does not
+//!   publish names no algorithm any checksum could be computed under, so the check it asked
+//!   for is one S3 cannot perform at all ([`names_an_unpublished_algorithm`]).
+//!
 //! Either way the request is refused before any handler runs, so nothing is deleted, stored,
 //! restored or configured: a checksum is the only corruption signal a request body has, and a
 //! batch delete or a restore carried out on bytes the client did not hash is exactly the
 //! silent loss it exists to prevent.
 //!
-//! Those two are the ONLY refusals this path raises, because the algorithm a request NAMES is
-//! the client's own: the header "indicates the algorithm used to create the checksum for the
-//! object when you use the SDK" and "will not provide any additional functionality if you
-//! don't use the SDK" (`PutObjectRequest$ChecksumAlgorithm`), so its value selects which
-//! `x-amz-checksum-*` header the client computes and S3 then recomputes — it is not itself a
-//! parameter of the operation, and a value the model's enum does not publish is no refusal
-//! (see [`names_an_algorithm`], and [`super::wire`] for the value the codec is handed).
+//! Those three are the ONLY refusals this path raises. The value is judged against the
+//! member's own enum and nothing more: the header "indicates the algorithm used to create the
+//! checksum for the object when you use the SDK" and "will not provide any additional
+//! functionality if you don't use the SDK" (`PutObjectRequest$ChecksumAlgorithm`), so WHICH
+//! published algorithm it names selects which `x-amz-checksum-*` header the client computes
+//! and S3 then recomputes, and is no refusal of its own — it is the value being outside the
+//! published set that is ([`super::wire`] withholds such a value from the codec, so the
+//! refusal carries this service's own envelope rather than the boundary's).
 //!
 //! # Why a service seam
 //!
@@ -83,8 +90,9 @@ pub const REFUSE_REQUEST_CHECKSUM: &str = "@refuse-request-checksum";
 /// which is why neither operation is in [`REQUEST_CHECKSUM_OPERATIONS`].
 ///
 /// `pub(super)` for the one other reading of it: the boundary withholds a value of it the
-/// model's enum does not publish from the codec ([`super::wire`]), because the value is the
-/// CLIENT's own choice of which checksum to compute rather than a parameter of the operation.
+/// model's enum does not publish from the codec ([`super::wire`]), so the refusal such a
+/// value earns is this module's own ([`names_an_unpublished_algorithm`]) in this service's
+/// envelope rather than the codec's enum-constraint answer.
 pub(super) const SDK_CHECKSUM_ALGORITHM_HEADER: &str = "x-amz-sdk-checksum-algorithm";
 
 /// The header the integrity check HTTP itself defines over a body arrives on.
@@ -190,10 +198,7 @@ pub(super) fn refusal_of(
     if !REQUEST_CHECKSUM_OPERATIONS.contains(&operation) {
         return None;
     }
-    let rejection = rejection(
-        req,
-        !CHECKSUM_VALUES_BOUND_TO_MEMBERS.contains(&operation),
-    );
+    let rejection = rejection(req, !CHECKSUM_VALUES_BOUND_TO_MEMBERS.contains(&operation));
     remember(rejection.clone());
     rejection
 }
@@ -227,16 +232,23 @@ fn verdict() -> Option<crate::state::IntegrityRejection> {
 /// only when `compare_values` says no handler of this service already does
 /// ([`CHECKSUM_VALUES_BOUND_TO_MEMBERS`]).
 ///
-/// The two conditions in the order S3 reads them: a request that declares an algorithm and no
-/// value for it carries nothing to compare, so it is refused before the payload is digested.
+/// The three conditions in the order S3 reads them: a value the member's enum does not
+/// publish names no algorithm at all, so it is read before anything is asked about the
+/// payload; then a request that declares an algorithm and no value for it carries nothing to
+/// compare, so it too is refused before the payload is digested.
 fn rejection(req: &RtRequest, compare_values: bool) -> Option<crate::state::IntegrityRejection> {
+    // The HEADER before anything it says about the payload: a value the member's enum does not
+    // publish names no algorithm, so neither the value it declares nor the one it fails to
+    // declare can be judged — there is nothing S3 would compute to compare against.
+    if names_an_unpublished_algorithm(req) {
+        return Some(crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm);
+    }
     let declared = declared_checksums(req);
     // "When you send this header, there must be a corresponding `x-amz-checksum` or
     // `x-amz-trailer` header sent" — a request that named the algorithm its payload is
     // checksummed under and carried neither declares a check it never supplied. The condition
-    // is stated about SENDING the header, so it holds however the hint spells the algorithm:
-    // the value is the SDK's own and no rule of this service judges it (see
-    // [`names_an_algorithm`]).
+    // is stated about SENDING the header, so it holds for every algorithm the member
+    // publishes; one it does not publish was already refused above.
     //
     // A value declared under ANOTHER algorithm satisfies it, because the value is what counts:
     // "if you provide an individual checksum, Amazon S3 ignores any provided ChecksumAlgorithm
@@ -265,17 +277,39 @@ fn rejection(req: &RtRequest, compare_values: bool) -> Option<crate::state::Inte
 /// (`PutObjectRequest$ChecksumAlgorithm`) — so a request that sent it owes a value whichever
 /// algorithm it named.
 ///
-/// The VALUE is not judged here, or anywhere else in this service: the header "indicates the
-/// algorithm used to create the checksum for the object when you use the SDK" and "will not
-/// provide any additional functionality if you don't use the SDK" (the same member), so it is
-/// the client that reads it — to decide which `x-amz-checksum-*` header to compute — and the
-/// value set is the constraint that client applies before sending. What S3 verifies is the
-/// checksum the request actually carried ([`rejection`] compares exactly that), so a hint
-/// naming an algorithm the model does not publish selects no verification and earns no
-/// refusal of its own ([`super::wire`] withholds such a value from the codec, so the boundary
-/// does not refuse it either).
+/// WHICH algorithm it named is not judged here — that is
+/// [`names_an_unpublished_algorithm`]'s one question — because what S3 verifies is the
+/// checksum the request actually carried ([`rejection`] compares exactly that): "if you
+/// provide an individual checksum, Amazon S3 ignores any provided ChecksumAlgorithm
+/// parameter" (the same member).
 fn names_an_algorithm(req: &RtRequest) -> bool {
     header(req, SDK_CHECKSUM_ALGORITHM_HEADER).is_some()
+}
+
+/// Whether the algorithm `req` named in [`SDK_CHECKSUM_ALGORITHM_HEADER`] is outside the set
+/// the member's own enum publishes — the one thing about that value this service judges.
+///
+/// The header binds a `ChecksumAlgorithm` member on every operation the model marks with the
+/// request-checksum trait ([`REQUEST_CHECKSUM_OPERATIONS`]), and that member is an enum, so
+/// the values it may carry are exactly the ones the enum declares
+/// ([`crate::ops::types::CHECKSUM_ALGORITHM_VALUES`], which
+/// `smithy_query(query="shape",shape="ChecksumAlgorithm")` publishes). A value outside them
+/// names no algorithm a digest of the payload could be computed under, so the integrity check
+/// the request declared is one no service could perform and the request is refused
+/// ([`crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm`]) whatever else it
+/// carries — a correct checksum under a published algorithm included, because the header still
+/// asks for a check that cannot be made.
+///
+/// Read against the enum as the model spells it, value for value: these headers carry a
+/// modelled enum value rather than free text, exactly as the other value-bounded headers of
+/// this service do (`crate::service::wire` judges `x-amz-storage-class` and `x-amz-acl` the
+/// same way).
+///
+/// A header the request sent EMPTY declares no value at all ([`header`] reads it as absent),
+/// so it names no unpublished algorithm here any more than it names a published one above.
+fn names_an_unpublished_algorithm(req: &RtRequest) -> bool {
+    header(req, SDK_CHECKSUM_ALGORITHM_HEADER)
+        .is_some_and(|named| !crate::ops::types::CHECKSUM_ALGORITHM_VALUES.contains(&named))
 }
 
 /// Whether `req` declares that its checksum travels in the TRAILER of a framed body, which

@@ -20,11 +20,10 @@
 //! name).
 //!
 //! The `x-amz-sdk-checksum-algorithm` of the writes whose checksum covers the REQUEST PAYLOAD
-//! is NOT that parameter — it is the hint the SDK reads to decide which checksum to compute,
-//! "will not provide any additional functionality if you don't use the SDK"
-//! (`PutObjectRequest$ChecksumAlgorithm`) and is judged by no rule of the service — so a value
-//! outside the enum there earns no refusal of its own: that rule is pinned by
-//! [`super::request_checksum_algorithm_hint`], and the rows below drive the hint only with the
+//! is NOT that parameter — it names the algorithm the checksum of the request's own payload is
+//! computed under — so a value outside the enum there earns the refusal S3 publishes for THAT
+//! header instead (`InvalidRequest`, naming the header rather than the supported set), which
+//! [`super::request_checksum_algorithm_hint`] pins; the rows below drive it only with the
 //! values the model publishes.
 
 use smithy_server_runtime::MultiServiceRouter;
