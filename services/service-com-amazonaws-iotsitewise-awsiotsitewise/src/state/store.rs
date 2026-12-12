@@ -1075,24 +1075,18 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     }
 
     /// The `TimeSeriesId` of every stream asset `asset_id` owns: one per
-    /// property it carries, which is what the `(assetId, propertyId)` pair
-    /// names ([`time_series_id`]).
+    /// property it carries, which is the id that property's stream was minted
+    /// with ([`AssetRecord::series_ids`]).
     ///
     /// The streams a call that removes the asset would drop, so the streams it
     /// has to ask [`Self::data_segment_of_any_time_series`] about. Empty for an
-    /// asset this store does not hold, and derived from the properties rather
-    /// than from the samples written to them: a segment names the pair, which
-    /// resolves through the property, not through the data behind it.
+    /// asset this store does not hold, and read off the properties rather than
+    /// off the samples written to them: a segment names the stream, which exists
+    /// whether or not anything was written to it.
     pub fn asset_property_time_series_ids(&self, asset_id: &str) -> Vec<String> {
         self.assets
             .get(asset_id)
-            .map(|asset| {
-                asset
-                    .properties
-                    .iter()
-                    .map(|property| time_series_id(asset_id, &property.id))
-                    .collect()
-            })
+            .map(|asset| asset.series_ids.values().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -1141,21 +1135,23 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
         }
         let inheriting = self.models_inheriting_definitions_of(asset_model_id);
         self.blocking_data_segment(|time_series_id| {
-            let Some((asset_id, property_id)) =
-                time_series_id.split_once(TIME_SERIES_ID_SEPARATOR)
+            // A segment names a stream by the stream's own id, so each one is
+            // resolved back to the asset property that owns it and tested
+            // against the dropped set.
+            let Some(SeriesKey::Property(asset_id, property_id)) =
+                self.series_by_time_series_id(time_series_id)
             else {
                 return false;
             };
-            if !dropped.contains(property_id) {
+            if !dropped.contains(property_id.as_str()) {
                 return false;
             }
-            // The stream goes only if the asset really carries that property and
-            // its own model inherits the definition being dropped — which is
-            // exactly when the propagation re-materialises the asset without it.
-            self.assets.get(asset_id).is_some_and(|asset| {
-                inheriting.contains(&asset.asset_model_id)
-                    && asset.property(property_id).is_some()
-            })
+            // The stream goes only if the asset's own model inherits the
+            // definition being dropped — which is exactly when the propagation
+            // re-materialises the asset without it.
+            self.assets
+                .get(&asset_id)
+                .is_some_and(|asset| inheriting.contains(&asset.asset_model_id))
         })
     }
 
@@ -1310,20 +1306,24 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// The stored data stream whose own `TimeSeriesId` is `time_series_id`, or
     /// `None` when no stream of this store carries it.
     ///
-    /// The inverse of [`time_series_id`]: a stream an asset property owns is
-    /// named by its `(assetId, propertyId)` pair joined by
-    /// [`TIME_SERIES_ID_SEPARATOR`], and a stream no property owns carries a
-    /// `TimeSeriesId` of its own, minted when the stream appeared. One resolver,
-    /// so an operation that addresses a time series by that id reaches the same
-    /// stream the alias and the id-pair forms reach.
+    /// The inverse of [`AssetRecord::series_id`]: a stream an asset property
+    /// owns carries the `TimeSeriesId` minted when that property was
+    /// materialised ([`AssetRecord::series_ids`]), and a stream no property owns
+    /// carries one minted when the stream appeared. One resolver, so an
+    /// operation that addresses a time series by that id reaches the same stream
+    /// the alias and the id-pair forms reach.
     pub fn series_by_time_series_id(&self, time_series_id: &str) -> Option<SeriesKey> {
-        if let Some((asset_id, property_id)) = time_series_id.split_once(TIME_SERIES_ID_SEPARATOR)
-        {
-            return self
-                .assets
-                .get(asset_id)
-                .filter(|asset| asset.property(property_id).is_some())
-                .map(|_| SeriesKey::Property(asset_id.to_string(), property_id.to_string()));
+        let owned = self.assets.values().find_map(|asset| {
+            asset
+                .series_ids
+                .iter()
+                .find(|(_, held)| *held == time_series_id)
+                .map(|(property_id, _)| {
+                    SeriesKey::Property(asset.id.clone(), property_id.clone())
+                })
+        });
+        if let Some(owned) = owned {
+            return Some(owned);
         }
         self.disassociated_time_series
             .values()
@@ -1335,18 +1335,17 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// holds no such stream.
     ///
     /// The inverse of [`Self::series_by_time_series_id`], through the same two
-    /// identities: the `(assetId, propertyId)` pair of a stream an asset
-    /// property owns ([`time_series_id`]), and the id minted for a stream no
-    /// property owns. One derivation, so a producer that records a stream's id
-    /// and a reader that resolves it back cannot disagree about which stream it
-    /// names.
+    /// identities: the id the asset property that owns the stream carries for it
+    /// ([`AssetRecord::series_ids`]), and the id minted for a stream no property
+    /// owns. One derivation, so a producer that records a stream's id and a
+    /// reader that resolves it back cannot disagree about which stream it names.
     pub fn series_time_series_id(&self, key: &SeriesKey) -> Option<String> {
         match key {
             SeriesKey::Property(asset_id, property_id) => self
                 .assets
                 .get(asset_id)
-                .filter(|asset| asset.property(property_id).is_some())
-                .map(|_| time_series_id(asset_id, property_id)),
+                .and_then(|asset| asset.series_id(property_id))
+                .map(str::to_string),
             SeriesKey::Disassociated(alias) => self
                 .disassociated_time_series
                 .get(alias)
@@ -1789,8 +1788,9 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// ONE resolution for every operation scoped to a workspace, so the alias
     /// form and the asset-property pair form cannot drift between the handlers
     /// that accept them: the alias resolves through the workspace's alias index,
-    /// and a pair resolves to the [`time_series_id`] that pair owns and is then
-    /// looked for among the workspace's own series.
+    /// and a pair resolves to the `TimeSeriesId` the property it names carries
+    /// ([`AssetRecord::series_ids`]), which is then looked for among the
+    /// workspace's own series.
     pub fn workspace_series(
         &self,
         workspace_name: &str,
@@ -1823,7 +1823,15 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                             property_label.to_string(),
                         )
                     })?;
-                let time_series_id = time_series_id(&asset_id, &property_id);
+                // The stream the pair owns carries a `TimeSeriesId` of its own,
+                // minted when the property was materialised, which is the
+                // identifier a workspace's series is held under.
+                let time_series_id = self
+                    .assets
+                    .get(&asset_id)
+                    .and_then(|asset| asset.series_id(&property_id))
+                    .unwrap_or_default()
+                    .to_string();
                 (
                     self.capture_source_by_id(workspace_name, &time_series_id),
                     time_series_id,
@@ -2574,6 +2582,10 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                 .collect();
             asset.properties = properties;
             asset.hierarchies = hierarchies;
+            // A property this re-materialisation ADDS brings a stream of its own
+            // with it, and a property it drops takes that stream's id away, the
+            // same way the create mints one per materialised property.
+            asset.settle_series_ids();
             asset.begin_update(now);
 
             for property in dropped_properties {

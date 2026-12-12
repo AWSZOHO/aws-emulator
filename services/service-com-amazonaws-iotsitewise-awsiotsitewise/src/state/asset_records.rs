@@ -683,6 +683,16 @@ pub struct AssetRecord {
     /// [`STATE_CREATING`] for a freshly created asset, [`STATE_UPDATING`] while a
     /// mutating call it already accepted settles.
     pub settling_state: String,
+    /// The `TimeSeriesId` of the data stream each of this asset's properties
+    /// owns, by that property's own id.
+    ///
+    /// A time series is a resource of its own, identified by an id that neither
+    /// names nor is derived from the asset property it is attached to: the ids
+    /// here are MINTED when the property is materialised on the asset and kept
+    /// for as long as the asset carries it ([`Self::settle_series_ids`]), so the
+    /// id of one stream is stable across every read of it and no two streams
+    /// share one.
+    pub series_ids: HashMap<String, String>,
     pub tags: HashMap<String, String>,
 }
 
@@ -776,6 +786,37 @@ impl AssetRecord {
             .iter()
             .filter(|property| seen.insert(property.id.as_str()))
             .collect()
+    }
+
+    /// The `TimeSeriesId` of the stream the property `label` names owns, resolved
+    /// through the same `CustomID` lookup as [`Self::property`]. `None` when this
+    /// asset carries no such property.
+    pub fn series_id(&self, label: &str) -> Option<&str> {
+        let property = self.property(label)?;
+        self.series_ids.get(&property.id).map(String::as_str)
+    }
+
+    /// Mint a `TimeSeriesId` for every property this asset carries that has none
+    /// yet, and forget the ids of the properties it no longer carries.
+    ///
+    /// Called by every call that materialises this asset's properties — the
+    /// create and the propagation of its model's definitions — so a property is
+    /// never reported without the stream it owns, and a property that went away
+    /// does not leave an id behind that nothing names. Minted here and nowhere
+    /// else: a read of a stream never has to write for its id to exist.
+    pub fn settle_series_ids(&mut self) {
+        for property in &self.properties {
+            self.series_ids
+                .entry(property.id.clone())
+                .or_insert_with(new_id);
+        }
+        let carried: HashSet<&str> = self
+            .properties
+            .iter()
+            .map(|property| property.id.as_str())
+            .collect();
+        self.series_ids
+            .retain(|property_id, _| carried.contains(property_id.as_str()));
     }
 
     /// The asset's status as of `now`; see [`AssetModelRecord::status`].

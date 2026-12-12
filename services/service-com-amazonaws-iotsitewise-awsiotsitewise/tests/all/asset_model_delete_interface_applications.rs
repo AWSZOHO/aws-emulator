@@ -5,15 +5,15 @@
 //! `MultiServiceRouter` the emulator boots with, so every assertion is about the
 //! wire behaviour a real client sees.
 //!
-//! The rule these suites pin: removing the application of an interface asset
-//! model to an asset model is a write to THAT asset model, however the removal
-//! is reached, so the model carries a new version and a new ETag, reports
-//! `UPDATING` until the transition the clock owes falls due, and keeps every
-//! property it held — deleting the interface asset model removes every one of
-//! its applications, so every model that implemented it is written exactly that
-//! way, while a model that implemented nothing of it, and the interface side of
-//! an application whose APPLIED-TO model is the one deleted, stay on the version
-//! they were on.
+//! The rules these suites pin: an interface asset model another asset model
+//! implements cannot be deleted — the application is the dependency the caller
+//! has to remove first, so the delete is the modelled
+//! `InvalidRequestException` and removes nothing, whatever the configuration
+//! the applications resolved their mappings with, however many models implement
+//! the interface and whichever `CustomID` form the delete names it in; once
+//! every application is removed the same delete goes through. Deleting the
+//! APPLIED-TO model instead is allowed: its own application goes with it and
+//! the interface asset model is not written at all.
 
 use std::collections::BTreeSet;
 
@@ -229,7 +229,7 @@ async fn view(router: &MultiServiceRouter, case: &str, model_id: &str) -> View {
 }
 
 #[tokio::test]
-async fn deleting_an_interface_model_writes_every_model_that_implemented_it() {
+async fn deleting_an_interface_model_is_refused_while_a_model_implements_it() {
     for row in CASES {
         let case = row.case;
         let router = router();
@@ -242,9 +242,9 @@ async fn deleting_an_interface_model_writes_every_model_that_implemented_it() {
             row.interface_properties,
         )
         .await;
-        // A second interface, applied to the first implementer: the delete names
-        // neither half of that pair, so it has to survive — and the model it is
-        // applied to must be written for the ONE application that went away.
+        // A second interface, applied to the first implementer: the refusal below
+        // is about the interface the delete names, so that application has to be
+        // left exactly where it was.
         let other_interface = model_under(
             &router,
             case,
@@ -269,8 +269,8 @@ async fn deleting_an_interface_model_writes_every_model_that_implemented_it() {
                 .await,
             );
         }
-        // A model that implements nothing of the doomed interface: the delete is
-        // not a write to it, so every value it reports has to stay.
+        // A model that implements nothing of the doomed interface: the refused
+        // delete is no write to it either.
         let bystander = model_under(
             &router,
             case,
@@ -294,9 +294,12 @@ async fn deleting_an_interface_model_writes_every_model_that_implemented_it() {
         )
         .await;
 
-        // Past the applications' own owed transitions, so what the models report
-        // afterwards is owed by the DELETE.
-        tokio::time::sleep(PAST_THE_OWED_TRANSITION).await;
+        // Past the applications' own owed transitions, waited for by looking
+        // again until each model has settled, so nothing the models report
+        // afterwards is owed by anything but the delete.
+        for asset_model in &implementers {
+            crate::support::settled_asset_model_status(&router, asset_model).await;
+        }
         let mut before: Vec<View> = Vec::new();
         for asset_model in &implementers {
             let reading = view(&router, case, asset_model).await;
@@ -308,94 +311,103 @@ async fn deleting_an_interface_model_writes_every_model_that_implemented_it() {
             before.push(reading);
         }
         let bystander_before = view(&router, case, &bystander).await;
-        for asset_model in &implementers {
-            let (status, related) = read_relationship(&router, asset_model, &interface).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: {asset_model} must implement the interface before the delete, \
-                 got {status} {related:?}"
-            );
-        }
+        let interface_before = view(&router, case, &interface).await;
 
         let label = match row.label {
             Label::Raw => interface.clone(),
             Label::External => format!("externalId:{INTERFACE_EXTERNAL_ID}"),
         };
+        let (status, refused) = delete_model(&router, &label).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: the delete must be refused, got {status} {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidRequestException",
+            "case {case:?}: unexpected error code in {refused:?}"
+        );
+        // The refusal names the interface asset model that cannot go, by the id
+        // that model carries, whichever label form the request addressed it in.
+        assert_eq!(
+            refused["message"].as_str(),
+            Some(
+                format!(
+                    "Can not delete interface model: {interface}, there are enforced asset models"
+                )
+                .as_str()
+            ),
+            "case {case:?}: unexpected message in {refused:?}"
+        );
+
+        // Nothing was removed and nothing was written: every application still
+        // reads, every model is on the version it was on, and the interface is
+        // still describable.
+        for (asset_model, before) in implementers.iter().zip(before.iter()) {
+            let (status, related) = read_relationship(&router, asset_model, &interface).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the application to {asset_model} must survive, \
+                 got {status} {related:?}"
+            );
+            let after = view(&router, case, asset_model).await;
+            assert_eq!(
+                &after, before,
+                "case {case:?}: expected {asset_model} to be untouched, got {after:?}"
+            );
+        }
+        assert_eq!(
+            view(&router, case, &interface).await,
+            interface_before,
+            "case {case:?}: expected the interface {interface} to be untouched"
+        );
+        let (status, kept) = read_relationship(&router, &implementers[0], &other_interface).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the other interface must survive, got {status} {kept:?}"
+        );
+        assert_eq!(
+            view(&router, case, &bystander).await,
+            bystander_before,
+            "case {case:?}: expected {bystander} to be untouched"
+        );
+
+        // Once every application of it is removed, the same delete goes through
+        // and the models that implemented it keep every property they held.
+        for asset_model in &implementers {
+            let (status, removed) = call(
+                &router,
+                "DELETE",
+                &relationship_uri(asset_model, &interface),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 202,
+                "case {case:?}: removing the application on {asset_model} got {status} {removed:?}"
+            );
+        }
+        // Each removal is itself a write to the model it names, so the delete
+        // below waits for those to settle rather than for a span.
+        for asset_model in &implementers {
+            crate::support::settled_asset_model_status(&router, asset_model).await;
+        }
         let (status, deleted) = delete_model(&router, &label).await;
         assert_eq!(
             status, 202,
-            "case {case:?}: the delete got {status} {deleted:?}"
+            "case {case:?}: the delete must be accepted once unlinked, got {status} {deleted:?}"
         );
         assert_eq!(
             deleted["assetModelStatus"]["state"].as_str(),
             Some("DELETING"),
             "case {case:?}: expected DELETING, got {deleted:?}"
         );
-
-        // Every model that implemented the interface no longer does: the read of
-        // the pair refuses.
-        for asset_model in &implementers {
-            let (status, read) = read_relationship(&router, asset_model, &interface).await;
-            assert_eq!(
-                status, 404,
-                "case {case:?}: the application to {asset_model} must be gone, \
-                 got {status} {read:?}"
-            );
-            assert_eq!(
-                error_code(&read),
-                "ResourceNotFoundException",
-                "case {case:?}: unexpected error code in {read:?}"
-            );
-        }
-
-        // And each of them was WRITTEN for it: a new version, a new ETag, the
-        // owed transition pending, and every property it held still there.
         for (asset_model, before) in implementers.iter().zip(before.iter()) {
             let after = view(&router, case, asset_model).await;
-            assert_ne!(
-                after.version, before.version,
-                "case {case:?}: expected {asset_model} to carry a new version, \
-                 both {:?}",
-                after.version
-            );
-            assert_ne!(
-                after.e_tag, before.e_tag,
-                "case {case:?}: expected {asset_model} to carry a new ETag, both {:?}",
-                after.e_tag
-            );
-            assert_eq!(
-                after.state, "UPDATING",
-                "case {case:?}: expected {asset_model} to report UPDATING while the owed \
-                 transition is pending, got {after:?}"
-            );
             assert_eq!(
                 after.properties, before.properties,
                 "case {case:?}: expected {asset_model} to keep its properties {:?}, got {:?}",
                 before.properties, after.properties
-            );
-        }
-
-        // The application the delete did not name stands, and the model that
-        // implemented nothing of the doomed interface was not written.
-        let (status, kept) = read_relationship(&router, &implementers[0], &other_interface).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: the other interface must survive, got {status} {kept:?}"
-        );
-        let bystander_after = view(&router, case, &bystander).await;
-        assert_eq!(
-            bystander_after, bystander_before,
-            "case {case:?}: expected {bystander} to be untouched, got {bystander_after:?}"
-        );
-
-        // The transition the delete owed falls due on the clock, for each model.
-        tokio::time::sleep(PAST_THE_OWED_TRANSITION).await;
-        for asset_model in &implementers {
-            let settled = view(&router, case, asset_model).await;
-            assert_eq!(
-                settled.state, "ACTIVE",
-                "case {case:?}: expected the owed transition on {asset_model} to settle, \
-                 got {settled:?}"
             );
         }
     }

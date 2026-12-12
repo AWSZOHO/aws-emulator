@@ -322,7 +322,7 @@ fn assert_reports_row(summary: &Value, row: &Row, label: &str) {
 
 #[tokio::test]
 async fn a_workspace_scoped_listing_reports_the_series_the_workspace_holds() {
-    let (router, _engine, _asset_id, asset) = seeded().await;
+    let (router, _engine, asset_id, asset) = seeded().await;
 
     for workspace in [PLANT_ONE, PLANT_TWO] {
         let (status, body) = list_time_series(&router, &format!("workspaceName={workspace}")).await;
@@ -430,12 +430,15 @@ async fn a_workspace_scoped_listing_reports_the_series_the_workspace_holds() {
             row.case
         );
     }
+    let temperature = property_id(&asset["assetProperties"], "Temperature");
+    let (_, own) = describe_time_series(
+        &router,
+        &format!("assetId={asset_id}&propertyId={temperature}"),
+    )
+    .await;
+    let own_series = own["timeSeriesId"].as_str().unwrap_or("").to_string();
     assert!(
-        account_ids.contains(&format!(
-            "{}.{}",
-            asset["assetId"].as_str().unwrap_or(""),
-            property_id(&asset["assetProperties"], "Temperature")
-        )),
+        account_ids.contains(&own_series),
         "the account listing must still report an asset property's series, got {account}"
     );
 }
@@ -644,6 +647,14 @@ async fn a_workspace_scoped_describe_reports_the_series_that_workspace_holds() {
 
     // What resolves to none of a workspace's streams. (case, query, the message)
     let temperature = property_id(&asset["assetProperties"], "Temperature");
+    // The pair's own stream, which belongs to the account rather than to any
+    // workspace: the workspace-scoped lookup states that identifier as missing.
+    let (_, own) = describe_time_series(
+        &router,
+        &format!("assetId={asset_id}&propertyId={temperature}"),
+    )
+    .await;
+    let own_series = own["timeSeriesId"].as_str().unwrap_or("").to_string();
     let absent_asset = "11111111-2222-3333-4444-555555555555";
     let refusals: [(&str, String, String); 5] = [
         (
@@ -664,7 +675,7 @@ async fn a_workspace_scoped_describe_reports_the_series_that_workspace_holds() {
         (
             "an asset property, which no workspace stream is",
             format!("workspaceName={PLANT_ONE}&assetId={asset_id}&propertyId={temperature}"),
-            format!("Time Series with ID {asset_id}.{temperature} not found"),
+            format!("Time Series with ID {own_series} not found"),
         ),
         (
             "an asset nothing created",

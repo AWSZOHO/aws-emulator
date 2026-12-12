@@ -341,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let record = crate::state::AssetRecord {
+        let mut record = crate::state::AssetRecord {
             id: asset_id.clone(),
             external_id: input.asset_external_id.clone(),
             arn: crate::state::asset_arn(&region, &asset_id),
@@ -355,8 +355,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The CREATING -> ACTIVE transition the clock owes. Stored, never slept on.
             active_at: now + crate::state::ACTIVATION_DELAY,
             settling_state: crate::state::STATE_CREATING.to_string(),
+            series_ids: ::std::collections::HashMap::new(),
             tags: input.tags.clone().unwrap_or_default(),
         };
+        // Every property this asset materialises IS a data stream, so the stream
+        // each one owns is minted with it rather than when it is first read or
+        // written to.
+        record.settle_series_ids();
 
         let output = CreateAssetOutput {
             asset_id: record.id.clone(),

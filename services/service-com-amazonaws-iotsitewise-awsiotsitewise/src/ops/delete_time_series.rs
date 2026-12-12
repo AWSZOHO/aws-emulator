@@ -319,16 +319,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The stream's own `TimeSeriesId` is read BEFORE it goes: it is the resource
         // this call acted on, which is what a reused token's conflict names.
-        let deleted_time_series_id = match &stream {
-            crate::state::SeriesKey::Property(asset_id, property_id) => {
-                crate::state::time_series_id(asset_id, property_id)
-            }
-            crate::state::SeriesKey::Disassociated(alias) => store
-                .disassociated_time_series
-                .get(alias)
-                .map(|series| series.time_series_id.clone())
-                .unwrap_or_else(|| alias.clone()),
-        };
+        let deleted_time_series_id = store
+            .series_time_series_id(&stream)
+            .unwrap_or_else(|| match &stream {
+                crate::state::SeriesKey::Property(_, property_id) => property_id.clone(),
+                crate::state::SeriesKey::Disassociated(alias) => alias.clone(),
+            });
         // "You can't delete a time series until all of its data segments have been
         // deleted from session datasets." A data segment names the time series whose
         // data it covers, so a segment any dataset still holds for this stream depends

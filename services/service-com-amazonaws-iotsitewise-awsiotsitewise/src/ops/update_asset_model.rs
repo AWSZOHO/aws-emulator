@@ -429,6 +429,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // An interface applied to this model maps each of its properties onto a
+        // property of this one, so the model has to go on declaring every
+        // property those mappings name: an update that leaves one out would stop
+        // implementing the interface rather than changing it, and is refused
+        // naming the interface whose mapping it would have broken. Asked against
+        // the properties this call WOULD write, before a single field is written,
+        // so a refused update leaves the model and its relationships as they were.
+        if let Some(interface_asset_model_id) =
+            store.interface_requiring_dropped_property(&id, &properties)
+        {
+            return Err(invalid_request(
+                crate::state::interface_properties_required_message(
+                    &input.asset_model_id,
+                    &interface_asset_model_id,
+                ),
+            ));
+        }
+
         let mut hierarchies = Vec::with_capacity(requested_hierarchies.len());
         // The SYNTAX of every `childAssetModelId` the request carries is decided
         // before any of them is resolved against state — the same order, through

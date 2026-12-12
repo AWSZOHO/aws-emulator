@@ -262,10 +262,11 @@ async fn fixture() -> (MultiServiceRouter, String, Streams) {
         is_modelled_id(&streams.loose) && is_modelled_id(&streams.second),
         "a stream no property owns carries a modelled ID, got {streams:?}"
     );
-    assert_eq!(
-        streams.bound,
-        format!("{asset}.{property}"),
-        "a stream an asset property owns is named by the pair that owns it, got {streams:?}"
+    assert!(
+        is_modelled_id(&streams.bound)
+            && streams.bound != asset
+            && streams.bound != property,
+        "a stream an asset property owns carries an ID of its own, got {streams:?}"
     );
     (router, dataset, streams)
 }

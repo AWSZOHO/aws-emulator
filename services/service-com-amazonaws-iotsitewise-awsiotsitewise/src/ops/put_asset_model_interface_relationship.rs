@@ -260,12 +260,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&interface_asset_model_id)
             .ok_or_else(|| model_not_found(&input.interface_asset_model_id))?;
         if interface.model_type != crate::state::MODEL_TYPE_INTERFACE {
-            return Err(invalid_request(format!(
-                "The asset model {interface_asset_model_id} is of type {} and so cannot be \
-                 applied as an interface; only an asset model of type {} can.",
-                interface.model_type,
-                crate::state::MODEL_TYPE_INTERFACE
-            )));
+            // The refusal states the TYPE rule, which holds for every model of
+            // another type, so it names no model: the request is wrong about the
+            // kind of thing it asked to apply, not about an id.
+            return Err(invalid_request(
+                crate::state::interface_type_required_message(),
+            ));
         }
         // Cloned so the writes below are not borrowing the two models.
         let interface_record = interface.clone();

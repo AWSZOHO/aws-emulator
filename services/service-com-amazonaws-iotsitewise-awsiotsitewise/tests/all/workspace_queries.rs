@@ -140,6 +140,40 @@ pub(crate) async fn described(router: &MultiServiceRouter, query_id: &str) -> Va
     body
 }
 
+/// How long [`settled_query`] waits for a run to reach a terminal status.
+///
+/// Generous on purpose: it bounds a transition that is already due on the clock,
+/// so a loaded or slow host must not turn a settled query into a failed
+/// assertion. Nothing asserts on how much of it was used.
+const QUERY_SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long [`settled_query`] waits between two looks.
+const QUERY_SETTLE_POLL: Duration = Duration::from_millis(10);
+
+/// The `DescribeQuery` body of `query_id` once its run has reached a TERMINAL
+/// `QueryStatus` — `COMPLETED`, `FAILED` or `CANCELED`
+/// (`crate::ops::types::QUERY_STATUS_VALUES`).
+///
+/// A started query settles on the clock, so a suite that reads what its run
+/// settled at waits for the CONDITION rather than for a span: this looks again
+/// until the query is terminal or a generous deadline passes, so it holds on a
+/// host of any speed.
+async fn settled_query(router: &MultiServiceRouter, query_id: &str) -> Value {
+    let deadline = std::time::Instant::now() + QUERY_SETTLE_DEADLINE;
+    loop {
+        let body = described(router, query_id).await;
+        let status = body["status"].as_str().unwrap_or_default().to_string();
+        if matches!(status.as_str(), "COMPLETED" | "FAILED" | "CANCELED") {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "query {query_id} never settled: it reports {status:?}"
+        );
+        tokio::time::sleep(QUERY_SETTLE_POLL).await;
+    }
+}
+
 /// How many rows the SYNCHRONOUS query path answers for `statement` — the
 /// independent oracle for the row count a started query's statistics report, since
 /// both run the caller's statement over the same store.
@@ -724,6 +758,7 @@ async fn a_run_that_outruns_the_engines_budget_is_a_failed_query() {
                     last_update_date: now,
                     active_at: now,
                     settling_state: "CREATING".to_string(),
+                    series_ids: std::collections::HashMap::new(),
                     tags: std::collections::HashMap::new(),
                 },
             );
@@ -753,8 +788,7 @@ async fn a_run_that_outruns_the_engines_budget_is_a_failed_query() {
     // … so the asynchronous path ACCEPTS the request and reports the failure of the
     // run through the query's own status, with the message saying why.
     let query_id = start(&router, statement).await;
-    tokio::time::sleep(settled()).await;
-    let described = described(&router, &query_id).await;
+    let described = settled_query(&router, &query_id).await;
     assert_eq!(
         described["status"].as_str(),
         Some("FAILED"),

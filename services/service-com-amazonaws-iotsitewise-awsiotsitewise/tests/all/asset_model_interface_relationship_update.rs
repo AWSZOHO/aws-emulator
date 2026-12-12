@@ -4,21 +4,28 @@
 //! definition does to the interface relationships that model stands in, driven
 //! over HTTP through the same `MultiServiceRouter` the emulator boots with.
 //!
-//! The rule this suite pins: a stored mapping pairs one member of the interface
+//! The rules this suite pins: a stored mapping pairs one member of the interface
 //! asset model with one member of the model the interface is applied to, so it
 //! survives only while both models still declare their half of it — an update
-//! that drops a mapped property or hierarchy drops the mappings that named it,
-//! on whichever side of the relationship the updated model stands, and leaves
-//! every other mapping alone. Every mapping the read then reports resolves to a
-//! property the model still declares, which `ListAssetModelProperties` is asked
-//! for directly.
+//! that drops a mapped member it is ALLOWED to drop (a hierarchy on either side,
+//! a property of the interface asset model itself) drops the mappings that named
+//! it and leaves every other mapping alone. Every mapping the read then reports
+//! resolves to a property the model still declares, which
+//! `ListAssetModelProperties` is asked for directly.
+//!
+//! And the rule that bounds which members the update may drop at all: a model an
+//! interface is applied to has to go on declaring every property that
+//! interface's mappings name, so an update of it whose `assetModelProperties`
+//! omit one is the modelled `InvalidRequestException` and writes nothing, while
+//! dropping a property no mapping names — or dropping a mapped one once the
+//! relationship has been removed — goes through.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::asset_lifecycle::{call, router};
+use super::asset_lifecycle::{call, error_code, router};
 use super::asset_model_interface_relationship::{
     create_model, describe_model, id_of, ids, model_with, property, relationship_uri,
     PAST_THE_OWED_TRANSITION,
@@ -56,35 +63,11 @@ struct Row {
     expected_hierarchy_mappings: &'static [&'static str],
 }
 
-/// The table: one row per way the update can move a mapped member — the kind of
-/// member dropped (property, hierarchy), the side of the relationship the
-/// updated model stands on, how many mappings the drop takes with it, and the
-/// two rows where nothing mapped is dropped at all.
+/// The table: one row per way the update can move a mapped member it is allowed
+/// to drop — the kind of member dropped (property, hierarchy), the side of the
+/// relationship the updated model stands on, how many mappings the drop takes
+/// with it, and the two rows where nothing mapped is dropped at all.
 const ROWS: &[Row] = &[
-    Row {
-        case: "the applied-to model drops one of two mapped properties",
-        interface_properties: &["Temperature", "Pressure"],
-        interface_hierarchies: &[],
-        model_properties: &["Temperature", "Pressure", "Serial"],
-        model_hierarchies: &[],
-        updated: Side::AppliedTo,
-        keep_properties: &["Temperature", "Serial"],
-        keep_hierarchies: &[],
-        expected_property_mappings: &["Temperature"],
-        expected_hierarchy_mappings: &[],
-    },
-    Row {
-        case: "the applied-to model drops every mapped property",
-        interface_properties: &["Temperature", "Pressure"],
-        interface_hierarchies: &[],
-        model_properties: &["Temperature", "Pressure", "Serial"],
-        model_hierarchies: &[],
-        updated: Side::AppliedTo,
-        keep_properties: &["Serial"],
-        keep_hierarchies: &[],
-        expected_property_mappings: &[],
-        expected_hierarchy_mappings: &[],
-    },
     Row {
         case: "the applied-to model drops the mapped hierarchy and keeps its properties",
         interface_properties: &["Temperature"],
@@ -395,5 +378,235 @@ async fn an_update_drops_the_interface_mappings_that_named_what_it_removed() {
                 read["propertyMappings"]
             );
         }
+    }
+}
+
+/// One row of the enforcement table: which of the applied-to model's properties
+/// the update restates, and whether the interface is still applied when it is
+/// sent.
+#[derive(Debug)]
+struct EnforcementRow {
+    case: &'static str,
+    /// The properties the update keeps; every other one it drops.
+    keep: &'static [&'static str],
+    /// Whether the relationship is removed before the update is sent.
+    unlinked: bool,
+    /// Whether the update must be refused.
+    refused: bool,
+}
+
+/// The table: the ways an update can touch the properties an applied interface
+/// maps — dropping one of them, all of them, every property there is, none of
+/// them, only an unmapped one — crossed with the relationship being in place or
+/// already removed.
+const ENFORCEMENT_ROWS: &[EnforcementRow] = &[
+    EnforcementRow {
+        case: "one of the two mapped properties dropped",
+        keep: &["Temperature", "Serial"],
+        unlinked: false,
+        refused: true,
+    },
+    EnforcementRow {
+        case: "every mapped property dropped",
+        keep: &["Serial"],
+        unlinked: false,
+        refused: true,
+    },
+    EnforcementRow {
+        case: "every property dropped",
+        keep: &[],
+        unlinked: false,
+        refused: true,
+    },
+    EnforcementRow {
+        case: "only the unmapped property dropped",
+        keep: &["Temperature", "Pressure"],
+        unlinked: false,
+        refused: false,
+    },
+    EnforcementRow {
+        case: "every property restated",
+        keep: &["Temperature", "Pressure", "Serial"],
+        unlinked: false,
+        refused: false,
+    },
+    EnforcementRow {
+        case: "a mapped property dropped after the relationship was removed",
+        keep: &["Temperature", "Serial"],
+        unlinked: true,
+        refused: false,
+    },
+    EnforcementRow {
+        case: "every property dropped after the relationship was removed",
+        keep: &[],
+        unlinked: true,
+        refused: false,
+    },
+];
+
+/// `UpdateAssetModel` restating `asset_model` with exactly `keep` of the
+/// properties it holds, each under the id the model already carries for it.
+async fn update_keeping(
+    router: &MultiServiceRouter,
+    case: &str,
+    asset_model: &str,
+    keep: &[&str],
+) -> (u16, Value) {
+    let held = describe_model(router, case, asset_model).await;
+    let properties: Vec<Value> = keep
+        .iter()
+        .map(|kept| {
+            let mut property = property(kept);
+            property["id"] = json!(id_of(&held["assetModelProperties"], case, kept));
+            property
+        })
+        .collect();
+    call(
+        router,
+        "PUT",
+        &format!("/asset-models/{asset_model}"),
+        Some(json!({
+            "assetModelName": held["assetModelName"].as_str().unwrap_or_default(),
+            "assetModelProperties": properties,
+        })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_update_may_not_drop_a_property_an_applied_interface_maps() {
+    for row in ENFORCEMENT_ROWS {
+        let case = row.case;
+        let router = router();
+        let interface = model_with(
+            &router,
+            case,
+            "Interface",
+            "INTERFACE",
+            &["Temperature", "Pressure"],
+        )
+        .await;
+        let asset_model = model_with(
+            &router,
+            case,
+            "AppliedTo",
+            "ASSET_MODEL",
+            &["Temperature", "Pressure", "Serial"],
+        )
+        .await;
+        // Applied by NAME, so the interface maps Temperature and Pressure and
+        // leaves Serial unmapped.
+        let (status, applied) = call(
+            &router,
+            "PUT",
+            &relationship_uri(&asset_model, &interface),
+            Some(json!({"propertyMappingConfiguration": {"matchByPropertyName": true}})),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: the application got {status} {applied:?}"
+        );
+        if row.unlinked {
+            let (status, removed) = call(
+                &router,
+                "DELETE",
+                &relationship_uri(&asset_model, &interface),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 202,
+                "case {case:?}: the removal got {status} {removed:?}"
+            );
+        }
+        // The model may only be modified once the write it already accepted has
+        // settled, so the update below waits for that CONDITION rather than for a
+        // span, and holds on a host of any speed.
+        let settled = crate::support::settled_asset_model_status(&router, &asset_model).await;
+        assert_eq!(
+            settled["state"].as_str(),
+            Some("ACTIVE"),
+            "case {case:?}: expected the application to settle ACTIVE, got {settled}"
+        );
+        let before = describe_model(&router, case, &asset_model).await;
+
+        let (status, answer) = update_keeping(&router, case, &asset_model, row.keep).await;
+        if !row.refused {
+            assert_eq!(
+                status, 202,
+                "case {case:?}: the update must be accepted, got {status} {answer:?}"
+            );
+            let settled =
+                crate::support::settled_asset_model_status(&router, &asset_model).await;
+            assert_eq!(
+                settled["state"].as_str(),
+                Some("ACTIVE"),
+                "case {case:?}: expected the update to settle ACTIVE, got {settled}"
+            );
+            let after = describe_model(&router, case, &asset_model).await;
+            let kept: Vec<String> = after["assetModelProperties"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|property| property["name"].as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                kept,
+                row.keep
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<String>>(),
+                "case {case:?}: the accepted update must leave exactly the properties it \
+                 restated, got {after:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: the update must be refused, got {status} {answer:?}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "InvalidRequestException",
+            "case {case:?}: unexpected error code in {answer:?}"
+        );
+        assert_eq!(
+            answer["message"].as_str(),
+            Some(
+                format!(
+                    "Enforced AssetModel must implement all properties in the Interface, \
+                     assetModelId : {asset_model}, interfaceAssetModelId : {interface}"
+                )
+                .as_str()
+            ),
+            "case {case:?}: unexpected refusal message in {answer:?}"
+        );
+        // A refused update writes nothing: the model keeps its properties and its
+        // version, and the relationship the refusal was about still reads.
+        let after = describe_model(&router, case, &asset_model).await;
+        assert_eq!(
+            after["assetModelProperties"], before["assetModelProperties"],
+            "case {case:?}: a refused update must not touch the properties, got {after:?}"
+        );
+        assert_eq!(
+            after["assetModelVersion"], before["assetModelVersion"],
+            "case {case:?}: a refused update must not write a version, got {after:?}"
+        );
+        let (status, relationship) = call(
+            &router,
+            "GET",
+            &relationship_uri(&asset_model, &interface),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the relationship must survive the refusal, got {status} \
+             {relationship:?}"
+        );
     }
 }

@@ -245,7 +245,7 @@ async fn disassociating_detaches_the_alias_and_leaves_the_stream_standing() {
         );
         assert_eq!(
             by_pair["timeSeriesId"].as_str().unwrap_or(""),
-            time_series_id_of(&asset_id, &pid),
+            time_series_id_of(&router, &asset_id, &pid).await,
             "case {case:?}: the pair must still name its own series, got {by_pair}"
         );
         let (status, latest) = latest_by_alias(&router, alias).await;
@@ -282,7 +282,7 @@ async fn disassociating_detaches_the_alias_and_leaves_the_stream_standing() {
         let detached_id = standing["timeSeriesId"].as_str().unwrap_or("").to_string();
         assert_ne!(
             detached_id,
-            time_series_id_of(&asset_id, &pid),
+            time_series_id_of(&router, &asset_id, &pid).await,
             "case {case:?}: the detached stream must not report the pair's id, got {standing}"
         );
         // The modelled `TimeSeriesId` bound, from
@@ -616,7 +616,7 @@ async fn the_samples_travel_with_the_stream_the_call_detaches() {
     );
     assert_eq!(
         by_alias["timeSeriesId"].as_str().unwrap_or(""),
-        time_series_id_of(&asset_id, &temperature),
+        time_series_id_of(&router, &asset_id, &temperature).await,
         "unexpected timeSeriesId in {by_alias}"
     );
     assert_eq!(

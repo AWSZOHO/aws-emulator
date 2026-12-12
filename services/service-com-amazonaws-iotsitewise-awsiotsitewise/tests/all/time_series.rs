@@ -147,15 +147,29 @@ pub(crate) async fn asset_fixture() -> (
     (router, engine, asset_id, asset)
 }
 
-/// The `TimeSeriesId` the pair `(asset_id, property_id)` must be reported under.
+/// The `TimeSeriesId` the asset property `(asset_id, property_id)` owns, as the
+/// emulator reports it.
 ///
-/// Spelled out here rather than calling the handler's own
-/// `state::time_series_id`, so this is an INDEPENDENT oracle: a change to the
-/// derivation (the separator included — it must stay inside the modelled `ARN`
-/// pattern's character class) fails these assertions instead of agreeing with
-/// itself.
-pub(crate) fn time_series_id_of(asset_id: &str, property_id: &str) -> String {
-    format!("{asset_id}.{property_id}")
+/// A time series is a resource of its own: its id is MINTED when the property is
+/// materialised and is not derived from the ids of the asset property it is
+/// attached to, so a caller that needs it reads it back rather than spelling it
+/// out. What the id must look like is pinned by
+/// `every_asset_property_is_a_time_series_of_its_own` instead.
+pub(crate) async fn time_series_id_of(
+    router: &MultiServiceRouter,
+    asset_id: &str,
+    property_id: &str,
+) -> String {
+    let (status, body) =
+        describe_time_series(router, &format!("assetId={asset_id}&propertyId={property_id}")).await;
+    assert_eq!(
+        status, 200,
+        "the series of ({asset_id}, {property_id}) must be readable, got {status} {body}"
+    );
+    body["timeSeriesId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no timeSeriesId in {body}"))
+        .to_string()
 }
 
 /// `GET /timeseries/describe?<query>`.
@@ -167,7 +181,7 @@ pub(crate) async fn describe_time_series(
 }
 
 #[tokio::test]
-async fn every_asset_property_is_a_time_series_the_stored_pair_names() {
+async fn every_asset_property_is_a_time_series_of_its_own() {
     let (router, _engine, asset_id, asset) = asset_fixture().await;
     let account = engine::EMULATOR_ACCOUNT_ID;
     let mut seen_ids: HashSet<String> = HashSet::new();
@@ -185,13 +199,19 @@ async fn every_asset_property_is_a_time_series_the_stored_pair_names() {
             describe_time_series(&router, &format!("assetId={asset_id}&propertyId={pid}")).await;
         assert_eq!(status, 200, "case {name:?}: expected 200, got {status} {body}");
 
-        // The series belongs to the pair that owns it: one id per pair, stable and
-        // within the modelled `TimeSeriesId` bound of 36..73 characters.
+        // The series is a resource of its own: its id is a 36-character UUID,
+        // inside the modelled `TimeSeriesId` bound of 36..73 characters, that is
+        // neither of the ids of the asset property it is attached to and is
+        // shared with no other stream.
         let reported_id = body["timeSeriesId"].as_str().unwrap_or("").to_string();
-        assert_eq!(
-            reported_id,
-            time_series_id_of(&asset_id, &pid),
-            "case {name:?}: expected the series of the ({asset_id}, {pid}) pair, got {body}"
+        assert!(
+            is_modelled_id(&reported_id),
+            "case {name:?}: timeSeriesId {reported_id:?} is not a UUID"
+        );
+        assert!(
+            reported_id != asset_id && reported_id != pid,
+            "case {name:?}: timeSeriesId {reported_id:?} must not be an id of the \
+             ({asset_id}, {pid}) pair"
         );
         assert!(
             (36..=73).contains(&reported_id.len()),
@@ -209,7 +229,7 @@ async fn every_asset_property_is_a_time_series_the_stored_pair_names() {
         // The ARN must satisfy the pattern the model states for every `ARN` member:
         // `^arn:aws(-cn|-us-gov)?:[a-zA-Z0-9-:\/_\.]+$` (source:
         // `smithy_query(query="operation", operation="DescribeTimeSeries")`), which
-        // the derived `timeSeriesId` is part of.
+        // the reported `timeSeriesId` is part of.
         let arn = body["timeSeriesArn"].as_str().unwrap_or("");
         assert!(
             arn.strip_prefix("arn:aws:").is_some_and(|rest| rest
@@ -370,7 +390,7 @@ async fn an_alias_names_the_same_time_series_as_the_pair_it_is_bound_to() {
         );
         assert_eq!(
             by_alias["timeSeriesId"].as_str().unwrap_or(""),
-            time_series_id_of(&asset_id, &pid),
+            time_series_id_of(&router, &asset_id, &pid).await,
             "case {name:?}: unexpected timeSeriesId in {by_alias}"
         );
     }
@@ -396,6 +416,9 @@ async fn an_alias_names_the_same_time_series_as_the_pair_it_is_bound_to() {
 async fn a_lookup_that_names_no_one_time_series_is_a_modelled_refusal() {
     let (router, _engine, asset_id, asset) = asset_fixture().await;
     let pid = property_id(&asset["assetProperties"], "Temperature");
+    // The id the pair's stream carries BEFORE the refusals, so the re-read below
+    // compares against what the store already held rather than against itself.
+    let before = time_series_id_of(&router, &asset_id, &pid).await;
     // A well-formed `ID` that no stored resource carries (the modelled pattern
     // refuses the all-zero UUID, so the lookup must reach the store to fail).
     let absent = "11111111-2222-3333-4444-555555555555";
@@ -462,7 +485,7 @@ async fn a_lookup_that_names_no_one_time_series_is_a_modelled_refusal() {
     assert_eq!(status, 200, "after the refusals: got {status} {body}");
     assert_eq!(
         body["timeSeriesId"].as_str().unwrap_or(""),
-        time_series_id_of(&asset_id, &pid),
+        before,
         "after the refusals: unexpected timeSeriesId in {body}"
     );
     let (status, reread) = call(&router, "GET", &format!("/assets/{asset_id}"), None).await;

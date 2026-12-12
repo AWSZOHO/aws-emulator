@@ -232,10 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key =
             crate::state::interface_relationship_key(&asset_model_id, &interface_asset_model_id);
         if !store.interface_relationships.contains_key(&key) {
-            return Err(not_found(format!(
-                "The asset model {} does not implement the interface asset model {}.",
-                input.asset_model_id, input.interface_asset_model_id
-            )));
+            return Err(not_found(
+                crate::state::interface_not_enforced_message(),
+            ));
         }
 
         // Nothing can be refused from here on, so the two writes land together:

@@ -375,6 +375,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The same dependency in the interface direction: ANOTHER asset model
+        // implements this one as an interface, which is the application
+        // `PutAssetModelInterfaceRelationship` wrote and
+        // `DeleteAssetModelInterfaceRelationship` removes. Such a model carries
+        // the interface's properties and is held to implementing all of them, so
+        // removing the interface under it would leave it enforcing an interface
+        // this service no longer holds. The caller has to remove the
+        // relationship first and no retry of this call can succeed, so this is
+        // the terminal request error rather than the retryable conflict.
+        if store
+            .interface_relationships
+            .values()
+            .any(|relationship| {
+                relationship.interface_asset_model_id == id && relationship.asset_model_id != id
+            })
+        {
+            return Err(DeleteAssetModelError::Modeled(
+                DeleteAssetModelErrorModeled::InvalidRequestException(InvalidRequestException {
+                    message: crate::state::interface_in_use_message(&id),
+                }),
+            ));
+        }
+
         // A hierarchy of ANOTHER asset model naming this one as its
         // `childAssetModelId` is a reference the caller has to remove first — the
         // parent's definition would otherwise name a model this service no longer
@@ -427,45 +450,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(output);
         }
 
-        // Removing the model removes every application of an interface it stood on
-        // either side of, so each OTHER model that implemented this one as an
-        // interface stops implementing it. That change is a write to THAT model, so
-        // it carries a new version and owes the transition back to `ACTIVE` — the
-        // same rule `DeleteAssetModelInterfaceRelationship` follows when the
-        // application is removed on its own, and the one every mutating call on a
-        // record follows. The applied-to models are read BEFORE the removal, because
-        // the relationships naming them go away with the model; a set, so a model is
-        // written once however many applications named it. The model being deleted is
-        // never one of them: it is gone.
-        let applied_to: ::std::collections::BTreeSet<String> = store
-            .interface_relationships
-            .values()
-            .filter(|relationship| {
-                relationship.interface_asset_model_id == id && relationship.asset_model_id != id
-            })
-            .map(|relationship| relationship.asset_model_id.clone())
-            .collect();
-
         // The model leaves the live store: the removal the accepted delete owes is
         // applied as the call is served, so no later read reports a model this
-        // service no longer holds.
+        // service no longer holds. Every interface relationship it stood on —
+        // which, by the refusal above, can only be the interfaces IT implements —
+        // goes with it: a relationship names two models, so one that is gone
+        // leaves none behind.
         store.forget_asset_model(&id);
-
-        for applied_to_id in &applied_to {
-            // An entry exists only for a model this store holds, so the lookup
-            // answers for every id collected above; a missing record is a store
-            // invariant this call has no answer for, and skipping it is what
-            // leaves the rest of the removal intact.
-            if let Some(record) = store.asset_models.get_mut(applied_to_id) {
-                // The definition it supersedes is read before this call's write
-                // lands, so it stays that model's ACTIVE version until the new one
-                // settles. The model's PROPERTIES stay, the ones the application
-                // created included: what went away is the application, which is all
-                // this call removed.
-                let superseded = record.definition();
-                record.begin_update(superseded, now);
-            }
-        }
 
         // The token is spent only now that the delete has succeeded: a refused
         // request removed nothing, so the caller may send its token again.

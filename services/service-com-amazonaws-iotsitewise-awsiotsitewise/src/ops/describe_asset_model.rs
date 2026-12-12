@@ -339,7 +339,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             asset_model_last_update_date: crate::state::to_resource_date(record.last_update_date),
             asset_model_status: record.status(now),
             asset_model_version: Some(record.version.to_string()),
-            interface_details: None,
+            // The interfaces this model implements: one entry per interface
+            // relationship applied to it, naming the interface asset model, read
+            // off the relationships the put and the delete of a relationship
+            // write. An application is not part of a model's DEFINITION, so it is
+            // reported whichever version of the definition this read selected; a
+            // model no interface is applied to reports the member absent.
+            interface_details: {
+                let applied = store.applied_interface_ids(&record.id);
+                (!applied.is_empty()).then(|| {
+                    applied
+                        .into_iter()
+                        .map(|id| InterfaceRelationship { id })
+                        .collect()
+                })
+            },
             // The entity tag of the definition just reported, computed from it:
             // this is the tag the `If-Match` precondition on an asset-model write
             // compares against, so a caller can read it here and write it back.

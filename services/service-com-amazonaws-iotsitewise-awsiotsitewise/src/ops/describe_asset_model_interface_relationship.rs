@@ -181,12 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied is a not-found rather than an empty answer.
         let record = store
             .interface_relationship(&asset_model_id, &interface_asset_model_id)
-            .ok_or_else(|| {
-                not_found(format!(
-                    "The asset model {} does not implement the interface asset model {}.",
-                    input.asset_model_id, input.interface_asset_model_id
-                ))
-            })?;
+            .ok_or_else(|| not_found(crate::state::interface_not_enforced_message()))?;
 
         Ok(DescribeAssetModelInterfaceRelationshipOutput {
             asset_model_id: record.asset_model_id.clone(),

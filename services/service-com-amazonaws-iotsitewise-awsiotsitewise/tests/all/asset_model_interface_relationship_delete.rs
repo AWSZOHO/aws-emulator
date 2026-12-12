@@ -500,7 +500,17 @@ async fn a_delete_of_a_pair_nothing_relates_is_the_modelled_not_found() {
         json!({ "matchByPropertyName": true }),
     )
     .await;
-    tokio::time::sleep(PAST_THE_OWED_TRANSITION).await;
+    // Both models have settled, so nothing below is waiting on a transition the
+    // clock owes: polled for the condition rather than slept for, so it holds on
+    // a host of any speed.
+    for settling in [&related, &asset_model] {
+        let status = crate::support::settled_asset_model_status(&router, settling).await;
+        assert_eq!(
+            status["state"].as_str(),
+            Some("ACTIVE"),
+            "case {case}: expected {settling} to settle ACTIVE, got {status}"
+        );
+    }
     let before = describe_model(&router, case, &asset_model).await;
     let before_version = before["assetModelVersion"].as_str().unwrap_or("").to_string();
 
@@ -557,12 +567,14 @@ async fn a_delete_of_a_pair_nothing_relates_is_the_modelled_not_found() {
         );
     }
 
-    // The refusal names both halves of the pair as the request supplied them.
+    // The refusal states the absence itself: no interface relationship stands
+    // between the two models, which is a rule about the pair rather than about
+    // either id, so the wording carries no variable part.
     let (_, unrelated) = delete_relationship(&router, &asset_model, &interface).await;
     let message = unrelated["message"].as_str().unwrap_or("");
-    assert!(
-        message.contains(&asset_model) && message.contains(&interface),
-        "case {case}: expected the message to name both models, got {message:?}"
+    assert_eq!(
+        message, "Interface is not enforced to the asset model",
+        "case {case}: unexpected refusal message, got {message:?}"
     );
 
     // Deleting the one relationship the store holds succeeds exactly once: the

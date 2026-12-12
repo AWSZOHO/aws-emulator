@@ -320,7 +320,7 @@ fn disassociated_summary(
     }
 }
 
-/// The series an asset property owns, as a summary: the same derivation
+/// The series an asset property owns, as a summary: the same stream identity
 /// `DescribeTimeSeries` reports for a pair, so the listing and the describe cannot
 /// disagree about one property's series.
 fn property_summary(
@@ -328,7 +328,7 @@ fn property_summary(
     property: &AssetProperty,
     region: &str,
 ) -> TimeSeriesSummary {
-    let time_series_id = crate::state::time_series_id(&asset.id, &property.id);
+    let time_series_id = asset.series_id(&property.id).unwrap_or_default().to_string();
     TimeSeriesSummary {
         asset_id: Some(asset.id.clone()),
         property_id: Some(property.id.clone()),

@@ -461,8 +461,8 @@ async fn seeded() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, Fixture) 
         dataset_id,
         source_dataset_id,
         stream,
-        aliased: time_series_id_of(&asset_id, &cycles),
-        unaliased: time_series_id_of(&asset_id, &status_property),
+        aliased: time_series_id_of(&router, &asset_id, &cycles).await,
+        unaliased: time_series_id_of(&router, &asset_id, &status_property).await,
     };
     assert!(
         is_modelled_id(&fixture.stream),

@@ -7,8 +7,8 @@
 //!
 //! Every asset property materialised by `CreateAsset` IS a data stream in IoT SiteWise's
 //! time-series store, so this read needs no second copy of one: the series' identity
-//! ([`crate::state::time_series_id`]), data type, alias and dates are all derived from the
-//! stored asset and its property, which is why reading one writes nothing. A series
+//! ([`crate::state::AssetRecord::series_ids`]), data type, alias and dates are all read off
+//! the stored asset and its property, which is why reading one writes nothing. A series
 //! `DisassociateTimeSeriesFromAssetProperty` detached owns no property any more, so that
 //! one is read from the record that call left standing
 //! ([`crate::state::DisassociatedTimeSeriesRecord`]) and reports no `assetId`/`propertyId`.
@@ -319,10 +319,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        // The series is the property's own: its data type is the property's, its
-        // alias is whatever alias the property is bound to (none, for a property no
-        // alias names), and it has existed since the asset materialised the property.
-        let time_series_id = crate::state::time_series_id(&asset.id, &property.id);
+        // The series is the property's own: its identity is the `TimeSeriesId`
+        // minted with the property, its data type is the property's, its alias is
+        // whatever alias the property is bound to (none, for a property no alias
+        // names), and it has existed since the asset materialised the property.
+        let time_series_id = asset.series_id(&property.id).unwrap_or_default().to_string();
         Ok(DescribeTimeSeriesOutput {
             asset_id: Some(asset.id.clone()),
             property_id: Some(property.id.clone()),

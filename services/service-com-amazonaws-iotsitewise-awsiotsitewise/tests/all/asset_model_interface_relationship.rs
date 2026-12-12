@@ -22,6 +22,12 @@
 //!   application resolved to, addressed by either `CustomID` form, re-applying
 //!   the same interface keeps the pairings it resolved, and a pair no
 //!   application related is a modelled not-found rather than an empty answer;
+//! * `DescribeAssetModel` reports the interfaces a model implements: one
+//!   `interfaceDetails` entry per application, naming the interface asset model,
+//!   and the member absent while no interface is applied;
+//! * only an asset model of the `INTERFACE` type can be applied as one, and both
+//!   that refusal and the absent-relationship one carry the wording the service
+//!   states those rules in;
 //! * applying an interface changes the applied-to model, so it carries a new
 //!   version and a transition back to `ACTIVE` that the clock owes.
 
@@ -963,4 +969,271 @@ async fn applying_an_interface_moves_the_applied_to_model_and_its_assets() {
         "case {case}: expected the asset to inherit the created property {created}, got {:?}",
         read_asset["assetProperties"]
     );
+}
+
+/// The message AWS refuses an interface applied to the wrong kind of model with.
+const TYPE_REQUIRED: &str = "Interface model must be type Interface";
+
+/// The message AWS states an absent interface relationship with.
+const NOT_ENFORCED: &str = "Interface is not enforced to the asset model";
+
+/// Apply `interface` to `asset_model`, matching the properties by name.
+async fn apply_by_name(
+    router: &MultiServiceRouter,
+    asset_model: &str,
+    interface: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "PUT",
+        &relationship_uri(asset_model, interface),
+        Some(json!({"propertyMappingConfiguration": {"matchByPropertyName": true}})),
+    )
+    .await
+}
+
+/// The `interfaceDetails` ids `DescribeAssetModel` reports for `asset_model`, and
+/// `None` when it reports the member absent.
+async fn interface_details(
+    router: &MultiServiceRouter,
+    case: &str,
+    asset_model: &str,
+) -> Option<Vec<String>> {
+    let body = describe_model(router, case, asset_model).await;
+    let details = body.get("interfaceDetails")?;
+    if details.is_null() {
+        return None;
+    }
+    let mut ids: Vec<String> = details
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: interfaceDetails is not a list in {body:?}"))
+        .iter()
+        .map(|detail| {
+            detail["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case}: an entry has no id in {body:?}"))
+                .to_string()
+        })
+        .collect();
+    ids.sort();
+    Some(ids)
+}
+
+#[tokio::test]
+async fn describe_asset_model_reports_one_interface_detail_per_applied_interface() {
+    let case = "interfaceDetails";
+    let router = router();
+    // Two interfaces, so the member spans none, one and several applications.
+    let first = model_with(&router, case, "FirstInterface", "INTERFACE", &["Temperature"]).await;
+    let second = model_with(&router, case, "SecondInterface", "INTERFACE", &["Pressure"]).await;
+    let asset_model = model_with(
+        &router,
+        case,
+        "AppliedTo",
+        "ASSET_MODEL",
+        &["Temperature", "Pressure", "Serial"],
+    )
+    .await;
+    // A second asset model, so an application to one is not reported by the other.
+    let bystander = model_with(&router, case, "Bystander", "ASSET_MODEL", &["Temperature"]).await;
+
+    assert_eq!(
+        interface_details(&router, case, &asset_model).await,
+        None,
+        "case {case}: a model no interface is applied to reports no interfaceDetails"
+    );
+
+    let mut expected: Vec<String> = Vec::new();
+    for (step, interface) in [("one interface", &first), ("a second interface", &second)] {
+        let (status, applied) = apply_by_name(&router, &asset_model, interface).await;
+        assert_eq!(
+            status, 202,
+            "case {case}/{step}: the application got {status} {applied:?}"
+        );
+        expected.push(interface.clone());
+        expected.sort();
+        // Reported straight away, and still reported once the transition the
+        // application owes has fallen due: an application is not part of the
+        // definition a version carries. The transition is waited for by looking
+        // again until the model has settled, so this holds on a host of any
+        // speed.
+        assert_eq!(
+            interface_details(&router, case, &asset_model).await,
+            Some(expected.clone()),
+            "case {case}/{step}: unexpected interfaceDetails"
+        );
+        let settled = crate::support::settled_asset_model_status(&router, &asset_model).await;
+        assert_eq!(
+            settled["state"].as_str(),
+            Some("ACTIVE"),
+            "case {case}/{step}: expected the owed transition to settle ACTIVE, got {settled}"
+        );
+        assert_eq!(
+            interface_details(&router, case, &asset_model).await,
+            Some(expected.clone()),
+            "case {case}/{step}: unexpected interfaceDetails after the owed transition"
+        );
+        assert_eq!(
+            interface_details(&router, case, &bystander).await,
+            None,
+            "case {case}/{step}: another model reports no interfaceDetails"
+        );
+        // An interface asset model implements no interface itself.
+        assert_eq!(
+            interface_details(&router, case, interface).await,
+            None,
+            "case {case}/{step}: the interface itself implements no interface"
+        );
+        // What the member reports is the APPLICATION, so the relationship it
+        // names reads back for every id it carries.
+        for applied_id in &expected {
+            let (status, read) = call(
+                &router,
+                "GET",
+                &relationship_uri(&asset_model, applied_id),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case}/{step}: the reported interface {applied_id} must be enforced, \
+                 got {status} {read:?}"
+            );
+        }
+    }
+
+    // Removing an application takes its entry with it, one at a time.
+    for (step, interface) in [
+        ("the first removed", &first),
+        ("the second removed", &second),
+    ] {
+        let (status, body) = call(
+            &router,
+            "DELETE",
+            &relationship_uri(&asset_model, interface),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case}/{step}: the removal got {status} {body:?}"
+        );
+        expected.retain(|id| id != interface);
+        let reported = interface_details(&router, case, &asset_model).await;
+        let wanted = (!expected.is_empty()).then(|| expected.clone());
+        assert_eq!(
+            reported, wanted,
+            "case {case}/{step}: unexpected interfaceDetails"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_an_interface_asset_model_can_be_applied_as_an_interface() {
+    let case = "the interface type rule";
+    let router = router();
+    let component =
+        model_with(&router, case, "Component", "COMPONENT_MODEL", &["Temperature"]).await;
+    let plain = model_with(&router, case, "Plain", "ASSET_MODEL", &["Temperature"]).await;
+    // A model created with no `assetModelType` at all is an `ASSET_MODEL` too.
+    let defaulted = create_model(
+        &router,
+        case,
+        json!({
+            "assetModelName": "Defaulted",
+            "assetModelProperties": [property("Temperature")],
+        }),
+    )
+    .await;
+    let asset_model = model_with(&router, case, "AppliedTo", "ASSET_MODEL", &["Temperature"]).await;
+
+    // Every kind of model that is not an INTERFACE, refused in the one wording
+    // the type rule is stated in — which names no model, because the rule is
+    // about the type.
+    for (step, interface) in [
+        ("a component model", &component),
+        ("a plain asset model", &plain),
+        ("an asset model created without a type", &defaulted),
+    ] {
+        let (status, body) = apply_by_name(&router, &asset_model, interface).await;
+        assert_eq!(
+            status, 400,
+            "case {case}/{step}: expected 400, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidRequestException",
+            "case {case}/{step}: unexpected error code in {body:?}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(TYPE_REQUIRED),
+            "case {case}/{step}: unexpected message in {body:?}"
+        );
+        // The refusal related nothing, so reading the pair back states that the
+        // interface is not enforced, in the one wording that absence has.
+        let (status, read) = call(
+            &router,
+            "GET",
+            &relationship_uri(&asset_model, interface),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {case}/{step}: expected 404, got {status} {read:?}"
+        );
+        assert_eq!(
+            error_code(&read),
+            "ResourceNotFoundException",
+            "case {case}/{step}: unexpected error code in {read:?}"
+        );
+        assert_eq!(
+            read["message"].as_str(),
+            Some(NOT_ENFORCED),
+            "case {case}/{step}: unexpected message in {read:?}"
+        );
+        assert_eq!(
+            interface_details(&router, case, &asset_model).await,
+            None,
+            "case {case}/{step}: a refused application is not reported"
+        );
+    }
+
+    // The same absence, for a pair an application related and a delete removed.
+    let interface = model_with(&router, case, "Interface", "INTERFACE", &["Temperature"]).await;
+    let (status, applied) = apply_by_name(&router, &asset_model, &interface).await;
+    assert_eq!(
+        status, 202,
+        "case {case}: the application got {status} {applied:?}"
+    );
+    let (status, removed) = call(
+        &router,
+        "DELETE",
+        &relationship_uri(&asset_model, &interface),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case}: the removal got {status} {removed:?}"
+    );
+    for (step, method) in [("the read", "GET"), ("a second removal", "DELETE")] {
+        let (status, body) = call(
+            &router,
+            method,
+            &relationship_uri(&asset_model, &interface),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {case}/{step}: expected 404, got {status} {body:?}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(NOT_ENFORCED),
+            "case {case}/{step}: unexpected message in {body:?}"
+        );
+    }
 }
