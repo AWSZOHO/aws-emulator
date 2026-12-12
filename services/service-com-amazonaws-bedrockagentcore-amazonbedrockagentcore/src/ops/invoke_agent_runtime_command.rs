@@ -111,7 +111,7 @@ pub enum InvokeAgentRuntimeCommandErrorModeled {
     RuntimeClientError(RuntimeClientError),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// The `InvokeAgentRuntimeCommandStreamOutput` member every event of a served command is
@@ -151,13 +151,31 @@ const MAX_HONOURED_WAIT: Duration = Duration::from_secs(5);
 ///
 /// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source:
 /// `smithy_query(query="shape", shape="ValidationExceptionReason")`), which is the
-/// member-level failure the case here is.
+/// member-level failure the case here is: the request walk's own reading of a member is what
+/// found the fault, so the body carries the classification with it
+/// ([`ValidationRefusal::Field`]).
 fn validation(message: impl Into<String>) -> InvokeAgentRuntimeCommandErrorModeled {
-    InvokeAgentRuntimeCommandErrorModeled::ValidationException(ValidationException {
-        message: message.into(),
-        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
-        field_list: None,
-    })
+    InvokeAgentRuntimeCommandErrorModeled::ValidationException(ValidationRefusal::Field(
+        ValidationException {
+            message: message.into(),
+            reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+            field_list: None,
+        },
+    ))
+}
+
+/// This operation's modelled 400 `ValidationException` for a request whose `agentRuntimeArn`
+/// label and `accountId` cannot together address a runtime.
+///
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]), for the reason
+/// `InvokeAgentRuntime`'s own counterpart states: `agentRuntimeArn` targets a plain `String`
+/// and `accountId` its own `@pattern`, so the request walk found every member well formed and
+/// what the label addresses is decided after it, from the two members together — leaving no
+/// member-level failure for `reason` to classify or for `fieldList` to name.
+fn target_refusal(message: &str) -> InvokeAgentRuntimeCommandErrorModeled {
+    InvokeAgentRuntimeCommandErrorModeled::ValidationException(ValidationRefusal::unclassified(
+        message,
+    ))
 }
 
 /// How this service states the refusal of a request this operation read itself.
@@ -239,13 +257,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
             &input.agent_runtime_arn,
             input.account_id.as_deref(),
         ) {
-            return Err(InvokeAgentRuntimeCommandErrorModeled::ValidationException(
-                ValidationException {
-                    message: message.to_string(),
-                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: None,
-                },
-            ));
+            return Err(target_refusal(message));
         }
 
         // The endpoint this command is addressed to, read off the component that owns agent

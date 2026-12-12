@@ -232,7 +232,7 @@ pub enum InvokeAgentRuntimeErrorModeled {
     RuntimeClientError(RuntimeClientError),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -273,6 +273,19 @@ impl<Eng> InvokeAgentRuntime<Eng> {
             runs: Arc::new(::tokio::sync::Semaphore::new(MAX_CONCURRENT_INVOCATIONS)),
         }
     }
+}
+
+/// This operation's modelled 400 `ValidationException` for a request whose `agentRuntimeArn`
+/// label and `accountId` cannot together address a runtime.
+///
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]): `agentRuntimeArn`
+/// targets a plain `String` and `accountId` its own `@pattern`, so the request walk found
+/// every member of this request well formed — what the label addresses is decided HERE, after
+/// it, from the two members together — and there is therefore no member-level failure for
+/// `reason` to classify or for `fieldList` to name. A refusal a member IS at fault for keeps
+/// the classification ([`ValidationRefusal::Field`]).
+fn target_refusal(message: &str) -> InvokeAgentRuntimeErrorModeled {
+    InvokeAgentRuntimeErrorModeled::ValidationException(ValidationRefusal::unclassified(message))
 }
 
 /// This operation's modelled 424 `RuntimeClientError`: the deployment an invocation
@@ -322,14 +335,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.agent_runtime_arn,
             input.account_id.as_deref(),
         ) {
-            return Err(
-                InvokeAgentRuntimeErrorModeled::ValidationException(ValidationException {
-                    message: message.to_string(),
-                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: None,
-                })
-                .into(),
-            );
+            return Err(target_refusal(message).into());
         }
 
         // The endpoint this invocation is addressed to, read off the component that owns

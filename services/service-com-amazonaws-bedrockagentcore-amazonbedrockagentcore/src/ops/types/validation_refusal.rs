@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The payload of this service's modelled 400 `ValidationException`, for the two
-//! operations that answer it in both of its shapes.
+//! The payload of this service's modelled 400 `ValidationException`, for the operations
+//! that answer it in both of its shapes.
 //!
 //! WHY THIS MODULE EXISTS. `ValidationException` carries `message`, `reason` and
 //! `fieldList` (`smithy_query(query="shape", shape="ValidationException",
 //! model_path="services/service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore/\
 //! smithy-model/com-amazonaws-bedrockagentcore-amazonbedrockagentcore.json")`). `reason`
 //! classifies which request MEMBER failed its constraints and `fieldList` names those
-//! members, so a refusal no request member is at fault for — the session the call
-//! addresses is in a state that no longer permits it, or the invoked tool was given
-//! arguments its own rules do not admit — has nothing to put in either and carries
-//! `message` alone, while a refusal a member IS at fault for carries the classification
-//! with it. The derived struct's `reason` is not an `Option`, so the derived serializer
-//! always writes it; this enum is what lets one operation answer both bodies with the same
-//! modelled shape id, status and error code.
+//! members, so a refusal no request member is at fault for — one decided after the request
+//! walk has already found every member well formed: the resource the call addresses is in a
+//! state that no longer permits it, the invoked tool was given arguments its own rules do not
+//! admit, or members that are each well formed do not together address anything — has nothing
+//! to put in either and carries `message` alone, while a refusal a member IS at fault for
+//! carries the classification with it. The derived struct's `reason` is not an `Option`, so
+//! the derived serializer always writes it; this enum is what lets one operation answer both
+//! bodies with the same modelled shape id, status and error code.
 //!
 //! Hand-authored and in its own module rather than in `types/shared_types.rs`: it is not
 //! rendered from the model, and a generated types file is rewritten by the next model
@@ -51,18 +52,18 @@ pub enum ValidationRefusal {
     /// member, with `reason` classifying the member-level failure.
     Field(ValidationException),
     /// A refusal NO modelled request member is at fault for — the state of the resource
-    /// the request addresses, or the arguments the invoked tool was given — carrying
-    /// `message` alone, since there is nothing for `reason` to classify or for `fieldList`
-    /// to name.
+    /// the request addresses, the arguments the invoked tool was given, or a requirement
+    /// that holds between members rather than on one — carrying `message` alone, since
+    /// there is nothing for `reason` to classify or for `fieldList` to name.
     Unclassified(String),
 }
 
 impl ValidationRefusal {
     /// A refusal NO modelled request member is at fault for, carrying `message` alone: the
-    /// state of the resource the request addresses, or the arguments the invoked tool was
-    /// given. Both are decided after the request walk has already found every member of the
-    /// request well formed, so there is nothing for `reason` to classify or for `fieldList`
-    /// to name.
+    /// state of the resource the request addresses, the arguments the invoked tool was
+    /// given, or a requirement that holds between members rather than on any one of them.
+    /// Each is decided after the request walk has already found every member of the request
+    /// well formed, so there is nothing for `reason` to classify or for `fieldList` to name.
     pub fn unclassified(message: impl Into<String>) -> Self {
         Self::Unclassified(message.into())
     }
