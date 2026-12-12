@@ -1,0 +1,45 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: codebuild__ecr__ecs__elbv2__logs.cicdchain-alb-body-tracks-the-latest-codebuild-image codebuild__ecr__ecs__elbv2__logs.cicdchain-unhealthy-build-rollout-rejected-and-old-bytes-still-served
+Issue-Key: codebuild__ecr__ecs__elbv2__logs.cicdchain-alb-body-tracks-the-latest-codebuild-image|_poll_until#2|Timeout|time.sleep(interval_s)
+Issue-Key: codebuild__ecr__ecs__elbv2__logs.cicdchain-unhealthy-build-rollout-rejected-and-old-bytes-still-served|_poll_until#2|Timeout|time.sleep(interval_s)
+Issue-Finder-Service: com.amazonaws.codebuild#CodeBuild_20161006
+Issue-Trace-Services: com.amazonaws.cloudwatchlogs#Logs_20140328 com.amazonaws.codebuild#CodeBuild_20161006 com.amazonaws.ecr#AmazonEC2ContainerRegistry_V20150921 com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113 com.amazonaws.elasticloadbalancingv2#ElasticLoadBalancing_v10
+Issue-Commit: b006873fce845f6fbc5b88a639e851f365f8a4f5
+
+# codebuild__ecr__ecs__elbv2__logs: both container CI/CD-chain checks reach no verdict — the CodeBuild→ECR→ECS→ALB rollout produces no observable step inside the 60s budget (no longer the published-DNSName refusal)
+
+> _Note: this issue was identified against the code base at commit `b006873fce845f6fbc5b88a639e851f365f8a4f5`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeServices
+
+## Description
+Cause 1 of 1: the whole CodeBuild→ECR→ECS→ALB chain never produces an observable step, so both container-chain checks are killed at the harness's 60 s budget with no build outcome, no image digest, no RUNNING task, no target health and no served body ever read back. Failing checks: codebuild__ecr__ecs__elbv2__logs.cicdchain-alb-body-tracks-the-latest-codebuild-image, codebuild__ecr__ecs__elbv2__logs.cicdchain-unhealthy-build-rollout-rejected-and-old-bytes-still-served.
+
+Note on already-filed neighbours: open issue 20261212T013800Z-codebuild-ecr-ecs-elbv2-logs-reopens-the-ci.md carries these two check ids but is keyed on a different, now-absent failure (simparity.published.PublishedUrlRejected raised by _http_get on the ALB's .elb.localhost:<port> DNSName); the checks no longer get that far — they now stall and are killed with no exception at all. Open issue 20261105T082918Z-codebuild-ecr-ecs-elbv2-logs-the-circuit-breaker.md is the same family but scoped to the circuit-breaker verdict only. The no-verdict condition itself was previously claimed fixed by 20261206T232043Z-codebuild-ecr-ecs-elbv2-logs-both-ci-cd.md, 20261208T173735Z-codebuild-ecr-ecs-elbv2-logs-the-codebuild-ecr--r2.md and 20261211T081535Z-codebuild-ecr-ecs-elbv2-logs-the-unhealthy-rollout.md; it is observed again, and the stall is not an error code, so this is reported as the current divergence rather than a reopened refusal.
+
+AWS: each link of this chain settles, and it does so by advancing an observable field that a poller can read within seconds, not minutes, in a fresh account: codebuild.StartBuild returns a build id and BatchGetBuilds reports buildStatus leaving IN_PROGRESS for a terminal SUCCEEDED/FAILED/FAULT; ecr.DescribeImages/BatchGetImage reports a sha256: imageDigest and a non-zero imageSizeInBytes for the pushed tag; ecs.RegisterTaskDefinition returns an incrementing revision, CreateService/ListTasks/DescribeTasks report a task reaching lastStatus RUNNING with an awsvpc privateIPv4Address, elbv2.DescribeTargetHealth reports that address healthy, and a GET to LoadBalancer.DNSName answers 200 with the bytes the deployed image serves. Smithy (com.amazonaws.ecs): Deployment.rolloutState -> DeploymentRolloutState enum values COMPLETED | FAILED | IN_PROGRESS — "When a service deployment is started, it begins in an IN_PROGRESS state. When the service reaches a steady state, the deployment transitions to a COMPLETED state. If the service fails to reach a steady state and circuit breaker is turned on, the deployment transitions to a FAILED state", with Deployment.rolloutStateReason describing it. So a rolling update must end in exactly one of COMPLETED (roll-forward) or FAILED (circuit-breaker rollback), never remain pending indefinitely.
+Emulator: neither check reaches any of those observations. Both end as 'Check timed out after 60.0s' with no AWS error, no non-2xx and no assertion — the chain is stuck at whichever link never advances (build never leaving IN_PROGRESS, no pushed image, no task reaching RUNNING, no target becoming healthy, or the deployment never leaving IN_PROGRESS), and the harness kills the check before any of the subsequent assertions are evaluated.
+Why: a client cannot use the emulator for any container delivery flow. Build → push → deploy → serve is the only way to confirm what was shipped, and here it has no terminal state at all: a successful roll-forward, a circuit-breaker rollback and a hung deployment are indistinguishable, so both the happy path and the rejection negative control silently never conclude. Polling clients and CI gates hang instead of succeeding or failing.
+Fix: the links that must advance state in bounded time — the codebuild build runner/state machine that drives buildStatus to a terminal value, the ECR image push path that must materialize a digest for the pushed tag, the ECS service scheduler that places awsvpc tasks and drives Deployment.rolloutState/rolloutStateReason to COMPLETED or FAILED, and the ELBv2 target-registration/health evaluation plus the listener data plane that must answer on the published DNSName.
+Traces: codebuild__ecr__ecs__elbv2__logs.cicdchain-alb-body-tracks-the-latest-codebuild-image (roll-forward: ALB body must track the latest built image), codebuild__ecr__ecs__elbv2__logs.cicdchain-unhealthy-build-rollout-rejected-and-old-bytes-still-served (rollback: circuit breaker must report rolloutState FAILED while the previous build's bytes keep being served).
+
+## Evidence
+[mismatch] codebuild__ecr__ecs__elbv2__logs.cicdchain-alb-body-tracks-the-latest-codebuild-image
+Actual: Check timed out after 60.0s — no exception, no AWS error code, no HTTP status; no build terminal status, image digest, RUNNING task, healthy target or served body was ever observed.
+Expected (AWS): BatchGetBuilds reports buildStatus=SUCCEEDED; DescribeImages reports a sha256:... digest with imageSizeInBytes>0; the service reports 1 RUNNING task with a VPC-internal privateIPv4Address; DescribeTargetHealth reports that address 'healthy'; GET http://<DNSName>/ answers 200 with the marker the build baked in; after a second build is deployed by digest, the PRIMARY deployment reports rolloutState=COMPLETED on the new revision.
+
+[mismatch] codebuild__ecr__ecs__elbv2__logs.cicdchain-unhealthy-build-rollout-rejected-and-old-bytes-still-served
+Actual: Check timed out after 60.0s — same stall, no observable step.
+Expected (AWS): after UpdateService onto the unhealthy revision, the deployment for that revision reports rolloutState=FAILED with the circuit-breaker rolloutStateReason, its tasks appear STOPPED, no task of that revision ever reaches 'healthy' in the target group, and the ALB keeps answering 200 with the previous build's body.
+
+Contrast with the previously filed signature: these two checks used to fail fast with simparity.published.PublishedUrlRejected on the ALB's published DNSName (open issue 20261212T013800Z-...-reopens-the-ci.md). That refusal no longer occurs; the checks now consume the entire budget without reaching any step. Build ids, image digests, task IPs, generated names and ports are per-run values; the defect is that no link of the chain reaches a terminal/observable state at all.
+
+## Steps to Reproduce
+1. ecr.CreateRepository; logs.CreateLogGroup x2; iam.CreateRole for codebuild.amazonaws.com and ecs-tasks.amazonaws.com.
+2. codebuild.CreateProject with a privileged Linux image and a buildspec that builds a container serving a build-specific marker body, then docker-pushes it to the repository; codebuild.StartBuild.
+3. Poll BatchGetBuilds for a terminal buildStatus. Observed: the chain never advances — the check is killed at its 60 s budget before any terminal build status, pushed-image digest, RUNNING ECS task, healthy ELBv2 target or ALB response is observed.
+4. Intended continuation: ecs.RegisterTaskDefinition pinning repositoryUri@<digest>; create a VPC/subnets/security groups, elbv2.CreateTargetGroup (TargetType=ip), CreateLoadBalancer (Type=application), CreateListener HTTP:80 forward; ecs.CreateService (Fargate, awsvpc, loadBalancers wired, circuit breaker with rollback).
+5. Assert the ALB serves the deployed build's body and, after UpdateService onto a second revision, DescribeServices reports the PRIMARY deployment rolloutState=COMPLETED on that revision; for the negative control, UpdateService onto an image that fails the health check and assert rolloutState=FAILED with the circuit-breaker reason while the ALB still serves the previous body.
