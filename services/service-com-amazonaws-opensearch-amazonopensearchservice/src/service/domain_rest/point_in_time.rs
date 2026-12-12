@@ -24,9 +24,9 @@ pub(super) const PIT: &str = "pit";
 const PIT_ID: &str = "id";
 const KEEP_ALIVE: &str = "keep_alive";
 
-/// The member the open answers the reader's id under, and the member a close names the
-/// readers it closes under.
-const PIT_ID_MEMBER: &str = "pit_id";
+/// The member the open answers the reader's id under, the member a close names the
+/// readers it closes under, and the member a search answered FROM a reader echoes it under.
+pub(super) const PIT_ID_MEMBER: &str = "pit_id";
 
 /// The engine's error type for a reader no open context answers.
 const SEARCH_CONTEXT_MISSING_EXCEPTION: &str = "search_context_missing_exception";

@@ -129,3 +129,83 @@ Per-run values (domain names, package ids, endpoint ids, MaintenanceId, document
 7. Cause 6 (maintenance): StartDomainMaintenance(Action=RESTART_SEARCH_PROCESS, NodeId from DescribeDomainNodes) and poll GetDomainMaintenanceStatus only — it must reach the terminal status (`SUCCESS`) on the next read, and ListDomainMaintenances must show the same MaintenanceId with that status. Re-replay opensearch.domain-maintenance-lifecycle.
 8. Cause 7 (upgrade): GetCompatibleVersions, CreateDomain at the source version, UpgradeDomain to the target, then poll GetUpgradeStatus only — it must reach UpgradeStep=UPGRADE with StepStatus SUCCEEDED (or SUCCEEDED_WITH_ISSUES) and carry UpgradeName; GetUpgradeHistory must hold an entry with a terminal UpgradeStatus and a non-empty StepsList; DescribeDomain must then report the target EngineVersion. Re-replay opensearch.upgrade-domain-server-managed-progress-tracking.
 9. A fix is confirmed only when all eleven checks in trace_ids replay clean; closing on one cause (e.g. the index-template error type) leaves the other six unexercised.
+
+## Resolution
+
+Cause 1 — FIXED. A point-in-time reader is now a FROZEN VIEW rather than a set of ids resolved
+against the live index: the open takes the documents a search of the named indexes saw at that
+instant BY VALUE (`state::point_in_time::FrozenDocument`), and a search carrying a `pit` is
+answered from that view instead of from `Index::searchable()` filtered by membership
+(`service/domain_rest/scan.rs`). So a document the live index deletes or writes another revision
+of after the open is still the document every page of that reader's walk answers, at the revision
+and `_version` it was frozen at, while a document written after the open is in no page — the walk
+of an index holding N documents at open time pages exactly those N, in the order's own order, and
+ends with one empty page. The scoring corpus of such a search is the frozen view too, and every
+page now echoes the reader it was answered from (`pit_id`), which the recorded client reads off
+each page. What one reader may cost this process is bounded by bytes as well as by documents
+(`MAX_FROZEN_BYTES` beside `MAX_FROZEN_DOCUMENTS`, over `READER_QUOTA` readers), because a view
+held by value is a copy. `tests/all/point_in_time_frozen_view.rs` pins the rule over what the live
+index takes after the open (one document deleted, a whole page deleted, every document deleted,
+documents overwritten, documents written, and all three interleaved) and over WHEN it takes it
+(before the walk and between two of its pages).
+
+Cause 2 — FIXED. The not-found class the data plane answers is about the KIND of resource the path
+addresses: a template path addresses a registered template, so a name the cluster holds no
+template under is answered 404 under the engine's `resource_not_found_exception` — at the top
+level and in `root_cause` — with the reason unchanged, which is the class the component-template
+API of the same surface already answered. The missing-INDEX class stays what a path addressing an
+index answers. `tests/all/template_not_found_class.rs` pins both halves over the composable, the
+legacy and the component form, over the read and the delete, over the shapes a template name
+takes, and over a name that was written and then removed.
+
+Cause 3 — the refusal it grades is FIXED; the chained-wait budget of its other three checks is
+declined with Causes 4-7 below. The service applies ONE change to a domain's package associations
+at a time, and that condition is about the DOMAIN: `Store::plan_package_association` now judges
+it before anything about the single association the call names, as `plan_package_dissociation`
+already did, so a client racing two calls against a change still in flight is told a concurrent
+operation is in progress — whichever package it names and whatever state that package's own
+association is in — instead of being told the package is already in the state it asked for, which
+it would read as nothing to do. `tests/all/package_change_serialization.rs` pins the order over
+both associate and both dissociate operations, over the package whose change is in flight and
+another package of the account, and over a change being put in place and one being removed, with
+the settled contrast (a repeat once nothing is in flight is the one refused for asking for no
+change). The one existing row that pinned the old order
+(`package_association_state.rs`, "the association still being made") now states the sentence the
+recording shows.
+
+Causes 4, 5, 6, 7 and the three remaining Cause 3 checks — DECLINED, no code change: what these
+checks hit is their own 60 s cap, not a divergent answer. Every call in them is served (HTTP 200)
+and each dies inside `time.sleep` in its own poll loop. This control plane answers a resource it
+has work in flight on in the non-terminal status the model publishes for it — `Processing` is
+documented "True if OpenSearch Service is processing configuration changes. False if the
+configuration is active", and `DomainProcessingStatusType` publishes `Creating`, `PackageStatus`
+`COPYING`, `DomainPackageStatus` `ASSOCIATING`/`DISSOCIATING`, `VpcEndpointStatus`
+`CREATING`/`UPDATING` — and the resource rests there until the ONE span the clock owes that work
+has passed, with every read materialising what was already owed and nothing sleeping. That rule is
+already pinned by `tests/all/clock_owed_readiness.rs` (+ its `chained_client_waits.rs` child),
+`readiness_on_the_next_call.rs`, `provisioning_is_observable_after_a_create.rs`,
+`maintenance_walk_observability.rs` and `waiter_poll_gap_cost.rs`, which bounds the cost at at
+most ONE of a waiting client's poll gaps; and the span is deliberately not zero because the
+recorded refusals keyed on that state are reachable only while it exists (the 424 node census of a
+cluster that is not up, "A change/update is in progress. Please wait for it to complete before
+requesting another change.", `UpdateIndex`'s 424, a data-source attachment resting `PENDING`) —
+which is what 20261130T090955Z and 20261130T024358Z were filed and fixed for. Each of these nine
+checks budgets less than two of its own intervals for the chain it waits on
+(disabled-operation-gating 30 s + 30 s; the service-software rollback 20 s for the domain plus 40 s
+it spends unconditionally on three `ServiceSoftwareOptions` reads 20 s apart; update-vpc-endpoint
+30 s + 15 s + 15 s; domain-maintenance-lifecycle 30 s + 30 s; upgrade-domain 30 s + 30 s for two
+quiescent domain polls; the package flows 30 s + 15 s + 15 s + 15 s), so the only emulator
+behaviour that makes them fit is a resource reported settled on the first read after the call that
+started it — a zero-length window, which the documented meaning of `Processing` contradicts and
+which removes the transient statuses and refusals above. What those checks exist to grade is
+implemented and pinned independently of their budget: the cross-VPC `UpdateVpcEndpoint`
+`ValidationException` with the stored placement and status unchanged
+(`core/router/tests/all/opensearch_vpc_endpoint_vpc_membership.rs`), the maintenance walk reaching
+`SUCCESS` in both reads (`domain_maintenance.rs`, `recorded_maintenance_client_sequence.rs`), the
+upgrade reaching `UpgradeStep=UPGRADE` with `UpgradeName`, a non-empty `StepsList` and the target
+`EngineVersion` (`upgrade_status.rs`, `upgrade_history.rs`, `upgrade_walk_observability.rs`,
+`fresh_domain_readiness_and_upgrade.rs`), `RollbackServiceSoftwareUpdate` answering 200 with
+`RollbackAvailable` false and the release unchanged (`service_software_rollback.rs`), the
+maintenance eligibility `ResourceNotFoundException` and the empty listing
+(`domain_maintenance.rs`), and the package/association statuses with the in-use
+`DISSOCIATION_FAILED` path (`package_dependency_lifecycle.rs`).

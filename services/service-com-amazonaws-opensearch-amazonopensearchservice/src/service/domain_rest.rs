@@ -4473,25 +4473,35 @@ fn template_request(
                         { "name": name, "index_template": template.definition }
                     ]
                 })),
-                None => error(
-                    404,
-                    ingest::INDEX_NOT_FOUND_EXCEPTION,
-                    &format!("index_template [{name}] missing"),
-                ),
+                None => template_missing(name),
             }
         }),
         "DELETE" => guarded(domain, request, fgac::ACTION_PUT_TEMPLATE, |domain| {
             match domain.index_templates.remove(name) {
                 Some(_) => ok(&json!({ "acknowledged": true })),
-                None => error(
-                    404,
-                    ingest::INDEX_NOT_FOUND_EXCEPTION,
-                    &format!("index_template [{name}] missing"),
-                ),
+                None => template_missing(name),
             }
         }),
         _ => wrong_method(request, "PUT, POST, GET, DELETE"),
     }
+}
+
+/// The refusal a request that addresses an index template the cluster does not hold earns.
+///
+/// A template is NOT an index: the name the path carries addresses a registered template, so
+/// the engine answers the class it answers for any resource it holds no record of
+/// ([`RESOURCE_NOT_FOUND_EXCEPTION`]) — the same class the component-template API answers for
+/// a component it does not hold ([`component_templates`]) — rather than the class that
+/// reports a missing INDEX. A client branches on `error.type` to tell "this template is not
+/// registered" from "this index does not exist", so the two conditions cannot share one
+/// class. The reason states what is missing, with the template name taken from the request
+/// path as its only variable part.
+fn template_missing(name: &str) -> RtResponse {
+    error(
+        404,
+        RESOURCE_NOT_FOUND_EXCEPTION,
+        &format!("index_template [{name}] missing"),
+    )
 }
 
 /// Write the template the request carries: the patterns it applies to, its priority, and

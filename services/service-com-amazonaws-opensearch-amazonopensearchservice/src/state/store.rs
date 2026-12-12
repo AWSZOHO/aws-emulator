@@ -1162,15 +1162,34 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
             )));
         }
 
+        // The service runs one change to a domain's package associations at a time: a
+        // call made while another associate or dissociate on the SAME domain has not
+        // landed yet is refused rather than overtaking it. Once every change has
+        // landed, a package already on the domain is re-associated, which is what
+        // moves the domain onto a newer version of its content.
+        //
+        // Judged BEFORE anything about the one link the request names, in the same place
+        // the dissociate decision judges it ([`Self::plan_package_dissociation`]): the
+        // condition is about the DOMAIN, so which package the call happens to name — and
+        // whether that package's own association already is what the call asks for —
+        // cannot change the answer. A domain with a change still landing refuses every
+        // associate and dissociate alike, which is what a client racing two of them is
+        // told, and only once nothing is in flight does the set the domain holds decide
+        // the call.
+        if domain
+            .package_associations
+            .values()
+            .any(PackageAssociation::in_flight)
+        {
+            return Err(AssociationRefusal::Conflict(concurrent_package_operation()));
+        }
+
         // A request whose state the association ALREADY is asks for no change at all:
         // the package's content, at the version this call would put on the domain, under
-        // the terms this call states, is on that domain or on its way onto it. Judged
-        // before the domain's other work, because it is about the one association the
-        // request names rather than about the domain, and a repeat of a call that is
-        // still landing is the same repeat as one of a call that has landed. An
-        // association carrying an OLDER version of the package's content, or other
-        // terms, is not this state, which is what makes a second call the way a newer
-        // version of that content reaches the domain.
+        // the terms this call states, is on that domain. An association carrying an
+        // OLDER version of the package's content, or other terms, is not this state,
+        // which is what makes a second call the way a newer version of that content
+        // reaches the domain.
         if domain
             .package_associations
             .get(&request.package_id)
@@ -1179,19 +1198,6 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
             return Err(AssociationRefusal::Conflict(
                 package_already_in_desired_state(),
             ));
-        }
-
-        // The service runs one change to a domain's package associations at a time: a
-        // call made while another associate or dissociate on the SAME domain has not
-        // landed yet is refused rather than overtaking it. Once every change has
-        // landed, a package already on the domain is re-associated, which is what
-        // moves the domain onto a newer version of its content.
-        if domain
-            .package_associations
-            .values()
-            .any(PackageAssociation::in_flight)
-        {
-            return Err(AssociationRefusal::Conflict(concurrent_package_operation()));
         }
 
         for prerequisite in &request.prerequisite_package_ids {

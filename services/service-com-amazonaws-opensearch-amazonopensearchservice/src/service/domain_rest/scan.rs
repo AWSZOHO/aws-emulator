@@ -265,6 +265,15 @@ fn searched(
             "hits": hits,
         }),
     );
+    // A search answered FROM a point-in-time reader echoes that reader's id, which is how a
+    // client walking it reads the view its next page must name off the page it is holding —
+    // the same way a paged search reads the id of its context off the page before.
+    if let Some(reader) = asked.reader {
+        answer.insert(
+            point_in_time::PIT_ID_MEMBER.to_string(),
+            json!(reader.pit_id),
+        );
+    }
     // The summaries the request asked OVER those documents, reported beside them; a request
     // that asked for none carries no such section.
     if !aggregated.is_empty() {
@@ -646,12 +655,23 @@ pub(super) fn selected_documents(
             &budget,
             dls_selector(&visibility),
         )?;
+        // WHICH DOCUMENTS of this index the search reads: the ones a search of it sees now,
+        // or — where the request names a POINT-IN-TIME reader — the ones that reader FROZE,
+        // taken from the reader itself. A frozen view is a view of its own: a document the
+        // live index has since taken another revision of, or deleted outright, is still the
+        // document every page of that reader's walk answers, and one written after the open
+        // is in no page of it. That is what isolates a walk from concurrent writing
+        // ([`state::point_in_time`]).
+        let documents: Vec<state::Searchable<'_>> = match asked.reader {
+            Some(reader) => reader.searchable(&index.index_name).collect(),
+            None => index.searchable().collect(),
+        };
         // The corpus numbers the relevance of THIS index's documents is computed from, read
         // over the documents a search of it sees ([`scoring`]) — so a document's score is a
         // function of the index it is in, as the engine's own similarity is. A query whose
         // clauses all weigh every document alike reads no corpus at all.
         let scoring = asked.scored.then(|| {
-            scoring::Scoring::of(&select, &reading.terms, index.searchable(), asked.explain)
+            scoring::Scoring::of(&select, &reading.terms, documents.iter().copied(), asked.explain)
         }).flatten();
         // WHICH SHARDS of this index the search is sent to: the ones the `routing` values the
         // request names hash to, and every shard where it names none. A document on another
@@ -663,21 +683,12 @@ pub(super) fn selected_documents(
                 .map(|value| index.routed_shard(value))
                 .collect()
         });
-        for searchable in index.searchable() {
+        for searchable in documents {
             if routed.as_ref().is_some_and(|routed| {
                 !routed.contains(
                     &index.routed_shard(searchable.routing.unwrap_or(searchable.id)),
                 )
             }) {
-                continue;
-            }
-            // A search taken against a POINT IN TIME sees the documents that reader froze and
-            // no others: one written since is in no page of the walk, which is what isolates
-            // it from concurrent indexing.
-            if asked
-                .reader
-                .is_some_and(|reader| !reader.holds(&index.index_name, searchable.id))
-            {
                 continue;
             }
             let visible = (!visibility.fields.is_empty()).then(|| visibility.visible(searchable.source));

@@ -23,7 +23,11 @@
 //!   would put in place asks for no change and is refused with the modelled
 //!   `ConflictException`, while a request that WOULD change the association is served,
 //!   over five ways a second call can differ from the first — again through both
-//!   operations, which share the one decision;
+//!   operations, which share the one decision. WHICH `ConflictException` sentence such a
+//!   call meets is decided before the one association it names is looked at: a call made
+//!   while a change to the domain's associations has not landed meets the one change at a
+//!   time the service applies ([`super::package_change_serialization`]), and only once
+//!   nothing is in flight is a call refused for asking for the state the domain is in;
 //! * and a call that states other TERMS for that same version — other prerequisites, a
 //!   key store configuration the association did not have — changes the association too,
 //!   so it is served and the association carries the terms it stated, while the same
@@ -32,7 +36,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
+    concurrent_package_operation, DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
     PACKAGE_ALREADY_IN_DESIRED_STATE, PACKAGE_STATUS_AVAILABLE, PACKAGE_TYPE_TXT_DICTIONARY,
 };
 
@@ -242,7 +246,8 @@ async fn a_reference_path_is_reported_only_once_the_content_is_on_the_nodes() {
 enum Second {
     /// The identical call, made once the association is in place.
     InPlace,
-    /// The identical call, made while the first one is still being made.
+    /// The identical call, made while the first one is still being made — so the change
+    /// the first call started is still in flight on the domain when it arrives.
     StillBeingMade,
     /// The identical call, once a NEWER version of the package's content is available.
     NewerVersion,
@@ -252,10 +257,26 @@ enum Second {
     TakenOff,
 }
 
-/// Whether the row's second call asks for a state the domain is already in, which is
-/// what decides whether it is refused.
+/// Whether the row's second call is one the service has nothing to do for, which is what
+/// decides whether it is refused.
 fn is_a_repeat(second: Second) -> bool {
     matches!(second, Second::InPlace | Second::StillBeingMade)
+}
+
+/// The sentence the service states its refusal of the row's second call with.
+///
+/// Both are the modelled `ConflictException`, and which of the two a call meets is decided
+/// by the DOMAIN before the one association the call names is looked at: a call that arrives
+/// while a change to the domain's associations has not landed is refused for that change,
+/// whichever package it names and whatever state that package's association is in, and only a
+/// call arriving when nothing is in flight is refused for asking for the state the domain is
+/// already in. [`super::package_change_serialization`] pins that order over every call that
+/// changes an association.
+fn refused_with(second: Second) -> String {
+    match second {
+        Second::StillBeingMade => concurrent_package_operation().message.unwrap_or_default(),
+        _ => PACKAGE_ALREADY_IN_DESIRED_STATE.to_string(),
+    }
 }
 
 /// Put the package's content one version further on, the way the operation that imports
@@ -371,8 +392,9 @@ async fn an_association_the_domain_already_holds_is_refused_and_one_that_changes
                 );
                 assert_eq!(
                     string_member(&again.body, "message", &case),
-                    PACKAGE_ALREADY_IN_DESIRED_STATE,
-                    "case {case}: expected the service's already-in-state sentence, got {:?}",
+                    refused_with(second),
+                    "case {case}: expected the service's own sentence for the condition the \
+                     call met, got {:?}",
                     again.body
                 );
                 // A refused request changes nothing: the version the domain holds is
