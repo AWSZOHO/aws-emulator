@@ -76,6 +76,12 @@ pub use remote_source_action_jobs::*;
 mod launch_configuration_defaults;
 pub use launch_configuration_defaults::*;
 
+/// The SOURCE SERVER POST-MIGRATION CUSTOM ACTION concern: the actions
+/// `PutSourceServerAction` writes onto a source server and `ListSourceServerActions`
+/// reports. Re-exported like every other part of this state.
+mod source_server_actions;
+pub use source_server_actions::*;
+
 /// The NETWORK MIGRATION INSIGHT concern: the insights the network-migration pipeline's
 /// producers record against a definition, which `ListNetworkMigrationInsights` reports.
 /// Re-exported like every other part of this state.
@@ -1225,6 +1231,12 @@ pub struct SourceServer {
     /// wrote them; a server nothing has written them for is launched under the
     /// service's own ([`LaunchConfigurationDefaults`]).
     pub launch_configuration_defaults: Option<LaunchConfigurationDefaults>,
+    /// The post-migration custom actions this server runs, by `actionID` — what
+    /// `PutSourceServerAction` writes and `ListSourceServerActions` reports. Keyed by
+    /// the id within the server, so a write under an id the server holds replaces that
+    /// action rather than adding a second one under the same id. Bounded by
+    /// [`SOURCE_SERVER_ACTION_QUOTA`].
+    pub post_migration_actions: BTreeMap<String, SourceServerActionRecord>,
 }
 
 impl SourceServer {

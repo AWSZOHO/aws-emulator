@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutSourceServerAction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutSourceServerAction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutSourceServerAction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes ONE post-migration custom action onto a source server of the account the
+//! request acts on, and answers the action the store now holds. The `actionID`
+//! identifies the action within that source server, so a write under an id the server
+//! already holds replaces that record rather than adding a second one under the same id;
+//! a `sourceServerID` the account holds no record of is the modelled
+//! `ResourceNotFoundException`, and an account this service is not initialized for is
+//! the modelled `UninitializedAccountException`.
 //!
 //! ## Shape of an operation
 //!
@@ -133,13 +132,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `PutSourceServerActionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#PutSourceServerAction")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#PutSourceServerAction",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum PutSourceServerActionErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -193,18 +199,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutSourceServerAction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutSourceServerActionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutSourceServerAction"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PutSourceServerActionErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // The action is written on a source server of the account the request named, or
+        // of the account it was signed for when it named none.
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of every per-resource check: the modelled
+        // field constraints were already refused at the boundary, so a well-formed
+        // request on an uninitialized account is refused here and nowhere else.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.source_server_id,
+                "refused: UninitializedAccountException",
+            );
+            return Err(
+                PutSourceServerActionErrorModeled::UninitializedAccountException(
+                    crate::state::uninitialized_account(),
+                )
+                .into(),
+            );
+        }
+
+        // What the request supplied, and nothing else: a member it omitted is stored as
+        // the absence it arrived as, so the action a later read reports is the action
+        // that was written.
+        let action = crate::state::SourceServerActionRecord {
+            action_id: input.action_id.clone(),
+            action_name: input.action_name.clone(),
+            document_identifier: input.document_identifier.clone(),
+            order: input.order,
+            document_version: input.document_version.clone(),
+            active: input.active,
+            timeout_seconds: input.timeout_seconds,
+            must_succeed_for_cutover: input.must_succeed_for_cutover,
+            // Stored sorted, so the entries a read reports are in one stable order.
+            parameters: input
+                .parameters
+                .clone()
+                .map(|parameters| parameters.into_iter().collect()),
+            external_parameters: input
+                .external_parameters
+                .clone()
+                .map(|parameters| parameters.into_iter().collect()),
+            description: input.description.clone(),
+            category: input.category.clone(),
+        };
+
+        // The server lookup, the bound and the write happen in the store's own method,
+        // under this one lock, so a success is reported only for a record the store
+        // holds.
+        match store.put_source_server_action(&account, &input.source_server_id, action) {
+            crate::state::SourceServerActionWrite::NoSuchSourceServer => {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &input.source_server_id,
+                    "refused: ResourceNotFoundException",
+                );
+                Err(PutSourceServerActionErrorModeled::ResourceNotFoundException(
+                    crate::state::source_server_not_found(&input.source_server_id),
+                )
+                .into())
+            }
+            crate::state::SourceServerActionWrite::SourceServerFull => {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &input.source_server_id,
+                    "refused: ValidationException",
+                );
+                Err(PutSourceServerActionErrorModeled::ValidationException(
+                    crate::state::source_server_action_quota_exceeded(),
+                )
+                .into())
+            }
+            crate::state::SourceServerActionWrite::Stored(stored) => {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &input.source_server_id,
+                    "wrote source server action",
+                );
+                Ok(stored.to_shape())
+            }
+        }
     }
 }

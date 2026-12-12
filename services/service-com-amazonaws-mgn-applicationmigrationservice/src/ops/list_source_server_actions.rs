@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSourceServerActions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSourceServerActions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSourceServerActions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the post-migration custom actions one source server of the account the
+//! request acts on holds, in the order they run, a page at a time. A `sourceServerID`
+//! the account holds no record of is the modelled `ResourceNotFoundException`, and an
+//! account this service is not initialized for is the modelled
+//! `UninitializedAccountException`.
 //!
 //! ## Shape of an operation
 //!
@@ -90,11 +87,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `ListSourceServerActionsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#ListSourceServerActions")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#ListSourceServerActions",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListSourceServerActionsErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     UninitializedAccountException(UninitializedAccountException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -148,18 +152,120 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSourceServerActions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSourceServerActionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSourceServerActions"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListSourceServerActionsErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        let account = crate::state::account_key(input.account_id.as_deref());
+
+        // `nextToken` is this service's own cursor, and only a string this service
+        // issued is a token: the marker below plus the `actionID` the previous page
+        // ended on. A resume-after key rather than a positional offset, so the cursor
+        // keeps its meaning when the selection changes between pages.
+        let resume_after = match input.next_token.as_deref() {
+            None | Some("") => None,
+            Some(token) => Some(
+                token
+                    .strip_prefix(PAGE_TOKEN_PREFIX)
+                    .ok_or_else(unresumable_token)?,
+            ),
+        };
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            // The modelled `MaxResultsType` range is 1..1000, but the modelled
+            // `SourceServerActionDocuments` the page arrives in is bounded 0..100, so no
+            // page carries more than that however large a `maxResults` the request asks
+            // for.
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        let store = state.lock();
+        if !store.is_initialized(&account) {
+            return Err(
+                ListSourceServerActionsErrorModeled::UninitializedAccountException(
+                    crate::state::uninitialized_account(),
+                )
+                .into(),
+            );
+        }
+
+        // The actions of a source server this account does not hold are not this
+        // account's to read, so the id resolves to nothing exactly as it does on a write.
+        let held = store
+            .source_server_actions_of(&account, &input.source_server_id)
+            .ok_or_else(|| {
+                ListSourceServerActionsErrorModeled::ResourceNotFoundException(
+                    crate::state::source_server_not_found(&input.source_server_id),
+                )
+            })?;
+        let matching: Vec<&crate::state::SourceServerActionRecord> = held
+            .into_iter()
+            .filter(|action| matches_filters(action, input.filters.as_ref()))
+            .collect();
+        // The page starts after the action the token names. A token naming an action this
+        // selection does not hold cannot be resumed — it is a token for a selection that
+        // no longer exists — so it is refused rather than served as some other page.
+        let start = match resume_after {
+            None => 0usize,
+            Some(last_returned) => matching
+                .iter()
+                .position(|action| action.action_id == last_returned)
+                .map(|index| index.saturating_add(1))
+                .ok_or_else(unresumable_token)?,
+        };
+        let page: Vec<&crate::state::SourceServerActionRecord> =
+            matching.iter().copied().skip(start).take(page_size).collect();
+        // A token only when actions remain after this page, so a caller that follows
+        // tokens sees every action exactly once.
+        let next_token = if start.saturating_add(page.len()) < matching.len() {
+            page.last()
+                .map(|action| format!("{PAGE_TOKEN_PREFIX}{}", action.action_id))
+        } else {
+            None
+        };
+        let items: Vec<PutSourceServerActionOutput> =
+            page.iter().map(|action| action.to_shape()).collect();
+
+        Ok(ListSourceServerActionsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// The largest page this operation answers, and the page size used when the request
+/// names none: the modelled `SourceServerActionDocuments` the items arrive in is bounded
+/// 0..100.
+const MAX_PAGE_SIZE: i32 = 100;
+
+/// The marker every `nextToken` this operation issues carries, ahead of the `actionID`
+/// the page ended on, so a string the service never issued cannot be mistaken for a
+/// cursor.
+const PAGE_TOKEN_PREFIX: &str = "mgn-source-server-actions-";
+
+/// The refusal for a `nextToken` this operation cannot resume from: a string it never
+/// issued, or one whose anchor action the current selection no longer holds.
+/// `ListSourceServerActions` models no client-input error, so this is the service's own
+/// 400 `ValidationException`, worded in the one sentence this service refuses such a
+/// token with (`crate::state::VALIDATION_FAILED`), which quotes no part of the request.
+fn unresumable_token() -> ListSourceServerActionsError {
+    crate::scaffolded::Scaffolded::validation(crate::state::VALIDATION_FAILED)
+}
+
+/// Whether `action` satisfies every filter the request set. An absent filter, and a
+/// present-but-empty id list, select every action of the source server.
+fn matches_filters(
+    action: &crate::state::SourceServerActionRecord,
+    filters: Option<&SourceServerActionsRequestFilters>,
+) -> bool {
+    let Some(filters) = filters else {
+        return true;
+    };
+    if let Some(ids) = filters.action_i_ds.as_ref() {
+        if !ids.is_empty() && !ids.contains(&action.action_id) {
+            return false;
+        }
+    }
+    true
 }

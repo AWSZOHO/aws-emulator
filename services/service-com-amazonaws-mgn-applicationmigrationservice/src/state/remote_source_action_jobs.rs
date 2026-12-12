@@ -533,7 +533,14 @@ pub fn source_server_not_found(source_server_id: &str) -> ResourceNotFoundExcept
     resource_not_found(SOURCE_SERVER_RESOURCE_TYPE, source_server_id)
 }
 
-/// The `resourceType` a source-server refusal names: the modelled resource shape
-/// `com.amazonaws.mgn#SourceServerResource` without the `Resource` suffix, as the API
-/// spells the kind.
-const SOURCE_SERVER_RESOURCE_TYPE: &str = "SourceServer";
+/// The `resourceType` a source-server refusal names, and the spelling its SENTENCE
+/// carries — one value for both, as it is for every kind the API spells as one word.
+///
+/// RECORDED behaviour: the API spells this kind out in words wherever it talks about the
+/// resource (`smithy_query(query="doc",shape="DeleteSourceServer")`: "Deletes a single
+/// source server by ID"), and the recorded wire refuses an unheld `sourceServerID` with
+/// that spelling rather than with the modelled shape's `SourceServerResource` camel case:
+/// the recorded unowned-source-server refusal of `PutSourceServerAction` carries this
+/// spelling in `resourceType` AND in the sentence built from it, which is where the kind
+/// spelling here comes from.
+const SOURCE_SERVER_RESOURCE_TYPE: &str = "Source server";

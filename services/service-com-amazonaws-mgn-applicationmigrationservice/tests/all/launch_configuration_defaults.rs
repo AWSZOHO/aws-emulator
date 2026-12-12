@@ -385,7 +385,7 @@ async fn an_unknown_source_server_and_an_uninitialized_account_are_refused() {
             );
             assert_eq!(
                 answer["message"].as_str(),
-                Some(format!("SourceServer with Id: '{id}' was not found").as_str()),
+                Some(format!("Source server with Id: '{id}' was not found").as_str()),
                 "case {operation:?} on {id:?}: the refusal names the kind and the requested id, \
                  got {:?}",
                 answer["message"]
