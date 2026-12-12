@@ -413,6 +413,16 @@ pub struct ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// `@idempotencyToken` too — read and written through
     /// [`Self::remembered_channel_flow`] / [`Self::remember_channel_flow`].
     create_channel_flow_idempotency: IdempotencyLedger,
+    /// The same ledger for `ChannelFlowCallback`, keyed by the channel the callback was
+    /// addressed to and the `CallbackId` it carried — modelled `@idempotencyToken` as well.
+    ///
+    /// A callback APPLIES a processor's answer, so a replay of one must not apply it twice,
+    /// and a replay of a callback that DENIED a message has no message left to resolve: the
+    /// record is what answers either, and the fingerprint beside it is what tells a replay
+    /// from a different answer carried on the same token. Read and written through
+    /// [`Self::remembered_channel_flow_callback`] /
+    /// [`Self::remember_channel_flow_callback`].
+    channel_flow_callback_idempotency: IdempotencyLedger,
     /// Draws [`Self::id_digest`], so two ids minted in the same nanosecond differ.
     id_counter: u64,
     /// The secret every `NextToken` this store issues is sealed under
@@ -737,6 +747,45 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// streamed under one — what `DeleteMessagingStreamingConfigurations` writes.
     pub fn delete_streaming_configurations(&mut self, app_instance_arn: &str) -> bool {
         self.streaming_configurations.remove(app_instance_arn)
+    }
+
+    /// What an earlier `ChannelFlowCallback` with this `(ChannelArn, CallbackId)` applied,
+    /// if the record is still held.
+    pub fn remembered_channel_flow_callback(
+        &self,
+        key: &(String, String),
+    ) -> Option<&RememberedRequest> {
+        self.channel_flow_callback_idempotency.remembered(key)
+    }
+
+    /// Record what this `ChannelFlowCallback` applied — the `MessageId` it answered for —
+    /// for the request `fingerprint` that applied it.
+    pub fn remember_channel_flow_callback(
+        &mut self,
+        key: (String, String),
+        message_id: String,
+        fingerprint: String,
+    ) {
+        self.channel_flow_callback_idempotency
+            .remember(key, message_id, fingerprint);
+    }
+
+    /// The channel-flow processing a message accepted at `now` by the channel
+    /// `channel_arn` names enters, and `None` when nothing processes it: a channel this
+    /// service holds none of, one no channel flow is associated with, or one whose
+    /// associated flow this service holds no record of.
+    ///
+    /// The processing is read from the channel's association and the flow's own processors,
+    /// so a channel whose flow was replaced, or whose flow's processors were updated,
+    /// processes the next message it accepts by what the store holds now.
+    pub fn flow_processing_for_channel(
+        &self,
+        channel_arn: &str,
+        now: i64,
+    ) -> Option<FlowProcessing> {
+        let channel_flow_arn = self.channels.get(channel_arn)?.channel_flow_arn.as_deref()?;
+        let flow = self.channel_flows.get(channel_flow_arn)?;
+        Some(FlowProcessing::starting_at(now, &flow.processors))
     }
 
     /// The channel flow `channel_flow_arn` names, or the `Message` the refusal owes when
@@ -1416,8 +1465,14 @@ pub struct ChannelMessageRecord {
     /// The ARN of the identity that sent the message, which the model calls `Sender`.
     pub sender_arn: String,
     pub redacted: bool,
-    /// `ChannelMessageStatus` wire value — see `CHANNEL_MESSAGE_STATUS_VALUES`.
+    /// `ChannelMessageStatus` wire value — see `CHANNEL_MESSAGE_STATUS_VALUES`. The status
+    /// of a message NO channel flow is processing; one a flow is processing carries the
+    /// status that processing derives ([`ChannelMessageRecord::status_at`]).
     pub status: String,
+    /// The channel-flow processing this message is in, and `None` for a message no flow is
+    /// processing — a message sent to a channel that carries no channel flow, or one a
+    /// processor has already answered for ([`channel_flow_processing`]).
+    pub flow_processing: Option<FlowProcessing>,
     pub message_attributes: Option<HashMap<String, MessageAttributeValue>>,
     pub target: Option<Vec<Target>>,
 }
@@ -1650,6 +1705,33 @@ impl ChannelRecord {
         self.messages.iter().find(|m| m.message_id == message_id)
     }
 
+    /// [`Self::message`] for a caller that goes on to WRITE the message it resolves.
+    pub fn message_mut(&mut self, message_id: &str) -> Option<&mut ChannelMessageRecord> {
+        self.messages
+            .iter_mut()
+            .find(|m| m.message_id == message_id)
+    }
+
+    /// Take the message `message_id` names out of this channel, answering whether the
+    /// channel held one.
+    ///
+    /// The record and the `SendChannelMessage` idempotency entry that named it both go, for
+    /// the reason an eviction takes both ([`Self::append_message`]): a `ClientRequestToken`
+    /// whose message is gone can mint another rather than resolve to a message no reader can
+    /// see. One function, so every way a message leaves a channel — an administrator's
+    /// delete, a channel flow's denial — leaves the channel in the same state.
+    pub fn remove_message(&mut self, message_id: &str) -> bool {
+        let before = self.messages.len();
+        self.messages
+            .retain(|message| message.message_id != message_id);
+        if self.messages.len() == before {
+            return false;
+        }
+        self.message_idempotency
+            .retain(|_, remembered| remembered.result != message_id);
+        true
+    }
+
     /// The membership of `member_arn`, if this channel holds one.
     pub fn membership(&self, member_arn: &str) -> Option<&ChannelMembershipRecord> {
         self.memberships
@@ -1763,6 +1845,17 @@ impl ChannelRecord {
                 fingerprint: request_fingerprint,
             },
         );
+        self.enforce_message_retention_bounds();
+    }
+
+    /// Drop the OLDEST messages until this channel is inside both
+    /// [`MAX_MESSAGES_PER_CHANNEL`] and [`MAX_MESSAGE_BYTES_PER_CHANNEL`], each eviction
+    /// taking the `message_idempotency` record that named the evicted message with it.
+    ///
+    /// One function for the budget, called by every path that GROWS what a channel retains —
+    /// the send that appends a message and the channel-flow callback that rewrites one — so
+    /// both bounds really do apply unconditionally and no retention path escapes them.
+    pub fn enforce_message_retention_bounds(&mut self) {
         while !self.messages.is_empty()
             && (self.messages.len() > MAX_MESSAGES_PER_CHANNEL
                 || self.stored_bytes() > MAX_MESSAGE_BYTES_PER_CHANNEL)
@@ -1860,14 +1953,10 @@ impl ChannelMessageRecord {
         self.last_updated_millis = now;
     }
 
-    /// This message's delivery status as the modelled structure.
+    /// This message's delivery status as the modelled structure, as of NOW — which is what
+    /// a response built from it reports ([`Self::status_structure_at`]).
     pub fn status_structure(&self) -> ChannelMessageStatusStructure {
-        ChannelMessageStatusStructure {
-            value: Some(self.status.clone()),
-            // `Detail` carries the reason a channel flow denied or failed a message;
-            // nothing in this slice can produce one.
-            detail: None,
-        }
+        self.status_structure_at(now_millis())
     }
 
     /// The caller-supplied footprint this record holds, which is what
@@ -2268,6 +2357,16 @@ pub fn membership_preferences_refusal(
 mod push_notification_filters;
 pub use push_notification_filters::{
     push_notification_preferences_refusal, INVALID_FILTER_RULE, MAX_FILTER_RULE_BYTES,
+};
+
+/// The channel-flow PROCESSING a message sent to a channel with an associated channel flow
+/// is in, and the status it carries while that processing is open — see
+/// [`channel_flow_processing`].
+mod channel_flow_processing;
+pub use channel_flow_processing::{
+    FlowProcessing, CALLBACK_ID_CONFLICT_MESSAGE, CHANNEL_FLOW_PROCESSING_MILLIS,
+    FAILED_MESSAGE_STATUS, MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE, PENDING_MESSAGE_STATUS,
+    SENT_MESSAGE_STATUS,
 };
 
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it

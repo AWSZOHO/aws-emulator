@@ -11,6 +11,12 @@
 //!
 //! Sending is a member's action, and a member the channel banned cannot send.
 //!
+//! A channel an `AssociateChannelFlow` gave a channel flow sends every message to it
+//! through that flow's processors, so a message this operation appends to such a channel is
+//! accepted in `PENDING` and stays there until a processor answers for it with a
+//! `ChannelFlowCallback` (`crate::state::channel_flow_processing`). A message sent to a
+//! channel with no channel flow is `SENT` from the start.
+//!
 //! `Content` carries the service's published size ceiling per message `Type`, counted in
 //! UTF-8 BYTES — `crate::state::MAX_CONTROL_MESSAGE_CONTENT_BYTES` for a CONTROL message
 //! and `crate::state::MAX_STANDARD_MESSAGE_CONTENT_BYTES` for a STANDARD one — and a body
@@ -325,6 +331,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Minted before the channel is borrowed, because the counter it draws lives on
         // the store itself.
         let minted_id = store.mint_message_id(&input.channel_arn);
+        // The channel-flow processing a message this channel accepts enters, read from the
+        // store before the channel is borrowed to write: a channel an `AssociateChannelFlow`
+        // gave a channel flow sends every message to it through that flow's processors, so
+        // the message this send appends is PENDING until a processor answers for it with a
+        // `ChannelFlowCallback`. Only a PERSISTED message can be: a NON_PERSISTENT one is
+        // not kept, so no processor could answer for it and no reader could follow it.
+        let flow_processing = if input.persistence == "PERSISTENT" {
+            store.flow_processing_for_channel(&input.channel_arn, now)
+        } else {
+            None
+        };
         // A channel ARN this service cannot resolve names a channel scope the caller
         // cannot reach, which is the modelled `ForbiddenException` — the only terminal
         // client error this operation declares for a channel it will not send to.
@@ -395,12 +412,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_edited_millis: None,
             sender_arn: input.chime_bearer.clone(),
             redacted: false,
-            status: "SENT".to_string(),
+            status: crate::state::SENT_MESSAGE_STATUS.to_string(),
+            flow_processing,
             message_attributes: input.message_attributes,
             target: input.target,
         };
         let message_id = message.message_id.clone();
-        let status = message.status_structure();
+        let status = message.status_structure_at(now);
         // `Persistence` is what decides whether the message is kept: a PERSISTENT message
         // is stored for the channel's readers and advances the channel's last-message
         // time, a NON_PERSISTENT one is delivered and NOT persisted, so no later

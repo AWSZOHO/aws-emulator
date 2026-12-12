@@ -1,0 +1,823 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! End-to-end tests for channel-flow PROCESSING: what a message sent to a channel with an
+//! associated channel flow carries, and what a `ChannelFlowCallback` does to it.
+//!
+//! Every case drives real HTTP through the production router — restJson1 request on the wire
+//! in, restJson1 response out — so nothing here can pass by reading a handler's Rust types
+//! directly. The rules under test are:
+//!
+//! * a message a channel's associated channel flow is processing is `PENDING`, because
+//!   "once associated, all messages to that channel go through channel flow processors"
+//!   (`smithy_query(query="doc", shape="AssociateChannelFlow")`) and `PENDING` is "Ongoing
+//!   processing" (`smithy_query(query="doc", shape="GetChannelMessageStatus")`), while a
+//!   message sent to a channel with no channel flow is `SENT` straight away;
+//! * a `ChannelFlowCallback` is the processor's answer to that processing: the `Content`,
+//!   `Metadata`, `ContentType` and `MessageAttributes` it carries REPLACE the ones the
+//!   message was sent with, every member it leaves out leaves that part of the message as it
+//!   was, and the message is `SENT` afterwards;
+//! * with `DeleteResource` true the answer DENIES the message, and the service stores a
+//!   denied message no longer — "we don't return statuses for denied messages, because we
+//!   don't store them once the processor denies them" — so every reader of it refuses;
+//! * `CallbackId` is the operation's `@idempotencyToken`, so a replay answers as the first
+//!   callback did without applying the answer twice and a different answer on the same token
+//!   is a conflict; and
+//! * a message no flow is processing — settled, denied, or sent to a channel with no flow —
+//!   has nothing for a callback to answer, which is the modelled `ConflictException`.
+//!
+//! The tables span what those rules generalise over rather than re-running one request: an
+//! answer carrying each subset of the members it may replace and none of them, denial with
+//! and without a rewrite, replay and conflicting replay, one through three processors, and
+//! both `FallbackAction` wire values in each position of the sequence.
+
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+// The restJson1 label encoder, the reply type and the one-service router this test binary
+// already states: one copy for the whole target, so two suites cannot encode an ARN or read
+// a reply differently.
+use super::channel_messaging::{encode, Emulator, Reply};
+
+/// The `AppInstanceArn` every case creates its channels and channel flows under.
+///
+/// The app instance of the `x-amz-chime-bearer` identity this binary's one router makes
+/// every request as, which is therefore the creator — and so a moderator — of each channel a
+/// case creates, and may send to it.
+const APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1";
+/// A processor Lambda ARN inside the modelled `LambdaFunctionArn` pattern.
+const PROCESSOR_LAMBDA: &str = "arn:aws:lambda:us-east-1:111122223333:function:redact-profanity";
+
+/// The `Message` a callback for a message no channel flow is processing is refused with.
+///
+/// Stated here independently of the service's own constant, on purpose: the sentence is what
+/// the service owes its callers, so a suite that read it from the implementation could not
+/// tell a changed sentence from an unchanged one.
+const NOT_IN_FLOW_PROCESSING: &str =
+    "The specified channel message is not being processed by a channel flow.";
+/// The `Message` a `CallbackId` reused for a DIFFERENT answer is refused with.
+const CALLBACK_ID_CONFLICT: &str =
+    "The provided CallbackId is already associated with an existing channel flow callback.";
+/// The `Message` this service answers an access refusal with.
+const INSUFFICIENT_ACCESS: &str = "You do not have sufficient access to perform this action.";
+/// The `Message` a member documented as a CHANNEL's ARN is refused with when its value names
+/// no channel.
+const INVALID_CHANNEL_ARN: &str = "An invalid Channel ARN was supplied for the input parameter.";
+
+/// The `Content` every case sends its message with.
+const SENT_CONTENT: &str = "the body as the member sent it";
+/// The `Metadata` every case sends its message with.
+const SENT_METADATA: &str = "metadata as sent";
+/// The `ContentType` every case sends its message with.
+const SENT_CONTENT_TYPE: &str = "text/plain";
+
+/// How long a case waits for a transition the emulator owes before it calls the message
+/// stuck: far longer than the span itself, so a loaded host only goes round the poll loop
+/// more times instead of failing.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// A `CallbackId` of the modelled length (`CallbackIdType`, `len 32..64`), padded out from a
+/// short seed so each case carries its own token.
+fn callback_id(seed: &str) -> String {
+    let mut id = format!("callback-{seed}");
+    while id.len() < 32 {
+        id.push('0');
+    }
+    id
+}
+
+/// One modelled `Processor` as the wire carries it.
+fn processor(execution_order: i64, fallback_action: &str) -> Value {
+    json!({
+        "Name": format!("processor-{execution_order}"),
+        "ExecutionOrder": execution_order,
+        "FallbackAction": fallback_action,
+        "Configuration": {
+            "Lambda": {
+                "ResourceArn": PROCESSOR_LAMBDA,
+                "InvocationType": "ASYNC",
+            }
+        }
+    })
+}
+
+/// Create a channel flow whose processors declare `fallback_actions`, in that order, and
+/// return its ARN.
+async fn channel_flow(emulator: &Emulator, token: &str, fallback_actions: &[&str]) -> String {
+    let processors: Vec<Value> = fallback_actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            processor(i64::try_from(index).expect("a processor index fits an i64") + 1, action)
+        })
+        .collect();
+    let reply = emulator
+        .call(
+            "POST",
+            "/channel-flows",
+            Some(&json!({
+                "AppInstanceArn": APP_INSTANCE,
+                "Name": format!("flow-{token}"),
+                "ClientRequestToken": token,
+                "Processors": processors,
+            })),
+        )
+        .await;
+    assert_eq!(
+        reply.status, 201,
+        "case {token:?}: CreateChannelFlow must answer 201, got {} {:?}",
+        reply.status, reply.body
+    );
+    reply.body["ChannelFlowArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {token:?}: CreateChannelFlow must return a ChannelFlowArn"))
+        .to_string()
+}
+
+/// A channel of this app instance with `fallback_actions`' channel flow associated with it.
+async fn channel_with_flow(emulator: &Emulator, token: &str, fallback_actions: &[&str]) -> String {
+    let channel = emulator.channel(APP_INSTANCE, token, token).await;
+    let flow = channel_flow(emulator, token, fallback_actions).await;
+    let associated = emulator
+        .call(
+            "PUT",
+            &format!("/channels/{}/channel-flow", encode(&channel)),
+            Some(&json!({ "ChannelFlowArn": flow })),
+        )
+        .await;
+    assert_eq!(
+        associated.status, 200,
+        "case {token:?}: AssociateChannelFlow must answer 200, got {} {:?}",
+        associated.status, associated.body
+    );
+    channel
+}
+
+/// Send one message with every member these cases read back, answering its `MessageId` and
+/// the `Status.Value` the send reported.
+async fn send_message(emulator: &Emulator, channel: &str, token: &str) -> (String, String) {
+    let reply = emulator
+        .send_message(
+            channel,
+            &json!({
+                "Content": SENT_CONTENT,
+                "ContentType": SENT_CONTENT_TYPE,
+                "Metadata": SENT_METADATA,
+                "Type": "STANDARD",
+                "Persistence": "PERSISTENT",
+                "ClientRequestToken": format!("send-{token}"),
+                "MessageAttributes": { "Sender": { "StringValues": ["as sent"] } },
+            }),
+        )
+        .await;
+    assert_eq!(
+        reply.status, 201,
+        "case {token:?}: SendChannelMessage must answer 201, got {} {:?}",
+        reply.status, reply.body
+    );
+    let message_id = reply.body["MessageId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {token:?}: SendChannelMessage must return a MessageId"))
+        .to_string();
+    let status = reply.body["Status"]["Value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {token:?}: SendChannelMessage must report a Status"))
+        .to_string();
+    (message_id, status)
+}
+
+/// `GetChannelMessageStatus`: `GET /channels/{ChannelArn}/messages/{MessageId}` with the
+/// literal `scope=message-status` the model pins on it.
+async fn message_status(emulator: &Emulator, channel: &str, message_id: &str) -> Reply {
+    emulator
+        .call(
+            "GET",
+            &format!(
+                "/channels/{}/messages/{}?scope=message-status",
+                encode(channel),
+                encode(message_id)
+            ),
+            None,
+        )
+        .await
+}
+
+/// `ChannelFlowCallback`: `POST /channels/{ChannelArn}` with the literal
+/// `operation=channel-flow-callback` the model pins on it.
+async fn channel_flow_callback(emulator: &Emulator, channel: &str, request: &Value) -> Reply {
+    emulator
+        .call(
+            "POST",
+            &format!(
+                "/channels/{}?operation=channel-flow-callback",
+                encode(channel)
+            ),
+            Some(request),
+        )
+        .await
+}
+
+/// The `Status.Value` the message reports once it is no longer `PENDING`.
+///
+/// Waits for the CONDITION rather than for a span: the loop looks again until the status
+/// leaves `PENDING` or [`SETTLE_DEADLINE`] passes, so nothing here depends on how fast the
+/// host runs.
+async fn settled_status(emulator: &Emulator, case: &str, channel: &str, message_id: &str) -> String {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let reply = message_status(emulator, channel, message_id).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: GetChannelMessageStatus must answer 200 while the message settles, \
+             got {} {:?}",
+            reply.status, reply.body
+        );
+        let value = reply.body["Status"]["Value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the status must carry a Value"))
+            .to_string();
+        if value != "PENDING" {
+            return value;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the message never left PENDING"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The `Message` a reply carries, under either spelling the error shapes use.
+fn message_of(reply: &Reply) -> &str {
+    reply
+        .body
+        .get("Message")
+        .or_else(|| reply.body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("<no Message>")
+}
+
+// ---------------------------------------------------------------------------
+// SendChannelMessage -> ChannelFlowCallback -> GetChannelMessage
+// ---------------------------------------------------------------------------
+
+/// One row of the callback-answer table.
+#[derive(Debug)]
+struct AnswerCase {
+    case: &'static str,
+    /// Whether the answer DENIES the message (`DeleteResource`).
+    deny: bool,
+    /// The members the processor's answer carries, each `None` when it leaves that one out.
+    content: Option<&'static str>,
+    metadata: Option<&'static str>,
+    content_type: Option<&'static str>,
+    /// Whether the answer replaces the message's `MessageAttributes`.
+    attributes: bool,
+}
+
+impl AnswerCase {
+    /// The `ChannelMessage` member of the callback, carrying only the members this row has.
+    fn channel_message(&self, message_id: &str) -> Value {
+        let mut callback = json!({ "MessageId": message_id });
+        if let Some(content) = self.content {
+            callback["Content"] = json!(content);
+        }
+        if let Some(metadata) = self.metadata {
+            callback["Metadata"] = json!(metadata);
+        }
+        if let Some(content_type) = self.content_type {
+            callback["ContentType"] = json!(content_type);
+        }
+        if self.attributes {
+            callback["MessageAttributes"] =
+                json!({ "Processor": { "StringValues": ["as processed"] } });
+        }
+        callback
+    }
+}
+
+/// RULE: a message a channel's associated channel flow is processing is `PENDING`, and the
+/// processor's `ChannelFlowCallback` settles it — replacing every member the answer carries,
+/// leaving every member it omits as it was and delivering the message as `SENT`, or, with
+/// `DeleteResource` true, denying it so the service holds it no longer.
+///
+/// The rows span the subsets of the members an answer may replace — content alone, content
+/// with metadata, the content type and attributes without content, and none of them at all,
+/// which is the model's "make no changes to the message" response — and denial both with and
+/// without a rewrite beside it, because denial is what decides the outcome either way.
+#[tokio::test]
+async fn a_callback_settles_the_message_its_channel_flow_is_processing() {
+    let emulator = Emulator::new();
+    let rows = [
+        AnswerCase {
+            case: "content replaced",
+            deny: false,
+            content: Some("the body as the processor rewrote it"),
+            metadata: None,
+            content_type: None,
+            attributes: false,
+        },
+        AnswerCase {
+            case: "content and metadata replaced",
+            deny: false,
+            content: Some("rewritten body"),
+            metadata: Some("metadata as processed"),
+            content_type: None,
+            attributes: false,
+        },
+        AnswerCase {
+            case: "content type and attributes replaced, content left alone",
+            deny: false,
+            content: None,
+            metadata: None,
+            content_type: Some("application/json"),
+            attributes: true,
+        },
+        AnswerCase {
+            case: "no changes to the message",
+            deny: false,
+            content: None,
+            metadata: None,
+            content_type: None,
+            attributes: false,
+        },
+        AnswerCase {
+            case: "denied",
+            deny: true,
+            content: None,
+            metadata: None,
+            content_type: None,
+            attributes: false,
+        },
+        AnswerCase {
+            case: "denied even though the answer carries a rewrite",
+            deny: true,
+            content: Some("a body nobody will read"),
+            metadata: Some("metadata nobody will read"),
+            content_type: None,
+            attributes: true,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let token = format!("answer{index}");
+        let channel = channel_with_flow(&emulator, &token, &["CONTINUE"]).await;
+        let (message_id, sent_status) = send_message(&emulator, &channel, &token).await;
+        assert_eq!(
+            sent_status, "PENDING",
+            "case {case:?}: a send to a channel with an associated channel flow must report \
+             PENDING, got {sent_status:?}"
+        );
+        let before = message_status(&emulator, &channel, &message_id).await;
+        assert_eq!(
+            before.body["Status"]["Value"], json!("PENDING"),
+            "case {case:?}: GetChannelMessageStatus must report PENDING before the callback, \
+             got {:?}",
+            before.body
+        );
+
+        let id = callback_id(&token);
+        let reply = channel_flow_callback(
+            &emulator,
+            &channel,
+            &json!({
+                "CallbackId": id,
+                "DeleteResource": row.deny,
+                "ChannelMessage": row.channel_message(&message_id),
+            }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: ChannelFlowCallback must answer 200, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.body["ChannelArn"], json!(channel),
+            "case {case:?}: the answer must echo the ChannelArn, got {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body["CallbackId"], json!(id),
+            "case {case:?}: the answer must echo the CallbackId, got {:?}",
+            reply.body
+        );
+
+        let read = emulator.get_message(&channel, &message_id).await;
+        if row.deny {
+            assert_eq!(
+                read.status, 403,
+                "case {case:?}: a DENIED message must not be stored, got {} {:?}",
+                read.status, read.body
+            );
+            assert_eq!(
+                message_of(&read),
+                INSUFFICIENT_ACCESS,
+                "case {case:?}: expected the access refusal for a denied message, got {:?}",
+                read.body
+            );
+            let status = message_status(&emulator, &channel, &message_id).await;
+            assert_eq!(
+                status.status, 403,
+                "case {case:?}: no status is returned for a denied message, got {} {:?}",
+                status.status, status.body
+            );
+            continue;
+        }
+
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: GetChannelMessage must answer 200 after the callback, got {} {:?}",
+            read.status, read.body
+        );
+        let stored = &read.body["ChannelMessage"];
+        assert_eq!(
+            stored["Content"],
+            json!(row.content.unwrap_or(SENT_CONTENT)),
+            "case {case:?}: expected the Content the answer settled on, got {:?}",
+            stored["Content"]
+        );
+        assert_eq!(
+            stored["Metadata"],
+            json!(row.metadata.unwrap_or(SENT_METADATA)),
+            "case {case:?}: expected the Metadata the answer settled on, got {:?}",
+            stored["Metadata"]
+        );
+        assert_eq!(
+            stored["ContentType"],
+            json!(row.content_type.unwrap_or(SENT_CONTENT_TYPE)),
+            "case {case:?}: expected the ContentType the answer settled on, got {:?}",
+            stored["ContentType"]
+        );
+        let expected_attribute = if row.attributes { "Processor" } else { "Sender" };
+        assert!(
+            stored["MessageAttributes"]
+                .get(expected_attribute)
+                .is_some(),
+            "case {case:?}: expected MessageAttributes keyed {expected_attribute:?}, got {:?}",
+            stored["MessageAttributes"]
+        );
+        assert_eq!(
+            stored["Status"]["Value"], json!("SENT"),
+            "case {case:?}: a message its processor answered for must be SENT, got {:?}",
+            stored["Status"]
+        );
+        let status = message_status(&emulator, &channel, &message_id).await;
+        assert_eq!(
+            status.body["Status"]["Value"], json!("SENT"),
+            "case {case:?}: GetChannelMessageStatus must agree the message is SENT, got {:?}",
+            status.body
+        );
+    }
+}
+
+/// RULE: `CallbackId` is this operation's `@idempotencyToken`, so replaying a callback
+/// answers the way the first one did without applying the processor's answer a second time,
+/// and the same token carrying a DIFFERENT answer is refused as a conflict with the answer
+/// the token already stands for.
+///
+/// The rows span the two answers a replay can be of — a delivery, where the message is still
+/// there to compare, and a denial, where it is not.
+#[tokio::test]
+async fn a_replayed_callback_id_answers_the_first_callback() {
+    let emulator = Emulator::new();
+    for (case, deny) in [("a delivery", false), ("a denial", true)] {
+        let token = if deny { "replaydeny" } else { "replaysend" };
+        let channel = channel_with_flow(&emulator, token, &["CONTINUE"]).await;
+        let (message_id, _) = send_message(&emulator, &channel, token).await;
+        let id = callback_id(token);
+        let request = json!({
+            "CallbackId": id,
+            "DeleteResource": deny,
+            "ChannelMessage": {
+                "MessageId": message_id,
+                "Content": "the processor's one answer",
+            },
+        });
+
+        let first = channel_flow_callback(&emulator, &channel, &request).await;
+        assert_eq!(
+            first.status, 200,
+            "case {case:?}: the first callback must answer 200, got {} {:?}",
+            first.status, first.body
+        );
+        let replay = channel_flow_callback(&emulator, &channel, &request).await;
+        assert_eq!(
+            replay.status, 200,
+            "case {case:?}: a replayed CallbackId must answer 200, got {} {:?}",
+            replay.status, replay.body
+        );
+        assert_eq!(
+            replay.body, first.body,
+            "case {case:?}: a replay must answer exactly as the first callback did, got {:?}",
+            replay.body
+        );
+
+        let read = emulator.get_message(&channel, &message_id).await;
+        if deny {
+            assert_eq!(
+                read.status, 403,
+                "case {case:?}: the denied message must still be gone after the replay, got {} {:?}",
+                read.status, read.body
+            );
+        } else {
+            assert_eq!(
+                read.body["ChannelMessage"]["Content"],
+                json!("the processor's one answer"),
+                "case {case:?}: the replay must not change what the first callback settled, got {:?}",
+                read.body
+            );
+            assert_eq!(
+                read.body["ChannelMessage"]["Status"]["Value"],
+                json!("SENT"),
+                "case {case:?}: the message must still be SENT after the replay, got {:?}",
+                read.body
+            );
+        }
+
+        // The SAME token carrying a different answer is a conflict, and nothing of it is
+        // applied: a second message of the same channel is still the one its flow is
+        // processing afterwards.
+        let (other_message, _) = send_message(&emulator, &channel, &format!("{token}-other")).await;
+        let conflicting = channel_flow_callback(
+            &emulator,
+            &channel,
+            &json!({
+                "CallbackId": id,
+                "DeleteResource": deny,
+                "ChannelMessage": {
+                    "MessageId": other_message,
+                    "Content": "another answer on the same token",
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            conflicting.status, 409,
+            "case {case:?}: a CallbackId reused for another answer must be refused 409, got {} {:?}",
+            conflicting.status, conflicting.body
+        );
+        assert_eq!(
+            message_of(&conflicting),
+            CALLBACK_ID_CONFLICT,
+            "case {case:?}: expected the reused-token sentence, got {:?}",
+            conflicting.body
+        );
+        let untouched = emulator.get_message(&channel, &other_message).await;
+        assert_eq!(
+            untouched.body["ChannelMessage"]["Content"],
+            json!(SENT_CONTENT),
+            "case {case:?}: the refused callback must change nothing, got {:?}",
+            untouched.body
+        );
+        assert_eq!(
+            untouched.body["ChannelMessage"]["Status"]["Value"],
+            json!("PENDING"),
+            "case {case:?}: the refused callback must leave its message PENDING, got {:?}",
+            untouched.body
+        );
+    }
+}
+
+/// RULE: a callback answers a channel flow's PROCESSING of a message, so a message no flow is
+/// processing has nothing for it to answer and is refused with the modelled
+/// `ConflictException` — and nothing of the answer is applied.
+///
+/// The rows span the ways a message can be in no processing: never put through a flow at all,
+/// and already answered for by a processor.
+#[tokio::test]
+async fn a_callback_for_a_message_no_flow_is_processing_conflicts() {
+    let emulator = Emulator::new();
+
+    // A channel with NO channel flow: its messages are SENT from the start.
+    let plain = emulator.channel(APP_INSTANCE, "noflow", "noflow").await;
+    let (plain_message, plain_status) = send_message(&emulator, &plain, "noflow").await;
+    assert_eq!(
+        plain_status, "SENT",
+        "case \"no channel flow\": a send to a channel with no flow must report SENT, got \
+         {plain_status:?}"
+    );
+
+    // A channel WITH a flow whose message a processor has already answered for.
+    let processed = channel_with_flow(&emulator, "settled", &["CONTINUE"]).await;
+    let (processed_message, _) = send_message(&emulator, &processed, "settled").await;
+    let answered = channel_flow_callback(
+        &emulator,
+        &processed,
+        &json!({
+            "CallbackId": callback_id("settled"),
+            "ChannelMessage": { "MessageId": processed_message, "Content": "settled by the flow" },
+        }),
+    )
+    .await;
+    assert_eq!(
+        answered.status, 200,
+        "case \"already answered\": the first callback must answer 200, got {} {:?}",
+        answered.status, answered.body
+    );
+
+    let rows = [
+        (
+            "no channel flow",
+            plain.clone(),
+            plain_message.clone(),
+            SENT_CONTENT,
+        ),
+        (
+            "already answered",
+            processed.clone(),
+            processed_message.clone(),
+            "settled by the flow",
+        ),
+    ];
+    for (case, channel, message_id, expected_content) in rows {
+        let refused = channel_flow_callback(
+            &emulator,
+            &channel,
+            &json!({
+                "CallbackId": callback_id(&format!("late{case}").replace(' ', "")),
+                "ChannelMessage": { "MessageId": message_id, "Content": "too late to matter" },
+            }),
+        )
+        .await;
+        assert_eq!(
+            refused.status, 409,
+            "case {case:?}: a callback for a message no flow is processing must be refused 409, \
+             got {} {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            message_of(&refused),
+            NOT_IN_FLOW_PROCESSING,
+            "case {case:?}: expected the not-being-processed sentence, got {:?}",
+            refused.body
+        );
+        let read = emulator.get_message(&channel, &message_id).await;
+        assert_eq!(
+            read.body["ChannelMessage"]["Content"],
+            json!(expected_content),
+            "case {case:?}: the refused callback must change nothing, got {:?}",
+            read.body
+        );
+        assert_eq!(
+            read.body["ChannelMessage"]["Status"]["Value"],
+            json!("SENT"),
+            "case {case:?}: the message must still be SENT, got {:?}",
+            read.body
+        );
+    }
+}
+
+/// RULE: a message no processor answered for leaves `PENDING` the way the flow's own
+/// processors declare a processor that could not be reached is settled — `FAILED` as soon as
+/// one of them declares `ABORT`, which "does not send the message to any recipients", and
+/// `SENT` when every one declares `CONTINUE`, which carries processing past it until the
+/// message is "considered processed and sent to recipients of the channel"
+/// (`smithy_query(query="doc", shape="Processor", member="FallbackAction")`).
+///
+/// The rows span one through three processors — the modelled `ProcessorList len 1..3` — and
+/// put `ABORT` first, last and nowhere, so the rule is read off the whole sequence rather
+/// than off one position in it.
+#[tokio::test]
+async fn an_unanswered_message_settles_the_way_its_flow_declares() {
+    let emulator = Emulator::new();
+    let rows: [(&str, &[&str], &str); 5] = [
+        ("one CONTINUE processor", &["CONTINUE"], "SENT"),
+        ("one ABORT processor", &["ABORT"], "FAILED"),
+        ("two CONTINUE processors", &["CONTINUE", "CONTINUE"], "SENT"),
+        ("ABORT first of three", &["ABORT", "CONTINUE", "CONTINUE"], "FAILED"),
+        ("ABORT last of three", &["CONTINUE", "CONTINUE", "ABORT"], "FAILED"),
+    ];
+    for (index, (case, fallback_actions, expected)) in rows.iter().enumerate() {
+        let token = format!("fallback{index}");
+        let channel = channel_with_flow(&emulator, &token, fallback_actions).await;
+        let (message_id, sent_status) = send_message(&emulator, &channel, &token).await;
+        assert_eq!(
+            sent_status, "PENDING",
+            "case {case:?}: the send must report PENDING, got {sent_status:?}"
+        );
+
+        let settled = settled_status(&emulator, case, &channel, &message_id).await;
+        assert_eq!(
+            &settled, expected,
+            "case {case:?}: expected the status the flow declares for an unanswered processor, \
+             got {settled:?}"
+        );
+        // The message itself is untouched by the settling: no processor said anything about
+        // it, so nothing rewrote it.
+        let read = emulator.get_message(&channel, &message_id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: GetChannelMessage must answer 200 for a settled message, got {} {:?}",
+            read.status, read.body
+        );
+        assert_eq!(
+            read.body["ChannelMessage"]["Content"],
+            json!(SENT_CONTENT),
+            "case {case:?}: an unanswered message keeps the Content it was sent with, got {:?}",
+            read.body
+        );
+        assert_eq!(
+            read.body["ChannelMessage"]["Status"]["Value"],
+            json!(expected),
+            "case {case:?}: every reader must report the settled status, got {:?}",
+            read.body
+        );
+
+        // The processing is over, so a callback that arrives afterwards has nothing to answer.
+        let late = channel_flow_callback(
+            &emulator,
+            &channel,
+            &json!({
+                "CallbackId": callback_id(&token),
+                "ChannelMessage": { "MessageId": message_id, "Content": "after the fact" },
+            }),
+        )
+        .await;
+        assert_eq!(
+            late.status, 409,
+            "case {case:?}: a callback after the processing settled must be refused 409, got {} {:?}",
+            late.status, late.body
+        );
+    }
+}
+
+/// RULE: a callback is refused before anything is written when its `ChannelArn` names no
+/// channel this service holds, when the channel holds no message under the `MessageId` the
+/// answer names, and when the value in `ChannelArn` is not a channel ARN at all — the input
+/// refusal, which is a defect in the request rather than an access decision.
+#[tokio::test]
+async fn a_callback_that_addresses_no_stored_message_is_refused() {
+    let emulator = Emulator::new();
+    let channel = channel_with_flow(&emulator, "refusals", &["CONTINUE"]).await;
+    let (message_id, _) = send_message(&emulator, &channel, "refusals").await;
+
+    let rows: [(&str, String, String, u16, &str); 4] = [
+        (
+            "a MessageId the channel holds no message for",
+            channel.clone(),
+            "no-such-message".to_string(),
+            403,
+            INSUFFICIENT_ACCESS,
+        ),
+        (
+            "a channel ARN this service holds no channel for",
+            format!("{APP_INSTANCE}/channel/never-created"),
+            message_id.clone(),
+            403,
+            INSUFFICIENT_ACCESS,
+        ),
+        (
+            "an ARN of another resource kind of this app instance",
+            format!("{APP_INSTANCE}/channel-flow/f1"),
+            message_id.clone(),
+            400,
+            INVALID_CHANNEL_ARN,
+        ),
+        (
+            "an app instance ARN, which names no channel",
+            APP_INSTANCE.to_string(),
+            message_id.clone(),
+            400,
+            INVALID_CHANNEL_ARN,
+        ),
+    ];
+    for (index, (case, channel_arn, named_message, status, sentence)) in rows.iter().enumerate() {
+        let refused = channel_flow_callback(
+            &emulator,
+            channel_arn,
+            &json!({
+                "CallbackId": callback_id(&format!("refuse{index}")),
+                "ChannelMessage": { "MessageId": named_message, "Content": "nothing to apply" },
+            }),
+        )
+        .await;
+        assert_eq!(
+            refused.status, *status,
+            "case {case:?}: expected HTTP {status}, got {} {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            message_of(&refused),
+            *sentence,
+            "case {case:?}: expected the sentence that refusal owes, got {:?}",
+            refused.body
+        );
+    }
+
+    // The message the refused callbacks named is still the one its flow is processing.
+    let read = emulator.get_message(&channel, &message_id).await;
+    assert_eq!(
+        read.body["ChannelMessage"]["Status"]["Value"],
+        json!("PENDING"),
+        "a refused callback must leave the message in its processing, got {:?}",
+        read.body
+    );
+    assert_eq!(
+        read.body["ChannelMessage"]["Content"],
+        json!(SENT_CONTENT),
+        "a refused callback must change nothing, got {:?}",
+        read.body
+    );
+}

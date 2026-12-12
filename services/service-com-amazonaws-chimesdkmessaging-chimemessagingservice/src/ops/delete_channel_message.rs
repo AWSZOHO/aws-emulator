@@ -234,21 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Deletion makes the message inaccessible immediately, so the record and the
-        // idempotency entry that named it both go: a `ClientRequestToken` whose message is
-        // gone can mint another rather than resolve to a message no reader can see.
-        let before = channel.messages.len();
-        channel
-            .messages
-            .retain(|message| message.message_id != input.message_id);
-        if channel.messages.len() == before {
+        // idempotency entry that named it both go — the one rule for taking a message out
+        // of a channel ([`crate::state::ChannelRecord::remove_message`]).
+        if !channel.remove_message(&input.message_id) {
             // This operation models no `NotFoundException` for a message, so a message
             // the channel does not hold is refused at the message level with the
             // modelled `ForbiddenException`, as the other message operations do.
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
-        channel
-            .message_idempotency
-            .retain(|_, remembered| remembered.result != input.message_id);
 
         Ok(DeleteChannelMessageOutput)
     }
