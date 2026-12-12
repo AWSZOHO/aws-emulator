@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeOptionGroupOptions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeOptionGroupOptions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation reports the options each DB engine publishes, out of the
+//! option catalogue this front door publishes ([`crate::state::option_catalog`]) and the
+//! engine-version catalogue that says which major engine versions an engine has. This is
+//! the ONLY file to touch for it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeOptionGroupOptions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The option facts and the settings reported here are the SAME catalogue rows
+//! `ModifyOptionGroup` accepts an option against and `DescribeOptionGroups` reports a
+//! group's option from, so the defaults this report publishes are exactly the values a
+//! group's option takes while no request has set one.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +144,188 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeOptionGroupOptions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeOptionGroupOptionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeOptionGroupOptions"))
+        // "Describes all available options for the specified engine": a published
+        // catalogue read, the same answer for every caller and every region, so neither
+        // the store on `self` nor the request's credential scope decides what it reports.
+        // Nothing here writes either — no request changes the catalogue.
+        let _ = (ctx, &self.engine);
+
+        let page_size = crate::state::check_max_records(input.max_records)
+            .map_err(DescribeOptionGroupOptionsError::invalid_parameter_value)?;
+        // `EngineName` RESOLVES the engine whose options are reported — it is required and
+        // publishes its own value list — so a value outside that list is refused rather
+        // than answered with an empty report, which would read as "this engine offers no
+        // options".
+        crate::state::check_option_group_engine_name(&input.engine_name)
+            .map_err(DescribeOptionGroupOptionsError::invalid_parameter_value)?;
+        if input.filters.as_ref().is_some_and(|filters| !filters.is_empty()) {
+            // `Filters`: "This parameter isn't currently supported." Refused rather than
+            // ignored, because silently dropping a filter would report options the caller
+            // asked to exclude.
+            return Err(DescribeOptionGroupOptionsError::invalid_parameter_value(
+                "Filters isn't currently supported by DescribeOptionGroupOptions",
+            ));
+        }
+
+        // An option is published PER major engine version — `MajorEngineVersion`
+        // "indicates the major engine version that the option is available for" — so the
+        // report holds one entry per (option, major engine version) pair of the engine.
+        // Which major engine versions an engine has is the engine-version catalogue's
+        // answer, the same source the account's default option groups follow
+        // (`crate::state::default_option_groups`), so this report and those groups cannot
+        // disagree about which engine-and-version combinations exist.
+        let versions: Vec<&'static str> =
+            crate::ops::describe_db_engine_versions::published_engine_major_versions()
+                .into_iter()
+                .filter(|(engine, _)| engine.eq_ignore_ascii_case(&input.engine_name))
+                .map(|(_, major)| major)
+                // `MajorEngineVersion` "filters the results to include only options for
+                // the specified major engine version"; naming none is no constraint.
+                .filter(|major| {
+                    input
+                        .major_engine_version
+                        .as_deref()
+                        .is_none_or(|wanted| wanted.eq_ignore_ascii_case(major))
+                })
+                .collect();
+
+        // Catalogue order, options outer: each option the engine publishes, for each major
+        // engine version it is available for. That is the order the report serves, so
+        // `paginate` can cut a page from it directly.
+        let mut rows: Vec<(String, OptionGroupOption)> = Vec::new();
+        for facts in crate::state::option_catalog::OPTIONS {
+            if !facts
+                .engines
+                .iter()
+                .any(|engine| engine.eq_ignore_ascii_case(&input.engine_name))
+            {
+                continue;
+            }
+            for major in &versions {
+                rows.push((
+                    page_key(facts.name, major),
+                    to_wire(facts, &input.engine_name, major),
+                ));
+            }
+        }
+
+        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
+        // token this codec could not have produced is refused: see `crate::state::paginate`.
+        let page = crate::state::paginate(rows, input.marker.as_deref(), page_size)
+            .map_err(DescribeOptionGroupOptionsError::invalid_parameter_value)?;
+        Ok(DescribeOptionGroupOptionsOutput {
+            marker: page.next_marker,
+            // An engine that publishes no option at all reports an EMPTY list rather than
+            // no list: the engine exists and offers nothing.
+            option_group_options: Some(page.items),
+        })
+    }
+}
+
+/// The pagination key of one reported entry.
+///
+/// `Marker` is opaque (it reaches the wire through `crate::state::encode_marker`), so what
+/// the key behind it owes a caller is that it NAMES the entry the next page starts at. An
+/// entry is identified by the option and the major engine version it is reported for, which
+/// is unique: an option is published once per version of one engine, and the engine is
+/// fixed by the request.
+fn page_key(option_name: &str, major_engine_version: &str) -> String {
+    format!("{option_name}/{major_engine_version}")
+}
+
+/// Project one catalogue option onto the modelled `OptionGroupOption` wire shape, as it is
+/// published for `engine_name` at `major_engine_version`.
+///
+/// Everything reported is read from the catalogue row, from the engine-version catalogue or
+/// from what this front door's option operations enforce; a member no published fact answers
+/// is left unreported rather than filled with a made-up value.
+fn to_wire(
+    facts: &'static crate::state::option_catalog::OptionFacts,
+    engine_name: &str,
+    major_engine_version: &str,
+) -> OptionGroupOption {
+    OptionGroupOption {
+        name: Some(facts.name.to_string()),
+        description: Some(facts.description.to_string()),
+        engine_name: Some(engine_name.to_string()),
+        major_engine_version: Some(major_engine_version.to_string()),
+        // "The minimum required engine version for the option to be applied." The
+        // catalogue publishes no per-option minor-version requirement, so an option is
+        // available from the OLDEST build of its line this front door offers, and that
+        // build's minor version is what this reports
+        // (`crate::ops::describe_db_engine_versions::earliest_published_minor_version`).
+        minimum_required_minor_engine_version:
+            crate::ops::describe_db_engine_versions::earliest_published_minor_version(
+                engine_name,
+                major_engine_version,
+            )
+            .map(str::to_string),
+        // "Indicates whether the option requires a port" / "if the option requires a port,
+        // specifies the default port for the option": the two sides of one catalogue fact,
+        // the published port of an option that listens. An option that needs none requires
+        // no port and reports no default port at all.
+        port_required: Some(facts.port.is_some()),
+        default_port: facts.port,
+        // "The options that are prerequisites for this option" and "the options that
+        // conflict with this option": no catalogue option has either, which is what
+        // `ModifyOptionGroup` enforces — it accepts any option its engine publishes,
+        // whatever else the group holds. The empty lists state that, where no list at all
+        // would leave a caller unable to tell "no prerequisites" from "not reported".
+        options_depended_on: Some(Vec::new()),
+        options_conflicts_with: Some(Vec::new()),
+        persistent: Some(facts.persistent),
+        permanent: Some(facts.permanent),
+        // "If true, you must enable the Auto Minor Version Upgrade setting for your DB
+        // instance before you can use this option": no catalogue option asks for that, and
+        // adding one to a group is accepted whatever the instances of that engine are set
+        // to.
+        requires_auto_minor_engine_version_upgrade: Some(false),
+        // "If true, you can only use this option with a DB instance that is in a VPC": no
+        // catalogue option is restricted to one network type.
+        vpc_only: Some(false),
+        // "This only applies to options that have different versions available" — the
+        // catalogue publishes no versioned option, so there is no earlier version to go
+        // back to and nothing to report. The version list is reported empty for the same
+        // reason: it states that this option publishes no versions of its own.
+        supports_option_version_downgrade: None,
+        option_group_option_versions: Some(Vec::new()),
+        // "The option settings that are available (and the default value) for each option
+        // in an option group": every setting the option publishes, in the order it
+        // publishes them.
+        option_group_option_settings: Some(facts.settings.iter().map(setting_to_wire).collect()),
+        // "Indicates whether the option can be copied across Amazon Web Services accounts"
+        // / "Regions": `CopyOptionGroup` resolves its source group in the account and
+        // region the request was signed for, so no option here is copied out of either.
+        copyable_cross_account: Some(false),
+        copyable_cross_region: Some(false),
+    }
+}
+
+/// Project one published setting of an option onto the modelled `OptionGroupOptionSetting`
+/// wire shape: the definition a group's `OptionSetting` of that setting is reported against
+/// (`crate::state::OptionRecord::to_wire`), minus the value a group configured, which is the
+/// group's and not the catalogue's.
+fn setting_to_wire(
+    setting: &'static crate::state::option_catalog::OptionSettingFacts,
+) -> OptionGroupOptionSetting {
+    OptionGroupOptionSetting {
+        setting_name: Some(setting.name.to_string()),
+        setting_description: Some(setting.description.to_string()),
+        default_value: Some(setting.default_value.to_string()),
+        apply_type: Some(setting.apply_type.to_string()),
+        // A free-form setting publishes no value list, and reports no `AllowedValues`
+        // member rather than an empty one — the same reading a group's setting is reported
+        // under.
+        allowed_values: (!setting.allowed_values.is_empty())
+            .then(|| setting.allowed_values.to_string()),
+        is_modifiable: Some(setting.is_modifiable),
+        // "Indicates whether a value must be specified for this option setting": every
+        // published setting carries a default, and `ModifyOptionGroup` accepts an option
+        // with no setting value at all, so none of them has to be specified.
+        is_required: Some(false),
+        // "The minimum DB engine version required for the corresponding allowed value":
+        // the catalogue publishes no per-value minimum — every allowed value is available
+        // wherever the option itself is — which the empty list states.
+        minimum_engine_version_per_allowed_value: Some(Vec::new()),
     }
 }

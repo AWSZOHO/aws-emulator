@@ -4166,6 +4166,33 @@ pub(crate) fn published_engine_major_versions() -> Vec<(&'static str, &'static s
     pairs
 }
 
+/// The MINOR-version part of the earliest build this service publishes of `engine` in the
+/// `major_engine_version` line, in the form that engine writes a build in: the build's
+/// version with its line's prefix removed — the `14.00` line's `14.00.3281.6.v1` is
+/// `3281.6.v1` — and the whole version where it does not carry that prefix.
+///
+/// Rows are listed ascending by version within an engine (see [`CATALOG`]), so the first
+/// row of a line is the OLDEST build of it this front door offers, which is the earliest
+/// build anything that line serves can be used from. `None` where this service publishes
+/// no build of that line at all.
+pub(crate) fn earliest_published_minor_version(
+    engine: &str,
+    major_engine_version: &str,
+) -> Option<&'static str> {
+    let entry = CATALOG.iter().find(|entry| {
+        entry.engine.eq_ignore_ascii_case(engine)
+            && entry
+                .major_engine_version
+                .eq_ignore_ascii_case(major_engine_version)
+    })?;
+    Some(
+        entry
+            .engine_version
+            .strip_prefix(&format!("{}.", entry.major_engine_version))
+            .unwrap_or(entry.engine_version),
+    )
+}
+
 /// Project one stored CUSTOM engine version onto the modelled `DBEngineVersion` wire
 /// shape.
 ///
