@@ -30,11 +30,11 @@
 //! a name this process answers on for nobody who has to resolve it.
 //!
 //! The rows span what the rule generalises over: the address this emulator is served at (a
-//! loopback address with a port, and the loopback NAME with another port — so the published
-//! value follows the served address instead of being a constant), the domain name across
-//! `DomainName`'s own 3..28 length, the engine release and the cluster size behind the endpoint,
-//! and the document id dialled at the published address (one path segment, and one that only
-//! travels percent-encoded, which is what an indexer keyed by an object key writes).
+//! loopback address with a port, and the loopback NAME with another port — so what is published
+//! is an address this process answers the domain at instead of a constant), the domain name
+//! across `DomainName`'s own 3..28 length, the engine release and the cluster size behind the
+//! endpoint, and the document id dialled at the published address (one path segment, and one
+//! that only travels percent-encoded, which is what an indexer keyed by an object key writes).
 //!
 //! Every call travels the real wire path — an HTTP request through the multi-service router
 //! into the mounted service. The control-plane harness is this crate's own

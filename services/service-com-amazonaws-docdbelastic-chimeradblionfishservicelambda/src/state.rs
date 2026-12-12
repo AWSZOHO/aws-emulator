@@ -859,6 +859,25 @@ pub const SHARD_COUNT_MAX: i32 = 32;
 pub const PASSWORD_LEN: (usize, usize) = (8, 100);
 pub const PASSWORD_FORBIDDEN: &[char] = &['/', '"', '@'];
 
+/// The inclusive bounds of the character DOMAIN `adminUserPassword` is drawn from: the
+/// printable ASCII characters, space through tilde.
+///
+/// Source: the other half of the same doc sentence [`PASSWORD_FORBIDDEN`] quotes —
+/// `UpdateClusterInput$adminUserPassword` states it as one sentence, "This password can
+/// contain any printable ASCII character except forward slash (/), double quote ("), or
+/// the "at" symbol (@)", and `CreateClusterInput$adminUserPassword` as "The password can
+/// contain any printable ASCII characters" plus the excepted three. A character outside
+/// these bounds prints nothing (a C0 control such as NUL, TAB, LF or BEL, or DEL) or is
+/// not an ASCII character at all, so the domain admits neither.
+pub const PASSWORD_PRINTABLE_ASCII: (char, char) = (' ', '~');
+
+/// Whether `value` is one of the printable ASCII characters [`PASSWORD_PRINTABLE_ASCII`]
+/// bounds.
+pub fn is_printable_ascii(value: char) -> bool {
+    let (first, last) = PASSWORD_PRINTABLE_ASCII;
+    (first..=last).contains(&value)
+}
+
 /// The inclusive length bound shared by `clusterName` and `adminUserName`.
 ///
 /// Source: their `CreateClusterInput` docs — "from 1 to 63".
@@ -1045,6 +1064,10 @@ pub fn validate_shard_instance_count(member: &str, value: i32) -> Result<(), Val
 
 /// Refuse an `adminUserPassword` outside the documented length or character rules.
 ///
+/// The documented domain is a length bound and a character set: from
+/// [`PASSWORD_LEN`] characters, each one a printable ASCII character
+/// ([`PASSWORD_PRINTABLE_ASCII`]) other than the three [`PASSWORD_FORBIDDEN`] names.
+///
 /// The value is `@sensitive`, so the refusal names the member and never states the
 /// password back.
 pub fn validate_admin_user_password(
@@ -1065,6 +1088,12 @@ pub fn validate_admin_user_password(
             &format!(
                 "{label} must not contain a forward slash (/), double quote (\") or the at symbol (@)."
             ),
+        ));
+    }
+    if !value.chars().all(is_printable_ascii) {
+        return Err(invalid_input(
+            member,
+            &format!("{label} must contain only printable ASCII characters."),
         ));
     }
     Ok(())
