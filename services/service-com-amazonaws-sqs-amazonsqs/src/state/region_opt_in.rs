@@ -28,10 +28,11 @@ use std::time::SystemTime;
 
 /// The error class a request addressed to a Region the account has not turned on is refused
 /// with on this endpoint's JSON request form: the class an `awsJson` front door names a
-/// credential that is not valid where it was presented by, which the tree's shared statement
-/// of that vocabulary gives an `awsJson` service
-/// (`service_common::authentication_refusal`). The status it carries is that class's own —
-/// the 403 the protocol's refusal envelope answers an unauthenticated request with.
+/// credential that is not valid where it was presented by, which this endpoint states once
+/// for every front-door refusal of that kind
+/// ([`super::unresolved_credential::UNRESOLVED_CREDENTIAL_CLASS`]). The status it carries is
+/// that class's own — the 403 the protocol's refusal envelope answers an unauthenticated
+/// request with.
 ///
 /// Not an error any operation's model declares — the opt-in rule is an account/credential
 /// rule rather than a modelled Amazon SQS failure — so it is answered as the wire refusal it
@@ -39,13 +40,15 @@ use std::time::SystemTime;
 /// states this one and the legacy query report beside it states
 /// [`REGION_NOT_ENABLED_QUERY_CODE`], which is also the `<Code>` of the AWS Query form's own
 /// document. The vocabulary is the PROTOCOL FAMILY's, which is why the two differ at all.
-pub const REGION_NOT_ENABLED_CLASS: &str = "UnrecognizedClientException";
+pub const REGION_NOT_ENABLED_CLASS: &str =
+    super::unresolved_credential::UNRESOLVED_CREDENTIAL_CLASS;
 
 /// The name the same class is known by in the AWS Query vocabulary: what the query form's
 /// error document states in its `<Code>`, and what the legacy query report of a JSON answer
 /// names it by — the code that family of services answers a credential that is not valid
 /// where it was presented with.
-pub const REGION_NOT_ENABLED_QUERY_CODE: &str = "InvalidClientTokenId";
+pub const REGION_NOT_ENABLED_QUERY_CODE: &str =
+    super::unresolved_credential::UNRESOLVED_CREDENTIAL_QUERY_CODE;
 
 /// The sentence that refusal states: AWS's own fixed wording for a credential that resolves
 /// to nothing, which the tree states once (`service_common::authentication_refusal`).
@@ -54,7 +57,7 @@ pub const REGION_NOT_ENABLED_QUERY_CODE: &str = "InvalidClientTokenId";
 /// it — because the layer that states it has not read the request as any operation's input,
 /// and a caller addressing a Region it may not use learns nothing about this account from it.
 pub const REGION_NOT_ENABLED_MESSAGE: &str =
-    ::service_common::authentication_refusal::UNRESOLVED_CREDENTIAL_MESSAGE;
+    super::unresolved_credential::UNRESOLVED_CREDENTIAL_MESSAGE;
 
 /// Whether a request addressed to `region` reaches this account's Amazon SQS at all, as of
 /// `at`.

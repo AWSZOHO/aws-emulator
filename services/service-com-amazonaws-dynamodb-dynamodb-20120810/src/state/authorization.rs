@@ -129,6 +129,10 @@
 //!   are what a policy written with `${<provider>:<claim>}` takes the text it stands for,
 //!   so a statement conditioned on the partitions a call addresses can pin them to the
 //!   caller's OWN federated subject.
+//! * what the CONNECTION the call arrived on says about it — the address it was made from,
+//!   whether it arrived encrypted and whether another service made it on the caller's
+//!   behalf ([`Connection`]). All three are facts of the request, so every call answers for
+//!   each of them.
 //!
 //! Every one of them is passed through [`::service_common::iam_authorization::Request`] — for
 //! the table's own document as much as for the identity's — so the clause is decided by the
@@ -202,6 +206,167 @@ const FULL_TABLE_SCAN_CONDITION_KEY: &str = "dynamodb:FullTableScan";
 /// source, and the one it carries for a statement addressed by key.
 const FULL_TABLE_SCAN_TRUE: &str = "true";
 const FULL_TABLE_SCAN_FALSE: &str = "false";
+
+/// The condition key carrying the ADDRESS the request was made from: "`aws:SourceIp` — the
+/// requester's IP address", which is what an address clause compares against.
+const SOURCE_IP_CONDITION_KEY: &str = "aws:SourceIp";
+
+/// The condition key saying whether the request arrived over a secure transport:
+/// "`aws:SecureTransport` — whether the request was sent using SSL", which is what a `Bool`
+/// clause requiring — or refusing — encryption in flight compares against.
+const SECURE_TRANSPORT_CONDITION_KEY: &str = "aws:SecureTransport";
+
+/// The condition key saying whether ANOTHER AWS service made this request on the calling
+/// principal's behalf: "`aws:ViaAWSService` — whether an AWS service makes a request to
+/// another service on your behalf".
+///
+/// Nothing of this emulator does that: a call another service makes is made as its own
+/// service principal and under its own credential, never carrying the caller's identity
+/// forward into a second call. So every request this gate decides carries
+/// [`BOOLEAN_FALSE`].
+const VIA_AWS_SERVICE_CONDITION_KEY: &str = "aws:ViaAWSService";
+
+/// The two literals IAM's `Bool` operator compares a boolean condition key's value against.
+const BOOLEAN_TRUE: &str = "true";
+const BOOLEAN_FALSE: &str = "false";
+
+/// The header a proxy in front of this emulator states the address it forwarded a request
+/// for in, whose FIRST entry is the client's own — the same reading every other service of
+/// this tree takes of a request's source address.
+const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+
+/// The header a proxy in front of this emulator states the SCHEME it forwarded a request
+/// over in, read the same way: its first entry is the hop the client itself made.
+const FORWARDED_PROTO_HEADER: &str = "x-forwarded-proto";
+
+/// The scheme a request made over a PLAINTEXT hop states, and the one value that makes
+/// [`SECURE_TRANSPORT_CONDITION_KEY`] false: every other hop this emulator is reachable
+/// over terminates TLS.
+const PLAINTEXT_SCHEME: &str = "http";
+
+/// The address a request carries when nothing forwarded it: this emulator serves its API
+/// over the loopback interface, so a connection that reached it came from the local host.
+const LOOPBACK_SOURCE_IP: &str = "127.0.0.1";
+
+/// What the CONNECTION a request arrived on contributes to the condition context, as the
+/// three global keys a direct call carries values for hold it: the address it was made from,
+/// whether it arrived encrypted, and whether a service made it on the caller's behalf.
+///
+/// They are facts of the request rather than of its parameters, so this gate ANSWERS all
+/// three for every call it decides — which is what makes a clause over one of them DECIDED
+/// (a `Null` clause asking whether the key is present holds for none of them) rather than
+/// left undecided.
+///
+/// Read once per request, off the request's own head ([`Self::of`]), so every decision taken
+/// about one request is decided against one reading of the connection it arrived on.
+#[derive(Debug, Clone)]
+pub struct Connection {
+    /// The address the request was made from, as [`SOURCE_IP_CONDITION_KEY`] carries it.
+    source_ip: String,
+    /// Whether it arrived over a secure transport, as [`SECURE_TRANSPORT_CONDITION_KEY`]
+    /// carries it.
+    secure_transport: bool,
+}
+
+impl Default for Connection {
+    /// The connection a decision taken without a request's head is decided against: the
+    /// loopback host this emulator's own listener is reached on, over the TLS it terminates.
+    fn default() -> Self {
+        Self {
+            source_ip: LOOPBACK_SOURCE_IP.to_string(),
+            secure_transport: true,
+        }
+    }
+}
+
+impl Connection {
+    /// The connection the request `parts` arrived on.
+    ///
+    /// Both values are read from the CONNECTION and never off the request's own parameters:
+    /// the first entry of [`FORWARDED_FOR_HEADER`] where a proxy stated the client it
+    /// forwarded for and otherwise [`LOOPBACK_SOURCE_IP`], and the scheme the request states
+    /// — on its own URI, or in [`FORWARDED_PROTO_HEADER`] — which is secure unless that hop
+    /// was made over [`PLAINTEXT_SCHEME`], because this emulator's API listener terminates
+    /// TLS.
+    #[must_use]
+    pub fn of(parts: &::http::request::Parts) -> Self {
+        let source_ip = parts
+            .headers
+            .get(FORWARDED_FOR_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .unwrap_or(LOOPBACK_SOURCE_IP)
+            .to_string();
+        let stated = parts
+            .uri
+            .scheme_str()
+            .map(str::to_ascii_lowercase)
+            .or_else(|| {
+                parts
+                    .headers
+                    .get(FORWARDED_PROTO_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.split(',').next())
+                    .map(|hop| hop.trim().to_ascii_lowercase())
+            })
+            .filter(|scheme| !scheme.is_empty());
+        Self {
+            source_ip,
+            secure_transport: stated.is_none_or(|scheme| scheme != PLAINTEXT_SCHEME),
+        }
+    }
+
+    /// The `(key, value)` context entries it contributes, under the keys this gate publishes
+    /// them as.
+    fn context(&self) -> Vec<(String, String)> {
+        let boolean = |held: bool| {
+            if held {
+                BOOLEAN_TRUE
+            } else {
+                BOOLEAN_FALSE
+            }
+            .to_string()
+        };
+        vec![
+            (
+                SOURCE_IP_CONDITION_KEY.to_string(),
+                self.source_ip.clone(),
+            ),
+            (
+                SECURE_TRANSPORT_CONDITION_KEY.to_string(),
+                boolean(self.secure_transport),
+            ),
+            (
+                VIA_AWS_SERVICE_CONDITION_KEY.to_string(),
+                boolean(false),
+            ),
+        ]
+    }
+}
+
+/// The condition key naming the SERVICE that made this request on the calling principal's
+/// behalf: "`aws:CalledVia` — a list of each service in the chain that made requests on the
+/// principal's behalf", compared under IAM's set qualifiers.
+///
+/// A direct call carries NO value for it — "this key is not present when the principal makes
+/// the request directly" — and every request this gate decides is such a call (see
+/// [`VIA_AWS_SERVICE_CONDITION_KEY`]). That is a fact about this emulator rather than a key it
+/// cannot answer, which is why it is published with no value: a clause over it is then decided
+/// from its absence — a `Null` clause asking whether it is present HOLDS, and a plain
+/// comparison matches nothing — rather than left undecided.
+const CALLED_VIA_CONDITION_KEY: &str = "aws:CalledVia";
+
+/// The keys [`Connection::context`] answers for, whatever the connection was: all three, on
+/// every call, for the reason the type docs state, beside the one a direct call answers with
+/// no value at all ([`CALLED_VIA_CONDITION_KEY`]).
+const CONNECTION_PUBLISHED_KEYS: &[&str] = &[
+    SOURCE_IP_CONDITION_KEY,
+    SECURE_TRANSPORT_CONDITION_KEY,
+    VIA_AWS_SERVICE_CONDITION_KEY,
+    CALLED_VIA_CONDITION_KEY,
+];
 
 /// An operation that performs the actions ITS OWN ENTRIES ask for, as the condition key
 /// reporting it holds that operation's name.
@@ -293,6 +458,9 @@ pub struct Caller {
     /// ([`AttachedPolicy::spellings_decided`]). Empty for a caller no identity of this
     /// account stands behind.
     pub unique_ids: Vec<String>,
+    /// The connection the request arrived on, which is what the three global keys a direct
+    /// call carries values for are answered from ([`Connection`]).
+    pub connection: Connection,
 }
 
 impl Caller {
@@ -383,6 +551,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
     else {
         return Caller {
             arn: format!("an expired session credential ({access_key_id})"),
+            connection: Connection::of(ctx.parts()),
             ..Caller::default()
         };
     };
@@ -395,6 +564,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         tags_known,
         federated_claims,
         principal_type,
+        connection: Connection::of(ctx.parts()),
         ..Caller::default()
     };
     // An assumed-role session is also named by the ARN of the role it is a session of,
@@ -837,13 +1007,14 @@ fn condition_context(caller: &Caller, keys: &RequestKeys) -> Vec<(String, String
     context
 }
 
-/// The condition keys the CALLING PRINCIPAL carries values for, whatever the call asks for:
-/// one entry per session tag it carries, and one per claim of the web identity its
-/// credential was minted by exchanging.
+/// The condition keys the CALLING PRINCIPAL and the CONNECTION carry values for, whatever
+/// the call asks for: one entry per session tag it carries, one per claim of the web
+/// identity its credential was minted by exchanging, and the three the connection answers
+/// ([`Connection::context`]).
 ///
-/// Held apart from [`condition_context`] because they are a property of the CREDENTIAL
-/// rather than of the request, so a call that addresses no table of its own
-/// ([`account_denial`]) answers for exactly these.
+/// Held apart from [`condition_context`] because they are a property of the CREDENTIAL and
+/// of the request's own transport rather than of what the call asks for, so a call that
+/// addresses no table of its own ([`account_denial`]) answers for exactly these.
 fn principal_context(caller: &Caller) -> Vec<(String, String)> {
     let mut context: Vec<(String, String)> = caller
         .tags
@@ -865,13 +1036,16 @@ fn principal_context(caller: &Caller) -> Vec<(String, String)> {
             caller.principal_type,
         ),
     );
+    // What the connection this request arrived on answers: facts of the request, so they are
+    // answered for every call this gate decides.
+    context.extend(caller.connection.context());
     context
 }
 
 /// The keys [`principal_context`] answers for whether or not it carries a value for each —
-/// the caller's own half of [`published_condition_keys`].
+/// the caller's and the connection's half of [`published_condition_keys`].
 fn principal_published_keys(caller: &Caller) -> Vec<&str> {
-    let mut published = Vec::new();
+    let mut published = CONNECTION_PUBLISHED_KEYS.to_vec();
     if caller.tags_known {
         published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
     }

@@ -203,6 +203,12 @@ mod redrive;
 /// Whether a send is a delivery another service is handing the queue as its own service
 /// principal, on behalf of one of its own resources, rather than a client's own request.
 pub mod service_delivery;
+/// What a stored queue `Policy` naming an IAM entity of this account reads back as once that
+/// entity is no longer held at the ARN the statement was written with.
+pub mod stored_policy_principals;
+/// How this endpoint names a credential that resolves to no principal of this account, for
+/// every front-door refusal that states one.
+pub mod unresolved_credential;
 /// The wording of every parameter-level and attribute-level refusal this service answers,
 /// and the checks that raise them.
 mod refusals;

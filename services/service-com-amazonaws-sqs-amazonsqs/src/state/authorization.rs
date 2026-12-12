@@ -188,6 +188,23 @@ const PRINCIPAL_ACCOUNT_KEY: &str = "aws:PrincipalAccount";
 /// plane is served over TLS, so every request that reaches a handler came that way.
 const SECURE_TRANSPORT_KEY: &str = "aws:SecureTransport";
 
+/// "aws:SourceIp — the requester's IP address", which is what an address clause compares
+/// against.
+///
+/// A fact of the CONNECTION rather than of anything the request's parameters say, so this
+/// gate answers it for every call it decides ([`connection_context`]) — which is what makes a
+/// clause confining a grant to a set of addresses decided rather than left undecided.
+const SOURCE_IP_KEY: &str = "aws:SourceIp";
+
+/// The header a proxy in front of this emulator states the address it forwarded a request
+/// for in, whose FIRST entry is the client's own — the same reading every other service in
+/// this tree takes of a request's source address.
+const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+
+/// The address a request carries when nothing forwarded it: this emulator serves its API
+/// over the loopback interface, so a connection that reached it came from the local host.
+const LOOPBACK_SOURCE_IP: &str = "127.0.0.1";
+
 /// The keys that name the resource a call was made ON BEHALF OF: "aws:SourceArn — used to
 /// compare the Amazon Resource Name (ARN) of the resource making a service-to-service
 /// request" and the account that resource belongs to.
@@ -227,6 +244,15 @@ const PRINCIPAL_SERVICE_NAME_KEY: &str = "aws:PrincipalServiceName";
 /// service principal and under its own credential, never as the caller that asked it for
 /// something. So every request this gate decides carries `false`.
 const VIA_AWS_SERVICE_KEY: &str = "aws:ViaAWSService";
+
+/// "aws:CalledVia — a list of each service in the chain that made requests on the principal's
+/// behalf", which "is not present when the principal makes the request directly".
+///
+/// Every request this gate decides is such a direct call, for the reason
+/// [`VIA_AWS_SERVICE_KEY`] states, so it carries no value for the key — a fact about this
+/// emulator rather than a key it cannot answer, which is why it is published with no value
+/// like the two `aws:Source…` keys.
+const CALLED_VIA_KEY: &str = "aws:CalledVia";
 
 /// The boolean literals those keys carry.
 const PRINCIPAL_IS_AWS_SERVICE_TRUE: &str = "true";
@@ -326,12 +352,14 @@ const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     PRINCIPAL_IS_AWS_SERVICE_KEY,
     PRINCIPAL_SERVICE_NAME_KEY,
     VIA_AWS_SERVICE_KEY,
+    CALLED_VIA_KEY,
     PRINCIPAL_ORG_ID_KEY,
     PRINCIPAL_ORG_PATHS_KEY,
     RESOURCE_ACCOUNT_KEY,
     RESOURCE_ORG_ID_KEY,
     REQUESTED_REGION_KEY,
     SECURE_TRANSPORT_KEY,
+    SOURCE_IP_KEY,
     SOURCE_VPC_ENDPOINT_KEY,
     SOURCE_VPC_KEY,
     VPC_SOURCE_IP_KEY,
@@ -893,6 +921,9 @@ pub fn caller<Eng: Send + Sync + 'static>(
         principal_id,
         ..Caller::default()
     };
+    // What the CONNECTION this request arrived on answers, read once off the request's own
+    // head so every decision taken about one request is decided against one reading of it.
+    let connection = connection_context(ctx);
     let session_tags = tags;
     // An assumed-role session is also named by the ARN of the role it is a session of,
     // which is the spelling a resource policy uses to name the role itself.
@@ -907,6 +938,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
             &account,
             &[],
             &session_tags,
+            &connection,
         );
         return caller;
     };
@@ -925,6 +957,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
             &account,
             &[],
             &session_tags,
+            &connection,
         );
         return caller;
     };
@@ -940,6 +973,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
         &account,
         &entity_tags(&store, &identity_arn),
         &session_tags,
+        &connection,
     );
     caller.boundary = store.permissions_boundary_document(&identity_arn);
     caller
@@ -956,12 +990,14 @@ pub fn caller<Eng: Send + Sync + 'static>(
 ///
 /// `principal_arn` is the ARN `aws:PrincipalArn` answers with: the IDENTITY whose policies
 /// are in force, which for an assumed-role session is the role rather than the session (see
-/// [`PRINCIPAL_ARN_KEY`]).
+/// [`PRINCIPAL_ARN_KEY`]), and `connection` what the request's own transport answers
+/// ([`connection_context`]).
 fn condition_context(
     principal_arn: &str,
     account: &str,
     identity_tags: &[(String, String)],
     session_tags: &[(String, String)],
+    connection: &[(String, String)],
 ) -> Vec<(String, String)> {
     // Session tags come last, so a key both carry keeps the SESSION's value.
     let named: ::std::collections::BTreeMap<String, String> = identity_tags
@@ -979,7 +1015,32 @@ fn condition_context(
                 SECURE_TRANSPORT_VALUE.to_string(),
             ),
         ])
+        .chain(connection.iter().cloned())
         .collect()
+}
+
+/// What the CONNECTION the request arrived on answers in a condition context: the address it
+/// was made from, as [`SOURCE_IP_KEY`] carries it.
+///
+/// The value is read from the CONNECTION and never off the request's own parameters: the
+/// first entry of [`FORWARDED_FOR_HEADER`] where a proxy stated the client it forwarded for,
+/// and otherwise [`LOOPBACK_SOURCE_IP`], the host every connection to this emulator is made
+/// from. So a statement gated on a network either admits or refuses a real signed call,
+/// rather than leaving the clause undecided.
+fn connection_context(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Vec<(String, String)> {
+    let source_ip = ctx
+        .parts()
+        .headers
+        .get(FORWARDED_FOR_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|address| !address.is_empty())
+        .unwrap_or(LOOPBACK_SOURCE_IP)
+        .to_string();
+    vec![(SOURCE_IP_KEY.to_string(), source_ip)]
 }
 
 /// The tags the IAM identity `arn` names carries, as key/value pairs.

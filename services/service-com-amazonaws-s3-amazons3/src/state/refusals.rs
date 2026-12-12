@@ -3594,13 +3594,16 @@ pub(super) const SECURE_TRANSPORT_VALUE: &str = "true";
 pub(super) const REQUEST_CONDITION_KEYS: &[&str] = &[
     SECURE_TRANSPORT_KEY,
     SOURCE_IP_KEY,
+    crate::state::source_address::VIA_AWS_SERVICE_KEY,
+    crate::state::source_address::CALLED_VIA_KEY,
     crate::state::stated_referer::CONDITION_KEY,
 ];
 
 /// The condition context EVERY request this store judges a policy for carries: the secure
-/// transport this emulator serves every endpoint over, the address the request was made from
-/// ([`source_ip_conditions`]), and the `Referer` the request stated where it stated one
-/// ([`crate::state::stated_referer`]).
+/// transport this emulator serves every endpoint over, what the connection it arrived on says
+/// about it ([`crate::state::connection_conditions`]: the address it was made from, and that
+/// no other service made it on the caller's behalf), and the `Referer` the request stated
+/// where it stated one ([`crate::state::stated_referer`]).
 ///
 /// ONE reading, so a decision taken for a CREDENTIALED caller
 /// ([`Bucket::caller_is_denied`]) answers the same keys with the same values for the same
@@ -3610,7 +3613,7 @@ pub(super) fn request_conditions() -> Vec<(String, String)> {
         SECURE_TRANSPORT_KEY.to_string(),
         SECURE_TRANSPORT_VALUE.to_string(),
     )];
-    context.extend(source_ip_conditions());
+    context.extend(crate::state::connection_conditions());
     context.extend(crate::state::stated_referer::conditions());
     context
 }

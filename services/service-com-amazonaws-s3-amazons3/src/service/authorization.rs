@@ -39,8 +39,9 @@ use ::service_common::iam_authorization::{
 };
 
 use crate::state::{
-    caller_principal_arn, explicit_resource_policy_denial, source_ip_conditions,
-    ACCESS_DENIED_CODE, ACCESS_DENIED_MESSAGE, ACCESS_DENIED_STATUS, SOURCE_IP_KEY,
+    caller_principal_arn, connection_conditions, explicit_resource_policy_denial,
+    ACCESS_DENIED_CODE, ACCESS_DENIED_MESSAGE, ACCESS_DENIED_STATUS, CALLED_VIA_KEY,
+    SOURCE_IP_KEY, VIA_AWS_SERVICE_KEY,
 };
 
 /// The condition key saying whether the request arrived over a secure transport: "whether
@@ -261,6 +262,8 @@ const DATA_ACCESS_POINT_ACCOUNT_KEY: &str = "s3:DataAccessPointAccount";
 pub const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     SECURE_TRANSPORT_KEY,
     SOURCE_IP_KEY,
+    VIA_AWS_SERVICE_KEY,
+    CALLED_VIA_KEY,
     REFERER_KEY,
     ACL_KEY,
     STORAGE_CLASS_KEY,
@@ -298,6 +301,8 @@ pub const PUBLISHED_CONDITION_KEYS: &[&str] = &[
 pub const CALLER_FREE_CONDITION_KEYS: &[&str] = &[
     SECURE_TRANSPORT_KEY,
     SOURCE_IP_KEY,
+    VIA_AWS_SERVICE_KEY,
+    CALLED_VIA_KEY,
     REFERER_KEY,
     ACL_KEY,
     STORAGE_CLASS_KEY,
@@ -352,9 +357,9 @@ pub fn resource_conditions() -> Vec<(String, String)> {
 /// [`resource_conditions`] together with the keys naming the PRINCIPAL that signed the
 /// request — who it is ([`PRINCIPAL_ARN_KEY`]), which account it belongs to
 /// ([`PRINCIPAL_ACCOUNT_KEY`]) and its unique id ([`USER_ID_KEY`]) — the Region the
-/// request addressed ([`REQUESTED_REGION_KEY`]) and the ADDRESS it was made from
-/// ([`SOURCE_IP_KEY`], answered from the connection by
-/// [`crate::state::source_ip_conditions`]).
+/// request addressed ([`REQUESTED_REGION_KEY`]) and what the CONNECTION it arrived on says
+/// about it ([`crate::state::connection_conditions`]: the address it was made from, and that
+/// no other service made it on the caller's behalf).
 ///
 /// `identity_arn` is the ARN of the identity whose policies are in force — the ROLE behind an
 /// assumed-role session, the user behind a long-term key (see [`PRINCIPAL_ARN_KEY`]) — and
@@ -375,8 +380,9 @@ pub fn global_conditions(
     let mut context = resource_conditions();
     // What the CONNECTION this request arrived on answers, which is a fact of the request
     // alone like the endpoint it addressed: the address it was made from, against which a
-    // clause confining a grant — or a refusal — to a set of addresses is decided.
-    context.extend(source_ip_conditions());
+    // clause confining a grant — or a refusal — to a set of addresses is decided, and whether
+    // another service made the call on the caller's behalf.
+    context.extend(connection_conditions());
     if !requested_region.is_empty() {
         context.push((
             REQUESTED_REGION_KEY.to_string(),
@@ -579,10 +585,10 @@ pub fn read_conditions() -> Vec<(String, String)> {
 ///
 /// This decision does NOT resolve the signing identity — the principal above is this
 /// service's stand-in for the account itself — so it answers only the facts of the request
-/// and of the resource: the resource's owning account ([`resource_conditions`]) and the
-/// address the request was made from ([`crate::state::source_ip_conditions`]). It publishes
-/// [`CALLER_FREE_CONDITION_KEYS`]: a clause over who the caller is stays undecided here
-/// rather than being decided against a principal nothing read off the request.
+/// and of the resource: the resource's owning account ([`resource_conditions`]) and what the
+/// connection it arrived on says about it ([`crate::state::connection_conditions`]). It
+/// publishes [`CALLER_FREE_CONDITION_KEYS`]: a clause over who the caller is stays undecided
+/// here rather than being decided against a principal nothing read off the request.
 pub fn policy_denial(
     policy: Option<&str>,
     action: &str,
@@ -595,7 +601,7 @@ pub fn policy_denial(
     principals.extend(account_principals(&caller));
     let mut context = conditions.to_vec();
     context.extend(resource_conditions());
-    context.extend(source_ip_conditions());
+    context.extend(connection_conditions());
     let outcome = resource_outcome_prepared(
         &PreparedDocument::read(policy),
         &Request::new(action, resource, &principals)

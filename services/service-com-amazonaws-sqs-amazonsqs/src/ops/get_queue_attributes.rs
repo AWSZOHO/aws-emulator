@@ -241,7 +241,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let reported = queue.reported_attributes(now);
+        let mut reported = queue.reported_attributes(now);
+        // The queue's own `Policy` is REPORTED through the one reading of what a stored
+        // principal names now: an ARN the account holds no IAM entity at any more reads back
+        // as that entity's unique id, and as the ARN again once an entity is held there
+        // ([`state::stored_policy_principals`]). The stored document is left as the caller
+        // wrote it, so this changes nothing a later caller sees.
+        if let Some(document) = reported.get(state::POLICY).cloned() {
+            let read_back =
+                state::stored_policy_principals::policy_as_read_back(&*self.engine, &document);
+            reported.insert(state::POLICY.to_string(), read_back);
+        }
         let attributes = if requested
             .iter()
             .any(|name| name == state::ALL_ATTRIBUTES)

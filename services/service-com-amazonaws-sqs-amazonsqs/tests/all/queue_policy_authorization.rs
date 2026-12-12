@@ -179,8 +179,8 @@ impl Emulator {
 
     /// The same, presenting `access_key_id` rather than the account's own credential: the
     /// seam a suite needs to ask another service what the CALLER of an Amazon SQS request
-    /// is.
-    async fn query_as(
+    /// is, and to make a call with a credential this account may have withdrawn since.
+    pub(super) async fn query_as(
         &self,
         access_key_id: &str,
         signing_name: &str,
@@ -211,7 +211,7 @@ impl Emulator {
     }
 
     /// One IAM action, which must succeed.
-    async fn iam(&self, case: &str, action: &str, parameters: &[(&str, String)]) -> String {
+    pub(super) async fn iam(&self, case: &str, action: &str, parameters: &[(&str, String)]) -> String {
         let (status, body) = self.query("iam", "2010-05-08", action, parameters).await;
         assert_eq!(
             status, 200,

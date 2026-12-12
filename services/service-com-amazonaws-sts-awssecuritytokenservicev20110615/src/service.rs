@@ -66,6 +66,10 @@ pub mod negotiated_json;
 pub mod sensitive_members;
 pub mod unresolved_action;
 
+/// The refusal this service answers a request whose session credential resolves to no
+/// identity of this account.
+pub mod withdrawn_identity;
+
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
@@ -497,6 +501,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     stated: smithy_server_runtime::OperationRoutingTable,
     /// Answers a request presenting a credential this account will not accept.
     unusable_credential: ::service_common::unusable_credential::UnusableCredential,
+    /// Answers a request whose session credential resolves to no identity of this account
+    /// ([`withdrawn_identity`]), held here because [`Service::override_operation`] hands
+    /// back a reference borrowed from `&self`.
+    withdrawn_identity: withdrawn_identity::WithdrawnIdentity,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -521,7 +529,31 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 ::service_common::unusable_credential::UnusableCredential::stated_as(
                     UNRESOLVED_CREDENTIAL_CODE,
                 ),
+            withdrawn_identity: withdrawn_identity::WithdrawnIdentity,
         }
+    }
+
+    /// Whether `req` presents a session credential whose own reported identity is gone, so
+    /// it resolves to no identity of this account at all
+    /// ([`crate::state::credential_identity_is_withdrawn`] is the rule).
+    ///
+    /// Asked only of a request that both names an operation this service's protocol can route
+    /// and presents a credential at all, exactly as the sibling pre-dispatch refusal is
+    /// ([`::service_common::unusable_credential::UnusableCredential::refusal_for`]): a request
+    /// naming no routable operation has the routing failure as its answer, and one presenting
+    /// no credential presents no session whose identity could be gone.
+    ///
+    /// A READ of two stores and of nothing else.
+    fn presents_a_withdrawn_identity(&self, req: &aws_smithy_runtime_api::http::Request) -> bool {
+        if self.protocol.routing_key(req).is_err() {
+            return false;
+        }
+        let Some(access_key_id) =
+            ::service_common::unusable_credential::presented_access_key_id(req)
+        else {
+            return false;
+        };
+        crate::state::credential_identity_is_withdrawn(&*self.engine, &access_key_id)
     }
 
     /// Whether `access_key_id` names a credential this emulator ISSUED, and so one an
@@ -655,6 +687,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 })
         {
             return Some(refusal);
+        }
+        // And a session credential whose own reported IDENTITY is gone: the key id it
+        // presented resolves to no identity of this account, so there is nothing for even a
+        // call that needs no permissions to answer with. Refused in the sentence AWS's
+        // credential-resolution stage carries rather than the token stage's, which is why
+        // this service renders it itself ([`withdrawn_identity`]).
+        if self.presents_a_withdrawn_identity(req) {
+            return Some(&self.withdrawn_identity);
         }
         let action = self.protocol.routing_key(req).ok()?;
         self.stated.get(action)

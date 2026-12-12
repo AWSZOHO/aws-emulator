@@ -58,7 +58,11 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
 /// for a function — is this process reaching its own store on behalf of a client it already
 /// served at that service's own front door, and presents the emulator's own root credential
 /// rather than this account's at a regional one.
-fn is_in_process_call(ctx: &OperationContext<'_>) -> bool {
+///
+/// Shared with the endpoint's other front-door refusal
+/// ([`super::credential_admission`]), which holds a CLIENT's request to its own rule for the
+/// same reason.
+pub(super) fn is_in_process_call(ctx: &OperationContext<'_>) -> bool {
     ctx.parts()
         .extensions
         .get::<::smithy_server_runtime::CallbackRecursionDepth>()
@@ -66,47 +70,18 @@ fn is_in_process_call(ctx: &OperationContext<'_>) -> bool {
 }
 
 /// That refusal as this endpoint answers it, in the error envelope of the request form the
-/// request ARRIVED in — the AWS Query form's XML document, restated in the serialization such
-/// a caller asked for ([`super::query_json`]), or the JSON wire's own
-/// ([`super::management_events::JSON_ENVELOPE`]) — so one caller is never answered a document
-/// of the other form.
+/// request ARRIVED in, through the one rendering of a front-door refusal this endpoint has
+/// ([`super::query_json::authentication_refusal`]).
 ///
 /// The status and the sentence are the same either way
-/// ([`crate::state::region_opt_in`]); WHICH name the class is stated by is the protocol
-/// family's, exactly as it is for every other class of this `awsQueryCompatible` endpoint:
-/// the JSON body names the `awsJson` class and the legacy query report beside it names the
-/// same class by its query code ([`legacy_query_code_of_shape`], reached through the one
-/// place that completes this service's error envelope), while the query form's own document
-/// states that query code in its `<Code>`.
+/// ([`crate::state::unresolved_credential`]); WHICH name the class is stated by is the
+/// protocol family's, exactly as it is for every other class of this `awsQueryCompatible`
+/// endpoint.
 fn refusal_response(req: &RtRequest) -> RtResponse {
-    if super::query_protocol::addresses_the_query_api(req) {
-        return super::query_json::answered_as_asked(
-            req,
-            rendered(
-                super::query_protocol::QUERY_ENVELOPE,
-                crate::state::region_opt_in::REGION_NOT_ENABLED_QUERY_CODE,
-            ),
-        );
-    }
-    let answered = super::completing_the_envelope(rendered(
-        super::management_events::JSON_ENVELOPE,
+    super::query_json::authentication_refusal(
+        req,
         crate::state::region_opt_in::REGION_NOT_ENABLED_CLASS,
-    ));
-    ::service_common::query_error_envelope::with_request_id_header(answered)
-}
-
-/// The refusal itself, in `envelope`, naming the class `code`.
-fn rendered(
-    envelope: ::smithy_server_runtime::PreDispatchProtocol<'static>,
-    code: &'static str,
-) -> RtResponse {
-    ::smithy_server_runtime::protocol_error_response_with(
-        envelope,
-        ::aws_smithy_schema_server::ProtocolError::Unauthenticated {
-            code,
-            message: crate::state::region_opt_in::REGION_NOT_ENABLED_MESSAGE,
-        },
-        None,
+        crate::state::region_opt_in::REGION_NOT_ENABLED_QUERY_CODE,
     )
 }
 

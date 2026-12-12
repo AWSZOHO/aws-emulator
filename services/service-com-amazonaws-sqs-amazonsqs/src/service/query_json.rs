@@ -32,6 +32,11 @@
 //! surface: every layer that can answer a query-form request goes through it
 //! ([`super::query_protocol`]), so one caller cannot be answered XML by one layer and JSON by
 //! another.
+//!
+//! Being that one way out, this is also where the refusals taken AHEAD of every operation are
+//! rendered ([`authentication_refusal`]): they are answered outside the modelled walk, so
+//! they have no serializer of their own, and both of this endpoint's front-door refusals state
+//! one class in the two envelopes a request can arrive in.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 
@@ -47,5 +52,56 @@ pub(super) fn answered_as_asked(req: &RtRequest, resp: RtResponse) -> RtResponse
     ::service_common::negotiated_json_document::as_negotiated(
         req,
         ::service_common::query_error_envelope::with_request_id(resp),
+    )
+}
+
+/// An AUTHENTICATION refusal this front door takes ahead of every operation, in the error
+/// envelope of the request form the request ARRIVED in — the AWS Query form's XML document,
+/// restated in the serialization such a caller asked for ([`answered_as_asked`]), or the JSON
+/// wire's own ([`super::management_events::JSON_ENVELOPE`]) — so one caller is never answered
+/// a document of the other form.
+///
+/// `json_class` is the name the class carries on the JSON wire and `query_code` the name the
+/// AWS Query vocabulary knows the same class by: a class of this `awsQueryCompatible`
+/// endpoint is known by TWO names, so the JSON body states the first and the legacy query
+/// report beside it states the second, while the query form's own document states the second
+/// in its `<Code>`. The sentence is the one AWS states for a credential that resolves to
+/// nothing ([`crate::state::unresolved_credential::UNRESOLVED_CREDENTIAL_MESSAGE`]), and the
+/// status is the 403 the refusal envelope of either protocol carries.
+///
+/// ONE rendering, because both of this endpoint's front-door refusals state the same class in
+/// the same two envelopes: the Region the account has not turned on
+/// ([`super::region_admission`]) and the credential it will not accept
+/// ([`super::credential_admission`]).
+pub(super) fn authentication_refusal(
+    req: &RtRequest,
+    json_class: &'static str,
+    query_code: &'static str,
+) -> RtResponse {
+    if super::query_protocol::addresses_the_query_api(req) {
+        return answered_as_asked(
+            req,
+            rendered(super::query_protocol::QUERY_ENVELOPE, query_code),
+        );
+    }
+    let answered = super::completing_the_envelope(rendered(
+        super::management_events::JSON_ENVELOPE,
+        json_class,
+    ));
+    ::service_common::query_error_envelope::with_request_id_header(answered)
+}
+
+/// The refusal itself, in `envelope`, naming the class `code`.
+fn rendered(
+    envelope: ::smithy_server_runtime::PreDispatchProtocol<'static>,
+    code: &'static str,
+) -> RtResponse {
+    ::smithy_server_runtime::protocol_error_response_with(
+        envelope,
+        ::aws_smithy_schema_server::ProtocolError::Unauthenticated {
+            code,
+            message: crate::state::unresolved_credential::UNRESOLVED_CREDENTIAL_MESSAGE,
+        },
+        None,
     )
 }

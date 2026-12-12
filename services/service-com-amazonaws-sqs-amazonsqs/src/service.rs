@@ -69,6 +69,10 @@ pub mod query_json;
 /// of every operation this service serves.
 pub mod region_admission;
 
+/// Whether the credential a request presented resolves to a principal of this account at all,
+/// decided ahead of every operation this service serves.
+pub mod credential_admission;
+
 /// The AWS Query request form this endpoint serves the same API over, beside `awsJson1_0`.
 pub mod query_protocol;
 
@@ -588,6 +592,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
             // request is read because such a request performs nothing at all
             // ([`region_admission`]).
             if let Some(refused) = region_admission::refusal(&*self.engine, req, ctx) {
+                return refused;
+            }
+            // And the CREDENTIAL the request presented: one that resolves to no principal of
+            // this account authenticates nothing, so there is no identity to collect
+            // documents for and the request is refused ahead of every operation rather than
+            // answered with an authorization denial ([`credential_admission`]).
+            if let Some(refused) = credential_admission::refusal(&*self.engine, req, ctx) {
                 return refused;
             }
             // The definition is read and dropped inside this one statement: the operation

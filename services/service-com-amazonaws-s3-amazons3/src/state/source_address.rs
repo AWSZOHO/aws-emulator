@@ -33,6 +33,36 @@ use ::std::cell::RefCell;
 /// it.
 pub const SOURCE_IP_KEY: &str = "aws:SourceIp";
 
+/// The condition key saying whether ANOTHER AWS service made the request on the calling
+/// principal's behalf: "`aws:ViaAWSService` — whether an AWS service makes a request to
+/// another service on your behalf" (AWS General Reference, *Global condition context keys*),
+/// compared under IAM's `Bool` operator.
+///
+/// Like the address, it is a fact of the CONNECTION rather than of the request's parameters,
+/// and this service knows it exactly: a call another service of this emulator makes is made
+/// as its OWN service principal and under its own credential, never carrying the caller's
+/// identity forward into a second call. So every request this service decides carries
+/// [`VIA_AWS_SERVICE_VALUE`], which is what makes a clause written over the key — the
+/// `Bool` comparison a perimeter policy exempts service calls with, and the `Null` clause
+/// that asks whether the key is present at all — decided rather than left undecided.
+pub const VIA_AWS_SERVICE_KEY: &str = "aws:ViaAWSService";
+
+/// The condition key naming the SERVICE that made the request on the calling principal's
+/// behalf: "`aws:CalledVia` — a list of each service in the chain that made requests on the
+/// principal's behalf" (AWS General Reference, *Global condition context keys*).
+///
+/// A direct call carries NO value for it — "this key is not present when the principal makes
+/// the request directly" — and every request this service decides is such a call, for the
+/// reason [`VIA_AWS_SERVICE_KEY`] states. That is a fact this service knows rather than a key
+/// it cannot answer, so it is PUBLISHED with no value: a clause over it is decided from its
+/// absence — a `Null` clause asking whether it is present holds, and a plain comparison
+/// matches nothing — rather than left undecided.
+pub const CALLED_VIA_KEY: &str = "aws:CalledVia";
+
+/// The value that key carries for every request this service decides, as IAM's boolean
+/// literals spell it (see [`VIA_AWS_SERVICE_KEY`]).
+pub const VIA_AWS_SERVICE_VALUE: &str = "false";
+
 /// The header a request states the address it was made FROM in, whose FIRST entry is the
 /// client's own — the same reading every other service in this tree takes of a request's
 /// source address.
@@ -105,6 +135,23 @@ pub fn source_address() -> String {
 #[must_use]
 pub fn source_ip_conditions() -> Vec<(String, String)> {
     vec![(SOURCE_IP_KEY.to_string(), source_address())]
+}
+
+/// Everything the CONNECTION a request arrived on answers in a condition context: the
+/// address it was made from ([`source_ip_conditions`]) and that no other service made it on
+/// the caller's behalf ([`VIA_AWS_SERVICE_KEY`]).
+///
+/// ONE reading, so every decision this service takes about one request — the credentialed
+/// caller's and the one taken without the signing identity resolved — answers the same keys
+/// with the same values.
+#[must_use]
+pub fn connection_conditions() -> Vec<(String, String)> {
+    let mut conditions = source_ip_conditions();
+    conditions.push((
+        VIA_AWS_SERVICE_KEY.to_string(),
+        VIA_AWS_SERVICE_VALUE.to_string(),
+    ));
+    conditions
 }
 
 #[cfg(test)]

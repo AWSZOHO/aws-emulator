@@ -310,6 +310,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryServedApi<Eng> {
             if let Some(refused) = super::region_admission::refusal(&*self.engine, req, ctx) {
                 return refused;
             }
+            // And the CREDENTIAL it presented, for the same reason and on the same footing:
+            // one that resolves to no principal of this account is refused ahead of every
+            // operation, whichever form the request arrived in
+            // ([`super::credential_admission`]).
+            if let Some(refused) = super::credential_admission::refusal(&*self.engine, req, ctx) {
+                return refused;
+            }
             let served = named_action(req).and_then(|action| self.served.get(action));
             let answered = match served {
                 Some(operation) => operation.run(svc, req, ctx).await,
