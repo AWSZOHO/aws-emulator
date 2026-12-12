@@ -493,7 +493,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock, which is released at the end of this block: the engine endpoint below is
         // opened asynchronously and a state guard cannot be held across an await — the same
         // shape `CreateDBInstance` has.
-        let (mut record, replicates) = {
+        // The CLAIM on the identifier comes out of the block beside them, because it has
+        // to outlive the guard: it is the whole create, not this block, that holds the
+        // identifier.
+        let (mut record, replicates, _identifier_claim) = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
 
@@ -510,7 +513,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-            if store.db_instances.contains_key(&key) {
+            // The identifier is CLAIMED in the same hold of the guard the check that it is
+            // free is made in: a DB instance identifier is unique per account and Region, so
+            // of N creates racing on one identifier exactly one may be admitted and every
+            // other is refused with the modelled already-exists fault, whatever order they
+            // arrive in. The claim is released when this create is answered, with the replica
+            // or with a refusal ([`crate::state::IdentifierClaim`]).
+            let Some(identifier_claim) =
+                store.claim_identifier(crate::state::ClaimedIdentifier::DbInstance, &key)
+            else {
                 return Err(
                     CreateDBInstanceReadReplicaErrorModeled::DBInstanceAlreadyExistsFault(
                         DBInstanceAlreadyExistsFault {
@@ -521,7 +532,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
-            }
+            };
 
             // A replica runs the SOURCE's engine — this operation has no `Engine` member —
             // so every group it is associated with has to be one of that engine's. A group
@@ -940,7 +951,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // own, in another Availability Zone of the Region it was created in, which is
             // what `SecondaryAvailabilityZone` names; a Single-AZ replica has none.
             record.place_multi_az_standby();
-            (record, replicates)
+            (record, replicates, identifier_claim)
         };
 
         // A COPY of the data the SOURCE holds right now, taken with the state lock released:
@@ -1032,9 +1043,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
 
         let mut store = state.lock();
-        // Another request may have created this identifier, or deleted the source, while
-        // this one was binding, so both are answered again here rather than overwriting a
-        // stored instance or replicating one that is gone.
+        // The claim above holds the identifier against every other CREATE for as long as this
+        // one runs. A STORED instance can still have appeared under it by another path, and
+        // the source can have been deleted, while this one was binding, so both are answered
+        // again here rather than overwriting a stored instance or replicating one that is
+        // gone.
         if store.db_instances.contains_key(&key) {
             return Err(
                 CreateDBInstanceReadReplicaErrorModeled::DBInstanceAlreadyExistsFault(

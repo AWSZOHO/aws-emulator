@@ -768,7 +768,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // produced, decided under the store's guard — which is then released, because
         // minting the managed master user secret below is a call to another service of
         // this emulator and cannot be made while the guard is held.
-        let (mint, global_cluster_identifier, replication_source_arn, source_ready_at) = {
+        let (
+            mint,
+            global_cluster_identifier,
+            replication_source_arn,
+            source_ready_at,
+            _identifier_claim,
+        ) = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
 
@@ -1005,14 +1011,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
-            if store.db_clusters.contains_key(&key) {
+            // The identifier is CLAIMED in the same hold of the guard the check that it is
+            // free is made in: a DB cluster identifier is unique per account and Region, so
+            // of N creates racing on one identifier exactly one may be admitted and every
+            // other is refused with the modelled already-exists fault, whatever order they
+            // arrive in. The claim is what every other caller reads the identifier as taken
+            // by while this create makes the hops below — resolving the encryption key,
+            // minting the master user's secret, opening the cluster's endpoint — none of
+            // which can be made under the guard, and it is released when this create is
+            // answered, either way ([`crate::state::IdentifierClaim`]).
+            let Some(identifier_claim) =
+                store.claim_identifier(crate::state::ClaimedIdentifier::DbCluster, &key)
+            else {
                 return Err(CreateDBClusterErrorModeled::DBClusterAlreadyExistsFault(
                     DBClusterAlreadyExistsFault {
                         message: Some(crate::state::DB_CLUSTER_ALREADY_EXISTS_MESSAGE.to_string()),
                     },
                 )
                 .into());
-            }
+            };
             // The region's DB cluster quota, and the number of regions this store keeps
             // records for at all: a store that grows without bound is not what the real
             // service does, and the modelled fault says exactly this.
@@ -1039,6 +1056,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 global_cluster_identifier,
                 replication_source_arn,
                 source_ready_at,
+                identifier_claim,
             )
         };
         // `KmsKeyId`: "the Amazon Web Services KMS key identifier for an encrypted DB
@@ -1148,11 +1166,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             (None, digested)
         };
-        // The identifier is answered against what the store holds NOW: the guard was
-        // released while the secret was minted, so a create that raced another one for the
-        // same identifier is still refused rather than overwriting it — and the secret this
-        // call minted is deleted rather than left behind, since the cluster that would have
-        // reported it is not created.
+        // The identifier is answered against what the store holds NOW: the claim above holds
+        // it against every other create, but a STORED cluster can still have appeared under
+        // it by another path while the secret was minted, so such a create is still refused
+        // rather than overwriting it — and the secret this call minted is deleted rather than
+        // left behind, since the cluster that would have reported it is not created.
         let taken = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
@@ -1528,8 +1546,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .map(|secret| secret.secret_arn.clone());
 
-        // Another request may have created this identifier while this one was binding, so
-        // the conflict is answered again here rather than overwriting a stored cluster.
+        // The claim above holds the identifier against every other create for as long as this
+        // one runs; a STORED cluster can still have appeared under it by another path while
+        // this one was binding, so the conflict is answered once more here rather than
+        // overwriting a stored cluster.
         // Deciding it and admitting the record happen under ONE guard, so no third request
         // can take the identifier in between, and the state it is decided against is the
         // state AFTER the transitions the clock has made due — a cluster the clock has

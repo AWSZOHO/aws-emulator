@@ -514,8 +514,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock, and the lock is released at the end of this block: the engine endpoint below
         // is opened asynchronously, and a state guard cannot be held across an await. The
         // recovery point the restore reads leaves the block as a handle, so the data loaded
-        // below is the data the source held at the restored instant.
-        let (mut record, restored_from) = {
+        // below is the data the source held at the restored instant, and so does the CLAIM on
+        // the identifier: it is the whole restore, not this block, that holds the identifier.
+        let (mut record, restored_from, _identifier_claim) = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
 
@@ -640,8 +641,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let source = source.clone();
 
             // "RDS doesn't allow two DB instances with the same name": an identifier the
-            // region already holds is the modelled conflict.
-            if store.db_instances.contains_key(&key) {
+            // region already holds is the modelled conflict. The identifier is CLAIMED in
+            // the same hold of the guard that check is made in, so of N restores racing on
+            // one identifier exactly one is admitted and every other is refused with that
+            // fault, whatever order they arrive in; the claim is released when this restore
+            // is answered, either way ([`crate::state::IdentifierClaim`]).
+            let Some(identifier_claim) =
+                store.claim_identifier(crate::state::ClaimedIdentifier::DbInstance, &key)
+            else {
                 return Err(
                     RestoreDBInstanceToPointInTimeErrorModeled::DBInstanceAlreadyExistsFault(
                         DBInstanceAlreadyExistsFault {
@@ -652,7 +659,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
-            }
+            };
             // The region's DB instance quota, and the number of regions this store keeps
             // records for at all: a restore adds a DB instance, so it is bounded exactly as a
             // create is, and the modelled fault says so.
@@ -1064,7 +1071,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // another Availability Zone of its Region, which is what
             // `SecondaryAvailabilityZone` names; a Single-AZ one has none.
             record.place_multi_az_standby();
-            (record, restored_from)
+            (record, restored_from, identifier_claim)
         };
 
         // The restored instance's own ENGINE ENDPOINT, opened with the state lock released,
@@ -1168,10 +1175,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
-        // Another request may have created this identifier while this one was binding, so the
-        // conflict is answered again here rather than overwriting a stored instance — and a
-        // secret minted for this instance is deleted rather than left behind, since the
-        // instance that would have reported it is not created.
+        // The claim above holds the identifier against every other create for as long as this
+        // one runs; a STORED instance can still have appeared under it by another path while
+        // this one was binding, so the conflict is answered once more here rather than
+        // overwriting a stored instance — and a secret minted for this instance is deleted
+        // rather than left behind, since the instance that would have reported it is not
+        // created.
         let taken = {
             let store = state.lock();
             store.db_instances.contains_key(&key)

@@ -848,8 +848,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             // "The user already has a DB cluster with the given identifier": a restore onto
-            // an identifier this region holds would otherwise overwrite a live cluster.
-            if store.db_clusters.contains_key(&key) {
+            // an identifier this region holds would otherwise overwrite a live cluster. The
+            // identifier is CLAIMED in the same hold of the guard that check is made in, so
+            // of N restores racing on one identifier exactly one is admitted and every other
+            // is refused with that fault, whatever order they arrive in; the claim is
+            // released when this restore is answered, either way
+            // ([`crate::state::IdentifierClaim`]).
+            let Some(identifier_claim) =
+                store.claim_identifier(crate::state::ClaimedIdentifier::DbCluster, &key)
+            else {
                 return Err(
                     RestoreDBClusterFromSnapshotErrorModeled::DBClusterAlreadyExistsFault(
                         DBClusterAlreadyExistsFault {
@@ -860,7 +867,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
-            }
+            };
             // The region's DB cluster quota, and the number of regions this store keeps
             // records for at all: a restore adds a DB cluster, so it is bounded exactly as a
             // create is, and the modelled fault says so.
@@ -897,6 +904,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // so a restore this scope refused draws none.
                 mint: store.next_mint(),
                 source,
+                identifier_claim,
             }
         };
         let Resolved {
@@ -906,6 +914,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             engine_mode,
             default_parameter_group,
             default_ca_certificate,
+            identifier_claim: _identifier_claim,
         } = resolved;
 
         // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
@@ -1314,8 +1323,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // copy belongs to on the restored cluster.
         let default_database = record.database_name.clone();
 
-        // Another request may have taken this identifier while this one was binding, so the
-        // conflict is answered again here rather than overwriting a stored cluster. Deciding
+        // The claim above holds the identifier against every other create for as long as this
+        // restore runs; a STORED cluster can still have appeared under it by another path
+        // while this one was binding, so the conflict is answered once more here rather than
+        // overwriting a stored cluster. Deciding
         // it and admitting the record happen under ONE guard, so no third request can take
         // the identifier in between, and the state it is decided against is the state AFTER
         // the transitions the clock has made due.
@@ -1443,6 +1454,11 @@ struct Resolved {
     default_parameter_group: Option<String>,
     /// The CA new launches in this region are made under.
     default_ca_certificate: String,
+    /// The CLAIM this restore holds on the restored cluster's identifier, which is what
+    /// makes the check that the identifier is free and the record that takes it one step
+    /// across the awaited work below ([`crate::state::IdentifierClaim`]). Held until this
+    /// restore is answered; dropping it frees the identifier.
+    identifier_claim: crate::state::IdentifierClaim,
 }
 
 /// What the snapshot a restore names copied off the resource it was taken from: the settings

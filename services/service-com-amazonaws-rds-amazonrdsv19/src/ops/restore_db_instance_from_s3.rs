@@ -687,8 +687,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Everything this restore decides from the STORE is decided here, under the state
         // lock, and the lock is released at the end of this block: the engine endpoint below
-        // is opened asynchronously, and a state guard cannot be held across an await.
-        let mut record = {
+        // is opened asynchronously, and a state guard cannot be held across an await. The
+        // CLAIM on the identifier comes out of the block beside the record, because it has
+        // to outlive the guard: it is the whole restore, not this block, that holds the
+        // identifier.
+        let (mut record, _identifier_claim) = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
 
@@ -739,8 +742,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_combination)?;
             // "RDS doesn't allow two DB instances with the same name": an identifier the
-            // region already holds is the modelled conflict.
-            if store.db_instances.contains_key(&key) {
+            // region already holds is the modelled conflict. The identifier is CLAIMED in
+            // the same hold of the guard that check is made in, so of N restores racing on
+            // one identifier exactly one is admitted and every other is refused with that
+            // fault, whatever order they arrive in; the claim is released when this restore
+            // is answered, either way ([`crate::state::IdentifierClaim`]).
+            let Some(identifier_claim) =
+                store.claim_identifier(crate::state::ClaimedIdentifier::DbInstance, &key)
+            else {
                 return Err(
                     RestoreDBInstanceFromS3ErrorModeled::DBInstanceAlreadyExistsFault(
                         DBInstanceAlreadyExistsFault {
@@ -751,7 +760,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
-            }
+            };
             // The region's DB instance quota, and the number of regions this store keeps
             // records for at all: a restore adds a DB instance, so it is bounded exactly as a
             // create is, and the modelled fault says so.
@@ -1088,7 +1097,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // another Availability Zone of its Region, which is what
             // `SecondaryAvailabilityZone` names; a Single-AZ one has none.
             record.place_multi_az_standby();
-            record
+            (record, identifier_claim)
         };
 
         // `KmsKeyId`: the storage is encrypted only under a key KMS ANSWERS for — resolved
@@ -1209,8 +1218,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
-        // Another request may have created this identifier while this one was binding, so the
-        // conflict is answered again here rather than overwriting a stored instance. Deciding
+        // The claim above holds the identifier against every other create for as long as this
+        // one runs; a STORED instance can still have appeared under it by another path while
+        // this one was binding, so the conflict is answered once more here rather than
+        // overwriting a stored instance. Deciding
         // it and admitting the record happen under ONE guard, so no third request can take the
         // identifier in between, and the state it is decided against is the state AFTER the
         // transitions the clock has made due. A secret minted for an instance this scope

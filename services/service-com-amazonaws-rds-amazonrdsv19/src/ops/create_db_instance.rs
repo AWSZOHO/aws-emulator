@@ -693,8 +693,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything this create decides from the STORE is decided here, under the state
         // lock, and the lock is released at the end of this block: the engine endpoint
         // below is opened asynchronously, and a state guard cannot be held across an
-        // await.
-        let mut record = {
+        // await. The CLAIM on the identifier (below) is what the block hands out beside the
+        // record, because it has to outlive the guard: it is the whole create, not this
+        // block, that holds the identifier.
+        let (mut record, _identifier_claim) = {
         let mut store = state.lock();
         store.settle_due_transitions(&region);
 
@@ -766,7 +768,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        if store.db_instances.contains_key(&key) {
+        // The identifier is CLAIMED here, in the same hold of the store's guard the check
+        // that it is free is made in: a DB instance identifier is unique per account and
+        // Region, so of N creates racing on one identifier exactly one may be admitted and
+        // every other is refused with the modelled already-exists fault, whatever order they
+        // arrive in. The claim is what every other caller reads the identifier as taken by
+        // while this create makes the hops below — resolving another service's resources,
+        // opening the engine endpoint, minting the master user's secret — none of which can
+        // be made under the guard, and it is released when this create is answered, with the
+        // instance or with a refusal ([`crate::state::IdentifierClaim`]).
+        let Some(identifier_claim) =
+            store.claim_identifier(crate::state::ClaimedIdentifier::DbInstance, &key)
+        else {
             return Err(CreateDBInstanceErrorModeled::DBInstanceAlreadyExistsFault(
                 DBInstanceAlreadyExistsFault {
                     message: Some(
@@ -775,7 +788,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
+        };
         // `DBClusterIdentifier`: "The identifier of the DB cluster that this DB instance
         // will belong to." A create resolves every resource it REFERENCES before it
         // admits a record of its own — the operation models `DBClusterNotFoundFault`
@@ -1233,7 +1246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instance's Region and is what `SecondaryAvailabilityZone` names. An instance
         // created Single-AZ has none.
         record.place_multi_az_standby();
-        record
+        (record, identifier_claim)
         };
 
         // `StorageEncrypted` / `KmsKeyId`: an instance created with encryption turned on and
@@ -1382,10 +1395,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
-        // Another request may have created this identifier while this one was binding, so
-        // the conflict is answered again here rather than overwriting a stored instance —
-        // and a secret minted for this instance is deleted rather than left behind, since
-        // the instance that would have reported it is not created.
+        // The claim above holds the identifier against every other CREATE for as long as
+        // this one runs, so no racing create can have taken it. A STORED instance can still
+        // have appeared under it by another path — a rename the clock made due, a blue/green
+        // switchover — so the conflict is answered once more here rather than overwriting a
+        // stored instance, and a secret minted for this instance is deleted rather than left
+        // behind, since the instance that would have reported it is not created.
         let taken = {
             let store = state.lock();
             store.db_instances.contains_key(&key)

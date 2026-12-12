@@ -243,16 +243,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "The new identifier for the DBProxy": a rename onto a name this region already
         // holds a proxy under would put two proxies under one name, which is the fault this
-        // operation shares with the create. A request restating the name the proxy already
-        // has renames nothing.
+        // operation shares with the create — and so would a rename onto a name a create in
+        // flight has claimed ([`crate::state::IdentifierClaim`]), so the name is held to
+        // both. A request restating the name the proxy already has renames nothing.
         let renamed_to = input
             .new_db_proxy_name
             .filter(|new_name| *new_name != input.db_proxy_name);
         if let Some(new_name) = &renamed_to {
-            if store
-                .db_proxies
-                .contains_key(&(region.clone(), new_name.clone()))
-            {
+            if store.identifier_is_taken(
+                crate::state::ClaimedIdentifier::DbProxy,
+                &(region.clone(), new_name.clone()),
+            ) {
                 return Err(ModifyDBProxyErrorModeled::DBProxyAlreadyExistsFault(
                     DBProxyAlreadyExistsFault {
                         message: Some(crate::state::db_proxy_already_exists_message(new_name)),

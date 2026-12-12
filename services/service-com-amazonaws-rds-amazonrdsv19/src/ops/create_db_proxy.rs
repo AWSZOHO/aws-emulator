@@ -303,11 +303,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
         let key = (region.clone(), input.db_proxy_name.clone());
-        let mut record = {
+        // The CLAIM on the proxy's name comes out of this block beside the record, because
+        // it has to outlive the guard: it is the whole create, not this block, that holds
+        // the name.
+        let (mut record, _identifier_claim) = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);
 
             admits_another_proxy(&store, &region, &input.db_proxy_name)?;
+            // "This name must be unique for all proxies owned by your Amazon Web Services
+            // account in the specified Amazon Web Services Region", so the name is CLAIMED in
+            // the same hold of the guard the reading above is made in: of N creates racing on
+            // one name exactly one is admitted and every other is refused with the modelled
+            // already-exists fault, whatever order they arrive in. The claim is what every
+            // other caller reads the name as taken by while this create binds the proxy's
+            // listener with the guard released, and it is released when this create is
+            // answered, either way ([`crate::state::IdentifierClaim`]).
+            let Some(identifier_claim) =
+                store.claim_identifier(crate::state::ClaimedIdentifier::DbProxy, &key)
+            else {
+                return Err(CreateDBProxyErrorModeled::DBProxyAlreadyExistsFault(
+                    DBProxyAlreadyExistsFault {
+                        message: Some(crate::state::db_proxy_already_exists_message(
+                            &input.db_proxy_name,
+                        )),
+                    },
+                )
+                .into());
+            };
             let mint = store.next_mint();
             let now = crate::state::now_as_wire_timestamp();
             let engine_family = input.engine_family;
@@ -319,7 +342,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the proxy's readiness rather than from the call that reads it.
             let (provisioning, ready_at) =
                 crate::state::provisioning_to(crate::state::DB_PROXY_STATUS_AVAILABLE, None);
-            crate::state::DbProxyRecord {
+            let record = crate::state::DbProxyRecord {
                 name: input.db_proxy_name,
                 region: region.clone(),
                 engine_family: engine_family.clone(),
@@ -357,7 +380,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 target_group: crate::state::DbProxyTargetGroupRecord::new(&engine_family, now),
                 targets: Vec::new(),
                 tags,
-            }
+            };
+            (record, identifier_claim)
         };
 
         // The proxy's own ENDPOINT, opened with the state lock released: binding is
@@ -397,10 +421,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.served_endpoint = endpoint.as_ref().map(|endpoint| endpoint.endpoint.clone());
 
         let mut store = state.lock();
-        // Another request may have stored a proxy while this one was binding, so every
-        // refusal about the STORE is decided again here rather than overwriting a stored
-        // proxy or carrying the region past its quota; the listener this call opened is
-        // dropped with the endpoint it was going to publish, which closes its port.
+        // The claim above holds the name against every other create for as long as this one
+        // runs. A STORED proxy can still have appeared under the name by another path, and
+        // the region can have filled up, while this one was binding, so every refusal about
+        // the STORE is decided again here rather than overwriting a stored proxy or carrying
+        // the region past its quota; the listener this call opened is dropped with the
+        // endpoint it was going to publish, which closes its port.
         admits_another_proxy(&store, &region, &record.name)?;
         let db_proxy = record.to_wire();
         store.db_proxies.insert(key.clone(), record);

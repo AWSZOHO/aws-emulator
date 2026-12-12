@@ -596,10 +596,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::db_cluster_identifier_max_len(&engine),
             )
             .map_err(ModifyDBClusterError::invalid_parameter_value)?;
+            // The new identifier has to be free of every DB cluster the Region holds AND of
+            // every identifier a create in flight has claimed: a rename mints the name just
+            // as a create does, so it cannot take one another caller has already been
+            // admitted on ([`crate::state::IdentifierClaim`]). Decided and applied under this
+            // one hold of the guard, so nothing can take the name in between.
             if *renamed != identifier
-                && store
-                    .db_clusters
-                    .contains_key(&(region.clone(), renamed.clone()))
+                && store.identifier_is_taken(
+                    crate::state::ClaimedIdentifier::DbCluster,
+                    &(region.clone(), renamed.clone()),
+                )
             {
                 return Err(ModifyDBClusterErrorModeled::DBClusterAlreadyExistsFault(
                     DBClusterAlreadyExistsFault {
