@@ -1370,6 +1370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service_connect_configuration: input.service_connect_configuration.clone(),
             volume_configurations: input.volume_configurations.clone().unwrap_or_default(),
             vpc_lattice_configurations: input.vpc_lattice_configurations.clone().unwrap_or_default(),
+            // "The gateway connectors that attach the service to a gateway ingress path": the
+            // connector the request declares, stored on the service. The GATEWAY ROUTES it
+            // brings into being are settled below, once the record exists.
+            gateway_connectors: input.gateway_connectors.clone().unwrap_or_default(),
             // "If you do not specify a health check grace period value, the default
             // value of 0 is used."
             health_check_grace_period_seconds: Some(
@@ -1476,6 +1480,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service revision the stored service carries — and only once the create is
         // going to succeed, so a refused create records no deployment.
         guard.start_service_deployment(&key, &region, created_at, now);
+
+        // A service that declares a gateway connector holds a GATEWAY ROUTE on every gateway its
+        // cluster is associated with whose ingress path the connector applies to — "After a
+        // cluster is associated with a gateway, services in that cluster can use the gateway for
+        // ingress" — so the routes this create brings into being are minted here, by the call
+        // that asks for them ([`crate::state::gateway_routes`]).
+        guard.settle_gateway_routes(now);
 
         let stored = guard
             .services

@@ -15,17 +15,17 @@
 //!   (`AssociateGatewayWithClusterResponse$status`: "A new association is ACTIVE"), and a
 //!   cluster may hold at most [`MAX_GATEWAYS_PER_CLUSTER`] of them ("A single cluster can be
 //!   associated with up to 5 gateways");
-//! * a disassociation removes it once the GATEWAY ROUTES of the cluster are gone, and reports
-//!   [`GATEWAY_ASSOCIATION_INACTIVE`] when that has been carried out —
+//! * a disassociation removes it together with the GATEWAY ROUTES of the cluster that ran over
+//!   that gateway, and reports [`GATEWAY_ASSOCIATION_INACTIVE`] when that has been carried out —
 //!   `DisassociateGatewayFromCluster`: "The association remains in the DISASSOCIATING state
 //!   until you remove all of the gateway routes for the cluster by updating the associated
-//!   services ... after which the association is deleted". No service of this store holds a
-//!   gateway route for any cluster — a route exists only once a service of an associated
-//!   cluster is updated to use the gateway — so there is none to remove and the disassociation
-//!   is carried out by the call itself, exactly as a gateway's own delete is. The removal is
-//!   therefore not owed to the clock, and nothing of the association is left for a later read
-//!   to report: the status is the DELETE's own answer, as `DeleteGateway` answers `DELETED` for
-//!   the gateway it removed.
+//!   services ... after which the association is deleted". A route of this store is not a
+//!   resource of its own but the relation between a service's gateway connector and this
+//!   association ([`super::super::gateway_routes`]), so taking the association away is what
+//!   takes the pair's routes away: the record GOES in this call, exactly as a gateway's own
+//!   delete does. The removal is therefore not owed to the clock, and nothing of the association
+//!   is left for a later read to report: the status is the DELETE's own answer, as
+//!   `DeleteGateway` answers `DELETED` for the gateway it removed.
 
 use ::std::collections::BTreeMap;
 
@@ -174,10 +174,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// carried-out removal leaves it in ([`GATEWAY_ASSOCIATION_INACTIVE`]) — or the reason the
     /// disassociation is refused with nothing removed.
     ///
-    /// The removal waits on the cluster's GATEWAY ROUTES ("until you remove all of the gateway
-    /// routes for the cluster ... after which the association is deleted") and this store holds
-    /// none for any cluster, so the record GOES in this call: that is what makes every later
-    /// read of the pair report no association and what takes it out of every listing.
+    /// The removal takes the GATEWAY ROUTES of the pair with it ("until you remove all of the
+    /// gateway routes for the cluster ... after which the association is deleted"): a route is
+    /// the relation between a service's connector and this association, so it is gone once the
+    /// association is ([`super::super::gateway_routes`]). The record GOES in this call: that is
+    /// what makes every later read of the pair report no association and what takes it out of
+    /// every listing.
     pub fn disassociate_gateway_from_cluster(
         &mut self,
         gateway: &str,

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListGatewayRoutes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListGatewayRoutes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListGatewayRoutes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: the gateway routes this account holds, filtered by the gateway, the cluster, the
+//! service, the service port name and the statuses the request asks for, and cut into pages —
+//! every entry read out of this service's state.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +166,200 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListGatewayRoutes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListGatewayRoutesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListGatewayRoutes"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListGatewayRoutesErrorModeled::ServerException(ServerException {
+                message: Some("the ECS store is unavailable".to_string()),
+            })
+        })?;
+
+        // Each filter takes "the name or Amazon Resource Name (ARN)" of a resource, and an ARN
+        // is a WHOLE identifier, Region and account included
+        // ([`crate::state::request_arn_violation`]).
+        let references: Vec<&str> = [
+            input.cluster.as_deref(),
+            input.gateway.as_deref(),
+            input.service.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some(message) = crate::state::request_arn_violation(ctx, references) {
+            return Err(
+                ListGatewayRoutesErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "The maximum number of results that the operation returns in a single page. The
+        // default is 100": one result is the smallest page this listing hands out and that
+        // default is the largest, so a value outside the range names no page it serves — the
+        // client action the gateway surface answers with the whole range
+        // ([`crate::state::gateway_page_size_violation`]).
+        if let Some(message) = input
+            .max_results
+            .and_then(crate::state::gateway_page_size_violation)
+        {
+            return Err(
+                ListGatewayRoutesErrorModeled::ClientException(ClientException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        // "The name or Amazon Resource Name (ARN) of a gateway to filter the results by": the
+        // filter selects by the gateway's own name, which is what this account keys its gateways
+        // by, whichever of the two forms the request spelled.
+        let wanted_gateway = input
+            .gateway
+            .as_deref()
+            .map(|reference| crate::state::gateway_name_from_reference(reference).to_string());
+        // The cluster filter selects by the cluster's ARN, which is what a route records the
+        // cluster as: Amazon ECS clusters are Region specific, so a cluster NAME names the
+        // cluster of the Region this request was addressed to and of no other.
+        let region = crate::state::request_region(ctx);
+        let wanted_cluster = input.cluster.as_deref().map(|reference| {
+            crate::state::cluster_arn(
+                &region,
+                &crate::state::cluster_name_from_reference(Some(reference)),
+            )
+        });
+        // "Because services can span clusters, a service name isn't necessarily unique and can
+        // match multiple services": a NAME matches the routes of every service of that name, and
+        // an ARN — which carries the cluster that hosts the service — matches that one service's
+        // ([`crate::state::cluster_and_service_from_reference`]).
+        let wanted_service = input
+            .service
+            .as_deref()
+            .map(crate::state::cluster_and_service_from_reference);
+        // "The name of a task definition container port to filter the results by", which is the
+        // port the route targets on the service.
+        let wanted_port = input.service_container_port_name.as_deref();
+        // "The gateway route status to filter the results by": a route matches when the status it
+        // is IN is one the request asked for. The model bounds this list and keeps its entries
+        // distinct, so a request carrying more of them or repeating one is refused before this
+        // handler runs.
+        let wanted_statuses: Option<::std::collections::HashSet<&str>> = input
+            .status
+            .as_ref()
+            .map(|statuses| statuses.iter().map(String::as_str).collect());
+
+        let mut guard = state.lock();
+        // A read materialises only the transitions the clock had already made due, which were
+        // owed at this instant whether or not anybody called — here, the routes whose creation
+        // has finished and the ones whose service or cluster association is gone.
+        guard.advance_clock(::std::time::SystemTime::now());
+
+        // A `gateway` filter has to name a gateway this account holds: this listing is one of
+        // the two operations whose model declares `GatewayNotFoundException`
+        // (`smithy_query(query="operation",operation="ListGatewayRoutes")`, against the sibling
+        // `ListGatewayClusterAssociations`, which declares none), so a filter naming a gateway
+        // that is not there is answered rather than silently reported as holding no routes. The
+        // sentence is the one this service words that class with
+        // ([`crate::state::gateway_not_found_message`]), naming the reference the request
+        // carried.
+        if let Some(reference) = input.gateway.as_deref() {
+            if guard.gateway(reference).is_none() {
+                return Err(ListGatewayRoutesErrorModeled::GatewayNotFoundException(
+                    GatewayNotFoundException {
+                        message: Some(crate::state::gateway_not_found_message(reference)),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // "Returns a list of gateway routes": every route this account holds, less the ones the
+        // filters leave out.
+        let mut matching: Vec<(String, GatewayRouteSummary)> = guard
+            .gateway_routes
+            .iter()
+            .filter(|((gateway_name, _, _), _)| {
+                wanted_gateway
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == gateway_name)
+            })
+            .filter(|(_, route)| {
+                wanted_cluster
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == route.cluster_arn)
+            })
+            .filter(|(_, route)| {
+                wanted_service.as_ref().is_none_or(|(cluster, name)| {
+                    let (hosted_by, service_name) =
+                        crate::state::cluster_and_service_from_reference(&route.service_arn);
+                    *name == service_name
+                        && cluster
+                            .as_ref()
+                            .is_none_or(|wanted| Some(wanted) == hosted_by.as_ref())
+                })
+            })
+            .filter(|(_, route)| {
+                wanted_port.is_none_or(|wanted| wanted == route.service_container_port_name)
+            })
+            .filter(|(_, route)| {
+                wanted_statuses
+                    .as_ref()
+                    .is_none_or(|wanted| wanted.contains(route.status.as_str()))
+            })
+            .map(|(_, route)| (route.arn.clone(), route.summary()))
+            .collect();
+        // Every route carries an ARN of its own, so the ARN totally orders the routes and gives
+        // paging a stable sequence to walk.
+        matching.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let page_size = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE);
+        // The token is OPAQUE: it carries the position the next page resumes from, authenticated
+        // under this store's own secret and bound to this listing's scope
+        // ([`crate::state::page_tokens`]), so it discloses no route of the account and a value
+        // this listing never minted names no page at all. The scope carries the filters, so a
+        // continuation of one listing can never resume another, and the position is where the
+        // walk resumes, so a page is unaffected by routes that came or went before it.
+        let page_scope = crate::state::listing_scope(
+            Self::NAME,
+            &[
+                wanted_gateway.as_deref().unwrap_or_default(),
+                wanted_cluster.as_deref().unwrap_or_default(),
+                input.service.as_deref().unwrap_or_default(),
+                wanted_port.unwrap_or_default(),
+            ],
+        );
+        let token_key = guard.page_token_key();
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &page_scope, token)
+                else {
+                    return Err(ListGatewayRoutesErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
+                        },
+                    )
+                    .into());
+                };
+                matching.partition_point(|(position, _)| *position < cursor)
+            }
+            None => 0,
+        };
+        let end = start.saturating_add(page_size).min(matching.len());
+        let gateway_routes: Vec<GatewayRouteSummary> = matching[start.min(matching.len())..end]
+            .iter()
+            .map(|(_, summary)| summary.clone())
+            .collect();
+        // "This value is null when there are no more results to return."
+        let next_token = matching.get(end).map(|(position, _)| {
+            crate::state::encode_page_token(&token_key, &page_scope, position)
+        });
+
+        Ok(ListGatewayRoutesOutput {
+            gateway_routes: Some(gateway_routes),
+            next_token,
+        })
     }
 }

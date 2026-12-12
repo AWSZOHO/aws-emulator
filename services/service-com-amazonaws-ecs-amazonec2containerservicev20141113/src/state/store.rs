@@ -458,6 +458,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // that has just started has its tasks placed by the same pass.
         self.advance_daemon_deployments(now);
         self.settle_services(now);
+        // The GATEWAY ROUTES the gateways hold: the route whose infrastructure the gateway has
+        // finished creating is `ACTIVE`, and the route whose service or cluster association is
+        // gone goes with it — both owed at this instant whether or not anybody called (see
+        // [`super::gateway_routes`]). AFTER the service pass above, so the route of a service
+        // this pass has just drained into `INACTIVE` goes in the same pass that drained it.
+        self.advance_gateway_routes(now);
         // The rollbacks whose redeployment has now taken the service over: a rollback ends
         // where the revision it put back comes up ([`Self::finish_rolled_back_deployments`]),
         // so it is materialised by the same pass that settled that redeployment.
@@ -1394,6 +1400,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             service_connect_configuration: service.service_connect_configuration.clone(),
             volume_configurations: service.volume_configurations.clone(),
             vpc_lattice_configurations: service.vpc_lattice_configurations.clone(),
+            // The connector the service declares, captured with the rest of the configuration
+            // this release records.
+            gateway_connectors: service.gateway_connectors.clone(),
             created_at: at,
         }
     }
@@ -1435,7 +1444,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // between the task definition and the actual runtime" — nothing runs a
             // container here, so no such difference is detected.
             overrides: None,
-            gateway_connectors: None,
+            // "The gateway connectors that attach the service to a gateway ingress path", as
+            // the release that captured this revision recorded them.
+            gateway_connectors: Some(record.gateway_connectors.clone()),
             // The optional monitoring configuration a service sets, which nothing in this
             // slice lets a service set.
             monitoring: None,

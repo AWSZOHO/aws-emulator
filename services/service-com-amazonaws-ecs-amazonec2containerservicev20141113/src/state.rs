@@ -135,7 +135,8 @@ use crate::ops::types::{
     ECSExpressGatewayService, EphemeralStorage, ExpressGatewayContainer,
     ExpressGatewayScalingTarget, ExpressGatewayServiceConfiguration,
     ExpressGatewayServiceNetworkConfiguration, ExpressGatewayServiceStatus,
-    Failure, HealthCheck, HostVolumeProperties, KeyValuePair, LoadBalancer, ManagedAgent,
+    Failure, GatewayConnector, HealthCheck, HostVolumeProperties, KeyValuePair, LoadBalancer,
+    ManagedAgent,
     ManagedInstancesProvider,
     ManagedScaling,
     NetworkBinding,
@@ -777,6 +778,11 @@ pub use fargate_features::*;
 /// resolved out of the request, and the one projection every gateway read reports.
 mod gateways;
 pub use gateways::*;
+
+/// The GATEWAY ROUTES this account holds: what a service's gateway connector and a gateway's
+/// cluster association bring into being, and the projection a route listing reports.
+mod gateway_routes;
+pub use gateway_routes::*;
 
 /// The gateway refusal whose status this service's own model does not state, and the error
 /// channel a gateway operation carries it on.
@@ -4534,6 +4540,13 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// ([`MAX_DELETED_GATEWAYS`]), so a caller creating and deleting without end cannot grow
     /// the store without end.
     pub deleted_gateways: BTreeMap<String, SystemTime>,
+    /// The GATEWAY ROUTES this account holds, keyed by the relation each one is: the gateway,
+    /// the service and the service port ([`GatewayRouteKey`]).
+    ///
+    /// A route is not created by a call of its own — it exists while a service declares a
+    /// gateway connector and its cluster is associated with a gateway — so this map is kept in
+    /// step with those two by [`gateway_routes`], and is bounded by them.
+    pub gateway_routes: GatewayRoutes,
     /// `(principalArn, settingName)` -> the account setting value stored for that ONE
     /// principal by `PutAccountSetting`. An entry here shadows the account-wide default
     /// for that principal alone (`ListAccountSettings$effectiveSettings`: "the account
@@ -4606,6 +4619,11 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// one name, the second after the first was deleted
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::next_gateway_id`]).
     next_gateway_seq: u64,
+    /// Monotonic source of gateway ROUTE ids, so every route this account holds carries an id of
+    /// its own and no two route ARNs are the same — including a route re-made for one service,
+    /// gateway and port after the connector that held it was taken off
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::settle_gateway_routes`]).
+    next_gateway_route_seq: u64,
     /// The task state changes this store has observed and not published to EventBridge
     /// yet, oldest first — see [`task_events`].
     pending_task_events: VecDeque<TaskStateChange>,

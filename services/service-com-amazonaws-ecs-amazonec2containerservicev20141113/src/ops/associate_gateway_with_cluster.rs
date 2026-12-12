@@ -241,6 +241,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
 
+        // "After a cluster is associated with a gateway, services in that cluster can use the
+        // gateway for ingress": a service of the cluster that already declares a gateway
+        // connector holds a GATEWAY ROUTE on this gateway from this call on, so the routes the
+        // association brings into being are minted here ([`crate::state::gateway_routes`]).
+        guard.settle_gateway_routes(now);
+
         // The stored association, reported through its own summary, so the answer names the
         // gateway and the cluster the store related and the status it holds them in.
         Ok(AssociateGatewayWithClusterOutput {

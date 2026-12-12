@@ -76,6 +76,14 @@ pub struct ServiceRecord {
     pub service_connect_configuration: Option<ServiceConnectConfiguration>,
     pub volume_configurations: Vec<ServiceVolumeConfiguration>,
     pub vpc_lattice_configurations: Vec<VpcLatticeConfiguration>,
+    /// The GATEWAY CONNECTORS the service declares — `CreateServiceRequest$gatewayConnectors`:
+    /// "The gateway connectors that attach the service to a gateway ingress path. You can
+    /// specify at most one gateway connector", the bound the model puts on the list.
+    ///
+    /// What a service holds is a CONNECTOR, not a route: the GATEWAY ROUTES it brings into being
+    /// are derived from it and from the gateways the service's cluster is associated with
+    /// ([`super::gateway_routes`]), so this is the one place a request's connector is stored.
+    pub gateway_connectors: Vec<GatewayConnector>,
     pub health_check_grace_period_seconds: Option<i32>,
     pub scheduling_strategy: String,
     pub propagate_tags: String,
@@ -863,6 +871,9 @@ pub struct ServiceRevisionRecord {
     pub service_connect_configuration: Option<ServiceConnectConfiguration>,
     pub volume_configurations: Vec<ServiceVolumeConfiguration>,
     pub vpc_lattice_configurations: Vec<VpcLatticeConfiguration>,
+    /// The gateway connectors the service declared when this revision was released, which is
+    /// what the revision reports them through (`ServiceRevision$gatewayConnectors`).
+    pub gateway_connectors: Vec<GatewayConnector>,
     /// `ServiceRevision$createdAt`: "The time that the service revision was created."
     pub created_at: DateTime,
 }

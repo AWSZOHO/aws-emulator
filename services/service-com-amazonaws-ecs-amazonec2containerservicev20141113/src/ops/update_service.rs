@@ -1496,6 +1496,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(configurations) = input.vpc_lattice_configurations.clone() {
             service.vpc_lattice_configurations = configurations;
         }
+        // "The updated set of gateway connectors that connect the service to a gateway ingress
+        // path": the set the request carries takes the place of the one the service held, so an
+        // empty list detaches the service from the gateway's ingress path and an update that
+        // names none leaves the connector exactly as it was. The GATEWAY ROUTES that follow from
+        // it are settled below, once the record is as this update leaves it.
+        if let Some(connectors) = input.gateway_connectors.clone() {
+            service.gateway_connectors = connectors;
+        }
         if let Some(deployment_id) = new_deployment_id {
             service.deployment_id = deployment_id;
             service.deployment_created_at = updated_at;
@@ -1557,6 +1565,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 guard.announce_started_rollout(&key, updated_at, now);
             }
         }
+
+        // The GATEWAY ROUTES this service now holds: a connector this update declared brings
+        // one into being on every gateway its cluster is associated with whose ingress path the
+        // connector applies to, and a connector it took off takes its routes away — settled by
+        // the call that asked for the change ([`crate::state::gateway_routes`]).
+        guard.settle_gateway_routes(now);
 
         let stored = guard
             .services

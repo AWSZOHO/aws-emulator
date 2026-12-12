@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The GATEWAY ROUTES this account holds: what a service's gateway CONNECTOR and a gateway's
+//! cluster ASSOCIATION together bring into being, and the one projection every route read
+//! reports it through.
+//!
+//! `GatewayRoute` is "the association between a service and a gateway and the service-specific
+//! infrastructure that the gateway manages for the service's revisions", and a service attaches
+//! itself to a gateway's ingress path through a connector — `GatewayConnector`: "A gateway
+//! connector that attaches an Amazon ECS service to a gateway ingress path. The connector
+//! specifies the service port that receives gateway-managed ingress traffic". So a route is not
+//! a resource a call of its own creates: it EXISTS exactly while
+//!
+//! * a service of this account declares a gateway connector, and
+//! * the cluster that service runs in is associated with a gateway
+//!   ([`super::GatewayClusterAssociationRecord`]) — "After a cluster is associated with a
+//!   gateway, services in that cluster can use the gateway for ingress" — and
+//! * that gateway's ingress path is one the connector applies to
+//!   (`GatewayConnectorFilters$accessTypes`: "The access types of the gateway ingress paths that
+//!   the connector applies to").
+//!
+//! One connector can therefore hold routes on several gateways at once, which is why the
+//! connections a revision reports are a LIST bounded by the gateways one cluster may be
+//! associated with (`ECSManagedResources$gatewayConnections`, length ..5, against
+//! [`super::MAX_GATEWAYS_PER_CLUSTER`]).
+//!
+//! Two passes keep the set of routes and the state it is derived from in step, and they are
+//! deliberately different passes:
+//!
+//! * [`ComAmazonawsEcsAmazonec2containerservicev20141113State::settle_gateway_routes`] is called
+//!   by the operations that bring a route into being — the create or update of a service that
+//!   declares a connector, and the association of a gateway with a cluster — so the route is
+//!   minted by the CALL that asks for it;
+//! * [`ComAmazonawsEcsAmazonec2containerservicev20141113State::advance_gateway_routes`] runs on
+//!   the clock pass, so it only materialises what was owed at that instant whether or not
+//!   anybody called: the route whose creation has finished reports [`GATEWAY_ROUTE_ACTIVE`], and
+//!   the route whose service or association is gone goes with it.
+//!
+//! The set is bounded by the resources it is derived from — the services this store holds
+//! ([`super::MAX_SERVICES`]) times the gateways it holds ([`super::MAX_GATEWAYS`]) — so nothing
+//! here can grow the store on its own.
+
+use ::std::collections::{BTreeMap, HashSet};
+use ::std::time::SystemTime;
+
+use crate::ops::types::{GatewayConnector, GatewayRouteSummary};
+
+use super::{
+    cluster_region_of_arn, uuid_from_sequence,
+    ComAmazonawsEcsAmazonec2containerservicev20141113State, ARN_NAMESPACE, TRANSITION_SPAN,
+};
+
+/// The resource-type segment a gateway route's ARN carries.
+pub const GATEWAY_ROUTE_RESOURCE_TYPE: &str = "gateway-route";
+
+/// `GatewayRouteStatus` of a route that is there and carrying traffic —
+/// `GatewayRouteStatus$ACTIVE`: "The gateway route is active and routing traffic."
+pub const GATEWAY_ROUTE_ACTIVE: &str = "ACTIVE";
+
+/// `GatewayRouteStatus` of a route whose infrastructure the gateway is still putting in place
+/// — `GatewayRouteStatus$CREATE_IN_PROGRESS`: "The gateway route is being created."
+///
+/// The status a route is in from the call that brings it into being until the creation falls
+/// due, because the gateway creates the service-specific infrastructure for it ("The load
+/// balancers and other infrastructure that a gateway manages aren't created until a service in
+/// an associated cluster begins using the gateway") rather than the call doing it.
+pub const GATEWAY_ROUTE_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
+
+/// The ARN of a gateway route:
+/// `arn:aws:ecs:<region>:<account>:gateway-route/<gatewayName>/<gatewayId>/<id>`.
+///
+/// Named under the GATEWAY whose ingress path the route is on — the gateway's own resource path,
+/// its name and the id that tells it from another gateway of that name ([`super::gateway_arn`]) —
+/// and then an id of the route's own, exactly as this service names every other resource that
+/// belongs to another under its parent's path (`service-revision/<cluster>/<service>/<id>`,
+/// `task-set/<cluster>/<service>/<id>`). RECORDED shape of this ARN; the model puts no pattern on
+/// `gatewayRouteArn`, and every segment here is a value of the request or of this store rather
+/// than fixed text.
+pub fn gateway_route_arn(region: &str, gateway_name: &str, gateway_id: &str, id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{GATEWAY_ROUTE_RESOURCE_TYPE}/{gateway_name}/{gateway_id}/{id}"),
+    )
+}
+
+/// WHICH route this is: the gateway whose ingress path it is on, the service it routes traffic
+/// to, and the service port the connector named.
+///
+/// The three facts that identify the relation a route IS, so a route is minted once for them and
+/// found again by them however many calls read or write around it. The service is keyed by its
+/// ARN, which carries its cluster, so one service name in two clusters is two services with
+/// routes of their own.
+pub type GatewayRouteKey = (String, String, String);
+
+/// ONE gateway route: the relation between a service and a gateway, and the status the gateway's
+/// work on it has reached.
+#[derive(Debug, Clone)]
+pub struct GatewayRouteRecord {
+    pub arn: String,
+    pub gateway_arn: String,
+    pub cluster_arn: String,
+    pub service_arn: String,
+    /// `GatewayRouteSummary$serviceContainerPortName`: "The task definition container port name
+    /// that the route targets on the service" — the port the connector names
+    /// (`GatewayConnector$portName`).
+    pub service_container_port_name: String,
+    /// `GatewayRouteStatus` the route is in.
+    pub status: String,
+    /// When the creation of the route's infrastructure falls due, for a route the gateway is
+    /// still creating. The status is the CLOCK's from the instant the route exists
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::advance_gateway_routes`]), so
+    /// a caller reading straight after the call that brought it into being still sees the
+    /// transient status the real service reports.
+    pub active_due_at: Option<SystemTime>,
+}
+
+impl GatewayRouteRecord {
+    /// The `GatewayRouteSummary` a route LISTING reports this record through — "a summary of a
+    /// gateway route that is returned by the `ListGatewayRoutes` operation": the route's own ARN,
+    /// the three resources it relates, the port it targets and the status it is in, each read off
+    /// the stored record so two reads of one route cannot disagree.
+    pub fn summary(&self) -> GatewayRouteSummary {
+        GatewayRouteSummary {
+            gateway_route_arn: Some(self.arn.clone()),
+            gateway_arn: Some(self.gateway_arn.clone()),
+            cluster_arn: Some(self.cluster_arn.clone()),
+            service_arn: Some(self.service_arn.clone()),
+            service_container_port_name: Some(self.service_container_port_name.clone()),
+            status: Some(self.status.clone()),
+        }
+    }
+}
+
+/// A route the state OWES: the key that identifies it and the resources it relates, before this
+/// store has minted an ARN for it.
+#[derive(Debug, Clone)]
+struct OwedGatewayRoute {
+    key: GatewayRouteKey,
+    gateway_name: String,
+    gateway_id: String,
+    gateway_arn: String,
+    cluster_arn: String,
+    service_arn: String,
+    port_name: String,
+}
+
+/// Whether the ingress path of a gateway whose access type is `access_type` is one `connector`
+/// applies to.
+///
+/// `GatewayConnectorFilters$accessTypes`: "The access types of the gateway ingress paths that the
+/// connector applies to", so a connector that names some applies to those and a connector that
+/// names none applies to every ingress path of the gateways its cluster is associated with.
+fn connector_covers(connector: &GatewayConnector, access_type: &str) -> bool {
+    connector
+        .filters
+        .as_ref()
+        .and_then(|filters| filters.access_types.as_ref())
+        .filter(|wanted| !wanted.is_empty())
+        .is_none_or(|wanted| wanted.iter().any(|named| named == access_type))
+}
+
+impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// Mint the id of ONE gateway route: the value that route's ARN ends with, spelled as the
+    /// hyphenated 36-character identifier Amazon ECS spells an id of this kind in
+    /// ([`uuid_from_sequence`]).
+    ///
+    /// The counter is what makes every route this account holds carry an id of its own, so a
+    /// route re-made for the same service, gateway and port — after the connector was taken off
+    /// and put back — is told from the one before it by its ARN.
+    fn next_gateway_route_id(&mut self) -> String {
+        self.next_gateway_route_seq += 1;
+        uuid_from_sequence(self.next_gateway_route_seq)
+    }
+
+    /// Every route the state as it now stands owes, in a deterministic order, so the ids this
+    /// store mints for a batch of them do not depend on how its maps happen to be laid out.
+    fn gateway_routes_owed(&self) -> Vec<OwedGatewayRoute> {
+        let mut owed: Vec<OwedGatewayRoute> = Vec::new();
+        for service in self.services.values() {
+            // A route carries ingress traffic to a service that is THERE: a service a delete is
+            // draining away, or one a delete has taken out of the cluster, uses no gateway.
+            if !service.is_active() {
+                continue;
+            }
+            for connector in &service.gateway_connectors {
+                for gateway in self.gateways.values() {
+                    if !gateway
+                        .cluster_associations
+                        .contains_key(&service.cluster_arn)
+                    {
+                        continue;
+                    }
+                    if !connector_covers(connector, &gateway.access_type) {
+                        continue;
+                    }
+                    owed.push(OwedGatewayRoute {
+                        key: (
+                            gateway.name.clone(),
+                            service.arn.clone(),
+                            connector.port_name.clone(),
+                        ),
+                        gateway_name: gateway.name.clone(),
+                        gateway_id: gateway.id.clone(),
+                        gateway_arn: gateway.arn.clone(),
+                        cluster_arn: service.cluster_arn.clone(),
+                        service_arn: service.arn.clone(),
+                        port_name: connector.port_name.clone(),
+                    });
+                }
+            }
+        }
+        owed.sort_by(|left, right| left.key.cmp(&right.key));
+        owed
+    }
+
+    /// Bring the routes this store holds in line with the services and associations it now
+    /// holds, as of `now`: the route a call has just brought into being is minted, and the one
+    /// nothing holds any longer is gone.
+    ///
+    /// Called by the operations that CHANGE what a route is derived from — the create or update
+    /// of a service that declares a gateway connector, and the association of a gateway with a
+    /// cluster — so a route is minted by the call that asks for it rather than by whoever reads
+    /// next.
+    pub fn settle_gateway_routes(&mut self, now: SystemTime) {
+        self.advance_gateway_routes(now);
+        for route in self.gateway_routes_owed() {
+            if self.gateway_routes.contains_key(&route.key) {
+                continue;
+            }
+            let region = cluster_region_of_arn(&route.cluster_arn).to_string();
+            let id = self.next_gateway_route_id();
+            let record = GatewayRouteRecord {
+                arn: gateway_route_arn(&region, &route.gateway_name, &route.gateway_id, &id),
+                gateway_arn: route.gateway_arn,
+                cluster_arn: route.cluster_arn,
+                service_arn: route.service_arn,
+                service_container_port_name: route.port_name,
+                // The gateway creates the route's infrastructure, so a route begins where that
+                // work does and reaches [`GATEWAY_ROUTE_ACTIVE`] once it falls due.
+                status: GATEWAY_ROUTE_CREATE_IN_PROGRESS.to_string(),
+                active_due_at: Some(now + TRANSITION_SPAN),
+            };
+            self.gateway_routes.insert(route.key, record);
+        }
+    }
+
+    /// Materialise the route transitions the clock has already made due, as of `now`: a route
+    /// whose creation has finished is `ACTIVE`, and a route nothing holds any longer is gone —
+    /// both owed at this instant whether or not anybody called.
+    ///
+    /// A route exists only while the service's connector and the gateway's cluster association
+    /// do, so the removal is owed from the instant either goes: `DisassociateGatewayFromCluster`
+    /// removes "all of the gateway routes for the cluster", and a service that is being deleted
+    /// takes its own route with it.
+    pub fn advance_gateway_routes(&mut self, now: SystemTime) {
+        if self.gateways.is_empty() && self.gateway_routes.is_empty() {
+            return;
+        }
+        let owed: HashSet<GatewayRouteKey> = self
+            .gateway_routes_owed()
+            .into_iter()
+            .map(|route| route.key)
+            .collect();
+        self.gateway_routes.retain(|key, _| owed.contains(key));
+        for route in self.gateway_routes.values_mut() {
+            if let Some(due) = route.active_due_at {
+                if due <= now {
+                    route.active_due_at = None;
+                    route.status = GATEWAY_ROUTE_ACTIVE.to_string();
+                }
+            }
+        }
+    }
+}
+
+/// The routes this account holds, keyed by the relation each one IS ([`GatewayRouteKey`]) — the
+/// map [`ComAmazonawsEcsAmazonec2containerservicev20141113State`] carries, named here beside the
+/// record it holds.
+pub type GatewayRoutes = BTreeMap<GatewayRouteKey, GatewayRouteRecord>;
