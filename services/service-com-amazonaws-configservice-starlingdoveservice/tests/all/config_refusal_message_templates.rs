@@ -9,9 +9,10 @@
 //! 1. `NoSuchConfigurationAggregatorException` carries ONE fixed sentence, whatever
 //!    operation raises it and whatever name the request carried, and that sentence
 //!    carries no part of the request: the aggregator name is not echoed back;
-//! 2. `InvalidNextTokenException` carries ONE fixed sentence, whatever paged operation
-//!    raises it and whatever the rejected token looked like, and it does not echo the
-//!    token;
+//! 2. `InvalidNextTokenException` carries ONE fixed sentence on each paged operation
+//!    listed below, whatever the rejected token looked like, and it does not echo the
+//!    token (`DescribeRemediationExecutionStatus`, which is not one of them, answers the
+//!    same code with no `message` member at all — see `config_messageless_refusals`);
 //! 3. `InvalidExpressionException` for a selected item that names no field of the
 //!    configuration item quotes that item as the query wrote it;
 //! 4. `InvalidExpressionException` for the GROUP BY coverage rule of the Config query
@@ -37,8 +38,9 @@ use crate::config_setup_and_rule_loop::Emulator;
 const NO_SUCH_AGGREGATOR_TEXT: &str = "The configuration aggregator does not exist. \
      Check the configuration aggregator name and try again.";
 
-/// The one sentence every paged read answers for a `NextToken` it did not issue. Pinned
-/// here for the same reason as [`NO_SUCH_AGGREGATOR_TEXT`].
+/// The one sentence each paged read listed in [`paged_requests`] answers for a
+/// `NextToken` it did not issue. Pinned here for the same reason as
+/// [`NO_SUCH_AGGREGATOR_TEXT`].
 const INVALID_NEXT_TOKEN_TEXT: &str = "The nextToken provided is invalid";
 
 /// How a command this service cannot READ as a Config query is refused — the OTHER leg

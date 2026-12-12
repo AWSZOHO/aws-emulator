@@ -13,7 +13,8 @@
 //! item for with `ResourceNotDiscoveredException` worded as Config words it — the one
 //! thing it refuses about, whatever recorders the account holds, since the inventory
 //! outlives the recorder that wrote it — a window whose earlier end is not
-//! chronologically before its later end with `InvalidTimeRangeException`, and a token it
+//! chronologically before its later end with `InvalidTimeRangeException` carrying its
+//! code alone, and a token it
 //! did not issue with `InvalidNextTokenException`. Being a report, it writes nothing: a
 //! second read answers what the first one did.
 //!
@@ -529,27 +530,40 @@ async fn a_window_the_wrong_way_round_and_a_token_it_did_not_issue_are_refused()
     let at = capture_seconds;
 
     // A range whose earlier end is not chronologically before its later end names no
-    // interval at all; rows differ along how far apart the two ends are.
+    // interval at all; rows differ along how far apart the two ends are. The refusal
+    // carries its code ALONE — Config populates no `message` member for it — which
+    // `config_messageless_refusals` pins over the whole class.
     for (case, earlier, later) in [
         ("one second the wrong way round", at(1) + 1.0, at(1)),
         ("a whole step the wrong way round", at(2), at(1)),
         ("the newest state against the oldest", at(2), at(0)),
     ] {
-        let message = refusal(
-            case,
-            &emulator,
-            &request(
-                EC2_VOLUME,
-                RESOURCE_ID,
-                json!({ "earlierTime": earlier, "laterTime": later }),
-            ),
-            "InvalidTimeRangeException",
-        )
-        .await;
+        let (status, parsed) = emulator
+            .call(
+                HISTORY,
+                &request(
+                    EC2_VOLUME,
+                    RESOURCE_ID,
+                    json!({ "earlierTime": earlier, "laterTime": later }),
+                ),
+            )
+            .await;
+        let code = parsed["__type"]
+            .as_str()
+            .map(|wire| wire.rsplit('#').next().unwrap_or(wire))
+            .unwrap_or("<none>");
+        assert_eq!(
+            (status, code),
+            (400, "InvalidTimeRangeException"),
+            "case {case:?}: expected HTTP 400 InvalidTimeRangeException, got {status} \
+             {code:?} in {parsed}"
+        );
         assert!(
-            !message.is_empty(),
-            "case {case:?}: the refusal must say what is wrong with the range, got \
-             {message:?}"
+            ["message", "Message"]
+                .iter()
+                .all(|key| parsed.get(*key).is_none_or(Value::is_null)),
+            "case {case:?}: the refusal carries no message member, in either spelling the \
+             wire uses, got {parsed}"
         );
     }
 

@@ -248,7 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bounds the other end — so a range whose earlier time is not before its later
         // time names no interval at all. The two ends are judged at the resolution the
         // window itself is matched at (`crate::state::REPORTED_INSTANT_NANOS`), so a
-        // range the window would select items for is never refused as empty.
+        // range the window would select items for is never refused as empty. The bounds
+        // alone decide it, ahead of the inventory lookup below, so a reversed window is
+        // refused whether or not the resource key names anything this account recorded.
+        //
+        // The refusal carries its CODE alone: this is the envelope every Config refusal
+        // of a reversed window has, so no `message` member is populated — the error class
+        // ("The specified time range is not valid. The earlier time is not chronologically
+        // before the later time.") carries the information.
         let later_time = input.later_time.unwrap_or_else(|| {
             crate::state::timestamp(::std::time::SystemTime::now())
         });
@@ -257,13 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if earlier.is_some_and(|earlier| earlier > later) {
             return Err(
                 GetResourceConfigHistoryErrorModeled::InvalidTimeRangeException(
-                    InvalidTimeRangeException {
-                        message: Some(
-                            "the specified time range is not valid: earlierTime is not \
-                             chronologically before laterTime"
-                                .to_string(),
-                        ),
-                    },
+                    InvalidTimeRangeException { message: None },
                 )
                 .into(),
             );

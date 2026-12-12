@@ -3895,10 +3895,13 @@ pub fn encode_page_token(resume_at: &str) -> String {
 /// How Config words `InvalidNextTokenException` for a `NextToken` it did not issue.
 ///
 /// FIXED, and it carries NO part of the request: the token the caller sent is not
-/// echoed back. One sentence serves every paged read of this service — the token is
-/// opaque, so the only thing a caller can learn from the refusal is that the value is
-/// not a page of this query, and the page it should resume from is the one the previous
-/// response handed it.
+/// echoed back. The token is opaque, so the only thing a caller can learn from the
+/// refusal is that the value is not a page of this query, and the page it should resume
+/// from is the one the previous response handed it.
+///
+/// It is not every paged read's wording: `DescribeRemediationExecutionStatus` answers
+/// the same error code with its `message` member absent altogether, so that handler
+/// populates no message rather than reaching for this sentence.
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The nextToken provided is invalid";
 
 /// The key a `NextToken` resumes at, or `None` when the token is malformed — i.e.

@@ -11,7 +11,9 @@
 //! this call saw. A rule with no remediation configuration is refused with
 //! `NoSuchRemediationConfigurationException`, the same precondition
 //! `StartRemediationExecution` refuses; a rule that has one but has never been executed
-//! reports an empty list.
+//! reports an empty list. A `NextToken` this report did not issue is refused with
+//! `InvalidNextTokenException` carrying its code alone — no `message` member — judged
+//! from the token before the rule is looked up at all.
 //!
 //! ## Shape of an operation
 //!
@@ -188,7 +190,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The token is opaque: anything this operation did not issue is malformed.
+        // The token is opaque: anything this operation did not issue is malformed. It is
+        // judged from the submitted value ALONE, ahead of the remediation-configuration
+        // lookup below, so a token this report never handed out is refused whether or not
+        // the rule the request names exists.
+        //
+        // The refusal carries its CODE alone: this is the envelope this operation's
+        // recorded refusal has, so no `message` member is populated — the error class
+        // ("The specified next token is not valid. Specify the nextToken string that was
+        // returned in the previous response to get the next page of results.") carries
+        // the information, and a caller reads the absent member as no message at all.
         let resume_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => match crate::state::decode_remediation_execution_token(token) {
@@ -196,11 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(
                         DescribeRemediationExecutionStatusErrorModeled::InvalidNextTokenException(
-                            InvalidNextTokenException {
-                                message: Some(
-                                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-                                ),
-                            },
+                            InvalidNextTokenException { message: None },
                         )
                         .into(),
                     );
