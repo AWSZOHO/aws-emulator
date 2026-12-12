@@ -7,16 +7,17 @@
 //! second `DeleteAsset` on the same identifier does too.
 //!
 //! The documented prerequisites (`smithy_query(query="doc",shape="DeleteAsset")`) are
-//! what this handler enforces: the domain "must refer to a valid and existing domain",
-//! the identifier "must refer to an existing asset in the specified domain", and the
-//! "Asset must not be referenced in any existing asset filters". An asset some stored
-//! asset filter is a view of is refused with the `ConflictException` the operation
-//! models, naming the asset and the stored filter that prevented the delete
-//! ([`crate::state::deletion_prevented_message`]), and the refusal stores nothing: the
-//! asset is still readable afterwards. The other documented prerequisite — "Asset must
+//! what this handler enforces: the domain "must refer to a valid and existing domain" and
+//! the identifier "must refer to an existing asset in the specified domain". The asset
+//! filters that are views OF the asset go WITH it: a filter is a part of the asset rather
+//! than an independent resource that outlives it, so the delete removes them with the
+//! record it removes and the service answers 204 — the recorded behaviour of a delete
+//! addressed at an asset carrying filters. The other documented prerequisite — "Asset must
 //! not be linked to any draft or published data product" — can block nothing here:
 //! `CreateDataProduct` is still a scaffold, so this store holds no data product for an
-//! asset to be linked to.
+//! asset to be linked to. A transfer of the asset's ownership that the clock still owes
+//! does block it, with the `ConflictException` the operation models, and that refusal
+//! stores nothing.
 //!
 //! The operation's output carries no status member, so there is no in-progress state to
 //! report and nothing for the clock to settle: the removal is complete when the call
@@ -162,10 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{
-            deletion_prevented_message, graph_object, now_ms, ResourceKind, DOMAIN_STATUS_DELETING,
-            GRAPH_TAG_ASSET,
-        };
+        use crate::state::{now_ms, ResourceKind, DOMAIN_STATUS_DELETING};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteAssetErrorModeled::InternalServerException(InternalServerException {
@@ -218,25 +216,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        // "Asset must not be referenced in any existing asset filters." A filter is a
-        // view OF one asset, so every filter stored on this asset references it.
-        // Checked BEFORE the removal, so a refused delete leaves the store exactly as it
-        // was, and the refusal names the stored filter that prevented it: the filters
-        // are keyed by id in a `BTreeMap`, so an asset carrying several reports the same
-        // one on every call.
-        if let Some(blocking_filter) = asset.filters.values().next() {
-            let object = graph_object(GRAPH_TAG_ASSET, &domain.id, &asset.id);
-            let blocker = graph_object(GRAPH_TAG_ASSET, &domain.id, &blocking_filter.id);
-            return Err(DeleteAssetErrorModeled::ConflictException(ConflictException {
-                message: deletion_prevented_message(&object, &blocker),
-            })
-            .into());
-        }
-
         // Nothing addresses one revision of an asset — `DeleteAsset` takes no `revision`
         // member (smithy_query operation="DeleteAsset") — so the whole record goes,
-        // revisions and all. The listing an asset was published into is a record of the
-        // asset as it was at that instant, not a part of the asset, so it stays.
+        // revisions and all, and the asset filters that are views OF it go with it: a
+        // filter is addressed under its asset and cannot outlive it. The listing an asset
+        // was published into is a record of the asset as it was at that instant, not a
+        // part of the asset, so it stays.
         domain.assets.remove(&input.identifier);
         Ok(DeleteAssetOutput {})
     }

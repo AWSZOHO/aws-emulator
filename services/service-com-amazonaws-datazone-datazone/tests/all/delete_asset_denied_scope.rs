@@ -26,9 +26,9 @@
 //!   case) crossed with domain identifiers differing in separator, length and content —
 //!   all refused identically, which is what makes the denial first;
 //! * the same identifiers under the domain that DOES serve them, which take the
-//!   operation's own later branches (404, 409 and the 204 that really removes the
-//!   asset) — so the 403 above is the authorization short-circuit and not a blanket
-//!   answer;
+//!   operation's own later branches (the 404 for an identifier naming nothing, and the
+//!   204 that really removes an asset, filters and all) — so the 403 above is the
+//!   authorization short-circuit and not a blanket answer;
 //! * the asset-scoped operations beside this one under one unserved scope, each carrying
 //!   its OWN operation name in the same sentence — so the only variable part of the
 //!   message is the operation name of the request.
@@ -80,7 +80,7 @@ struct Fixture {
     domain: String,
     /// An asset no filter views: the delete that succeeds.
     plain: String,
-    /// An asset a stored filter views: the delete the documented precondition refuses.
+    /// An asset a stored filter views, which deletes with its filter.
     filtered: String,
     /// The filter stored on `filtered`.
     filter: String,
@@ -274,8 +274,7 @@ async fn the_same_identifiers_take_their_own_branches_under_the_domain_that_serv
     let fx = fixture(&dz, "served-asset-scope-domain").await;
 
     // The branches the denial above short-circuited, each reachable under the domain
-    // that holds the assets: an identifier naming nothing is the operation's own miss,
-    // and an asset a filter views is refused by the documented precondition.
+    // that holds the assets: an identifier naming nothing is the operation's own miss.
     let missing = dz
         .call("DELETE", &fx.asset_uri(&fx.domain, "nosuchasset"), None)
         .await;
@@ -292,21 +291,33 @@ async fn the_same_identifiers_take_their_own_branches_under_the_domain_that_serv
         missing.s("message")
     );
 
-    let refused = dz
+    // An asset a stored filter views deletes under the domain that serves it, and the
+    // filter goes with it: a filter is a view OF the asset, not a separate resource.
+    let filtered_deleted = dz
         .call("DELETE", &fx.asset_uri(&fx.domain, &fx.filtered), None)
         .await;
     assert_eq!(
-        (refused.status, refused.error_code.as_str()),
-        (409, "ConflictException"),
-        "an asset a stored filter views: expected the modelled conflict, got {} {:?}",
-        refused.status,
-        refused.body
+        filtered_deleted.status, 204,
+        "an asset a stored filter views must delete: expected 204, got {} {:?}",
+        filtered_deleted.status, filtered_deleted.body
     );
-    let conflict = refused.s("message");
-    assert!(
-        conflict.contains(&fx.filtered) && conflict.contains(&fx.filter),
-        "the conflict must name the asset and the filter that prevented the delete, got \
-         {conflict:?}"
+    let filter_gone = dz
+        .call(
+            "GET",
+            &format!(
+                "{}/filters/{}",
+                fx.asset_uri(&fx.domain, &fx.filtered),
+                fx.filter
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (filter_gone.status, filter_gone.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "the filter must go with the asset it viewed, got {} {:?}",
+        filter_gone.status,
+        filter_gone.body
     );
 
     // And the delete that is allowed really removes the asset: the reader answers the

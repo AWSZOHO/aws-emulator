@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for DataZone asset filters
-//! (`CreateAssetFilter`/`GetAssetFilter`).
+//! (`CreateAssetFilter`/`GetAssetFilter`/`UpdateAssetFilter`/`DeleteAssetFilter`).
 //!
 //! Every case drives the service the way a client does — a real `restJson1` request
 //! through the router — and uses only the response body as evidence, so a handler that
@@ -28,6 +28,17 @@
 //!    `MAX_INCLUDED_COLUMN_NAMES` columns — with `ValidationException`, storing nothing.
 //! 5. A repeated `clientToken` returns the filter the first call created instead of a
 //!    second one.
+//! 6. `UpdateAssetFilter` is a PATCH: a member the request carries replaces the stored
+//!    value, a member it omits leaves the stored value alone, the filter's identity is
+//!    not what a PATCH changes, and the derived members follow the configuration the
+//!    update left behind — so a later `GetAssetFilter` reports what the update wrote.
+//! 7. `DeleteAssetFilter` removes the filter: the read, the update and a second delete
+//!    all answer `ResourceNotFoundException` afterwards, and the filter beside it is
+//!    untouched.
+//! 8. A filter's NAME identifies it among the filters of the one asset it is a view of,
+//!    so a create or a rename that would give one asset two filters of a name is refused
+//!    with `ConflictException` — while the same name on another asset, and the name of a
+//!    filter a delete has removed, are free.
 
 use crate::harness::Emulator;
 use serde_json::{json, Value};
@@ -972,5 +983,794 @@ async fn a_repeated_client_token_returns_the_first_filter() {
         elsewhere.s("id"),
         first.s("id"),
         "the same token on another asset must create that asset's own filter"
+    );
+}
+
+/// The `ResourceNotFoundException` message the service answers for an asset filter it
+/// cannot find: a fixed sentence naming no identifier at all
+/// (`crate::state::ASSET_FILTER_NOT_FOUND_MESSAGE`).
+const FILTER_NOT_FOUND: &str = "filter entity not found";
+
+/// The `ConflictException` message a filter write that would give one asset two filters of
+/// the same name is refused with, as the service words it: fixed text with the requested
+/// NAME interpolated (`crate::state::filter_name_conflict_message`).
+fn name_conflict_message(name: &str) -> String {
+    format!("Filter: {name} already exists for this asset, please use another name.")
+}
+
+/// One `UpdateAssetFilter` request over a filter created as a column filter over
+/// [`SCHEMA_COLUMNS`]`[0..2]` named `"the original view"` and described as `"the original
+/// description"`.
+struct UpdateCase {
+    label: &'static str,
+    /// The PATCH body, which carries only the members the case is about.
+    patch: Value,
+    /// The name the filter must carry afterwards, or `None` when the case expects the
+    /// name the create gave it (each case creates its own filter, so that name carries
+    /// the case's index).
+    expect_name: Option<&'static str>,
+    /// What its `description` must be afterwards, or `None` for a member that must stay
+    /// absent (no case here clears one: the operation models no way to).
+    expect_description: Option<&'static str>,
+    /// The `effectiveColumnNames` the updated filter must report, or `None` for the
+    /// member staying absent (a row filter names no columns).
+    expect_columns: Option<Vec<&'static str>>,
+    /// The `effectiveRowFilter` it must report, or `None` for a column filter.
+    expect_row_filter: Option<&'static str>,
+    /// The `FilterStatus` the updated configuration earns against the asset's schema.
+    expect_status: &'static str,
+}
+
+/// The rows differ along what the rule generalises over: WHICH members the PATCH carries
+/// (one, two, all three, none at all), whether the configuration narrows or widens the
+/// column list, whether it switches the `AssetFilterConfiguration` arm the filter uses,
+/// and whether what it now names is available in the asset's schema.
+fn update_cases() -> Vec<UpdateCase> {
+    vec![
+        UpdateCase {
+            label: "a description alone",
+            patch: json!({ "description": "re-documented" }),
+            expect_name: None,
+            expect_description: Some("re-documented"),
+            expect_columns: Some(vec!["order_id", "region"]),
+            expect_row_filter: None,
+            expect_status: "VALID",
+        },
+        UpdateCase {
+            label: "a name alone",
+            patch: json!({ "name": "the renamed view" }),
+            expect_name: Some("the renamed view"),
+            expect_description: Some("the original description"),
+            expect_columns: Some(vec!["order_id", "region"]),
+            expect_row_filter: None,
+            expect_status: "VALID",
+        },
+        UpdateCase {
+            label: "a narrower column list alone",
+            patch: json!({
+                "configuration": { "columnConfiguration": { "includedColumnNames": ["order_id"] } },
+            }),
+            expect_name: None,
+            expect_description: Some("the original description"),
+            expect_columns: Some(vec!["order_id"]),
+            expect_row_filter: None,
+            expect_status: "VALID",
+        },
+        UpdateCase {
+            label: "a wider column list and a new description",
+            patch: json!({
+                "description": "every column",
+                "configuration": {
+                    "columnConfiguration": { "includedColumnNames": SCHEMA_COLUMNS },
+                },
+            }),
+            expect_name: None,
+            expect_description: Some("every column"),
+            expect_columns: Some(SCHEMA_COLUMNS.to_vec()),
+            expect_row_filter: None,
+            expect_status: "VALID",
+        },
+        UpdateCase {
+            label: "an empty column list",
+            patch: json!({
+                "configuration": { "columnConfiguration": { "includedColumnNames": [] } },
+            }),
+            expect_name: None,
+            expect_description: Some("the original description"),
+            expect_columns: Some(vec![]),
+            expect_row_filter: None,
+            expect_status: "VALID",
+        },
+        UpdateCase {
+            label: "a column list naming every column of the schema, out of order",
+            patch: json!({
+                "configuration": {
+                    "columnConfiguration": {
+                        "includedColumnNames": ["status_code", "order_id", "customer_email"],
+                    },
+                },
+            }),
+            expect_name: None,
+            expect_description: Some("the original description"),
+            // Reported in the order the request named them.
+            expect_columns: Some(vec!["status_code", "order_id", "customer_email"]),
+            expect_row_filter: None,
+            expect_status: "VALID",
+        },
+        UpdateCase {
+            label: "the other arm of the configuration union, with a name and description",
+            patch: json!({
+                "name": "rows not columns",
+                "description": "a row view",
+                "configuration": {
+                    "rowConfiguration": {
+                        "rowFilter": {
+                            "expression": { "greaterThan": { "columnName": "amount", "value": "100" } },
+                        },
+                    },
+                },
+            }),
+            expect_name: Some("rows not columns"),
+            expect_description: Some("a row view"),
+            expect_columns: None,
+            expect_row_filter: Some("amount > '100'"),
+            expect_status: "VALID",
+        },
+        UpdateCase {
+            label: "a request carrying no member at all",
+            patch: json!({}),
+            expect_name: None,
+            expect_description: Some("the original description"),
+            expect_columns: Some(vec!["order_id", "region"]),
+            expect_row_filter: None,
+            expect_status: "VALID",
+        },
+    ]
+}
+
+#[tokio::test]
+async fn an_update_is_what_a_later_read_of_the_filter_reports() {
+    let dz = Emulator::new();
+    let fx = fixture(&dz, "filter-update-domain").await;
+
+    for (index, case) in update_cases().into_iter().enumerate() {
+        // A filter of its own per case, so one case's write cannot stand in for another's
+        // — and a name of its own, since a name is unique among an asset's filters.
+        let name = format!("the original view {index}");
+        let created = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.with_schema),
+                Some(json!({
+                    "name": name,
+                    "description": "the original description",
+                    "configuration": {
+                        "columnConfiguration": { "includedColumnNames": ["order_id", "region"] },
+                    },
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {:?}: creating the filter: expected 201, got {} {:?}",
+            case.label, created.status, created.body
+        );
+        let id = created.s("id");
+        let uri = fx.filter_uri(&fx.with_schema, &id);
+
+        let updated = dz.call("PATCH", &uri, Some(case.patch.clone())).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {:?}: expected 200, got {} {:?}",
+            case.label, updated.status, updated.body
+        );
+        // The update addresses the filter the create made: its identity and the asset,
+        // domain and creation instant it belongs to are not what a PATCH changes.
+        assert_eq!(
+            (
+                updated.s("id"),
+                updated.s("assetId"),
+                updated.s("domainId"),
+                updated.body.get("createdAt").cloned()
+            ),
+            (
+                id.clone(),
+                fx.with_schema.clone(),
+                fx.domain.clone(),
+                created.body.get("createdAt").cloned()
+            ),
+            "case {:?}: a PATCH must keep the filter's identity, got {:?}",
+            case.label,
+            updated.body
+        );
+        // A member the request carried replaces the stored value; one it omitted leaves
+        // the stored value alone.
+        assert_eq!(
+            updated.s("name"),
+            case.expect_name.unwrap_or(name.as_str()),
+            "case {:?}: unexpected name in {:?}",
+            case.label,
+            updated.body
+        );
+        assert_eq!(
+            updated.body.get("description").and_then(Value::as_str),
+            case.expect_description,
+            "case {:?}: unexpected description in {:?}",
+            case.label,
+            updated.body
+        );
+        // The derived members follow the configuration this call left behind, so a
+        // client that narrowed the filter is told what the narrowed filter exposes.
+        assert_eq!(
+            strings(&updated.body, "effectiveColumnNames"),
+            case.expect_columns
+                .as_ref()
+                .map(|names| names.iter().map(|name| (*name).to_string()).collect()),
+            "case {:?}: unexpected effectiveColumnNames in {:?}",
+            case.label,
+            updated.body
+        );
+        assert_eq!(
+            updated.body.get("effectiveRowFilter").and_then(Value::as_str),
+            case.expect_row_filter,
+            "case {:?}: unexpected effectiveRowFilter in {:?}",
+            case.label,
+            updated.body
+        );
+        assert_eq!(
+            updated.s("status"),
+            case.expect_status,
+            "case {:?}: unexpected status in {:?}",
+            case.label,
+            updated.body
+        );
+
+        // READ AFTER WRITE: the reader answers from what the update persisted, member
+        // for member — including the `configuration` as the request set it.
+        let read = dz.call("GET", &uri, None).await;
+        assert_eq!(
+            read.status, 200,
+            "case {:?}: reading the updated filter: expected 200, got {} {:?}",
+            case.label, read.status, read.body
+        );
+        assert_eq!(
+            read.body, updated.body,
+            "case {:?}: the read must report what the update stored",
+            case.label
+        );
+        if let Some(configuration) = case.patch.get("configuration") {
+            // The arm the PATCH set, as stored: the members it carried come back
+            // verbatim, beside any the model defaults (`RowFilterConfiguration.sensitive`
+            // defaults to true, smithy_query shape="RowFilterConfiguration").
+            let stored = read.body.get("configuration").unwrap_or(&Value::Null);
+            for (arm, member) in [
+                ("columnConfiguration", "includedColumnNames"),
+                ("rowConfiguration", "rowFilter"),
+            ] {
+                if let Some(asked) = configuration.get(arm).and_then(|arm| arm.get(member)) {
+                    assert_eq!(
+                        stored.get(arm).and_then(|arm| arm.get(member)),
+                        Some(asked),
+                        "case {:?}: the stored {arm}.{member} must be the one the PATCH \
+                         carried, got {stored:?}",
+                        case.label
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_needs_a_live_domain_an_asset_and_its_own_filter() {
+    let dz = Emulator::new();
+    let fx = fixture(&dz, "filter-update-refusal-domain").await;
+    let patch = json!({ "description": "would be applied" });
+
+    let created = dz
+        .call(
+            "POST",
+            &fx.filters_uri(&fx.with_schema),
+            Some(json!({
+                "name": "untouched view",
+                "description": "as created",
+                "configuration": { "columnConfiguration": { "includedColumnNames": ["region"] } },
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "creating the filter: expected 201, got {} {:?}",
+        created.status, created.body
+    );
+    let id = created.s("id");
+
+    // (label, URI, status, wire code)
+    let cases: Vec<(&str, String, u16, &str)> = vec![
+        (
+            // A permission is held ON a domain, so a caller holds none where the store
+            // serves no domain: the denial comes before any lookup.
+            "a domain nothing created",
+            format!(
+                "/v2/domains/dzd_00000000000000000000/assets/{}/filters/{id}",
+                fx.with_schema
+            ),
+            403,
+            "AccessDeniedException",
+        ),
+        (
+            "an asset nothing created",
+            format!("/v2/domains/{}/assets/deadbeef/filters/{id}", fx.domain),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "a filter id nothing created",
+            fx.filter_uri(&fx.with_schema, "deadbeef"),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            // The filter belongs to one asset, so it is not addressable through another.
+            "the filter of another asset",
+            fx.filter_uri(&fx.without_schema, &id),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "a filter id outside the modelled pattern",
+            fx.filter_uri(&fx.with_schema, "not.a.filter"),
+            400,
+            "ValidationException",
+        ),
+    ];
+
+    for (label, uri, status, code) in cases {
+        let answer = dz.call("PATCH", &uri, Some(patch.clone())).await;
+        assert_eq!(
+            (answer.status, answer.error_code.as_str()),
+            (status, code),
+            "case {label:?}: expected {status} {code}, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+
+    // A configuration bigger than this emulator evaluates is refused by the same rule a
+    // create is, and stores nothing: the bound is the service's own constant, so the case
+    // cannot drift from the handler's rule.
+    let too_many: Vec<String> = (0
+        ..=service_com_amazonaws_datazone_datazone::state::MAX_INCLUDED_COLUMN_NAMES)
+        .map(|index| format!("c{index}"))
+        .collect();
+    let refused = dz
+        .call(
+            "PATCH",
+            &fx.filter_uri(&fx.with_schema, &id),
+            Some(json!({
+                "configuration": { "columnConfiguration": { "includedColumnNames": too_many } },
+            })),
+        )
+        .await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_str()),
+        (400, "ValidationException"),
+        "a column list past the bound: got {} {:?}",
+        refused.status,
+        refused.body
+    );
+
+    // "The asset must contain the columns being referenced in the update. If applying a
+    // row filter, ensure the column referenced in the expression exists in the asset
+    // schema" (smithy_query query="doc" shape="UpdateAssetFilter"): each row names a
+    // column the fixture asset's schema does not declare, through either arm of the
+    // configuration union.
+    let unavailable: Vec<(&str, Value)> = vec![
+        (
+            "a column list naming one column the schema does not have",
+            json!({ "columnConfiguration": { "includedColumnNames": ["order_id", "ssn"] } }),
+        ),
+        (
+            "a column list naming only columns the schema does not have",
+            json!({ "columnConfiguration": { "includedColumnNames": ["ssn"] } }),
+        ),
+        (
+            "a row filter over a column the schema does not have",
+            json!({
+                "rowConfiguration": {
+                    "rowFilter": {
+                        "expression": { "isNull": { "columnName": "ssn" } },
+                    },
+                },
+            }),
+        ),
+    ];
+    for (index, (label, configuration)) in unavailable.into_iter().enumerate() {
+        let answer = dz
+            .call(
+                "PATCH",
+                &fx.filter_uri(&fx.with_schema, &id),
+                Some(json!({ "configuration": configuration.clone() })),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code.as_str()),
+            (400, "ValidationException"),
+            "case {label:?}: expected the modelled refusal, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert!(
+            answer.s("message").contains("ssn"),
+            "case {label:?}: the refusal must name the column the asset does not have, \
+             got {:?}",
+            answer.s("message")
+        );
+        for present in SCHEMA_COLUMNS {
+            assert!(
+                !answer.s("message").contains(present),
+                "case {label:?}: the refusal names the available column {present:?}: {:?}",
+                answer.s("message")
+            );
+        }
+
+        // An asset whose stored forms declare no schema at all says nothing about its
+        // columns, so the SAME configuration is accepted there: the refusal is the
+        // asset's schema contradicting the update, not a list of allowed names.
+        let unconstrained = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.without_schema),
+                Some(json!({
+                    "name": format!("unconstrained {index}"),
+                    "configuration": { "columnConfiguration": { "includedColumnNames": ["ssn"] } },
+                })),
+            )
+            .await;
+        assert_eq!(
+            unconstrained.status, 201,
+            "case {label:?}: creating the filter on the schemaless asset: expected 201, \
+             got {} {:?}",
+            unconstrained.status, unconstrained.body
+        );
+        let accepted = dz
+            .call(
+                "PATCH",
+                &fx.filter_uri(&fx.without_schema, &unconstrained.s("id")),
+                Some(json!({ "configuration": configuration })),
+            )
+            .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {label:?}: an asset declaring no schema constrains nothing: expected \
+             200, got {} {:?}",
+            accepted.status, accepted.body
+        );
+    }
+
+    // Every refusal above wrote nothing: the filter still reads back as it was created.
+    let survivor = dz
+        .call("GET", &fx.filter_uri(&fx.with_schema, &id), None)
+        .await;
+    assert_eq!(
+        survivor.body, created.body,
+        "a refused update must store nothing, got {:?}",
+        survivor.body
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_filter_is_as_absent_as_one_nothing_created() {
+    let dz = Emulator::new();
+    let fx = fixture(&dz, "filter-delete-domain").await;
+
+    // The rows differ along the configuration the deleted filter carried: the rule is
+    // about the filter being REMOVED, not about what it selected.
+    let configurations: Vec<(&str, Value)> = vec![
+        (
+            "a column filter over the schema",
+            json!({ "columnConfiguration": { "includedColumnNames": ["order_id", "region"] } }),
+        ),
+        (
+            "a column filter naming no column",
+            json!({ "columnConfiguration": { "includedColumnNames": [] } }),
+        ),
+        (
+            "a row filter over a group of expressions",
+            json!({
+                "rowConfiguration": {
+                    "rowFilter": { "or": [
+                        { "expression": { "isNull": { "columnName": "ship_date" } } },
+                        { "expression": { "in": { "columnName": "region", "values": ["us-west-2"] } } },
+                    ] },
+                },
+            }),
+        ),
+    ];
+
+    for (index, (label, configuration)) in configurations.into_iter().enumerate() {
+        // A second filter on the same asset, which every delete below must leave alone.
+        let bystander = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.with_schema),
+                Some(json!({
+                    "name": format!("bystander {index}"),
+                    "configuration": { "columnConfiguration": { "includedColumnNames": ["amount"] } },
+                })),
+            )
+            .await;
+        assert_eq!(
+            bystander.status, 201,
+            "case {label:?}: creating the bystander filter: expected 201, got {} {:?}",
+            bystander.status, bystander.body
+        );
+        let created = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.with_schema),
+                Some(json!({
+                    "name": format!("doomed {index}"),
+                    "configuration": configuration,
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {label:?}: creating the filter: expected 201, got {} {:?}",
+            created.status, created.body
+        );
+        let id = created.s("id");
+        let uri = fx.filter_uri(&fx.with_schema, &id);
+
+        // It is readable before the delete, so the miss afterwards is the delete's doing.
+        let before = dz.call("GET", &uri, None).await;
+        assert_eq!(
+            before.status, 200,
+            "case {label:?}: the filter must read before the delete, got {} {:?}",
+            before.status, before.body
+        );
+
+        let deleted = dz.call("DELETE", &uri, None).await;
+        assert_eq!(
+            deleted.status, 204,
+            "case {label:?}: expected 204, got {} {:?}",
+            deleted.status, deleted.body
+        );
+        // `DeleteAssetFilter` has no output members (smithy_query
+        // operation="DeleteAssetFilter"), so a 204 carries nothing.
+        assert!(
+            deleted.body == Value::Null || deleted.body == json!({}),
+            "case {label:?}: a 204 must carry no members, got {:?}",
+            deleted.body
+        );
+
+        // The read, the update and a second delete all answer the modelled miss, with the
+        // service's own fixed sentence and never the identifier the caller sent.
+        let gone = dz.call("GET", &uri, None).await;
+        assert_eq!(
+            (gone.status, gone.error_code.as_str(), gone.s("message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                FILTER_NOT_FOUND.to_string()
+            ),
+            "case {label:?}: reading a deleted filter, got {} {:?}",
+            gone.status,
+            gone.body
+        );
+        assert!(
+            !gone.s("message").contains(&id),
+            "case {label:?}: a not-found message must not echo the identifier, got {:?}",
+            gone.s("message")
+        );
+        let updated = dz
+            .call("PATCH", &uri, Some(json!({ "description": "too late" })))
+            .await;
+        assert_eq!(
+            (updated.status, updated.error_code.as_str(), updated.s("message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                FILTER_NOT_FOUND.to_string()
+            ),
+            "case {label:?}: updating a deleted filter, got {} {:?}",
+            updated.status,
+            updated.body
+        );
+        let again = dz.call("DELETE", &uri, None).await;
+        assert_eq!(
+            (again.status, again.error_code.as_str(), again.s("message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                FILTER_NOT_FOUND.to_string()
+            ),
+            "case {label:?}: a repeated delete, got {} {:?}",
+            again.status,
+            again.body
+        );
+
+        // The filter beside it is untouched, so the delete took one entry and not the map.
+        let survivor = dz
+            .call("GET", &fx.filter_uri(&fx.with_schema, &bystander.s("id")), None)
+            .await;
+        assert_eq!(
+            survivor.body, bystander.body,
+            "case {label:?}: the filter beside the deleted one must survive, got {:?}",
+            survivor.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_filters_name_is_unique_among_the_filters_of_its_asset() {
+    let dz = Emulator::new();
+    let fx = fixture(&dz, "filter-name-conflict-domain").await;
+    let configuration = json!({
+        "columnConfiguration": { "includedColumnNames": ["order_id"] },
+    });
+
+    // One row per form `FilterName`'s modelled pattern `^[\w -]+$` and length 1..64
+    // admit (smithy_query shape="FilterName"): a word, a name with spaces, hyphens and
+    // underscores, digits, a single character, and the longest name the model allows.
+    let names: Vec<(&str, String)> = vec![
+        ("one word", "orders".to_string()),
+        ("spaces", "orders with amounts".to_string()),
+        ("hyphens and underscores", "orders-with_amounts".to_string()),
+        ("digits", "view 2024".to_string()),
+        ("the shortest name the model admits", "v".to_string()),
+        ("the longest name the model admits", "n".repeat(64)),
+    ];
+
+    for (label, name) in names {
+        let first = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.with_schema),
+                Some(json!({ "name": name, "configuration": configuration })),
+            )
+            .await;
+        assert_eq!(
+            first.status, 201,
+            "case {label:?}: the first filter of that name: expected 201, got {} {:?}",
+            first.status, first.body
+        );
+
+        // A second filter asking for the same name on the SAME asset collides, whatever
+        // its configuration is.
+        let clash = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.with_schema),
+                Some(json!({
+                    "name": name,
+                    "configuration": {
+                        "rowConfiguration": {
+                            "rowFilter": {
+                                "expression": { "isNotNull": { "columnName": "region" } },
+                            },
+                        },
+                    },
+                })),
+            )
+            .await;
+        assert_eq!(
+            (clash.status, clash.error_code.as_str(), clash.s("message")),
+            (409, "ConflictException", name_conflict_message(&name)),
+            "case {label:?}: a duplicate name must be refused, got {} {:?}",
+            clash.status,
+            clash.body
+        );
+
+        // The SAME name on another asset is another namespace: a filter's name
+        // identifies it among the filters of the one asset it is a view of.
+        let elsewhere = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.without_schema),
+                Some(json!({ "name": name, "configuration": configuration })),
+            )
+            .await;
+        assert_eq!(
+            elsewhere.status, 201,
+            "case {label:?}: the same name on another asset: expected 201, got {} {:?}",
+            elsewhere.status, elsewhere.body
+        );
+
+        // And the name is free again once the filter holding it is deleted.
+        let deleted = dz
+            .call(
+                "DELETE",
+                &fx.filter_uri(&fx.with_schema, &first.s("id")),
+                None,
+            )
+            .await;
+        assert_eq!(
+            deleted.status, 204,
+            "case {label:?}: deleting the filter: expected 204, got {} {:?}",
+            deleted.status, deleted.body
+        );
+        let reused = dz
+            .call(
+                "POST",
+                &fx.filters_uri(&fx.with_schema),
+                Some(json!({ "name": name, "configuration": configuration })),
+            )
+            .await;
+        assert_eq!(
+            reused.status, 201,
+            "case {label:?}: the name must be free after the delete, got {} {:?}",
+            reused.status, reused.body
+        );
+    }
+
+    // An UPDATE is held to the same rule: renaming a filter onto a name another filter of
+    // the asset holds collides, while a filter re-asserting its OWN name does not.
+    let held = dz
+        .call(
+            "POST",
+            &fx.filters_uri(&fx.with_schema),
+            Some(json!({ "name": "the held name", "configuration": configuration })),
+        )
+        .await;
+    assert_eq!(
+        held.status, 201,
+        "creating the filter holding the name: expected 201, got {} {:?}",
+        held.status, held.body
+    );
+    let renamed = dz
+        .call(
+            "POST",
+            &fx.filters_uri(&fx.with_schema),
+            Some(json!({ "name": "the other name", "configuration": configuration })),
+        )
+        .await;
+    assert_eq!(
+        renamed.status, 201,
+        "creating the filter to rename: expected 201, got {} {:?}",
+        renamed.status, renamed.body
+    );
+    let renamed_uri = fx.filter_uri(&fx.with_schema, &renamed.s("id"));
+
+    let onto_held = dz
+        .call("PATCH", &renamed_uri, Some(json!({ "name": "the held name" })))
+        .await;
+    assert_eq!(
+        (
+            onto_held.status,
+            onto_held.error_code.as_str(),
+            onto_held.s("message")
+        ),
+        (
+            409,
+            "ConflictException",
+            name_conflict_message("the held name")
+        ),
+        "renaming onto a held name must be refused, got {} {:?}",
+        onto_held.status,
+        onto_held.body
+    );
+    let own_name = dz
+        .call(
+            "PATCH",
+            &renamed_uri,
+            Some(json!({ "name": "the other name", "description": "still itself" })),
+        )
+        .await;
+    assert_eq!(
+        (own_name.status, own_name.s("name").as_str()),
+        (200, "the other name"),
+        "a filter re-asserting its own name is no conflict, got {} {:?}",
+        own_name.status,
+        own_name.body
+    );
+    // The refused rename wrote nothing: the filter still carries the name it had.
+    let read = dz.call("GET", &renamed_uri, None).await;
+    assert_eq!(
+        (read.s("name").as_str(), read.s("description").as_str()),
+        ("the other name", "still itself"),
+        "a refused rename must store nothing, got {:?}",
+        read.body
     );
 }

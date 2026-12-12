@@ -289,18 +289,21 @@ impl EntityTimeSeries {
 
 /// The `latestTimeSeriesDataPointFormsOutput` an asset read reports: the latest data
 /// point of every time series form the asset has one for
-/// ([`EntityTimeSeries::latest_forms`]), or `None` for an asset nothing has been imported
-/// for, so the member is omitted rather than reported as an empty list.
+/// ([`EntityTimeSeries::latest_forms`]).
 ///
-/// Shared by every operation that reports an asset (`GetAsset`, `CreateAssetRevision`) so
-/// a read and a revision cannot describe one asset's series differently.
+/// A LIST, always — EMPTY for an asset nothing has been imported for, rather than a
+/// member left out: the member is a collection, so a client iterating it gets an empty
+/// collection instead of null, which is how the service reports an asset with no time
+/// series forms (and how the read-only forms member beside it is reported).
+///
+/// Shared by every operation that reports an asset (`GetAsset`, `CreateAssetRevision`,
+/// `Search`) so a read and a revision cannot describe one asset's series differently.
 #[must_use]
 pub fn latest_data_point_forms(
     domain: &Domain,
     asset: &Asset,
-) -> Option<Vec<crate::ops::types::TimeSeriesDataPointSummaryFormOutput>> {
-    let latest = asset.time_series.latest_forms(domain);
-    (!latest.is_empty()).then_some(latest)
+) -> Vec<crate::ops::types::TimeSeriesDataPointSummaryFormOutput> {
+    asset.time_series.latest_forms(domain)
 }
 
 /// The `ResourceNotFoundException` message a time series call is refused with when the

@@ -485,10 +485,10 @@ fn revision_output(
         // The latest data point of every time series form imported for this asset, as
         // the asset's own series records them
         // (`crate::state::latest_data_point_forms`): a series belongs to the asset, so
-        // a new revision neither adds to it nor drops it. Omitted for an asset nothing
-        // has been imported for.
-        latest_time_series_data_point_forms_output: crate::state::latest_data_point_forms(
-            domain, asset,
+        // a new revision neither adds to it nor drops it. An EMPTY list for an asset
+        // nothing has been imported for, the way the member is reported.
+        latest_time_series_data_point_forms_output: Some(
+            crate::state::latest_data_point_forms(domain, asset),
         ),
         prediction_configuration: revision.prediction_configuration.as_ref().map(|config| {
             PredictionConfiguration {

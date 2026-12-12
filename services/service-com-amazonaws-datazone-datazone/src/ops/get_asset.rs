@@ -279,10 +279,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             read_only_forms_output: Some(Vec::new()),
             // The latest data point of every time series form imported for this asset,
             // as the asset's own series records them
-            // (`crate::state::latest_data_point_forms`); omitted for an asset nothing
-            // has been imported for.
-            latest_time_series_data_point_forms_output: crate::state::latest_data_point_forms(
-                domain, asset,
+            // (`crate::state::latest_data_point_forms`); an EMPTY list for an asset
+            // nothing has been imported for, so a client iterating the member gets an
+            // empty collection rather than null.
+            latest_time_series_data_point_forms_output: Some(
+                crate::state::latest_data_point_forms(domain, asset),
             ),
             // The asset's most recent ownership transfer, as the asset records it: the
             // member is omitted for an asset that has never had one.

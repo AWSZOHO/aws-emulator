@@ -12,10 +12,9 @@
 //!    answers 204 with an empty body, every recorded revision of it stops being
 //!    readable, and a second delete of the same identifier is a miss. The assets beside
 //!    it in the same domain are untouched.
-//! 2. "Asset must not be referenced in any existing asset filters"
-//!    (`smithy_query(query="doc",shape="DeleteAsset")`): an asset a stored asset filter
-//!    is a view of is refused with `ConflictException`, naming the asset and the filter
-//!    that prevented the delete, and the refusal stores nothing.
+//! 2. The asset filters that are views of an asset go WITH it: a delete addressed at an
+//!    asset carrying filters answers 204, and every filter of it stops being readable,
+//!    because a filter is addressed under its asset and cannot outlive it.
 //! 3. A delete is scoped to the domain in the request path and addresses an asset by the
 //!    identifier that reads it, so an id stored in another domain, or in no domain, is a
 //!    `ResourceNotFoundException` naming the resource KIND and never the caller's
@@ -35,20 +34,6 @@ const ASSET_NOT_FOUND: &str = "The given Asset doesn't exist. Try creating Asset
 
 /// The same, for a domain the service cannot find.
 const DOMAIN_NOT_FOUND: &str = "Domain not found";
-
-/// One object as a deletion refusal names it: `type <tag>#<domainId>#<identifier>`.
-/// SOURCE: the recorded `ConflictException` wording, which names an asset-domain object
-/// `type asset#<domainId>#<identifier>`.
-fn asset_object(domain: &str, identifier: &str) -> String {
-    format!("type asset#{domain}#{identifier}")
-}
-
-/// The `ConflictException` message a delete a stored dependency prevents is refused
-/// with: recorded wording, built from the objects the call found, ending in a period and
-/// a space.
-fn deletion_prevented_message(object: &str, blocker: &str) -> String {
-    format!("The following objects could not be deleted: {object} deletion prevented by {blocker}. ")
-}
 
 /// One asset to delete when nothing references it. The rows differ along what the rule
 /// generalises over: which optional members the asset carries, how many metadata forms
@@ -276,53 +261,52 @@ async fn deleting_an_unreferenced_asset_takes_every_revision_of_it_out_of_the_st
 }
 
 #[tokio::test]
-async fn an_asset_an_existing_filter_views_cannot_be_deleted() {
+async fn an_asset_deletes_together_with_the_filters_that_view_it() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("asset-delete-conflict-domain").await;
-    let project = dz.project(&domain, "conflict owner").await;
+    let domain = dz.available_domain("asset-delete-filters-domain").await;
+    let project = dz.project(&domain, "filtered owner").await;
     let assets_uri = format!("/v2/domains/{domain}/assets");
 
-    // The rows differ along which member of the `AssetFilterConfiguration` union the
-    // filter uses and how many columns it names: the rule is about the filter EXISTING,
-    // not about what it selects.
-    let configurations: Vec<(&str, Value)> = vec![
+    // The rows differ along which member of the `AssetFilterConfiguration` union each
+    // filter uses, how many columns it names and HOW MANY filters the asset carries: the
+    // rule is about a filter being a part of the asset, not about what it selects.
+    let configurations: Vec<(&str, Vec<Value>)> = vec![
         (
-            "a column filter naming one column",
-            json!({ "columnConfiguration": { "includedColumnNames": ["order_id"] } }),
+            "one column filter naming one column",
+            vec![json!({ "columnConfiguration": { "includedColumnNames": ["order_id"] } })],
         ),
         (
-            "a column filter naming several columns",
-            json!({ "columnConfiguration": { "includedColumnNames": ["order_id", "region"] } }),
+            "one column filter naming no column at all",
+            vec![json!({ "columnConfiguration": { "includedColumnNames": [] } })],
         ),
         (
-            "a column filter naming no column at all",
-            json!({ "columnConfiguration": { "includedColumnNames": [] } }),
-        ),
-        (
-            "a row filter over one expression",
-            json!({
+            "one row filter over one expression",
+            vec![json!({
                 "rowConfiguration": {
                     "rowFilter": {
                         "expression": { "equalTo": { "columnName": "region", "value": "us-west-2" } },
                     },
                 },
-            }),
+            })],
         ),
         (
-            "a row filter over a group of expressions",
-            json!({
-                "rowConfiguration": {
-                    "rowFilter": { "and": [
-                        { "expression": { "isNotNull": { "columnName": "region" } } },
-                        { "expression": { "greaterThan": { "columnName": "amount", "value": "10" } } },
-                    ] },
-                    "sensitive": true,
-                },
-            }),
+            "a column filter and a row filter on one asset",
+            vec![
+                json!({ "columnConfiguration": { "includedColumnNames": ["order_id", "region"] } }),
+                json!({
+                    "rowConfiguration": {
+                        "rowFilter": { "and": [
+                            { "expression": { "isNotNull": { "columnName": "region" } } },
+                            { "expression": { "greaterThan": { "columnName": "amount", "value": "10" } } },
+                        ] },
+                        "sensitive": true,
+                    },
+                }),
+            ],
         ),
     ];
 
-    for (index, (label, configuration)) in configurations.into_iter().enumerate() {
+    for (index, (label, configurations)) in configurations.into_iter().enumerate() {
         let created = dz
             .call(
                 "POST",
@@ -349,63 +333,73 @@ async fn an_asset_an_existing_filter_views_cannot_be_deleted() {
         let id = created.s("id");
         let asset_uri = format!("{assets_uri}/{id}");
 
-        let filter = dz
-            .call(
-                "POST",
-                &format!("{asset_uri}/filters"),
-                Some(json!({ "name": format!("view-{index}"), "configuration": configuration })),
-            )
-            .await;
-        assert_eq!(
-            filter.status, 201,
-            "case {label:?}: creating the filter: expected 201, got {} {:?}",
-            filter.status, filter.body
-        );
-        let filter_id = filter.s("id");
+        let mut filter_ids: Vec<String> = Vec::new();
+        for (position, configuration) in configurations.iter().enumerate() {
+            let filter = dz
+                .call(
+                    "POST",
+                    &format!("{asset_uri}/filters"),
+                    Some(json!({
+                        "name": format!("view-{index}-{position}"),
+                        "configuration": configuration,
+                    })),
+                )
+                .await;
+            assert_eq!(
+                filter.status, 201,
+                "case {label:?}: creating filter {position}: expected 201, got {} {:?}",
+                filter.status, filter.body
+            );
+            filter_ids.push(filter.s("id"));
+        }
 
-        let refused = dz.call("DELETE", &asset_uri, None).await;
+        // An asset its own filters view still deletes: a filter is a view OF the asset,
+        // not a separate resource that outlives it.
+        let deleted = dz.call("DELETE", &asset_uri, None).await;
         assert_eq!(
-            (refused.status, refused.error_code.as_str()),
-            (409, "ConflictException"),
-            "case {label:?}: expected the modelled conflict, got {} {:?}",
-            refused.status,
-            refused.body
+            deleted.status, 204,
+            "case {label:?}: expected 204, got {} {:?}",
+            deleted.status, deleted.body
         );
+
+        // The asset is gone, and so is every filter that was a view of it: each is now
+        // as absent as one nothing created.
+        let gone = dz.call("GET", &asset_uri, None).await;
         assert_eq!(
-            refused.s("message"),
-            deletion_prevented_message(
-                &asset_object(&domain, &id),
-                &asset_object(&domain, &filter_id)
+            (gone.status, gone.error_code.as_str(), gone.s("message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                ASSET_NOT_FOUND.to_string()
             ),
-            "case {label:?}: the refusal must name the asset and the filter that \
-             prevented it, got {:?}",
-            refused.s("message")
+            "case {label:?}: the asset must be gone, got {} {:?}",
+            gone.status,
+            gone.body
         );
-
-        // The refusal stored nothing: the asset, and the filter on it, are both still
-        // there afterwards.
-        let survivor = dz.call("GET", &asset_uri, None).await;
-        assert_eq!(
-            (survivor.status, survivor.s("id").as_str()),
-            (200, id.as_str()),
-            "case {label:?}: a refused delete must store nothing, got {} {:?}",
-            survivor.status,
-            survivor.body
-        );
-        let kept_filter = dz
-            .call("GET", &format!("{asset_uri}/filters/{filter_id}"), None)
-            .await;
-        assert_eq!(
-            (kept_filter.status, kept_filter.s("id").as_str()),
-            (200, filter_id.as_str()),
-            "case {label:?}: the filter must survive the refusal, got {} {:?}",
-            kept_filter.status,
-            kept_filter.body
-        );
+        for filter_id in &filter_ids {
+            let filter_gone = dz
+                .call("GET", &format!("{asset_uri}/filters/{filter_id}"), None)
+                .await;
+            assert_eq!(
+                (
+                    filter_gone.status,
+                    filter_gone.error_code.as_str(),
+                    filter_gone.s("message")
+                ),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    ASSET_NOT_FOUND.to_string()
+                ),
+                "case {label:?}: filter {filter_id} must go with the asset, got {} {:?}",
+                filter_gone.status,
+                filter_gone.body
+            );
+        }
     }
 
-    // An asset in the same domain that no filter views still deletes, so the refusal
-    // above is about the filter and not about the domain holding one.
+    // An asset no filter views deletes the same way, so nothing above depended on the
+    // asset carrying one.
     let unfiltered = dz
         .call(
             "POST",

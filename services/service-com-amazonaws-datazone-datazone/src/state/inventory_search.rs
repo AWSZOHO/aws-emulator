@@ -247,8 +247,7 @@ fn asset_entry(domain: &Domain, asset: &Asset, additional: &[String]) -> Option<
         // `GetAsset` reports it.
         read_only_forms_output: wants_forms.then(Vec::new),
         latest_time_series_data_point_forms_output: wants_series
-            .then(|| latest_data_point_forms(domain, asset))
-            .flatten(),
+            .then(|| latest_data_point_forms(domain, asset)),
         match_rationale: None,
     });
     let item = AssetItem {

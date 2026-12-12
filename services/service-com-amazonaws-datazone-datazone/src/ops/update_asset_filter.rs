@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateAssetFilter
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateAssetFilter`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateAssetFilter::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies a PATCH to ONE stored asset filter of a persisted asset in a live domain, so
+//! `GetAssetFilter` answers from what this call wrote: a member the request carries
+//! replaces the stored value, a member it omits leaves the stored value as it was.
+//!
+//! What is reported is the stored record plus the view its configuration defines against
+//! the asset's OWN stored schema ([`crate::state::evaluate_asset_filter`]), which is why
+//! `effectiveColumnNames`/`effectiveRowFilter` and the `status`/`errorMessage` verdict
+//! follow the configuration this call left behind rather than a stored copy of the old
+//! verdict. `FilterStatus` has no in-progress member, so the updated filter is reported
+//! with its verdict from the moment it is written and owes the clock no transition.
+//!
+//! A configuration bigger than this emulator evaluates is refused before anything is
+//! written, by the same rule `CreateAssetFilter` applies
+//! ([`crate::state::asset_filter_configuration_refusal`]); a configuration referencing a
+//! column the asset's own schema does not declare is refused too — "the asset must
+//! contain the columns being referenced in the update"
+//! (`smithy_query(query="doc",shape="UpdateAssetFilter")`), which is this operation's own
+//! prerequisite: the create, whose documentation and output instead report that verdict
+//! through `status`/`errorMessage`, keeps creating such a filter and reporting it INVALID
+//! (see [`UpdateAssetFilter::handle`]) — and a `name` another filter of the SAME asset
+//! already holds is refused with the `ConflictException` the operation models
+//! ([`crate::state::filter_name_conflict_message`]), while the filter re-asserting its own
+//! name is no conflict at all.
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +189,180 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateAssetFilter` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateAssetFilterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::state::{
+            asset_filter_configuration_refusal, asset_schema_columns, date_time,
+            evaluate_asset_filter, filter_name_conflict_message, now_ms, ResourceKind,
+        };
+        let _ = ctx;
+
+        // A configuration this emulator would not evaluate is refused before anything is
+        // looked up and before the store guard is taken — the rule `CreateAssetFilter`
+        // applies, so neither operation stores a filter the other would refuse.
+        if let Some(refusal) = input
+            .configuration
+            .as_ref()
+            .and_then(asset_filter_configuration_refusal)
+        {
+            return Err(
+                UpdateAssetFilterErrorModeled::ValidationException(ValidationException {
+                    message: refusal,
+                })
+                .into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateAssetFilterErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // update is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(UpdateAssetFilterErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // "The domain, asset, and asset filter identifier must all exist" (smithy_query
+        // query="doc" shape="UpdateAssetFilter"), read under one lock before anything is
+        // written. Which of the three is missing is reported by KIND only, never by
+        // echoing the caller's identifier back.
+        let asset = store
+            .live_asset(&input.domain_identifier, &input.asset_identifier)
+            .ok_or_else(|| {
+                let kind = if store.live_domain(&input.domain_identifier).is_none() {
+                    ResourceKind::Domain
+                } else {
+                    ResourceKind::Asset
+                };
+                UpdateAssetFilterErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: kind.not_found_message(),
+                    },
+                )
+            })?;
+        if !asset.filters.contains_key(&input.identifier) {
+            return Err(UpdateAssetFilterErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::AssetFilter.not_found_message(),
+                },
+            )
+            .into());
+        }
+        // A filter's name identifies it among the filters of the one asset it is a view
+        // of, so ANOTHER filter of this asset already carrying the requested name
+        // conflicts, while this filter re-asserting its own name does not.
+        if let Some(name) = input.name.as_deref() {
+            if asset
+                .filter_named(name, Some(input.identifier.as_str()))
+                .is_some()
+            {
+                return Err(
+                    UpdateAssetFilterErrorModeled::ConflictException(ConflictException {
+                        message: filter_name_conflict_message(name),
+                    })
+                    .into(),
+                );
+            }
+        }
+        // "The asset must contain the columns being referenced in the update. If applying
+        // a row filter, ensure the column referenced in the expression exists in the asset
+        // schema" (smithy_query query="doc" shape="UpdateAssetFilter"): a configuration
+        // referencing a column the asset's own schema does not declare is refused here,
+        // so no update writes a view of columns the asset does not have. The columns are
+        // judged by the one rule every report of a filter is judged by
+        // (`evaluate_asset_filter`), against the asset's schema as it is now, and the
+        // refusal names the columns that are missing and nothing else. An asset whose
+        // stored forms declare no schema at all constrains nothing, so nothing is refused
+        // against it. The walk is bounded by the caps checked before the store guard was
+        // taken, so holding the guard across it costs a bounded number of steps.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateAssetFilter"))
+        // Why this binds the UPDATE and not `CreateAssetFilter`, which takes the same
+        // configuration: the two operations are documented differently. This one states
+        // that the asset must CONTAIN the columns the update references, so a column the
+        // schema does not declare is a bad request; the create states that the columns must
+        // be "available in its schema for column-based filtering" and REPORTS that verdict
+        // through the `status`/`errorMessage` members its own output models (a filter whose
+        // named column the asset does not have is created and reported INVALID, which is
+        // what the recorded creates do), so the create reports where the update refuses.
+        if let Some(configuration) = input.configuration.as_ref() {
+            let schema = asset_schema_columns(asset);
+            // The evaluation's `errorMessage` is present exactly when the configuration
+            // names columns the schema does not have, and it names those columns.
+            if let Some(unavailable) = evaluate_asset_filter(configuration, schema.as_deref())
+                .error_message
+            {
+                return Err(
+                    UpdateAssetFilterErrorModeled::ValidationException(ValidationException {
+                        message: unavailable,
+                    })
+                    .into(),
+                );
+            }
+        }
+
+        // The filter was found under this same lock a few lines up, so it is still
+        // there; an impossible disappearance is reported as a server fault rather than
+        // answered as though the update had been applied.
+        let asset = store
+            .live_asset_mut(&input.domain_identifier, &input.asset_identifier)
+            .ok_or_else(|| {
+                UpdateAssetFilterErrorModeled::InternalServerException(InternalServerException {
+                    message: "the asset disappeared while its filter was being updated"
+                        .to_string(),
+                })
+            })?;
+        let filter = asset.filters.get_mut(&input.identifier).ok_or_else(|| {
+            UpdateAssetFilterErrorModeled::InternalServerException(InternalServerException {
+                message: "the asset filter disappeared while it was being updated".to_string(),
+            })
+        })?;
+
+        // PATCH semantics: a member the request carries replaces the stored value, a
+        // member it omits leaves the stored value untouched. The filter's identity
+        // (`id`), the asset and domain it belongs to, its `createdAt` and the
+        // `clientToken` of the create belong to the create — this operation takes none of
+        // them, so each is reported exactly as stored.
+        if let Some(name) = input.name {
+            filter.name = name;
+        }
+        if let Some(description) = input.description {
+            filter.description = Some(description);
+        }
+        if let Some(configuration) = input.configuration {
+            filter.configuration = configuration;
+        }
+        // The record that was actually written, and the schema it is judged against,
+        // copied out so the guard is released before anything is derived from them: the
+        // walk is bounded, but it is not work to do while every other caller of this
+        // service waits on the same lock.
+        let stored = filter.clone();
+        let schema = asset_schema_columns(asset);
+        drop(store);
+
+        // Derived from the configuration this call left behind, so a client that narrowed
+        // the filter's columns is told what the narrowed filter now exposes.
+        let evaluation = evaluate_asset_filter(&stored.configuration, schema.as_deref());
+        Ok(UpdateAssetFilterOutput {
+            id: stored.id,
+            domain_id: stored.domain_id,
+            asset_id: stored.asset_id,
+            name: stored.name,
+            description: stored.description,
+            status: Some(evaluation.status),
+            configuration: stored.configuration,
+            created_at: Some(date_time(stored.created_at_ms)),
+            error_message: evaluation.error_message,
+            effective_column_names: evaluation.effective_column_names,
+            effective_row_filter: evaluation.effective_row_filter,
+        })
     }
 }

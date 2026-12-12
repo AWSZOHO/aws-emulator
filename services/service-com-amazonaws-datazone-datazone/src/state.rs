@@ -832,8 +832,10 @@ pub const API_TYPE_NAME_GLOSSARY_TERM: &str = "glossaryTerm";
 /// Recorded behaviour: the service names the kind and the IDENTIFIER of the resource
 /// that already holds the name (`Conflict with domainUnit <id>`, `Conflict with
 /// glossaryTerm <id>`), and never the name itself — these name members are `@sensitive`.
-/// Shared by every handler that enforces a name's uniqueness, so none of them words the
-/// same conflict differently.
+/// Shared by every handler that enforces the uniqueness of a name the service words this
+/// way (a domain unit's, a glossary's, a glossary term's), so none of them words the same
+/// conflict differently. A resource whose recorded conflict is worded otherwise has its own
+/// sentence instead — an asset filter's is [`filter_name_conflict_message`].
 pub fn name_conflict_message(api_type_name: &str, identifier: &str) -> String {
     format!(
         "Conflict with {}",
@@ -2080,6 +2082,19 @@ impl Asset {
             .values()
             .find(|revision| revision.client_token.as_deref() == Some(token))
     }
+
+    /// The filter of THIS asset already carrying `name`, ignoring the filter `except`
+    /// (the one a rename is being applied to, which never conflicts with itself).
+    ///
+    /// A filter's name identifies it among the filters of the one asset it is a view of,
+    /// so this is the uniqueness scope `CreateAssetFilter` and `UpdateAssetFilter` refuse
+    /// a collision in; the same name on another asset is a different namespace entirely.
+    /// A linear scan over a map bounded by [`MAX_FILTERS_PER_ASSET`].
+    pub fn filter_named(&self, name: &str, except: Option<&str>) -> Option<&AssetFilter> {
+        self.filters
+            .values()
+            .find(|filter| filter.name == name && Some(filter.id.as_str()) != except)
+    }
 }
 
 /// One recorded revision of an asset: the asset's metadata as the call that recorded
@@ -2290,6 +2305,64 @@ pub const MAX_ROW_FILTER_NODES: usize = 1_000;
 /// the stored filter walks. Past it the request is refused with the operation's
 /// `ValidationException`.
 pub const MAX_INCLUDED_COLUMN_NAMES: usize = 1_000;
+
+/// Why this emulator will not store `configuration`, or `None` when it will.
+///
+/// The model bounds neither the nesting of a row filter, nor the breadth of one `and`/`or`
+/// list, nor the length of `includedColumnNames`, and every report of a stored filter
+/// walks all three — so a configuration bigger than this emulator evaluates
+/// ([`MAX_ROW_FILTER_DEPTH`], [`MAX_ROW_FILTER_NODES`], [`MAX_INCLUDED_COLUMN_NAMES`]) is
+/// refused with the `ValidationException` each of those operations models, before the
+/// store guard is taken, rather than stored and walked again on every later read.
+///
+/// Shared by every operation that WRITES a filter's configuration
+/// (`CreateAssetFilter`, `UpdateAssetFilter`), so neither can store a filter the other
+/// would refuse.
+pub fn asset_filter_configuration_refusal(
+    configuration: &crate::ops::types::AssetFilterConfiguration,
+) -> Option<String> {
+    use crate::ops::types::AssetFilterConfiguration as Config;
+    match configuration {
+        Config::rowConfiguration(row) => {
+            let size = measure_row_filter(&row.row_filter);
+            if size.nodes > MAX_ROW_FILTER_NODES {
+                return Some(format!(
+                    "rowFilter holds more than {MAX_ROW_FILTER_NODES} expressions and groups, which is the most this emulator evaluates"
+                ));
+            }
+            if size.depth > MAX_ROW_FILTER_DEPTH {
+                return Some(format!(
+                    "rowFilter nests {} levels deep; this emulator evaluates at most {MAX_ROW_FILTER_DEPTH}",
+                    size.depth
+                ));
+            }
+            None
+        }
+        Config::columnConfiguration(column) => {
+            let named = column
+                .included_column_names
+                .as_ref()
+                .map_or(0, |names| names.len());
+            (named > MAX_INCLUDED_COLUMN_NAMES).then(|| {
+                format!(
+                    "includedColumnNames names {named} columns; this emulator evaluates at most {MAX_INCLUDED_COLUMN_NAMES}"
+                )
+            })
+        }
+    }
+}
+
+/// The `ConflictException` message DataZone answers a filter write that would give ONE
+/// asset two filters of the same name.
+///
+/// Recorded behaviour: the fixed text `Filter: ` … ` already exists for this asset,
+/// please use another name.`, with the one variable part taken from the REQUEST — the
+/// `name` the caller asked for, which is what tells the caller which create collided.
+/// Shared by every operation that writes a filter's name (`CreateAssetFilter`,
+/// `UpdateAssetFilter`), so the two cannot word the same conflict differently.
+pub fn filter_name_conflict_message(name: &str) -> String {
+    format!("Filter: {name} already exists for this asset, please use another name.")
+}
 
 /// How big a row filter is: its `and`/`or` nesting depth (1 for a bare expression) and
 /// its total node count.
@@ -4075,6 +4148,7 @@ impl ResourceKind {
             Self::MetadataGenerationRun => METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE.to_string(),
             Self::LineageNode => LINEAGE_NODE_NOT_FOUND_MESSAGE.to_string(),
             Self::Subscription => SUBSCRIPTION_NOT_FOUND_MESSAGE.to_string(),
+            Self::AssetFilter => ASSET_FILTER_NOT_FOUND_MESSAGE.to_string(),
             _ => format!("{} not found", self.as_str()),
         }
     }
@@ -4146,6 +4220,18 @@ pub const LINEAGE_NODE_NOT_FOUND_MESSAGE: &str =
 /// exactly this sentence. Every handler that resolves a subscription by its identifier
 /// (`GetSubscription`, `RevokeSubscription`) answers this one text, so they cannot drift.
 pub const SUBSCRIPTION_NOT_FOUND_MESSAGE: &str = "subscription entity not found";
+
+/// The `ResourceNotFoundException` message DataZone answers for an asset FILTER it cannot
+/// find — [`ResourceKind::AssetFilter`]'s not-found text, recorded from the service and
+/// worded the way a missing subscription's is ([`SUBSCRIPTION_NOT_FOUND_MESSAGE`]).
+///
+/// Fixed text with no variable part: nothing the caller sent and nothing from the store
+/// appears in it, so a filter nothing created, one a delete has removed and one belonging
+/// to another asset are all answered with exactly this sentence. Every handler that
+/// resolves a filter by its identifier (`GetAssetFilter`, `UpdateAssetFilter`,
+/// `DeleteAssetFilter`, and the subscription operations that name one in an asset scope)
+/// answers this one text, so they cannot drift.
+pub const ASSET_FILTER_NOT_FOUND_MESSAGE: &str = "filter entity not found";
 
 impl std::fmt::Display for ResourceKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

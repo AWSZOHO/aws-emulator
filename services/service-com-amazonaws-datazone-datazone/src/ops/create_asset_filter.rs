@@ -21,9 +21,15 @@
 //! The model bounds neither the nesting of a row filter, nor the breadth of one
 //! `and`/`or` list, nor the length of `includedColumnNames`, and every report of the
 //! filter walks all three — so a request bigger than this emulator evaluates
-//! (`MAX_ROW_FILTER_DEPTH`, `MAX_ROW_FILTER_NODES`, `MAX_INCLUDED_COLUMN_NAMES`) is
-//! refused here, before the store guard is taken, rather than stored and walked again
-//! on every later read.
+//! ([`crate::state::asset_filter_configuration_refusal`]) is refused here, before the
+//! store guard is taken, rather than stored and walked again on every later read.
+//!
+//! A filter's NAME identifies it among the filters of the one asset it is a view of, so a
+//! second filter asking for a name this asset's filters already hold is refused with the
+//! `ConflictException` the operation models
+//! ([`crate::state::filter_name_conflict_message`]) — after the idempotency token, so a
+//! retry of the first create answers with the filter it made instead of colliding with
+//! itself.
 //!
 //! ## Shape of an operation
 //!
@@ -200,9 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            asset_schema_columns, measure_row_filter, now_ms, AssetFilter, ResourceKind,
-            MAX_FILTERS_PER_ASSET, MAX_INCLUDED_COLUMN_NAMES, MAX_ROW_FILTER_DEPTH,
-            MAX_ROW_FILTER_NODES,
+            asset_filter_configuration_refusal, asset_schema_columns, filter_name_conflict_message,
+            now_ms, AssetFilter, ResourceKind, MAX_FILTERS_PER_ASSET,
         };
         let _ = ctx;
 
@@ -211,48 +216,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // filter, nor the breadth of one `and`/`or` list, nor the length of
         // `includedColumnNames`, and this emulator walks all three every time it reports
         // the filter. So a request bigger than it will evaluate is refused here rather
-        // than stored and walked again on every later read.
-        match &input.configuration {
-            AssetFilterConfiguration::rowConfiguration(row) => {
-                let size = measure_row_filter(&row.row_filter);
-                if size.nodes > MAX_ROW_FILTER_NODES {
-                    return Err(CreateAssetFilterErrorModeled::ValidationException(
-                        ValidationException {
-                            message: format!(
-                                "rowFilter holds more than {MAX_ROW_FILTER_NODES} expressions and groups, which is the most this emulator evaluates"
-                            ),
-                        },
-                    )
-                    .into());
-                }
-                if size.depth > MAX_ROW_FILTER_DEPTH {
-                    return Err(CreateAssetFilterErrorModeled::ValidationException(
-                        ValidationException {
-                            message: format!(
-                                "rowFilter nests {} levels deep; this emulator evaluates at most {MAX_ROW_FILTER_DEPTH}",
-                                size.depth
-                            ),
-                        },
-                    )
-                    .into());
-                }
-            }
-            AssetFilterConfiguration::columnConfiguration(column) => {
-                let named = column
-                    .included_column_names
-                    .as_ref()
-                    .map_or(0, |names| names.len());
-                if named > MAX_INCLUDED_COLUMN_NAMES {
-                    return Err(CreateAssetFilterErrorModeled::ValidationException(
-                        ValidationException {
-                            message: format!(
-                                "includedColumnNames names {named} columns; this emulator evaluates at most {MAX_INCLUDED_COLUMN_NAMES}"
-                            ),
-                        },
-                    )
-                    .into());
-                }
-            }
+        // than stored and walked again on every later read — by the same rule
+        // `UpdateAssetFilter` applies, so neither stores a filter the other would refuse.
+        if let Some(refusal) = asset_filter_configuration_refusal(&input.configuration) {
+            return Err(
+                CreateAssetFilterErrorModeled::ValidationException(ValidationException {
+                    message: refusal,
+                })
+                .into(),
+            );
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -308,6 +280,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 drop(store);
                 return Ok(filter_output(&existing, schema.as_deref()));
             }
+        }
+        // A filter's name identifies it among the filters of the one asset it is a view
+        // of, so a second filter asking for a name this asset's filters already hold is
+        // refused with the `ConflictException` the operation models — checked AFTER the
+        // idempotency token, so a retry of the first create still answers with the filter
+        // it made rather than colliding with itself.
+        if asset.filter_named(&input.name, None).is_some() {
+            return Err(
+                CreateAssetFilterErrorModeled::ConflictException(ConflictException {
+                    message: filter_name_conflict_message(&input.name),
+                })
+                .into(),
+            );
         }
         // The store is bounded, so a create loop cannot grow the emulator's heap
         // without limit; the refusal is an error the operation already models.

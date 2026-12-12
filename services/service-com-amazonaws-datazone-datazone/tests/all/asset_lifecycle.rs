@@ -255,13 +255,10 @@ async fn created_assets_are_persisted_and_reported_by_get_asset() {
             case.label,
             answer.body
         );
-        // Nothing is published, imported or governed yet, so none of those members is
-        // invented for a freshly created asset.
-        for absent in [
-            "listing",
-            "governedGlossaryTerms",
-            "latestTimeSeriesDataPointFormsOutput",
-        ] {
+        // Nothing is published or governed yet, so neither member is invented for a
+        // freshly created asset — while the time series collection is a LIST member, so
+        // an asset nothing has been imported for carries it empty rather than absent.
+        for absent in ["listing", "governedGlossaryTerms"] {
             assert!(
                 answer.body.get(absent).is_none(),
                 "case {:?}: expected no {absent} on a new asset, got {:?}",
@@ -269,6 +266,14 @@ async fn created_assets_are_persisted_and_reported_by_get_asset() {
                 answer.body.get(absent)
             );
         }
+        assert_eq!(
+            answer.body.get("latestTimeSeriesDataPointFormsOutput"),
+            Some(&json!([])),
+            "case {:?}: a new asset has no series, so the member must be an empty list, \
+             got {:?}",
+            case.label,
+            answer.body.get("latestTimeSeriesDataPointFormsOutput")
+        );
         // The prediction configuration is the one the request set, and none is
         // invented for a request that set none.
         assert_eq!(

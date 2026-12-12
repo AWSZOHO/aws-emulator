@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAssetFilter
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteAssetFilter`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteAssetFilter::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes ONE stored asset filter from the asset it is a view of, so the next
+//! `GetAssetFilter` on that identifier answers `ResourceNotFoundException` and a second
+//! `DeleteAssetFilter` on it does too.
+//!
+//! The documented prerequisites (`smithy_query(query="doc",shape="DeleteAssetFilter")`)
+//! are what this handler enforces: "the asset filter must exist" and "the domain and asset
+//! must not have been deleted" — the same liveness rule `GetAssetFilter` reaches a filter
+//! through, so an identifier that reads a filter is the identifier that deletes it and no
+//! other. The operation's output carries no member and no status, so there is no
+//! in-progress state to report and nothing for the clock to settle: the removal is
+//! complete when the call returns 204.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +176,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteAssetFilter` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteAssetFilterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteAssetFilter"))
+        use crate::state::{now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteAssetFilterErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DeleteAssetFilterErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // Which of the three is missing is reported by KIND only, never by echoing the
+        // caller's identifier back.
+        let missing = if store.live_domain(&input.domain_identifier).is_none() {
+            Some(ResourceKind::Domain)
+        } else if store
+            .live_asset(&input.domain_identifier, &input.asset_identifier)
+            .is_none()
+        {
+            Some(ResourceKind::Asset)
+        } else {
+            None
+        };
+        if let Some(kind) = missing {
+            return Err(DeleteAssetFilterErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: kind.not_found_message(),
+                },
+            )
+            .into());
+        }
+
+        // The removal is what the 204 reports, so it is the removal that decides whether
+        // there was a filter at all: a filter nothing created, one an earlier delete
+        // already took, and one belonging to another asset all leave nothing to remove
+        // and are answered with the modelled miss.
+        let removed = store
+            .live_asset_mut(&input.domain_identifier, &input.asset_identifier)
+            .and_then(|asset| asset.filters.remove(&input.identifier));
+        if removed.is_none() {
+            return Err(DeleteAssetFilterErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::AssetFilter.not_found_message(),
+                },
+            )
+            .into());
+        }
+        Ok(DeleteAssetFilterOutput)
     }
 }

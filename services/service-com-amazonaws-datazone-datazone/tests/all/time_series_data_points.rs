@@ -1325,7 +1325,7 @@ async fn deleting_a_form_removes_its_series_and_leaves_the_others() {
 }
 
 #[tokio::test]
-async fn an_asset_with_no_series_reports_no_latest_forms() {
+async fn an_asset_with_no_series_reports_an_empty_latest_forms_list() {
     let dz = Emulator::new();
     let fx = fixture(&dz, "time-series-asset-read-domain").await;
 
@@ -1337,12 +1337,12 @@ async fn an_asset_with_no_series_reports_no_latest_forms() {
         "reading the asset: expected 200, got {} {:?}",
         asset.status, asset.body
     );
-    assert!(
-        asset
-            .body
-            .get("latestTimeSeriesDataPointFormsOutput")
-            .is_none(),
-        "an asset nothing was imported for must omit the member, got {:?}",
+    // The member is a COLLECTION, so an asset nothing was imported for reports it empty
+    // rather than leaving it out: a client iterating it gets an empty collection.
+    assert_eq!(
+        asset.body.get("latestTimeSeriesDataPointFormsOutput"),
+        Some(&json!([])),
+        "an asset nothing was imported for must report an empty list, got {:?}",
         asset.body
     );
 

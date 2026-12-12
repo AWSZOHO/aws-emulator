@@ -502,9 +502,9 @@ fn asset_output(
         // list, which is how the member is reported, rather than a missing one.
         read_only_forms_output: Some(Vec::new()),
         // Time series data points are imported by `PostTimeSeriesDataPoints`, so a
-        // freshly created asset has none — the member is omitted rather than reported
-        // as an empty list.
-        latest_time_series_data_point_forms_output: None,
+        // freshly created asset has none — an EMPTY list, the way every report of a
+        // stored asset projects the member, rather than a missing one.
+        latest_time_series_data_point_forms_output: Some(Vec::new()),
         prediction_configuration: revision.prediction_configuration.as_ref().map(|config| {
             PredictionConfiguration {
                 business_name_generation: config.business_name_generation.as_ref().map(
