@@ -16,12 +16,18 @@
 //! resolves, so both are visible only by matching an element on its `Arn` and reading the
 //! record.
 //!
-//! Each test is a TABLE rather than one entry picked by hand. The wording rows span four
+//! Each test is a TABLE rather than one entry picked by hand. The wording rows span five
 //! objectives and two owning domains, and differ in the LENGTH and the form of the
 //! published paragraph (one sentence, two, and a single long sentence); the set rows differ
-//! in the SIZE of the published set (two, three and seven). Rows the issue this suite
+//! in the SIZE of the published set (two, three and seven). Rows the issues this suite
 //! closes did not cite — the asset-inventory, backup and retention entries — are covered
-//! beside the ones it did.
+//! beside the ones they did.
+//!
+//! The key-management rows live here rather than in
+//! `published_catalog_identity::PUBLISHED_ENTRIES`, which is where a recorded entry's
+//! published text otherwise belongs: a common-control row of that table is cross-checked
+//! against the WHOLE published set of its objective, naming every record in it, and the
+//! library's name for two of this objective's seven records is not held by this crate.
 
 use std::collections::BTreeSet;
 
@@ -72,14 +78,48 @@ const PUBLISHED_WORDING: &[PublishedWording] = &[
                       encryption protocols based on data sensitivity, security \
                       requirements, and implementation considerations.",
     },
-    // The first of the seven the catalog publishes under the cryptographic-key-management
-    // objective.
+    // Five of the seven the catalog publishes under the cryptographic-key-management
+    // objective, in the order the key lifecycle runs: the five records of that set whose
+    // published name AND paragraph a recorded page for the objective quotes, each keyed to
+    // the identifier that page carries it under — a record is never read under a
+    // neighbouring record's identifier.
     PublishedWording {
         identifier: "c2h49as2hqd6saatmiba3zle8",
         name: "Key generation",
         description: "Create new cryptographic keys based on established criteria, such as \
                       key length and randomness. Use appropriate cryptographic methods to \
                       generate strong and unique keys.",
+    },
+    PublishedWording {
+        identifier: "1iqk9nq631bzekw37u2lltruq",
+        name: "Key distribution",
+        description: "Securely distribute cryptographic keys to authorized users and \
+                      devices. Select appropriate key distribution methods including secure \
+                      protocols to prevent unauthorized access.",
+    },
+    PublishedWording {
+        identifier: "415gx5sriza6sq2jtmxdkby1u",
+        name: "Key storage",
+        description: "Store cryptographic keys securely to prevent loss or theft. Select \
+                      appropriate key storage mechanisms, such as hardware security \
+                      modules or key management systems, and implement access controls to \
+                      protect keys from unauthorized access.",
+    },
+    PublishedWording {
+        identifier: "6t8w2wjlti9bo06g9ouomz7al",
+        name: "Key rotation",
+        description: "Replace old or expired cryptographic keys with new ones to prevent \
+                      unauthorized data access or compromise. Establish key rotation \
+                      policies and procedures and selecting appropriate key rotation \
+                      methods and schedule.",
+    },
+    PublishedWording {
+        identifier: "avq8a325v0wcin32ggdolysoc",
+        name: "Key destruction",
+        description: "Securely destroy cryptographic keys when they are expired, no longer \
+                      needed, or have been compromised. Implement appropriate key \
+                      destruction methods, such as physical destruction or cryptographic \
+                      erasure.",
     },
     // Two entries of the same domain under other objectives, and one of the asset
     // management domain: the rule is the library's, not these three objectives'.
@@ -158,6 +198,8 @@ const PUBLISHED_KEY_MANAGEMENT_NAMES: &[(&str, &str)] = &[
     ("c2h49as2hqd6saatmiba3zle8", "Key generation"),
     ("1iqk9nq631bzekw37u2lltruq", "Key distribution"),
     ("415gx5sriza6sq2jtmxdkby1u", "Key storage"),
+    ("6t8w2wjlti9bo06g9ouomz7al", "Key rotation"),
+    ("avq8a325v0wcin32ggdolysoc", "Key destruction"),
 ];
 
 /// Every page size a set is walked with: the whole set at once, one entry at a time (so
