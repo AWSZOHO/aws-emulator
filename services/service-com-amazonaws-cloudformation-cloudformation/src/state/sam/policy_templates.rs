@@ -261,9 +261,11 @@ const TEMPLATES: &[PolicyTemplate] = &[
     // `SSMParameterReadPolicy` ("gives permission to read a parameter from Systems Manager
     // Parameter Store") is granted in TWO statements, as the published template states it:
     // listing the parameters of the account is not addressable per parameter, so that one
-    // action is granted over every resource, while reading a parameter's value and its history
-    // is granted over the one parameter the `ParameterName` parameter names. The parameter name
-    // is appended to the `parameter/` prefix the published template writes, so a name the
+    // action is granted over every resource, while the three reads that REPORT a parameter's
+    // value — one parameter, a batch of them, and a hierarchy — are granted over the one
+    // parameter the `ParameterName` parameter names. Reading a parameter's HISTORY is not one
+    // of them: the published template does not list that action. The parameter name is
+    // appended to the `parameter/` prefix the published template writes, so a name the
     // declaration states WITHOUT a leading slash — which is the form this template is for —
     // scopes the grant to exactly that parameter.
     PolicyTemplate {
@@ -277,7 +279,7 @@ const TEMPLATES: &[PolicyTemplate] = &[
                 actions: &[
                     "ssm:GetParameters",
                     "ssm:GetParameter",
-                    "ssm:GetParameterHistory",
+                    "ssm:GetParametersByPath",
                 ],
                 resources: &[
                     "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/\
@@ -542,6 +544,122 @@ mod tests {
                 published,
                 "case {case:?}: expected is_published({name:?}) to be {published}"
             );
+        }
+    }
+
+    /// The actions each row's template is published to grant, statement by statement, so a
+    /// document that grants an action the catalogue does not list — or leaves one it does out
+    /// — is caught wherever the catalogue carries it.
+    ///
+    /// The lists are the published ones ("AWS SAM policy templates" in the AWS SAM Developer
+    /// Guide, `serverless-policy-template-list.html`, each template's `Definition`). The rows
+    /// differ along what the rule generalises over: how many statements the template grants,
+    /// whether a statement is resource-scoped or granted over everything, and how many actions
+    /// it lists; and they cover templates of four services, not only the parameter-store read.
+    #[test]
+    fn every_template_grants_the_actions_the_catalogue_lists() {
+        struct Row {
+            case: &'static str,
+            name: &'static str,
+            parameters: Value,
+            /// The `Action` list of each statement, in the order the template states them.
+            actions: &'static [&'static [&'static str]],
+        }
+        let rows = vec![
+            Row {
+                case: "a parameter-store read, granted in two statements scoped differently",
+                name: "SSMParameterReadPolicy",
+                parameters: json!({ "ParameterName": "app/config/feature" }),
+                actions: &[
+                    &["ssm:DescribeParameters"],
+                    &[
+                        "ssm:GetParameters",
+                        "ssm:GetParameter",
+                        "ssm:GetParametersByPath",
+                    ],
+                ],
+            },
+            Row {
+                case: "a stream read, whose two statements are scoped to every stream and to \
+                       one",
+                name: "KinesisStreamReadPolicy",
+                parameters: json!({ "StreamName": "orders" }),
+                actions: &[
+                    &["kinesis:ListStreams", "kinesis:DescribeLimits"],
+                    &[
+                        "kinesis:DescribeStream",
+                        "kinesis:GetRecords",
+                        "kinesis:GetShardIterator",
+                    ],
+                ],
+            },
+            Row {
+                case: "a bucket read, one statement listing five actions over two resources",
+                name: "S3ReadPolicy",
+                parameters: json!({ "BucketName": "reports-bucket" }),
+                actions: &[&[
+                    "s3:GetObject",
+                    "s3:ListBucket",
+                    "s3:GetBucketLocation",
+                    "s3:GetObjectVersion",
+                    "s3:GetLifecycleConfiguration",
+                ]],
+            },
+            Row {
+                case: "a key decrypt, one statement listing one action",
+                name: "KMSDecryptPolicy",
+                parameters: json!({ "KeyId": "1234abcd-12ab-34cd-56ef-1234567890ab" }),
+                actions: &[&["kms:Decrypt"]],
+            },
+            Row {
+                case: "a metric write, one statement granted over every resource",
+                name: "CloudWatchPutMetricPolicy",
+                parameters: json!({}),
+                actions: &[&["cloudwatch:PutMetricData"]],
+            },
+        ];
+        for row in rows {
+            let document = document(row.name, &row.parameters).unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: expected {} to expand to a document",
+                    row.case, row.name
+                )
+            });
+            let granted: Vec<Vec<String>> = document["Statement"]
+                .as_array()
+                .unwrap_or_else(|| {
+                    panic!("case {:?}: expected statements, got {document}", row.case)
+                })
+                .iter()
+                .map(|statement| {
+                    statement["Action"]
+                        .as_array()
+                        .unwrap_or_else(|| {
+                            panic!("case {:?}: expected an action list, got {statement}", row.case)
+                        })
+                        .iter()
+                        .map(|action| action.as_str().unwrap_or_default().to_string())
+                        .collect()
+                })
+                .collect();
+            let expected: Vec<Vec<String>> = row
+                .actions
+                .iter()
+                .map(|actions| actions.iter().map(|action| action.to_string()).collect())
+                .collect();
+            assert_eq!(
+                granted, expected,
+                "case {:?}: expected {} to grant {expected:?}, got {granted:?}",
+                row.case, row.name
+            );
+            for statement in document["Statement"].as_array().into_iter().flatten() {
+                assert_eq!(
+                    statement["Effect"],
+                    json!("Allow"),
+                    "case {:?}: every statement a template grants is an Allow, got {statement}",
+                    row.case
+                );
+            }
         }
     }
 

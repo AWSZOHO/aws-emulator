@@ -59,8 +59,9 @@ struct Row {
 }
 
 /// The document `SSMParameterReadPolicy` grants over the parameter `name`: listing the
-/// account's parameters, which is not addressable per parameter, and reading the one parameter
-/// the entry names.
+/// account's parameters, which is not addressable per parameter, and the three reads that
+/// report the value of the one parameter the entry names — the actions the published
+/// template lists, which do not include reading the parameter's history.
 fn parameter_read_document(name: &str) -> Value {
     json!({
         "Statement": [
@@ -73,7 +74,7 @@ fn parameter_read_document(name: &str) -> Value {
                 "Action": [
                     "ssm:GetParameters",
                     "ssm:GetParameter",
-                    "ssm:GetParameterHistory",
+                    "ssm:GetParametersByPath",
                 ],
                 "Effect": "Allow",
                 "Resource": {"Fn::Sub": [
