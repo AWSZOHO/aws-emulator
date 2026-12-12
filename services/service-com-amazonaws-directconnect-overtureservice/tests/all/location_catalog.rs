@@ -1297,6 +1297,24 @@ async fn a_delivery_partner_is_published_only_where_it_delivers() {
             "ECPO1",
             "SNAP",
         ),
+        (
+            "a second building operator delivering at its own site",
+            "CoreSite",
+            "CSDE1",
+            "PEH51",
+        ),
+        (
+            "a partner the Denver building reaches and the Las Vegas one does not",
+            "GTT",
+            "CSDE1",
+            "SNAP",
+        ),
+        (
+            "a partner the Las Vegas building reaches and the Denver one does not",
+            "Crown Castle",
+            "SNAP",
+            "CSDE1",
+        ),
     ];
 
     for (case, partner, publishing, not_publishing) in rows {
@@ -2345,8 +2363,9 @@ async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() 
     // asserted above — and, read together, they are what fixes the catalog's ONE order:
     // the Hillsboro row opens on the delivery partner the Portland row publishes ahead
     // of `Verizon`, while the carrier hotel publishes `Verizon` and not that partner.
-    // The Denver row's nine names are catalogued (the recording fixes its COUNT); what
-    // every row asserts is the published order, which is the catalog's.
+    // The Denver row's nine names are recorded too, and they are the row that fixes
+    // where the operator of a building sits in that one order: it is published after
+    // `Verizon` and before `Megaport`.
     let rows: &[RosterRow<'_>] = &[
         (
             "SNAP",
@@ -2402,14 +2421,14 @@ async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() 
         (
             "CSDE1",
             &[
+                "Verizon",
+                "CoreSite",
                 "Megaport",
+                "GTT",
                 "Zayo Group",
                 "CenturyLink",
-                "AT&T",
-                "Crown Castle",
-                "Comcast",
-                "Cox Business",
-                "PacketFabric",
+                "IX Reach",
+                "XO Communications",
                 "Arelion",
             ],
         ),
@@ -2426,6 +2445,10 @@ async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() 
             json!(roster),
             "case {case:?}: expected the location's own partners {roster:?}, got {:?}",
             answered["availableProviders"]
+        );
+        assert!(
+            in_published_order(roster),
+            "case {case:?}: every published roster is the catalog's roster narrowed, got {roster:?}"
         );
     }
 }
@@ -2488,16 +2511,98 @@ async fn no_two_locations_publish_two_partners_in_opposite_orders() {
         "the catalog must publish partner rosters for this rule to be observable, got {compared_pairs}"
     );
     // Non-vacuous on the pairs the recorded rows fix: one partner the carrier hotel does
-    // not reach is published ahead of two names other rows of the catalog publish too.
+    // not reach is published ahead of two names other rows of the catalog publish too,
+    // and the operator of a building stands between two names nearly every row prints.
     for case in [
         ("Datapath.io GmbH", "Verizon"),
         ("Datapath.io GmbH", "Megaport"),
+        ("Verizon", "CoreSite"),
+        ("CoreSite", "Megaport"),
     ] {
         let (earlier, later) = case;
         assert!(
             order.contains_key(&(earlier.to_string(), later.to_string())),
             "case {case:?}: a location of the catalog publishes this pair in this order, got {:?}",
             order.keys().collect::<Vec<_>>()
+        );
+    }
+}
+
+/// One row of the own-roster table: the case, the location, the operator of the
+/// building it stands in, and whether that operator delivers there.
+type BuildingOperatorRow<'a> = (&'a str, &'a str, &'a str, bool);
+
+#[tokio::test]
+async fn a_locations_roster_is_its_own_and_names_its_building_operator_where_it_delivers() {
+    // The rule: `availableProviders` is the roster THAT location publishes — any
+    // delivery partner the catalog knows, the operator of the building it stands in
+    // among them — narrowed out of the catalog's one published order, so it is neither
+    // its Region's roster nor a roster borrowed from another location of the same
+    // Region.
+    //
+    // Source: the recorded `DescribeLocations` response for `us-west-2`, whose
+    // whole-building elements publish their own operator (`CoreSite` at the Denver
+    // building, `TierPoint` at the Seattle metro site, `EdgeConneX` at the Hillsboro
+    // one) while the Las Vegas building's nine names name no operator of the building
+    // at all — an operator is published where it delivers and nowhere else. The rows
+    // span the shapes a row takes: a whole building whose operator delivers there, a
+    // metro site, a demarcation in a shared building (whose operator is the colocation
+    // partner the code is suffixed with), and a whole building whose operator is no
+    // delivery partner of this catalog.
+    let rows: &[BuildingOperatorRow<'_>] = &[
+        ("the Denver building", "CSDE1", "CoreSite", true),
+        ("the Seattle metro site", "TPS19", "TierPoint", true),
+        ("the Hillsboro building", "ECPO1", "EdgeConneX", true),
+        (
+            "a demarcation in the Seattle carrier hotel",
+            "EqSe2-EQ",
+            "Equinix, Inc.",
+            true,
+        ),
+        ("the Las Vegas building", "SNAP", "Switch", false),
+    ];
+
+    let dx = Emulator::in_region("us-west-2");
+    let (status, locations) = describe_locations(&dx).await;
+    assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
+
+    for (case, code, operator, delivers) in rows {
+        let published = strings_of(&location_of(&locations, code)["availableProviders"]);
+        let names_operator = published.iter().any(|partner| partner == operator);
+        assert_eq!(
+            names_operator, *delivers,
+            "case {case:?}: at {code} expected {operator:?} published={delivers}, got {published:?}"
+        );
+    }
+
+    // A roster is the LOCATION's: of two whole buildings of this Region, each publishes
+    // names the other does not, so neither row is the other's list reused. Asserted both
+    // ways round, because a roster that were a subset of its neighbour's would pass one
+    // direction alone.
+    let pairs: &[(&str, &str)] = &[
+        ("CSDE1", "SNAP"),
+        ("CSDE1", "TPS19"),
+        ("CSDE1", "EqSe2-EQ"),
+        ("ECPO1", "PEH51"),
+    ];
+    for (one, other) in pairs {
+        let case = format!("{one} against {other}");
+        let first: BTreeSet<String> = strings_of(&location_of(&locations, one)["availableProviders"])
+            .into_iter()
+            .collect();
+        let second: BTreeSet<String> =
+            strings_of(&location_of(&locations, other)["availableProviders"])
+                .into_iter()
+                .collect();
+        let only_first: Vec<&String> = first.difference(&second).collect();
+        let only_second: Vec<&String> = second.difference(&first).collect();
+        assert!(
+            !only_first.is_empty(),
+            "case {case:?}: expected {one} to publish a partner {other} does not, got {first:?} and {second:?}"
+        );
+        assert!(
+            !only_second.is_empty(),
+            "case {case:?}: expected {other} to publish a partner {one} does not, got {second:?} and {first:?}"
         );
     }
 }

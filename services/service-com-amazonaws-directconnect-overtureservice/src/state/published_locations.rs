@@ -58,8 +58,8 @@
 //! ahead of a recorded one shifts every element after it, and a recorded location left
 //! out shortens the list and shifts the tail the other way. Each of those rows carries
 //! what the recording publishes for it; what a recording does not publish for a
-//! recorded row — the Denver building's nine partner NAMES, and the bands of its ladder
-//! past the nearest one — is CATALOGUED like every row past them. Every other row, and
+//! recorded row — the bands of the Denver building's ladder past the nearest one — is
+//! CATALOGUED like every row past them. Every other row, and
 //! every other metro's ladder, is CATALOGUED: written from the public location and
 //! delivery-partner lists under the same published shape, so a later fixer holding a
 //! recording for one of them should refine that row — or insert a recorded location the
@@ -73,6 +73,15 @@
 //! recorded TierPoint and whole-building rows now publish, and a catalogued demarcation
 //! of that same Portland building, which the recording publishes for the WHOLE building
 //! and under no second identity.
+//!
+//! What this catalog is still SHORT of is the three locations the recorded response
+//! publishes after the Denver building: those elements' own identities have not been
+//! disclosed to this emulator, so the three rows that stand at the end of this Region's
+//! list are CATALOGUED buildings of its metros, written under the same published shape,
+//! and the Region's last three elements still weigh against the recording. A later
+//! fixer holding those elements should replace those three rows with them, in the order
+//! the recording publishes them and keeping the Region's list ten long, rather than
+//! refine the guesses standing there.
 //!
 //! The rows deliberately span the class: locations published for a whole building and
 //! for one partner's demarcation in it, port-speed sets with and without 100G and
@@ -191,20 +200,20 @@ const EDGE_CONNEX_HILLSBORO_PROVIDERS: ProviderPresence = &[
 
 /// The delivery partners the Denver building publishes.
 ///
-/// The recorded element names NINE partners, which is the count this roster carries;
-/// WHICH nine is catalogued, from the delivery partners published at that metro — the
-/// two national carriers headquartered in it among them. A later fixer holding this
-/// location's own recorded roster should refine the names; the count and the published
-/// order ([`published_providers`]) are what this row fixes.
+/// Recorded, and the second row naming the operator of the building it stands in
+/// (`CoreSite`) among the partners that deliver there — the metro site's row names its
+/// operator the same way. It is also the row that shows a roster is neither its
+/// Region's nor its neighbours': it names four partners the Las Vegas building's
+/// nine-name roster does not, and omits five that roster publishes.
 const CORESITE_DENVER_PROVIDERS: ProviderPresence = &[
+    "Verizon",
+    "CoreSite",
     "Megaport",
+    "GTT",
     "Zayo Group",
     "CenturyLink",
-    "AT&T",
-    "Crown Castle",
-    "Comcast",
-    "Cox Business",
-    "PacketFabric",
+    "IX Reach",
+    "XO Communications",
     "Arelion",
 ];
 
@@ -756,6 +765,8 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
         port_speeds: &["1G", "10G", "100G"],
         // Recorded: MACsec on its two eligible ports, 100G and 10G.
         offers_mac_sec: true,
+        // Recorded: the nine partners this building publishes, the operator of the
+        // building among them.
         providers: CORESITE_DENVER_PROVIDERS,
         // Recorded: the full five-tier ladder, whose nearest band is `us-west-1` — the
         // band set the Las Vegas building publishes too, so this row carries that set
@@ -764,7 +775,9 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
         flat_rate_modes: INTERIOR_WEST_FLAT_RATE_LADDER,
     },
     CatalogLocation {
-        // Catalogued: a demarcation in a second Seattle building. One INFERENCE, not a
+        // Catalogued, and one of the three rows standing where the recording publishes
+        // locations this catalog does not hold the identity of: a demarcation in a
+        // second Seattle building. One INFERENCE, not a
         // recorded fact, shapes this row: it publishes the usage-based mode alone
         // because both RECORDED demarcations of the carrier hotel in its own metro do.
         // A later fixer holding a recording for this location should read it as a guess.
