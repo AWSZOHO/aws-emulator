@@ -2110,6 +2110,21 @@ pub struct StoredEvent {
     /// `false` is "nothing owed" — the event reports no transition, or it has been published
     /// already — so no event is ever published twice.
     pub owed_bus_event: bool,
+    /// The OPERATION's own progress this event reports, for an event that reports one: the
+    /// `OperationStatus` the operation was in when the record was made.
+    ///
+    /// An operation that acts on no resource and moves no stack status — creating a change
+    /// set, which PLANS a deployment — has no transition of the stack or of a resource of it
+    /// to report its progress through, so what its events report is the operation itself: one
+    /// record as the operation is opened and one as it settles, each carrying the status it
+    /// was in then ([`StoredStack::record_operation_report`]). Such a record is about no
+    /// resource, so it carries none of the resource members and no `ResourceStatus` at all,
+    /// and it is therefore no part of the resource-transition stream `DescribeStackEvents`
+    /// reports.
+    ///
+    /// `None` for every event that reports a transition of the stack or of one of its
+    /// resources: those carry the operation's status as the operation record holds it now.
+    pub operation_report: Option<String>,
 }
 
 /// The `DetailedStatus` of an event that reports a PRE-DEPLOYMENT validation failure, from

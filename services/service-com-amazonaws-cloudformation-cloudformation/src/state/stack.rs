@@ -32,6 +32,15 @@ pub(crate) use declared_identities::*;
 /// ([`hook_events`]), in its own file for the same reason.
 mod hook_events;
 
+/// The free readings this file's passes take of one RESOURCE RECORD ([`resource_records`]), and
+/// the ones they take of a STATUS or of a transition's reason ([`status_readings`]): each its
+/// own file for that one concern, which also keeps this one inside the length the build holds
+/// every file to.
+mod resource_records;
+mod status_readings;
+pub(crate) use resource_records::*;
+pub use status_readings::*;
+
 /// One stack, as this emulator persists it.
 #[derive(Debug, Clone)]
 pub struct StoredStack {
@@ -1541,6 +1550,9 @@ impl StoredStack {
                 // ...and the status-change event this transition owes the account's default
                 // EventBridge bus, marked there too ([`super::stack_status_events`]).
                 owed_bus_event: false,
+                // A transition of the stack or of a resource of it, not a record of the
+                // OPERATION's own progress ([`Self::record_operation_report`]).
+                operation_report: None,
             },
             at,
         );
@@ -1586,6 +1598,55 @@ impl StoredStack {
                 failed_validation: false,
                 owed_notification: None,
                 owed_bus_event: false,
+                // A validation result, not a record of the operation's own progress.
+                operation_report: None,
+            },
+            RecordedAt::After(at),
+        );
+    }
+
+    /// Append the record that reports one OPERATION of this stack — how far that operation
+    /// has got — rather than a transition of the stack or of one of its resources.
+    ///
+    /// "An operation is any action performed on a stack, including stack lifecycle actions
+    /// (Create, Update, Delete, Rollback), change set creation, nested stack creation, and
+    /// automatic rollbacks triggered by failures" (`DescribeEvents`): an operation that acts
+    /// on no resource and moves no stack status has no transition to report its progress
+    /// through, so the records a client follows it by are these — one as the operation is
+    /// opened, in the status it runs under, and one as it settles, in the status it ended in.
+    ///
+    /// The record is about the operation and not about a resource, so it names no logical or
+    /// physical resource, carries no resource type and reports no `ResourceStatus`: it is no
+    /// part of the resource-transition stream `DescribeStackEvents` reports, and it owes
+    /// neither a notification nor a bus event, because nothing of the stack changed because
+    /// the operation moved on.
+    pub(super) fn record_operation_report(
+        &mut self,
+        at: SystemTime,
+        operation_id: &str,
+        operation_status: &str,
+    ) {
+        self.push_event(
+            StoredEvent {
+                event_id: new_identifier(&self.stack_id),
+                stack_id: self.stack_id.clone(),
+                stack_name: self.stack_name.clone(),
+                operation_id: Some(operation_id.to_string()),
+                logical_resource_id: String::new(),
+                physical_resource_id: None,
+                resource_type: String::new(),
+                timestamp: at,
+                resource_status: String::new(),
+                resource_status_reason: None,
+                detailed_status: None,
+                hook: None,
+                resource_properties: None,
+                client_request_token: None,
+                validation: None,
+                failed_validation: false,
+                owed_notification: None,
+                owed_bus_event: false,
+                operation_report: Some(operation_status.to_string()),
             },
             RecordedAt::After(at),
         );
@@ -1611,7 +1672,14 @@ impl StoredStack {
         // again does not deliver the events of the window in which the stack had none. What
         // the event carries is the DIGEST of that list and not the list itself
         // ([`super::stack_notifications`]).
-        event.owed_notification = super::stack_notifications::owed_by(&self.notification_arns);
+        // ...and a record of an OPERATION's own progress is no status change of the stack or
+        // of a resource of it ([`Self::record_operation_report`]), so it owes no notification:
+        // a subscriber is told what the stack and its resources did, and nothing of them
+        // changed because the operation moved on.
+        event.owed_notification = match event.operation_report.is_some() {
+            true => None,
+            false => super::stack_notifications::owed_by(&self.notification_arns),
+        };
         // CloudFormation is an event SOURCE for its stacks as well: every status change it
         // records is published onto the account's default EventBridge bus, and recording the
         // event is what owes that publication ([`super::stack_status_events`]). Marked here,
@@ -2202,18 +2270,37 @@ impl StoredStack {
         while self.operations.len() >= MAX_OPERATIONS_PER_STACK {
             self.operations.pop_front();
         }
+        let reports_its_own_progress = change_set_id.is_some();
         self.operations.push_back(StoredOperation::opened(
             operation_type,
             operation_id,
             change_set_id,
             at,
         ));
+        // Creating a change set acts on no resource and moves no stack status, so the records
+        // a client follows that operation by are the operation's own
+        // ([`Self::record_operation_report`]): this is the one that says it was opened, in the
+        // status it runs under until the creation settles.
+        if reports_its_own_progress {
+            self.record_operation_report(at, operation_id, operation_status::IN_PROGRESS);
+        }
     }
 
-    /// The operation that last acted on this stack — what `Stack$LastOperations` reports —
+    /// The operation that last ACTED on this stack — what `Stack$LastOperations` reports —
     /// or `None` for a stack nothing has opened an operation on.
+    ///
+    /// A change set's own creation is an operation of the stack ([`StoredOperation`]) but it
+    /// acts on nothing: "the stack will be in the REVIEW_IN_PROGRESS state until you execute
+    /// the change set", so a change set changes nothing of the stack until it is executed and
+    /// the stack's last operation stays the create or update that last deployed it. On a stack
+    /// a CREATE change set brought into existence that is all there is, and bringing the stack
+    /// into existence IS what acted on it, so that creation is what the stack reports.
     pub fn last_operation(&self) -> Option<&StoredOperation> {
-        self.operations.back()
+        self.operations
+            .iter()
+            .rev()
+            .find(|recorded| recorded.change_set_id.is_none())
+            .or_else(|| self.operations.back())
     }
 
     /// The operations of the change attempt this stack last lived through, newest first,
@@ -2316,6 +2403,9 @@ impl StoredStack {
         else {
             return;
         };
+        // An operation already concluded is not concluded again: the record that says so was
+        // made when it settled, and a later read does not make a second one.
+        let was_in_flight = recorded.status == operation_status::IN_PROGRESS;
         recorded.ended_at = Some(at);
         recorded.status = if settled_status == change_set_status::FAILED {
             operation_status::FAILED
@@ -2323,6 +2413,12 @@ impl StoredStack {
             operation_status::SUCCEEDED
         }
         .to_string();
+        let concluded = (recorded.operation_id.clone(), recorded.status.clone());
+        if was_in_flight {
+            // ...and this is the record that reports the creation SETTLING, in the status it
+            // ended in ([`Self::record_operation_report`]).
+            self.record_operation_report(at, &concluded.0, &concluded.1);
+        }
     }
 
     /// Materialise the status transition the clock has already made due, if any, and record
@@ -4586,361 +4682,6 @@ impl StoredStack {
     ) {
         self.record_resource_statuses(transitions, at);
     }
-}
-
-/// Whether two revisions of one declaration ask for the SAME resource: they state every
-/// property whose change would RECREATE it alike ([`template::replacing_properties`] — the
-/// type's create-only properties, and the name it takes its identity from where that name is
-/// one of them), and the create-only VALUE inside each property whose change recreates it
-/// conditionally ([`template::conditionally_replacing_paths`]).
-///
-/// A resource is created with such a property and no call of its owning service changes it,
-/// so a declaration that states one differently asks for a NEW resource rather than for a
-/// change to the one the stack has. A property the owning service's own update call DOES take
-/// is not one of them, so restating it is a change to the resource that exists and the
-/// identity in force carries forward: a service that identifies a resource by an id IT minted
-/// renames the resource in place, so such a rename moves neither the resource nor the
-/// identifier the stack publishes for it.
-///
-/// The same reading of "Update requires: `Replacement`" a change set's `RequiresRecreation`
-/// details are computed from, so a preview cannot say a change recreates a resource that the
-/// deployment then updates in place. Both revisions' lists are consulted, since the name
-/// property either of them states is read off its own declaration; a type that publishes none
-/// has nothing to compare, so the test is vacuous for it.
-///
-/// Visible to the rest of this service's state because the pass that gives a REPLACEMENT a
-/// physical name of its own asks the same question
-/// ([`super::replacing_update::rename_replacements`]): one predicate, so the record a
-/// re-deploy carries forward and the resource a replacement is created beside cannot disagree
-/// about what asks for a new resource.
-pub(super) fn declares_the_same_replacing_properties(
-    existing: &StoredResource,
-    resource: &StoredResource,
-) -> bool {
-    let same_properties = template::replacing_properties(
-        &resource.resource_type,
-        &resource.properties,
-    )
-    .into_iter()
-    .chain(template::replacing_properties(
-        &existing.resource_type,
-        &existing.properties,
-    ))
-    .all(|property| existing.properties.get(&property) == resource.properties.get(&property));
-    same_properties
-        && template::conditionally_replacing_paths(&resource.resource_type)
-            .iter()
-            .all(|path| {
-                template::property_at(&existing.properties, path)
-                    == template::property_at(&resource.properties, path)
-            })
-}
-
-/// Whether the identifier a resource of `resource_type` is known by is one that this
-/// deployment cannot recompute, so a re-deploy carries the one in force FORWARD rather than
-/// treating the resource as a different one.
-///
-/// Three cases, for the one reason: the OWNING SERVICE assigned the identifier
-/// ([`template::identity_is_service_assigned`]), the resource's own PROVIDER did — for a
-/// CUSTOM RESOURCE — or CLOUDFORMATION ITSELF minted it when the resource was created. "Ref
-/// returns the physical ID of the resource", and a custom resource's is "a required custom
-/// resource provider-defined physical ID that is unique for that provider"; a wait condition
-/// handle's is the pre-signed URL this service published for it
-/// ([`provisioning::wait_condition_handle`]), whose signing query no deployment could
-/// recompute. The value the naming rules compute is only the stand-in a declaration is
-/// resolved against until the real identifier exists. Without this a re-declaration of such a
-/// resource would be read as a different one — created all over again, under a second
-/// identifier, with the first abandoned.
-///
-/// A type whose identifier is an ADDRESS of the endpoint this emulator is served at
-/// ([`template::identity_is_a_reported_address`]) is NOT one of them: such a value is
-/// recomputable down to its authority, so what carries the recorded one forward is the record
-/// matching the declaration under another spelling of one address
-/// ([`adopt_identities_in_force`]) rather than the type alone.
-fn identity_is_assigned_elsewhere(resource_type: &str) -> bool {
-    template::identity_is_service_assigned(resource_type)
-        || resource_types::is_custom_resource(resource_type)
-        || provisioning::wait_condition_handle::is_handle(resource_type)
-}
-
-/// Whether a terminal status is the one a ROLLBACK settles into, so the reason that rollback
-/// carries has already been reported by the event that opened it.
-///
-/// CloudFormation explains a failure once in a stack's event stream: the event of the
-/// transition that accounts for it — the failed status the stack RESTS in
-/// ([`StoredStack::fail_transition`]), or the rollback that supersedes that status and
-/// carries the failure with the clause saying the rollback was asked for
-/// ([`StoredStack::begin_rollback`]). The rollback's terminal event reports that the rollback
-/// finished, nothing about why it ran, so a client counting the events that carry a failure
-/// counts one failure per failure.
-fn concludes_a_rollback(terminal: &str) -> bool {
-    matches!(
-        terminal,
-        status::ROLLBACK_COMPLETE
-            | status::UPDATE_ROLLBACK_COMPLETE
-            | status::IMPORT_ROLLBACK_COMPLETE
-    )
-}
-
-/// Whether the status an operation is RUNNING in is a rollback's own: the in-progress status
-/// a rollback carries, and the documented cleanup phase it reaches before its terminal one.
-///
-/// A rollback reports its reason on the event that OPENS it, so its terminal event adds no
-/// second copy ([`concludes_a_rollback`]). Every other operation that settles into one of
-/// those statuses — a deletion CloudFormation CANCELLED, which puts the stack back in the
-/// status it held — has reported no reason yet, so its own terminal event is the one that
-/// carries it.
-fn is_rolling_back(running_in: &str) -> bool {
-    matches!(
-        running_in,
-        status::ROLLBACK_IN_PROGRESS
-            | status::UPDATE_ROLLBACK_IN_PROGRESS
-            | status::UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS
-    )
-}
-
-/// The status an operation that cannot be carried out leaves the stack in, by the
-/// `*_IN_PROGRESS` status it is in.
-///
-/// One rule, read off the operation in flight: a failure leaves the stack in the `*_FAILED`
-/// status of the operation that failed — which is what a client polling that operation stops
-/// on, and, for an update's rollback, the one status `ContinueUpdateRollback` resumes from
-/// ("a stack goes into the UPDATE_ROLLBACK_FAILED state when CloudFormation can't roll back
-/// all changes after a failed stack update"). An update that has applied every change and is
-/// removing the resources it replaced is still that UPDATE, so its own failed status is the
-/// update's. Anything else is a create, the status a stack that never completed one reports.
-pub(crate) fn failed_status_of(in_progress: &str) -> &'static str {
-    match in_progress {
-        status::UPDATE_IN_PROGRESS | status::UPDATE_COMPLETE_CLEANUP_IN_PROGRESS => {
-            status::UPDATE_FAILED
-        }
-        status::DELETE_IN_PROGRESS => status::DELETE_FAILED,
-        status::ROLLBACK_IN_PROGRESS => status::ROLLBACK_FAILED,
-        status::UPDATE_ROLLBACK_IN_PROGRESS => status::UPDATE_ROLLBACK_FAILED,
-        _ => status::CREATE_FAILED,
-    }
-}
-
-/// The `ResourceStatus` prefix of every event of a resource being DELETED, which is what
-/// tells the removals of a walk from the change that precedes them
-/// ([`StoredStack::walk_with_cleanup_phase`]).
-const DELETE_STATUS_PREFIX: &str = "DELETE_";
-
-/// The stack's own CLEANUP PHASE status for an operation settling into `terminal`, or `None`
-/// for an operation that has no such phase — one that is neither an update nor the rollback
-/// of one.
-///
-/// The one reading of that mapping: the walk that enters the phase
-/// ([`StoredStack::walk_with_cleanup_phase`]) and the conclusion that reports it for an
-/// operation with nothing to take down ([`StoredStack::record_cleanup_phase`]) name the same
-/// status for the same operation.
-fn cleanup_phase_of(terminal: &str) -> Option<&'static str> {
-    match terminal {
-        status::UPDATE_ROLLBACK_COMPLETE => {
-            Some(status::UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS)
-        }
-        status::UPDATE_COMPLETE => Some(status::UPDATE_COMPLETE_CLEANUP_IN_PROGRESS),
-        _ => None,
-    }
-}
-
-/// The `ResourceStatusReason` CloudFormation reports for a resource a resumed rollback
-/// SKIPPED: the resource reaches `UPDATE_COMPLETE` without having been put back, and this is
-/// the sentence that says why.
-///
-/// "CloudFormation sets the status of the specified resources to UPDATE_COMPLETE and
-/// continues to roll back the stack" (`ContinueUpdateRollbackInput$ResourcesToSkip`) is the
-/// STATUS; the reason beside it is recorded behaviour — CloudFormation writes this sentence,
-/// verbatim and entire, on the skipped resource's `UPDATE_COMPLETE` event, which is what
-/// distinguishes a resource the rollback really put back from one it was told to leave as the
-/// failed update made it. Entirely FIXED text: no part of the stack, the resource or the
-/// request reaches it, and the model documents no event wording at all.
-pub const RESOURCE_SKIPPED_DURING_UPDATE_ROLLBACK: &str =
-    "Resource skipped during UpdateRollback";
-
-/// The `ResourceStatusReason` CloudFormation reports on the event that COMPLETES a rollback it
-/// was told to FORCE past the resources it could not put back: the rollback reached
-/// `UPDATE_ROLLBACK_COMPLETE` without putting every resource back, and this is the sentence
-/// that says what that leaves behind ([`StoredStack::rollback_skipped_resources`]).
-///
-/// "CloudFormation sets the status of the skipped resources to UPDATE_COMPLETE and continues
-/// to roll back the stack... Drift detection reports skipped resources as NOT_CHECKED"
-/// (`ContinueUpdateRollbackInput$ForceRollback`) is what the operation DOES; the sentence
-/// beside it is recorded behaviour — CloudFormation writes it verbatim and entire on the
-/// stack's own completing event, which is the only statement in the event stream that the
-/// rollback that completed is INCOMPLETE: those resources were not rolled back, may have
-/// drifted, and have to be reconciled before the next update. Entirely FIXED text: no part of
-/// the stack, of the resources it skipped or of the request reaches it, and the model documents
-/// no event wording at all.
-pub const ROLLBACK_SKIPPED_RESOURCES: &str =
-    "One or more resources were skipped during UpdateRollback. These resources were not \
-     rolled back and may have drifted from the template. Run drift detection \
-     (DetectStackDrift) to review their current state before your next update.";
-
-/// The `ResourceStatusReason` CloudFormation reports for a resource whose work has been
-/// STARTED and has not finished: it records that the resource's creation — or, for an
-/// update, its update — was initiated, which is what distinguishes a resource being worked
-/// on from one merely queued behind another.
-fn initiated_reason(in_progress_status: &str) -> &'static str {
-    match in_progress_status {
-        resource_status::UPDATE_IN_PROGRESS => "Resource update Initiated",
-        _ => "Resource creation Initiated",
-    }
-}
-
-/// The resource records a stack keeps once an operation has DISPOSED of its resources: a
-/// deletion that completed, and the rollback of a create that removed again what it was
-/// deploying.
-///
-/// Every resource the stack had installed, and every resource the disposed-of deployment
-/// had ACTED ON ([`PendingDeployment::attempted`]), keeps a record at `DELETE_COMPLETE` as
-/// of that instant. CloudFormation reports a resource of such a stack rather than
-/// forgetting it — "For deleted stacks, ListStackResources returns resource information
-/// for up to 90 days after the stack has been deleted" — and for a stack whose create was
-/// rolled back those rows are the only per-resource view left: they are what names the
-/// resource the rollback disposed of, under the logical id and the type the template
-/// declared, and what a client waiting for a resource's cleanup to be confirmed observes.
-/// A declaration the deployment never reached is not among them: nothing was created under
-/// it and nothing disposed of it.
-///
-/// The record states no reason: the status says what became of the resource, and the
-/// reason the create failed with belongs to the create's own event and to the stack's
-/// `StackStatusReason`, not to the disposal that followed it.
-///
-/// The instant a record's status was updated is that RESOURCE's own: `finished_at` is when
-/// the operation's walk finished each one ([`timeline`]), and `at` is the fallback for a
-/// resource the walk recorded nothing for — one no owning service holds, which has no
-/// deletion to go through.
-///
-/// A disposed record no longer claims the resource EXISTS anywhere: the operation took it
-/// away in the service that owns it, so the record is reported with its identity and
-/// without `materialised` — a later deletion of the stack asks nothing about it
-/// ([`StoredStack::current_resources`]) and a later deployment cannot adopt it as a
-/// resource that is already there.
-fn disposed_resources(
-    installed: &[DeployedResource],
-    deployment: Option<PendingDeployment>,
-    at: SystemTime,
-    finished_at: &BTreeMap<String, SystemTime>,
-) -> Vec<DeployedResource> {
-    let mut records: Vec<DeployedResource> = installed.to_vec();
-    let PendingDeployment {
-        resources,
-        attempted,
-        ..
-    } = deployment.unwrap_or_default();
-    let acted_on = resources
-        .into_iter()
-        .filter(|resource| attempted.contains(&resource.logical_id));
-    for resource in acted_on {
-        match records
-            .iter_mut()
-            .find(|record| record.resource.logical_id == resource.logical_id)
-        {
-            // The stack already had a record under that logical id: the operation disposed
-            // of the resource as the deployment last computed it, so that is the record.
-            Some(record) => record.resource = resource,
-            None => records.push(DeployedResource::new(
-                resource,
-                resource_status::DELETE_COMPLETE,
-                at,
-            )),
-        }
-    }
-    for record in &mut records {
-        record.status = resource_status::DELETE_COMPLETE.to_string();
-        record.status_timestamp = finished_at
-            .get(&record.resource.logical_id)
-            .copied()
-            .unwrap_or(at);
-        record.status_reason = None;
-        record.resource.materialised = false;
-    }
-    records
-}
-
-/// Whether the stack really HOLDS the resource a record describes, and so whether a
-/// deployment that declares its logical id again CHANGES a resource or CREATES one.
-///
-/// A record the stack kept at `DELETE_COMPLETE` is a resource an operation took away, and one
-/// whose create the service that owns the resource REFUSED describes a resource that does not
-/// exist there ([`provisioning::already_deployed`]) — neither is a resource to change, so the
-/// next deployment that declares it creates it and reports it as created.
-///
-/// The ONE place that question is answered for a stack's own records, so what a resource
-/// reports while the operation is under way ([`StoredStack::in_progress_status_of`]), what it
-/// reports once the operation finished ([`installed_resources`]) and what a PLAN over the
-/// stack says about it ([`super::change_plan`]) cannot disagree, and none of them can
-/// disagree with what the deployment walk really did.
-pub(super) fn holds_the_resource(record: &DeployedResource) -> bool {
-    record.status != resource_status::DELETE_COMPLETE
-        && provisioning::already_deployed(&record.resource)
-}
-
-/// The resources a completed create or update leaves the stack with, each carrying the
-/// resource-level status that operation left it in.
-///
-/// `StackResource$ResourceStatus` is the resource's "Current status" and
-/// `StackResource$Timestamp` the "Time the status was updated", so a resource the
-/// operation materialised for the first time reports the create's completion, one it
-/// changed reports that completion as an update, and one it left exactly as it found it
-/// keeps the status and the instant it already carried: nothing about that resource's
-/// status was updated, so its timestamp must not move.
-///
-/// A resource whose RECORD the operation left unchanged is not always one it left alone: the
-/// stack's tags are the tags of the resources it manages, so a deployment that states them
-/// differently updates a resource whose declaration is untouched and whose record therefore
-/// compares equal. `walked` is what the operation's own walk did to each resource it acted on
-/// ([`StoredStack::walked_resource_statuses`]), so such a resource reports that update rather
-/// than the status it carried before it.
-///
-/// The instant a resource's status was updated is that RESOURCE's own: `finished_at` is
-/// when the operation's walk finished each one ([`timeline`]), and `at` is the fallback for
-/// a resource the walk recorded nothing for.
-fn installed_resources(
-    previous: &[DeployedResource],
-    deployed: Vec<StoredResource>,
-    at: SystemTime,
-    finished_at: &BTreeMap<String, SystemTime>,
-    walked: &BTreeMap<String, String>,
-) -> Vec<DeployedResource> {
-    deployed
-        .into_iter()
-        .map(|resource| {
-            let updated_at = finished_at
-                .get(&resource.logical_id)
-                .copied()
-                .unwrap_or(at);
-            match previous
-                .iter()
-                .find(|before| before.resource.logical_id == resource.logical_id)
-            {
-                // Deployed before and identical: this operation touched the resource only if
-                // its walk acted on it, which a re-tagging does.
-                Some(before) if before.resource == resource => {
-                    match walked.get(&resource.logical_id) {
-                        Some(status) => DeployedResource::new(resource, status, updated_at),
-                        None => before.clone(),
-                    }
-                }
-                // The stack HELD the resource under this logical id and it is now different:
-                // the operation updated it.
-                Some(before) if holds_the_resource(before) => DeployedResource::new(
-                    resource,
-                    resource_status::UPDATE_COMPLETE,
-                    updated_at,
-                ),
-                // The stack held no such resource — it had no record at all, or one that
-                // describes a resource the services that own it do not hold: the operation
-                // created it.
-                _ => DeployedResource::new(
-                    resource,
-                    resource_status::CREATE_COMPLETE,
-                    updated_at,
-                ),
-            }
-        })
-        .collect()
 }
 
 /// One per-resource event a walk still owes, as the log ORDERS it: the fields are compared in

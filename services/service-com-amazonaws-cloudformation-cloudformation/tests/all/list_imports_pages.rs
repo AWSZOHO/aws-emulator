@@ -7,8 +7,11 @@
 //! `@paginated(inputToken: NextToken, outputToken: NextToken, items: Imports)` — it answers
 //! ONE bounded page per call, with a `NextToken` that resumes the read just past that page
 //! and no token on the last one, so walking the tokens reports every importer exactly once
-//! whatever the size of the index. A token this collection never issued is a bad request,
-//! not an empty page, and the read itself changes nothing a later caller sees.
+//! whatever the size of the index. This read REFUSES no token: a value it cannot place —
+//! one that is no cursor of this service, one of another collection, one of another export's
+//! scope, one past the end — answers the FIRST page, which is the recorded answer, while a
+//! token the read issued resumes exactly where it names; and the read itself changes nothing
+//! a later caller sees.
 //!
 //! `cross_stack_imports.rs` is the suite that pins how a stack ENTERS and LEAVES that index
 //! (a deployed `Fn::ImportValue`, and the delete that drops it), and `unimported_exports.rs`
@@ -26,7 +29,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     list_imports_ok, list_imports_page, list_imports_refusal, router_with_engine, store, xml_blocks,
-    xml_text, REGION,
+    REGION,
 };
 use crate::stack_lifecycle::ACCOUNT_ID;
 
@@ -250,62 +253,71 @@ async fn each_export_name_is_reported_its_own_importers_on_one_page() {
 }
 
 #[tokio::test]
-async fn a_next_token_this_collection_never_issued_is_refused() {
+async fn a_token_this_read_cannot_place_answers_the_first_page() {
     let (router, engine) = router_with_engine();
     let expected = seed(&engine, PAGE_SIZE + 5);
 
-    // A cursor past the end of the collection, one issued for ANOTHER collection of this
-    // service, and one that is not a cursor at all: each is a bad request rather than an
-    // empty page.
+    // Every value this read cannot place in the export's importers: one that is no cursor of
+    // this service at all, one of ANOTHER collection, one of this collection minted under
+    // another export's scope, and one of this collection resuming past its end. None of them
+    // names a position here, so each answers the first page rather than refusing a request
+    // that names an export with live importers.
+    let past_the_end = state::encode_scoped_next_token(
+        state::PageOf::Imports,
+        state::PageScope(EXPORT),
+        expected.len() + 1,
+    );
+    let another_scope =
+        state::encode_scoped_next_token(state::PageOf::Imports, state::PageScope(OTHER_EXPORT), 0);
     for (case, token) in [
-        (
-            "a cursor past the end",
-            state::encode_next_token(state::PageOf::Imports, expected.len() + 1),
-        ),
+        ("a token this service never issued", "garbage".to_string()),
+        ("a token that is not a cursor", "not-a-cursor".to_string()),
         (
             "a cursor issued for another collection",
             state::encode_next_token(state::PageOf::Exports, 0),
         ),
-        ("a token this service never issued", "not-a-cursor".to_string()),
-        // A token carrying XML metacharacters: the refusal names it, so the envelope has to
-        // ESCAPE what it reflects rather than letting a caller's value close an element.
+        (
+            "a cursor of this collection minted under another export",
+            another_scope,
+        ),
+        ("a cursor resuming past the end", past_the_end),
+        // A token carrying XML metacharacters: nothing of it is reflected into the answer,
+        // and the envelope stays one well-formed document.
         (
             "a token carrying xml metacharacters",
             "</Message><Injected>&\"'".to_string(),
         ),
     ] {
-        let (http_status, body, _, _) =
+        let (http_status, body, names, next) =
             list_imports_page(&router, REGION, EXPORT, Some(&token)).await;
         assert_eq!(
-            http_status, 400,
-            "case {case:?}: expected the read to be refused, got {http_status} {body}"
+            http_status, 200,
+            "case {case:?}: expected the read to answer a page, got {http_status} {body}"
         );
         assert_eq!(
-            xml_text(&body, "Code").as_deref(),
-            Some("ValidationError"),
-            "case {case:?}: expected ValidationError, got {body}"
+            names,
+            expected[..PAGE_SIZE].to_vec(),
+            "case {case:?}: expected the first page of importers, got {names:?}"
         );
-        // The refusal is built from the REQUEST: it names the token it rejected, the same
-        // sentence every paginated read of this service words it with.
-        assert_eq!(
-            xml_text(&body, "Message"),
-            Some(format!("{token} is not a valid NextToken")),
-            "case {case:?}: expected the refusal to name the rejected token, got {body}"
+        assert!(
+            next.is_some(),
+            "case {case:?}: expected a NextToken past the first page, got {next:?}"
         );
         // One envelope, whatever the token carried: a reflected value that was not escaped
         // would split or close these elements.
         assert_eq!(
             (
-                xml_blocks(&body, "Message").len(),
+                xml_blocks(&body, "Imports").len(),
                 xml_blocks(&body, "RequestId").len()
             ),
             (1, 1),
-            "case {case:?}: expected one Message and one RequestId in the envelope, got {body}"
+            "case {case:?}: expected one Imports list and one RequestId in the envelope, got \
+             {body}"
         );
     }
 
-    // The cursor the read ITSELF issued still resumes it, so the refusals above are about
-    // the token and not about the collection.
+    // The cursor the read ITSELF issued resumes exactly where it was minted for, so the pages
+    // above are the answer to a value that named no position rather than to this collection.
     let (first, next) = page("the token the read issued", &router, EXPORT, None).await;
     let token = next.unwrap_or_else(|| panic!("expected a NextToken past {} importers", first.len()));
     let (second, next) = page("the token the read issued", &router, EXPORT, Some(&token)).await;

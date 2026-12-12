@@ -508,7 +508,9 @@ fn pinned_importer_template() -> String {
 /// would have published a different value under an export another live stack imports.
 ///
 /// Spelled out here rather than read off the emulator's own formatter: fixed text around the
-/// export name and the importing stack's name, ending with its period.
+/// export name and the importing stack's name, ending with its period. The revision
+/// republishes the export name carrying the replacement's value, so what the cancelled
+/// deployment would have done to the export is UPDATE it.
 fn update_canceled_reason(export_name: &str, importing_stack: &str) -> String {
     format!(
         "Update canceled. Cannot update export {export_name} as it is in use by \

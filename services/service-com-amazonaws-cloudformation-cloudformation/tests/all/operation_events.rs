@@ -656,16 +656,51 @@ async fn a_change_set_names_the_operation_that_created_it() {
             operation_type::CREATE_CHANGESET,
             "case {CASE:?}: the change set's events belong to its creation, got {event:?}"
         );
+    }
+    // Creating a change set acts on no resource and moves no stack status of its own, so the
+    // records a client follows that operation by are the OPERATION's own progress: each names
+    // no resource and reports no resource status, and they come back newest first — the one
+    // the creation settled under, which reports the span it ended in, and then the one it ran
+    // under, whose span nothing had ended yet.
+    let progress: Vec<(&str, bool)> = planned
+        .iter()
+        .filter(|event| event.resource_status.is_empty())
+        .map(|event| (event.operation_status.as_str(), event.end_time.is_some()))
+        .collect();
+    assert_eq!(
+        progress,
+        vec![
+            (operation_status::SUCCEEDED, true),
+            (operation_status::IN_PROGRESS, false)
+        ],
+        "case {CASE:?}: expected the creation's own progress records newest first, got \
+         {planned:?}"
+    );
+    for event in planned.iter().filter(|event| event.resource_status.is_empty()) {
+        assert!(
+            event.logical_id.is_empty() && event.resource_type.is_empty(),
+            "case {CASE:?}: a record of the operation's own progress names no resource, got \
+             {event:?}"
+        );
+        assert_eq!(
+            event.event_type, "STACK_EVENT",
+            "case {CASE:?}: a record about the stack's operation is a STACK_EVENT, got \
+             {event:?}"
+        );
+    }
+    // ...and the stack a CREATE change set brought into existence is in review, which is the
+    // one status of it that creation recorded.
+    for event in planned.iter().filter(|event| !event.resource_status.is_empty()) {
+        assert_eq!(
+            event.resource_status,
+            status::REVIEW_IN_PROGRESS,
+            "case {CASE:?}: the stack a CREATE change set made is in review, got {event:?}"
+        );
         assert_eq!(
             event.operation_status,
             operation_status::SUCCEEDED,
             "case {CASE:?}: a change set that was created reports a succeeded operation, \
              got {event:?}"
-        );
-        assert_eq!(
-            event.resource_status,
-            status::REVIEW_IN_PROGRESS,
-            "case {CASE:?}: the stack a CREATE change set made is in review, got {event:?}"
         );
     }
 

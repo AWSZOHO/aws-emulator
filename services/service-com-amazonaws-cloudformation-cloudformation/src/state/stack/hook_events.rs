@@ -152,6 +152,9 @@ impl StoredStack {
                 // ...and nothing is owed the account's default EventBridge bus: this event
                 // reports no status change ([`crate::state::stack_status_events::owed_by`]).
                 owed_bus_event: false,
+                // An invocation against a resource, not a record of the operation's own
+                // progress ([`crate::state::StoredStack::record_operation_report`]).
+                operation_report: None,
             },
             RecordedAt::After(at),
         );

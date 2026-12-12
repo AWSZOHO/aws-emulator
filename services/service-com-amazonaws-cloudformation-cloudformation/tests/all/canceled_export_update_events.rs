@@ -51,10 +51,19 @@ const PUBLISHED: &str = "published-first";
 ///
 /// Spelled out here rather than read off the emulator's own formatter, so the assertion pins
 /// the wording: fixed text around the export name and the importing stack's name, ending with
-/// its period.
-fn update_canceled_reason(export_name: &str, importing_stack_name: &str) -> String {
+/// its period. The verb is the EXPORT's — a revision that stops publishing the name would
+/// DELETE the export, and one that republishes it with another value would UPDATE it.
+fn update_canceled_reason(
+    dropped: bool,
+    export_name: &str,
+    importing_stack_name: &str,
+) -> String {
+    let (named, verb) = match dropped {
+        true => ("Delete", "delete"),
+        false => ("Update", "update"),
+    };
     format!(
-        "Update canceled. Cannot update export {export_name} as it is in use by \
+        "{named} canceled. Cannot {verb} export {export_name} as it is in use by \
          {importing_stack_name}."
     )
 }
@@ -324,7 +333,8 @@ async fn a_deployment_an_in_use_export_cancels_is_carried_out_and_then_rolled_ba
         );
 
         let reported = events(case, &router, EXPORTER).await;
-        let expected_reason = update_canceled_reason(EXPORT, IMPORTER);
+        let expected_reason =
+            update_canceled_reason(row.revised_publication.is_none(), EXPORT, IMPORTER);
         if row.cancelled {
             // The cancellation is reported where a client polling the deployment reads it:
             // the stack's own rollback transitions, the reason on the one that OPENED the

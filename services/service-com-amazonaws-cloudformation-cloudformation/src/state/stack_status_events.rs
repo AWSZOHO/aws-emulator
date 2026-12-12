@@ -300,6 +300,7 @@ mod tests {
             failed_validation: false,
             owed_notification: None,
             owed_bus_event: false,
+            operation_report: None,
         }
     }
 

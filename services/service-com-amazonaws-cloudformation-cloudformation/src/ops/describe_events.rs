@@ -5,7 +5,9 @@
 //! that caused them — each event carrying the id, type, status and span of the operation it
 //! belongs to ([`crate::state::StoredOperation`]) — grouped by operation and newest first,
 //! and selected by the query criteria the request states (a stack, an operation, a change
-//! set, failures only).
+//! set, failures only). An operation that acts on no resource and moves no stack status —
+//! creating a change set — is followed through the records of its OWN progress
+//! ([`crate::state::StoredStack::record_operation_report`]), which name no resource.
 //!
 //! ## Shape of an operation
 //!
@@ -182,8 +184,10 @@ fn event_type_of(stored: &StoredEvent) -> &'static str {
         // "Hook invocation errors - Failures from CloudFormation Hook": an invocation that
         // did not pass its target.
         event_type::HOOK_INVOCATION_ERROR
-    } else if is_settled_stack_event(stored) {
-        // The status the operation left the stack in: the stack's own status change.
+    } else if stored.operation_report.is_some() || is_settled_stack_event(stored) {
+        // The OPERATION's own progress ([`crate::state::StoredStack::record_operation_report`])
+        // and the status the operation left the stack in: each is a record about the stack
+        // itself rather than an update about how far the operation had got.
         event_type::STACK_EVENT
     } else if is_failed_event(stored) && !is_stack_event(stored) {
         // "Provisioning errors - Resource creation and update failures": a resource
@@ -204,29 +208,42 @@ fn event_type_of(stored: &StoredEvent) -> &'static str {
 /// to report, and what the event says is which validation failed on it and why. The Hook
 /// members are the invocation the event reports, for an event that reports one
 /// ([`crate::state::StoredEvent::hook`]).
+///
+/// An event that reports the OPERATION's own progress
+/// ([`crate::state::StoredEvent::operation_report`]) is about no resource at all: it names
+/// none and reports no resource status, and the operation members it carries are the ones
+/// that held WHEN THE RECORD WAS MADE — the status the operation was in then, and no `EndTime`
+/// while nothing had ended it.
 fn operation_event_view(stored: &StoredEvent, operation: Option<&StoredOperation>) -> OperationEvent {
     let hook = stored.hook.as_ref();
+    let report = stored.operation_report.as_deref();
+    let about_a_resource = report.is_none();
     OperationEvent {
         event_id: Some(stored.event_id.clone()),
         stack_id: Some(stored.stack_id.clone()),
         operation_id: stored.operation_id.clone(),
         operation_type: operation.map(|operation| operation.operation_type.clone()),
-        operation_status: operation.map(|operation| operation.status.clone()),
+        operation_status: report
+            .map(str::to_string)
+            .or_else(|| operation.map(|operation| operation.status.clone())),
         event_type: Some(event_type_of(stored).to_string()),
-        logical_resource_id: Some(stored.logical_resource_id.clone()),
+        logical_resource_id: about_a_resource.then(|| stored.logical_resource_id.clone()),
         physical_resource_id: stored.physical_resource_id.clone(),
-        resource_type: Some(stored.resource_type.clone()),
+        resource_type: about_a_resource.then(|| stored.resource_type.clone()),
         timestamp: Some(crate::state::timestamp(stored.timestamp)),
         // The operation's own span, not the event's: when the call that opened it was
         // served, and when its last transition settled — absent while it is still in
         // flight, since nothing has ended it.
         start_time: operation.map(|operation| crate::state::timestamp(operation.started_at)),
-        end_time: operation
-            .and_then(|operation| operation.ended_at)
-            .map(crate::state::timestamp),
-        resource_status: stored
-            .validation
-            .is_none()
+        end_time: match report {
+            // A record the operation made WHILE IT RAN: nothing had ended it then, so the
+            // span it reports is still the open one, whatever the operation did afterwards.
+            Some(status) if status == crate::state::operation_status::IN_PROGRESS => None,
+            _ => operation
+                .and_then(|operation| operation.ended_at)
+                .map(crate::state::timestamp),
+        },
+        resource_status: (about_a_resource && stored.validation.is_none())
             .then(|| stored.resource_status.clone()),
         resource_status_reason: stored.resource_status_reason.clone(),
         resource_properties: stored.resource_properties.clone(),

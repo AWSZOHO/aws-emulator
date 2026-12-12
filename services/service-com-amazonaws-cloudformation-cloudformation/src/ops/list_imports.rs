@@ -180,13 +180,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@paginated(inputToken: NextToken, outputToken: NextToken, items: Imports)`: one
         // response carries one bounded page, and `NextToken` identifies the next — SCOPED to
         // the export whose importers it pages ([`crate::state::PageScope`]).
-        let (page, next_token) = crate::state::paginate_in(
+        //
+        // This read REFUSES no token: the recorded answer to a value it could not have issued
+        // is the first page of the export's importers, not a refusal of a request that names
+        // an export with live importers — so a token it issued resumes exactly where it names
+        // and every other value leaves the read answering from the beginning
+        // ([`crate::state::paginate_in_resuming_what_it_can`]).
+        let (page, next_token) = crate::state::paginate_in_resuming_what_it_can(
             crate::state::PageOf::Imports,
             crate::state::PageScope(&input.export_name),
             imports,
             input.next_token.as_deref(),
-        )
-        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        );
 
         Ok(ListImportsOutput {
             // Non-empty wherever the read succeeds: an export with no importer at all is a

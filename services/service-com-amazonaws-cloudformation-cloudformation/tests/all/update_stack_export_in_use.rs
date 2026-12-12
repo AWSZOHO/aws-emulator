@@ -6,11 +6,13 @@
 //! RULE under test: **an exported output value another live stack still imports is PINNED,
 //! so a deployment of the publishing stack that would stop publishing that export — or
 //! publish a different value under it — is CANCELLED: the call is accepted (200), the
-//! operation reaches `UPDATE_ROLLBACK_COMPLETE` carrying
-//! `Update canceled. Cannot update export <export> as it is in use by <importing stack>.`
-//! as its `StackStatusReason`, and the export goes on publishing the value the importing
-//! stack resolved.** It holds for every deployment of that stack, whether a client drove it
-//! with `UpdateStack` or by executing a change set.
+//! operation reaches `UPDATE_ROLLBACK_COMPLETE` carrying a `StackStatusReason` worded about
+//! what would have happened to the EXPORT —
+//! `Delete canceled. Cannot delete export <export> as it is in use by <importing stack>.`
+//! for a name the revision stops publishing, and `Update canceled. Cannot update export …`
+//! for one it republishes with another value — and the export goes on publishing the value
+//! the importing stack resolved.** It holds for every deployment of that stack, whether a
+//! client drove it with `UpdateStack` or by executing a change set.
 //!
 //! Why it matters: a cross-stack reference is a contract. If the producer may quietly stop
 //! publishing an export, or change what it publishes, every importing stack is left holding
@@ -32,12 +34,19 @@ use crate::stack_lifecycle::{
     call, deploy, describe_stack, member, router, wait_for_the_transition, xml_text, xml_texts,
 };
 
-/// The reason a cancelled update carries, as AWS words it: the fixed text around the export
-/// and the stack that still imports it, ending with its period. Written out here rather than
-/// read off the emulator's own formatter, so the assertion pins the wording.
-fn in_use_reason(export_name: &str, importing_stack_name: &str) -> String {
+/// The reason a cancelled deployment carries, as AWS words it: the fixed text around the
+/// export and the stack that still imports it, ending with its period. Written out here
+/// rather than read off the emulator's own formatter, so the assertion pins the wording.
+///
+/// The verb is the EXPORT's: a revision that stops publishing the name would DELETE the
+/// export, and one that republishes it with another value would UPDATE it.
+fn in_use_reason(dropped: bool, export_name: &str, importing_stack_name: &str) -> String {
+    let (named, verb) = match dropped {
+        true => ("Delete", "delete"),
+        false => ("Update", "update"),
+    };
     format!(
-        "Update canceled. Cannot update export {export_name} as it is in use by \
+        "{named} canceled. Cannot {verb} export {export_name} as it is in use by \
          {importing_stack_name}."
     )
 }
@@ -305,10 +314,11 @@ async fn a_deployment_that_withdraws_an_imported_export_is_canceled_and_rolled_b
             "case {:?}: expected the withdrawal to be rolled back, got {settled:?} ({reason:?})",
             row.case
         );
+        let dropped = !row.revised.iter().any(|(name, _)| *name == row.held);
         let accepted: Vec<String> = row
             .importers
             .iter()
-            .map(|importer| in_use_reason(row.held, importer))
+            .map(|importer| in_use_reason(dropped, row.held, importer))
             .collect();
         assert!(
             accepted.contains(&reason),
@@ -552,7 +562,7 @@ async fn an_attribute_sourced_export_deployed_by_change_sets_is_pinned_alike() {
     );
     assert_eq!(
         reason,
-        in_use_reason(ATTRIBUTE_EXPORT, "attr-consumer"),
+        in_use_reason(false, ATTRIBUTE_EXPORT, "attr-consumer"),
         "case {case:?}: unexpected StackStatusReason {reason:?}"
     );
 

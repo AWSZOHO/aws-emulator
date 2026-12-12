@@ -47,7 +47,9 @@ const IMPORTER: &str = "rollback-restored-importer";
 /// deployment would have withdrawn an exported output value another stack still imports.
 ///
 /// Spelled out here rather than read off the emulator's own formatter: fixed text around the
-/// export name and the importing stack's name, ending with its period.
+/// export name and the importing stack's name, ending with its period. Every row of this
+/// suite republishes its export names carrying another value, so what the cancelled
+/// deployment would have done to the export is UPDATE it.
 fn update_canceled_reason(export_name: &str, importing_stack_name: &str) -> String {
     format!(
         "Update canceled. Cannot update export {export_name} as it is in use by \

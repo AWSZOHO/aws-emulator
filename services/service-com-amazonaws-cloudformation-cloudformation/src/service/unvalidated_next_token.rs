@@ -15,8 +15,10 @@
 //! leaves the read answering from the beginning.
 //!
 //! Every OTHER paginated read of this service keeps its own answer: a value they never issued
-//! is refused (`<token> is not a valid NextToken`), and a value past the declared maximum is
-//! refused by the member's own constraint.
+//! is refused (`<token> is not a valid NextToken`), except `ListImports`, whose recorded answer
+//! to a value it could not have issued is the first page of the export's importers too — and
+//! that one needs nothing dropped here, since the value it was recorded with is one the
+//! member's own bound admits.
 //!
 //! ## Why it is applied here
 //!

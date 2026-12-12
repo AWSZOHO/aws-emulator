@@ -1461,18 +1461,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(stack) = store.resolve_mut(&region, &stack_id) {
             if creates_the_stack {
                 stack.change_set_id = Some(change_set_id.clone());
-                // On the stack this change set brings into existence, creating the change
-                // set is the only operation performed so far, which is what the model's
-                // `CREATE_CHANGESET` operation type names. On a stack that ALREADY exists
-                // a change set changes nothing until it is executed, so that stack's last
-                // operation stays the create or update that last acted on it.
-                stack.record_change_set_operation(
-                    crate::state::operation_type::CREATE_CHANGESET,
-                    &operation_id,
-                    Some(change_set_id.clone()),
-                    now,
-                );
             }
+            // "An operation is any action performed on a stack, including stack lifecycle
+            // actions (Create, Update, Delete, Rollback), CHANGE SET CREATION, nested stack
+            // creation, and automatic rollbacks triggered by failures. Each operation has a
+            // unique identifier (Operation ID) and represents a discrete change attempt on
+            // the stack" (`DescribeEvents`): creating a change set is one of those
+            // operations WHATEVER the stack it plans changes for was in — a stack this change
+            // set brings into existence and one that was already there alike — so the
+            // operation is recorded here and its own events are reported against it
+            // (`crate::state::StoredStack::record_operation_report`). It acts on nothing,
+            // though, so it is not the operation the stack reports as having last acted on it
+            // (`crate::state::StoredStack::last_operation`).
+            stack.record_change_set_operation(
+                crate::state::operation_type::CREATE_CHANGESET,
+                &operation_id,
+                Some(change_set_id.clone()),
+                now,
+            );
         }
 
         // "To troubleshoot Early Validation errors, use the DescribeEvents API for detailed

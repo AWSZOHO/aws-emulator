@@ -45,56 +45,62 @@ use std::collections::BTreeMap;
 
 use super::*;
 
-/// The stack operation a cancellation was asked for, which is what its reason is worded
-/// about.
+/// What a cancelled deployment would have done TO THE EXPORTED VALUE another stack still
+/// imports, which is what CloudFormation words the cancellation about.
 ///
-/// CloudFormation words the cancellation with the operation's own verb in both halves of
-/// the sentence ("Delete canceled. Cannot delete export ...", "Update canceled. Cannot
-/// update export ..."), so one wording serves both and neither can drift from the other.
+/// The verb is the EXPORT's, not the calling operation's: one sentence reports an export a
+/// revision stops publishing and an export it publishes a different value under, and what
+/// tells them apart is what would have happened to the export itself. So an update that drops
+/// an export reports the deletion it would have carried out, exactly as a `DeleteStack` of the
+/// publishing stack does, while one that republishes the name with another value reports an
+/// update of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CanceledOperation {
-    /// A `DeleteStack` of the stack that publishes the export.
-    Delete,
-    /// An `UpdateStack` — or a change set executed against that stack — that would stop
-    /// publishing the export, or publish a different value under it.
-    Update,
+pub enum WithdrawnExport {
+    /// The export name would no longer be published at all — the revision does not declare
+    /// it, and a `DeleteStack` of the publishing stack withdraws every name it publishes — so
+    /// the export itself would be DELETED.
+    Deleted,
+    /// The name goes on being published, carrying a DIFFERENT value, so the export an importer
+    /// resolved its value from would be UPDATED.
+    Updated,
 }
 
-impl CanceledOperation {
-    /// The verb the sentence opens with: the operation, capitalised.
+impl WithdrawnExport {
+    /// The verb the sentence opens with: what would have happened to the export,
+    /// capitalised.
     fn named(self) -> &'static str {
         match self {
-            Self::Delete => "Delete",
-            Self::Update => "Update",
+            Self::Deleted => "Delete",
+            Self::Updated => "Update",
         }
     }
 
     /// The same verb inside the sentence, where it is lower-cased.
     fn verb(self) -> &'static str {
         match self {
-            Self::Delete => "delete",
-            Self::Update => "update",
+            Self::Deleted => "delete",
+            Self::Updated => "update",
         }
     }
 }
 
 /// The `StackStatusReason` an operation CloudFormation cancelled because it would have
-/// withdrawn an exported output value another stack still imports: the operation, the
-/// export, and the stack that is still consuming it.
+/// withdrawn an exported output value another stack still imports: what would have happened to
+/// the export, the export, and the stack that is still consuming it.
 ///
 /// Fixed text around two variable parts — the export name and the importing stack's name,
 /// both taken from this store rather than from any one recorded run — and the sentence ends
 /// with its period, as every CloudFormation status reason of this class does.
 pub fn canceled_reason(
-    operation: CanceledOperation,
+    withdrawn: WithdrawnExport,
     export_name: &str,
     importing_stack_name: &str,
 ) -> String {
     format!(
         "{} canceled. Cannot {} export {export_name} as it is in use by \
          {importing_stack_name}.",
-        operation.named(),
-        operation.verb(),
+        withdrawn.named(),
+        withdrawn.verb(),
     )
 }
 
@@ -219,13 +225,13 @@ impl ComAmazonawsCloudformationCloudformationState {
 
 impl StoredStack {
     /// The export the DEPLOYMENT IN FLIGHT would withdraw from a stack that still imports
-    /// it, as the pair (export name, importing stack name), or `None` when nothing it
-    /// publishes is in use that way.
+    /// it, as the triple (what would have happened to the export, export name, importing
+    /// stack name), or `None` when nothing it publishes is in use that way.
     ///
     /// Withdrawn means either half of what an importing stack resolved stops holding: the
-    /// template this operation deploys no longer declares that `Export` name at all, or it
-    /// declares it with a DIFFERENT value — an importer that resolved the old value would
-    /// silently be reading a value the producer no longer publishes. An export the
+    /// template this operation deploys no longer declares that `Export` name at all — the
+    /// export would be DELETED — or it declares it with a DIFFERENT value, which UPDATES the
+    /// export an importer resolved the old value from ([`WithdrawnExport`]). An export the
     /// operation republishes unchanged is withdrawn from nobody, and neither is one only
     /// THIS stack imports: the pin protects the cross-stack reference another stack holds.
     ///
@@ -237,7 +243,7 @@ impl StoredStack {
     pub fn in_use_export_withdrawn(
         &self,
         importers: &BTreeMap<String, Vec<ImportingStack>>,
-    ) -> Option<(String, String)> {
+    ) -> Option<(WithdrawnExport, String, String)> {
         let deployment = self.pending_deployment.as_ref()?;
         self.in_use_export_withdrawn_by(&published(&deployment.outputs), importers)
     }
@@ -252,10 +258,11 @@ impl StoredStack {
         &self,
         deploying: &BTreeMap<String, String>,
         importers: &BTreeMap<String, Vec<ImportingStack>>,
-    ) -> Option<(String, String)> {
+    ) -> Option<(WithdrawnExport, String, String)> {
         let in_force = published(&self.outputs);
         for (export_name, value) in &in_force {
-            if deploying.get(export_name) == Some(value) {
+            let deployed = deploying.get(export_name);
+            if deployed == Some(value) {
                 continue;
             }
             let Some(holders) = importers.get(export_name) else {
@@ -265,7 +272,14 @@ impl StoredStack {
                 .iter()
                 .find(|importer| importer.stack_id != self.stack_id);
             if let Some(importer) = importer {
-                return Some((export_name.clone(), importer.stack_name.clone()));
+                // What would have happened to the export itself, which is what the
+                // cancellation is worded about: a name this revision does not publish is
+                // gone, and one it publishes with another value is changed.
+                let withdrawn = match deployed {
+                    None => WithdrawnExport::Deleted,
+                    Some(_) => WithdrawnExport::Updated,
+                };
+                return Some((withdrawn, export_name.clone(), importer.stack_name.clone()));
             }
         }
         None
@@ -353,12 +367,8 @@ impl StoredStack {
             .or_else(|| self.conflicting_export_by(deploying, publishers))
             .or_else(|| {
                 self.in_use_export_withdrawn_by(deploying, importers).map(
-                    |(export_name, importing_stack_name)| {
-                        canceled_reason(
-                            CanceledOperation::Update,
-                            &export_name,
-                            &importing_stack_name,
-                        )
+                    |(withdrawn, export_name, importing_stack_name)| {
+                        canceled_reason(withdrawn, &export_name, &importing_stack_name)
                     },
                 )
             })

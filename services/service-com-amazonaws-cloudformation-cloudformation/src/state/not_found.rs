@@ -221,12 +221,15 @@ pub fn validate_template_sources(
 /// the reference every importing stack resolved — so CloudFormation cancels the deletion
 /// and the stack says so, naming both halves of the reference, taken from the stack being
 /// deleted and from this store's index, never from any one recorded run.
+///
+/// A deletion withdraws every export the stack publishes, so what it would have done to the
+/// export is delete it ([`exports::WithdrawnExport`]).
 pub fn export_in_use_delete_canceled_reason(
     export_name: &str,
     importing_stack_name: &str,
 ) -> String {
     exports::canceled_reason(
-        exports::CanceledOperation::Delete,
+        exports::WithdrawnExport::Deleted,
         export_name,
         importing_stack_name,
     )
