@@ -556,11 +556,29 @@ async fn a_stopped_runs_log_streams_are_held_reported_and_deletable_by_cloudwatc
                 );
             }
         } else {
-            assert!(
-                location.is_none() || location == Some(&Value::Null),
-                "case {case:?}: a run that publishes no log reports no logLocation, got \
-                 {location:?}"
+            // A run whose logging is off writes nothing, so the enumeration above found NO
+            // stream of its own — and nothing of its WORK is addressed either: no engine
+            // account of it and no manifest — "might end without a value, for example, when
+            // its log level is OFF" (`RunLogLocation$manifestLogStream`). Its own event log is
+            // still reported as the address it would be written at, which is the address every
+            // run carries whatever its level leaves in it.
+            let location = location.unwrap_or_else(|| {
+                panic!("case {case:?}: expected a logLocation, got {settled:?}")
+            });
+            let reported = location.get("runLogStream").and_then(Value::as_str);
+            let arn = stream_arn(&run_stream);
+            assert_eq!(
+                reported,
+                Some(arn.as_str()),
+                "case {case:?}: expected runLogStream to be {arn:?}, got {reported:?}"
             );
+            for member in ["engineLogStream", "manifestLogStream"] {
+                assert!(
+                    location.get(member).is_none_or(Value::is_null),
+                    "case {case:?}: a run that wrote no log addresses nothing of its work, \
+                     got {member} in {location:?}"
+                );
+            }
         }
 
         // The run's own stream carries the events of its steps, and each task's stream exactly

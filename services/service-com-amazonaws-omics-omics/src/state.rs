@@ -614,6 +614,29 @@ pub const DEFAULT_RUN_OUTPUT_URI_PREFIX_MODE: &str = "SERVICE_DEFINED";
 /// From that member's own documentation: "The default is `false`."
 pub const DEFAULT_RUN_REQUESTER_PAYS_ENABLED: bool = false;
 
+/// How a `WorkflowDigest` names the hash that produced it: the algorithm, then a colon,
+/// before the digest's lowercase hex.
+///
+/// The form the service reports a workflow's, a workflow version's and a run's `digest` in,
+/// so a client knows which hash to compute over the definition archive it uploaded before
+/// comparing the two. SHA-256 is the hash [`definition_digest`] computes.
+///
+/// The prefixed form is WIDER than the modelled `WorkflowDigest` length (1..64) admits, which
+/// a 64-character hex digest exactly fills: the recorded response carries the prefix, so the
+/// answer follows the recorded service rather than that bound. Dropping the prefix to fit it
+/// would leave a client unable to tell which hash to compute.
+pub const WORKFLOW_DIGEST_ALGORITHM_PREFIX: &str = "sha256:";
+
+/// The `NetworkingMode` a run uses when the request that started it named none.
+///
+/// From the member's own documentation, on `StartRun$networkingMode` and on
+/// `DefaultRunSetting$networkingMode` alike: "Optional configuration for run networking
+/// behavior. If not specified, this will default to RESTRICTED." So a run that named no mode
+/// still RUNS under one, which is the value every reader of the run reports for it.
+///
+/// Source: `smithy_query(query="shape",shape="NetworkingMode")` -> RESTRICTED | VPC.
+pub const DEFAULT_RUN_NETWORKING_MODE: &str = "RESTRICTED";
+
 /// Why `StartRun` refuses a request that carries both an inline parameters document and
 /// a parameters file URI.
 ///
@@ -1484,6 +1507,13 @@ pub struct Run {
     pub workflow_uuid: Option<String>,
     pub workflow_name: Option<String>,
     pub workflow_version_name: Option<String>,
+    /// The account that owns the workflow this run runs: the `workflowOwnerId` every reader
+    /// of the run reports. A workflow this emulator holds is this account's own, so a run of
+    /// it names this account.
+    pub workflow_owner_id: String,
+    /// The principal that started this run, as `startedBy` reports it: resolved by the call
+    /// that started the run, so a later read says who started it rather than who is reading.
+    pub started_by: String,
     pub networking_mode: Option<String>,
     pub scratch_storage_mode: Option<String>,
     /// The run this one re-ran, when `StartRun` named one.
@@ -2723,9 +2753,11 @@ pub fn fresh_uuid() -> String {
 /// The content digest of a workflow definition, or `None` when this emulator never saw
 /// the definition's content.
 ///
-/// SHA-256 over the ZIP archive the create carried, rendered as the 64 lowercase hex
-/// characters that exactly fill the modelled `WorkflowDigest` length (1..64) — the same
-/// value a client gets by digesting the archive it uploaded.
+/// SHA-256 over the ZIP archive the create carried, rendered the way a `WorkflowDigest`
+/// carries a digest: the ALGORITHM that produced it, then the lowercase hex of its bytes
+/// ([`WORKFLOW_DIGEST_ALGORITHM_PREFIX`]) — so a client reading the digest knows which hash
+/// to compute over the archive it uploaded before comparing, and the value a run reports can
+/// be matched against the workflow's own.
 ///
 /// A create that named only a `definitionUri` (or a `definitionRepository`) gets NO
 /// digest: this emulator serves no S3 object store and no code repository, so it never
@@ -2737,7 +2769,10 @@ pub fn fresh_uuid() -> String {
 pub fn definition_digest(definition_zip: Option<&[u8]>) -> Option<String> {
     use sha2::Digest;
     let zip = definition_zip?;
-    Some(hex::encode(sha2::Sha256::digest(zip)))
+    Some(format!(
+        "{WORKFLOW_DIGEST_ALGORITHM_PREFIX}{}",
+        hex::encode(sha2::Sha256::digest(zip))
+    ))
 }
 
 /// The checksum of one uploaded read set part: the content digest
@@ -2772,6 +2807,28 @@ pub fn read_set_part_checksum(payload: &[u8]) -> String {
 /// served from this account's own store.
 pub fn is_emulator_account(account_id: &str) -> bool {
     account_id == ::engine::emulator_account_id()
+}
+
+/// The account that owns every resource this emulator holds: the 12-digit account id each
+/// ARN it mints carries.
+///
+/// What a member naming the OWNER of a resource reports — `workflowOwnerId` on a run and on a
+/// batch's shared configuration — because a workflow this emulator holds is this account's
+/// own (see [`is_emulator_account`]). Inside the modelled `WorkflowOwnerId` pattern
+/// (`^[0-9]{12}$`).
+pub fn owner_account_id() -> String {
+    ::engine::emulator_account_id().to_string()
+}
+
+/// The principal a request speaks for, as a "who did this" member names it: the IAM user this
+/// emulator's published long-term credential belongs to
+/// (`service_common::caller_principal`), which is also the identity `sts:GetCallerIdentity`
+/// answers with here — so a client that reads its own identity and then reads a run it
+/// started matches the two.
+///
+/// What `GetRun$startedBy` reports, well inside the modelled `RunStartedBy` length (1..128).
+pub fn caller_principal() -> String {
+    ::service_common::caller_principal::ambient_user_arn()
 }
 
 /// The parameter names `parameters` carries that the workflow's `parameterTemplate` does

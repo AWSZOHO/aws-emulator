@@ -712,10 +712,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // inheritance that can never run. The slice that resolves workflow versions
             // for a run fills it.
             workflow_version_name: None,
-            networking_mode: input
-                .networking_mode
-                .clone()
-                .or_else(|| source.and_then(|run| run.networking_mode.clone())),
+            // The workflow a run here runs is this account's own (a `workflowOwnerId` naming
+            // another account is refused above), so the run reports this account as the
+            // workflow's owner.
+            workflow_owner_id: crate::state::owner_account_id(),
+            // Who started the run, resolved once by this call.
+            started_by: crate::state::caller_principal(),
+            // "If not specified, this will default to RESTRICTED": a run that named no mode,
+            // and did not inherit one from the run it duplicates, still runs under one, so the
+            // mode it will use is resolved here and reported by every reader of the run.
+            networking_mode: Some(
+                input
+                    .networking_mode
+                    .clone()
+                    .or_else(|| source.and_then(|run| run.networking_mode.clone()))
+                    .unwrap_or_else(|| crate::state::DEFAULT_RUN_NETWORKING_MODE.to_string()),
+            ),
             scratch_storage_mode: input
                 .scratch_storage_mode
                 .clone()

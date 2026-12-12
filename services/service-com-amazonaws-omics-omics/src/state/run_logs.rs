@@ -17,11 +17,15 @@
 //!
 //! WHEN it is published is the clock's, exactly as a completed run's output objects are
 //! ([`super::run_outputs`]): the group is owed from the moment a run that logs is accepted,
-//! the run's own stream from the instant the run started, and the rest from the instant the
-//! run stopped — each owed at that instant whether or not anybody called. The run's readers,
-//! and the calls that reclaim a run, make the writes the clock already made due before they
-//! report or remove the run, so nothing is published for work that has not happened and no
-//! stream is reported that CloudWatch Logs does not hold.
+//! the run's own stream from the instant the run was accepted, the records of its start from
+//! the instant the run started, and the rest from the instant the run stopped — each owed at
+//! that instant whether or not anybody called. The run's readers, and the calls that reclaim a
+//! run, make the writes the clock already made due before they report or remove the run, so
+//! nothing is published for work that has not happened. A run's `logLocation` names WHERE each
+//! of its logs lives ([`run_log_location`]): its own event log from the moment the run exists,
+//! and the engine's account of carrying it out and the manifest of what it came to once the
+//! run has run and stopped — so nothing of a run's work is addressed before that work
+//! happened.
 //!
 //! A run whose `logLevel` is [`RUN_LOG_LEVEL_OFF`] publishes NOTHING: the model's own
 //! `RunLogLocation$manifestLogStream` says a run "might end without a value, for example,
@@ -100,7 +104,10 @@ pub fn log_stream_arn(region: &str, stream_name: &str) -> String {
 pub struct RunLogs {
     /// Whether the log group this service publishes into is there.
     pub group_published: bool,
-    /// Whether the owner's own stream has been opened with the records of its start.
+    /// Whether the owner's own stream has been OPENED, with the record of the instant it was
+    /// accepted.
+    pub opened: bool,
+    /// Whether the records of the owner's START are there.
     pub started: bool,
     /// Whether everything a STOPPED run publishes is there: the rest of its own events, the
     /// engine's account, its tasks' streams and its manifest — and, for a batch, the records
@@ -108,26 +115,37 @@ pub struct RunLogs {
     pub settled: bool,
 }
 
-/// The `RunLogLocation` this run reports: the ARN of each stream that has been published for
-/// it, and `None` for a run that has none.
+/// The `RunLogLocation` this run reports: WHERE each of its logs lives in [`RUN_LOG_GROUP`].
 ///
-/// Only a published stream is named: a stream CloudWatch Logs does not hold yet is not a
-/// location a client could read, so it is omitted rather than predicted.
-pub fn run_log_location(run: &Run, region: &str) -> Option<crate::ops::types::RunLogLocation> {
-    if !run.logs.started {
-        return None;
-    }
-    Some(crate::ops::types::RunLogLocation {
+/// The location is an ADDRESS, not a statement that records are in it yet: a run's own event
+/// log is addressed from the moment the run exists — before any of its work has started, and
+/// whatever its `logLevel` leaves in it, including the [`RUN_LOG_LEVEL_OFF`] that leaves it
+/// empty — so a client reads the address once and follows that stream for the rest of the
+/// run's life. That is what the recorded service answers for a run nothing has written for
+/// yet; a stream nothing wrote to is one CloudWatch Logs does not hold, which is what a
+/// describe of it says.
+///
+/// What is addressed only once the work it is ABOUT has happened is the rest: the engine's
+/// account of carrying the run out, and the manifest of what the run and its tasks came to,
+/// are named once a run that RAN has stopped. A run a cancel stopped before it started has
+/// neither, and a run whose logging is off leaves no manifest — which the modelled
+/// `RunLogLocation$manifestLogStream` states from the other side: it "might end without a
+/// value, for example, when its log level is OFF".
+pub fn run_log_location(run: &Run, region: &str) -> crate::ops::types::RunLogLocation {
+    let of_the_work = ran(run) && run.logs.settled;
+    crate::ops::types::RunLogLocation {
         run_log_stream: Some(log_stream_arn(region, &run_log_stream_name(&run.id))),
-        engine_log_stream: run
-            .logs
-            .settled
+        engine_log_stream: of_the_work
             .then(|| log_stream_arn(region, &engine_log_stream_name(&run.id))),
-        manifest_log_stream: run
-            .logs
-            .settled
+        manifest_log_stream: of_the_work
             .then(|| log_stream_arn(region, &manifest_log_stream_name(&run.id, &run.uuid))),
-    })
+    }
+}
+
+/// Whether this run RAN: its work started, so the records of its start are among the ones its
+/// own stream carries. A run a cancel stopped before it started has none.
+fn ran(run: &Run) -> bool {
+    run.start_time_ms.is_some()
 }
 
 /// Whether this run publishes logs at all: every log level but [`RUN_LOG_LEVEL_OFF`] does.
@@ -148,9 +166,23 @@ struct Owed {
     /// `(stream name, records)` pairs, each record `(instant in epoch millis, text)`. Empty
     /// for an owner that owes only the GROUP.
     streams: Vec<(String, Vec<(i64, String)>)>,
-    /// Whether this publication is the one the start owes ([`RunLogs::started`]) or the one
-    /// the stop owes ([`RunLogs::settled`]).
-    settles: bool,
+    /// Which step of its owner's logging this publication completes ([`RunLogs`]).
+    step: Step,
+}
+
+/// Which step of an owner's own logging one publication completes, in the order the owner
+/// reaches them: a later step implies every earlier one, because its publication carries the
+/// records of each step not yet published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    /// Only the log group is owed.
+    Group,
+    /// The owner's own stream is opened with the record of the instant it was accepted.
+    Opened,
+    /// The records of the owner's start are published.
+    Started,
+    /// Everything a stopped owner publishes is published.
+    Settled,
 }
 
 /// Publish every run log the clock has already made due.
@@ -217,8 +249,9 @@ pub async fn deliver_due_run_logs<Eng: Send + Sync + 'static>(
         };
         logs.group_published = true;
         if !owed.streams.is_empty() {
-            logs.started = true;
-            logs.settled |= owed.settles;
+            logs.opened = true;
+            logs.started |= owed.step >= Step::Started;
+            logs.settled |= owed.step >= Step::Settled;
         }
     }
 }
@@ -226,8 +259,8 @@ pub async fn deliver_due_run_logs<Eng: Send + Sync + 'static>(
 /// What `run` owes now, or `None` when it owes nothing.
 ///
 /// At most one step is taken per call: a run that has already stopped by the time anything
-/// looks at it publishes its start and its stop together, because both records carry the
-/// instants they report and the stream holds them in that order either way.
+/// looks at it publishes every step together, because each record carries the instant it
+/// reports and the stream holds them in that order either way.
 fn owed_of_run(run: &Run) -> Option<Owed> {
     if !publishes_logs(run) {
         return None;
@@ -239,24 +272,54 @@ fn owed_of_run(run: &Run) -> Option<Owed> {
         return Some(Owed {
             owner: Owner::Run(run.id.clone()),
             streams: settled_streams(run, stopped_at_ms),
-            settles: true,
+            step: Step::Settled,
         });
     }
     if let Some(started_at_ms) = run.start_time_ms.filter(|_| !run.logs.started) {
+        let mut records = accepted_records(run, &run.logs);
+        records.extend(started_records(run, started_at_ms));
+        return Some(Owed {
+            owner: Owner::Run(run.id.clone()),
+            streams: vec![(run_log_stream_name(&run.id), records)],
+            step: Step::Started,
+        });
+    }
+    // The run's own stream is owed from the instant the run was ACCEPTED, not from the
+    // instant its work started: HealthOmics reports it in the run's `logLocation` while the
+    // run is still waiting to start, so the stream a client reads then is one that exists.
+    if !run.logs.opened {
         return Some(Owed {
             owner: Owner::Run(run.id.clone()),
             streams: vec![(
                 run_log_stream_name(&run.id),
-                started_records(run, started_at_ms),
+                accepted_records(run, &run.logs),
             )],
-            settles: false,
+            step: Step::Opened,
         });
     }
     (!run.logs.group_published).then(|| Owed {
         owner: Owner::Run(run.id.clone()),
         streams: Vec::new(),
-        settles: false,
+        step: Step::Group,
     })
+}
+
+/// The record the run's own stream is owed from the instant the run was ACCEPTED: that the
+/// run exists and in which status it is waiting. Empty once that record is published, so a
+/// later publication does not repeat it.
+fn accepted_records(run: &Run, published: &RunLogs) -> Vec<(i64, String)> {
+    if published.opened {
+        return Vec::new();
+    }
+    vec![(
+        run.creation_time_ms,
+        format!(
+            "Run {} of workflow {} entered status {}.",
+            run.id,
+            run.workflow_id,
+            super::RUN_STATUS_SEQUENCE[0]
+        ),
+    )]
 }
 
 /// What the run BATCH `batch` owes now, or `None` when it owes nothing.
@@ -278,20 +341,20 @@ fn owed_of_batch(batch: &super::RunBatch) -> Option<Owed> {
         return Some(Owed {
             owner: Owner::Batch(batch.id.clone()),
             streams: vec![(stream, records)],
-            settles: true,
+            step: Step::Settled,
         });
     }
     if batch.submitted_time_ms.is_some() && !batch.logs.started {
         return Some(Owed {
             owner: Owner::Batch(batch.id.clone()),
             streams: vec![(stream, batch_submission_records(batch))],
-            settles: false,
+            step: Step::Started,
         });
     }
     (!batch.logs.group_published).then(|| Owed {
         owner: Owner::Batch(batch.id.clone()),
         streams: Vec::new(),
-        settles: false,
+        step: Step::Group,
     })
 }
 
@@ -312,19 +375,23 @@ fn batch_submission_records(batch: &super::RunBatch) -> Vec<(i64, String)> {
     for entry in &batch.entries {
         records.push((
             at_ms,
-            match entry.run_id.as_deref() {
-                Some(run_id) => format!(
-                    "Run setting {} started run {} ({}).",
-                    entry.run_setting_id, run_id, entry.start_status
+            match (entry.run_id.as_deref(), entry.start_status.as_deref()) {
+                (Some(run_id), Some(status)) => format!(
+                    "Run setting {} started run {run_id} ({status}).",
+                    entry.run_setting_id
                 ),
-                None => format!(
-                    "Run setting {} started no run ({}): {}",
+                (_, Some(status)) => format!(
+                    "Run setting {} started no run ({status}): {}",
                     entry.run_setting_id,
-                    entry.start_status,
                     entry
                         .submission_failure_message
                         .as_deref()
                         .unwrap_or_default()
+                ),
+                // Nothing was ever submitted for this run setting.
+                (_, None) => format!(
+                    "Run setting {} was not submitted.",
+                    entry.run_setting_id
                 ),
             },
         ));
@@ -381,21 +448,25 @@ fn started_records(run: &Run, started_at_ms: i64) -> Vec<(i64, String)> {
     records
 }
 
-/// Every stream a STOPPED run publishes, with the records each one carries.
+/// Every stream a STOPPED run publishes, with the records each one carries: its own events,
+/// the engine's account of carrying it out, one stream per task that wrote output, and the
+/// manifest of what the run and its tasks came to.
 ///
 /// A stream with no record of its own — a task whose command wrote nothing — is not opened:
 /// there is nothing in it to read.
 fn settled_streams(run: &Run, stopped_at_ms: i64) -> Vec<(String, Vec<(i64, String)>)> {
+    // When the run's work ran: the instant its `RUNNING` step fell due, and the instant it was
+    // accepted for a run that never reached it.
     let started_at_ms = run.start_time_ms.unwrap_or(run.creation_time_ms);
     let mut streams = Vec::new();
 
-    // The run's OWN events: the start, when this publication carries it too, and then what
-    // each task and the run itself came to.
-    let mut events = if run.logs.started {
-        Vec::new()
-    } else {
-        started_records(run, started_at_ms)
-    };
+    // The run's OWN events: the records of the steps this publication carries too — that the
+    // run was accepted, and that it started, for a run that did — and then what each task and
+    // the run itself came to.
+    let mut events = accepted_records(run, &run.logs);
+    if ran(run) && !run.logs.started {
+        events.extend(started_records(run, started_at_ms));
+    }
     for task in run.execution.tasks.values() {
         events.push((
             stopped_at_ms,

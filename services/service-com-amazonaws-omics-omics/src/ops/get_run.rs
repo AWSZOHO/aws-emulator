@@ -353,10 +353,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // This emulator pulls no image — a task's command is performed in this process —
             // so the member is not reported.
             resource_digests: None,
-            // `startedBy` is the principal that started the run. The emulator verifies
-            // every signature but models no principal resolution for this service, so
-            // it reports none rather than a fabricated identity.
-            started_by: None,
+            // `startedBy` is the principal that started the run: the identity resolved by
+            // the call that started it (`crate::state::caller_principal`), so this read says
+            // who started the run and not who is reading it.
+            started_by: Some(run.started_by.clone()),
             creation_time: Some(crate::state::timestamp(run.creation_time_ms)),
             start_time: run.start_time_ms.map(crate::state::timestamp),
             stop_time: run.stop_time_ms.map(crate::state::timestamp),
@@ -365,18 +365,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             accelerators: run.accelerators.clone(),
             retention_mode: Some(run.retention_mode.clone()),
             failure_reason: run.failure_reason.clone(),
-            // `logLocation` names the CloudWatch log streams this run's logs are published
-            // in — the run's own, the engine's and the run manifest's — each reported only
-            // once the stream it names is one CloudWatch Logs really holds
+            // `logLocation` names WHERE this run's logs live in the CloudWatch log group this
+            // service publishes them in — its own event log from the moment the run exists,
+            // and the engine's account and the run manifest once the run has run and stopped
             // (`crate::state::run_log_location`).
-            log_location: crate::state::run_log_location(run, &region),
+            log_location: Some(crate::state::run_log_location(run, &region)),
             uuid: Some(run.uuid.clone()),
             run_output_uri: Some(run.run_output_uri.clone()),
             storage_type: Some(run.storage_type.clone()),
-            // Cross-account workflow sharing is its own slice (`CreateShare` is still a
-            // 501), so every workflow a run here uses is owned by this account and the
-            // member is left unset, as it is for a run on an own workflow.
-            workflow_owner_id: None,
+            // The account that owns the workflow this run runs. Every workflow this emulator
+            // holds is this account's own — a `StartRun` naming another account's
+            // `workflowOwnerId` resolves no workflow — so the run names the account the
+            // workflow it runs belongs to.
+            workflow_owner_id: Some(run.workflow_owner_id.clone()),
             workflow_version_name: run.workflow_version_name.clone(),
             workflow_uuid: run.workflow_uuid.clone(),
             networking_mode: run.networking_mode.clone(),

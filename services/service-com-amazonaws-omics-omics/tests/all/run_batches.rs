@@ -10,8 +10,8 @@
 //!
 //! The rule under test: a run batch is a PERSISTED resource that STARTS RUNS. `StartRunBatch`
 //! resolves the shared configuration against the stores that hold the resources it names (an
-//! unresolvable one is the modelled 404), answers in the modelled `CREATING`, and the clock
-//! then walks the batch through `PENDING` and `SUBMITTING` into `INPROGRESS`, submitting the
+//! unresolvable one is the modelled 404), answers in `PENDING`, and the clock
+//! then walks the batch through `SUBMITTING` into `INPROGRESS`, submitting the
 //! runs the request listed into the ONE run store every run operation reads — so every run a
 //! batch reports as started is a run `GetRun`, `ListRuns` and `CancelRun` serve, and every
 //! count `GetBatch` reports is read off those records. A repeated `requestId` names the batch
@@ -67,9 +67,10 @@ pub(crate) const TERMINAL_BATCH_STATUSES: &[&str] = &[
     "RUNS_DELETED",
 ];
 
-/// The `BatchStatus` a start answers with: "Returns CREATING while the batch is being
-/// initialized."
-const CREATING: &str = "CREATING";
+/// The `BatchStatus` a start answers with: the batch is taken, and the cancel of it the
+/// operation documents for this state is admitted from here on ("Cancel is only allowed on
+/// batches in PENDING, SUBMITTING, or INPROGRESS state").
+const PENDING: &str = "PENDING";
 
 /// The `BatchStatus` a batch holds once every run it planned has been submitted.
 const INPROGRESS: &str = "INPROGRESS";
@@ -341,7 +342,7 @@ async fn a_started_batch_and_the_runs_it_submits_read_back_from_state() {
             &batch_id,
         );
         assert_uuid(case, &member(&response, "uuid").unwrap_or_default());
-        assert_members(case, "StartRunBatch", &json!({ "status": CREATING }), &response);
+        assert_members(case, "StartRunBatch", &json!({ "status": PENDING }), &response);
         let expected_tags = batch_extra.get("tags").cloned();
         match &expected_tags {
             Some(tags) => assert_members(

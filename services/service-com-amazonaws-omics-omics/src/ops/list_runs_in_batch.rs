@@ -147,14 +147,15 @@ fn decode_page_token(token: &str) -> Result<u64, ListRunsInBatchError> {
 
 /// One run of the batch as this listing's item: every member `RunBatchListItem` models, read
 /// from the batch's own entry for that run, so an item and the batch's submission summary
-/// cannot disagree about what became of it.
+/// cannot disagree about what became of it. An entry no submission was ever made for reports
+/// no `SubmissionStatus`, exactly as a run still only [`planned`] does.
 fn reported(entry: &crate::state::BatchRunEntry) -> RunBatchListItem {
     RunBatchListItem {
         run_setting_id: Some(entry.run_setting_id.clone()),
         run_id: entry.run_id.clone(),
         run_internal_uuid: entry.run_uuid.clone(),
         run_arn: entry.run_arn.clone(),
-        submission_status: Some(entry.submission_status().to_string()),
+        submission_status: entry.submission_status().map(str::to_string),
         submission_failure_reason: entry.submission_failure_reason.clone(),
         submission_failure_message: entry.submission_failure_message.clone(),
     }

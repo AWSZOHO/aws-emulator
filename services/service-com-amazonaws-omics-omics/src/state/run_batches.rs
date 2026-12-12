@@ -9,8 +9,7 @@
 //! so the start and every later call answer from the one record.
 //!
 //! A batch is also what STARTS runs: `StartRunBatch` "validates common fields synchronously
-//! and returns immediately with a batch ID and status CREATING. The batch transitions to
-//! PENDING once initial setup completes. Runs are then submitted gradually and
+//! and returns immediately with a batch ID" and "Runs are then submitted gradually and
 //! asynchronously". So the runs a batch will start are PLANNED when the start answers
 //! ([`RunBatch::plan`]) and SUBMITTED — inserted into the one run store every run operation
 //! reads — when the clock makes that submission due, after which `GetRun`, `ListRuns` and
@@ -30,12 +29,21 @@ pub const BATCH_ARN_RESOURCE_PREFIX: &str = "runBatch/";
 /// range under this slice's caps.
 pub const BATCH_ID_OFFSET: u64 = 100_000;
 
-/// The `BatchStatus` a batch carries from the moment `StartRunBatch` answers: "Returns
-/// CREATING while the batch is being initialized."
+/// The modelled `BatchStatus` of a batch whose initial setup has not completed yet.
+///
+/// No batch of this emulator holds it, so nothing here reads this constant: `StartRunBatch`
+/// resolves the shared configuration and plans every run of the batch before it answers, so
+/// the setup "the batch transitions to PENDING once initial setup completes" speaks of is
+/// already complete when the start's 201 is written — which is why a newly submitted batch is
+/// answered and stored in [`BATCH_STATUS_PENDING`], the status the service reports for a batch
+/// it has just taken. It is declared beside the rest of the enum so a reader of this slice
+/// sees the whole `BatchStatus` vocabulary and which of it this emulator's batches walk.
 pub const BATCH_STATUS_CREATING: &str = "CREATING";
 
-/// The `BatchStatus` the clock owes a `CREATING` batch: "The batch transitions to PENDING
-/// once initial setup completes."
+/// The `BatchStatus` a batch carries from the moment `StartRunBatch` answers, and the first
+/// entry of [`BATCH_STATUS_SEQUENCE`]: the batch is taken and its runs are about to be
+/// submitted, which is also the first state `CancelRunBatch` admits ("Cancel is only allowed
+/// on batches in PENDING, SUBMITTING, or INPROGRESS state").
 pub const BATCH_STATUS_PENDING: &str = "PENDING";
 
 /// The `BatchStatus` a batch carries while its runs are being submitted, from the modelled
@@ -79,7 +87,6 @@ pub const BATCH_STATUS_RUNS_DELETE_FAILED: &str = "RUNS_DELETE_FAILED";
 /// rather than by a span: a batch rests in [`BATCH_STATUS_PROCESSED`] once every run it
 /// submitted has stopped.
 pub const BATCH_STATUS_SEQUENCE: &[&str] = &[
-    BATCH_STATUS_CREATING,
     BATCH_STATUS_PENDING,
     BATCH_STATUS_SUBMITTING,
     BATCH_STATUS_INPROGRESS,
@@ -102,10 +109,9 @@ pub const TERMINAL_BATCH_STATUSES: &[&str] = &[
 /// The `BatchStatus` values `CancelRunBatch` admits.
 ///
 /// From that operation's own documentation: "Cancel is only allowed on batches in PENDING,
-/// SUBMITTING, or INPROGRESS state." A batch still being set up has nothing submitted to
-/// stop yet, one already winding down has a cancel in flight ("Only one cancel or delete
-/// operation per batch is allowed at a time") and a settled one has stopped, so each of
-/// those is refused with [`batch_not_cancellable_message`].
+/// SUBMITTING, or INPROGRESS state." A batch already winding down has a cancel in flight
+/// ("Only one cancel or delete operation per batch is allowed at a time") and a settled one
+/// has stopped, so each of those is refused with [`batch_not_cancellable_message`].
 pub const CANCELLABLE_BATCH_STATUSES: &[&str] = &[
     BATCH_STATUS_PENDING,
     BATCH_STATUS_SUBMITTING,
@@ -249,14 +255,17 @@ pub struct BatchRunEntry {
     pub run_uuid: Option<String>,
     pub run_arn: Option<String>,
     /// How the START submission went: [`SUBMISSION_STATUS_SUCCESS`] or
-    /// [`SUBMISSION_STATUS_FAILED`].
-    pub start_status: String,
-    /// How the CANCEL submission went, once a cancel reached this entry. Kept beside the
-    /// start outcome rather than replacing it, so a cancelled batch still reports how many
-    /// of its runs it had managed to start.
+    /// [`SUBMISSION_STATUS_FAILED`] — and `None` for a run setting the batch never submitted
+    /// a start for, because a cancel closed the batch before its submission fell due. No
+    /// submission was made for it, so it is counted in no submission count.
+    pub start_status: Option<String>,
+    /// How the CANCEL submission went, once a cancel reached this entry. Kept BESIDE the
+    /// start outcome rather than replacing it, so the record still says whether the run was
+    /// started at all, while the submission this entry REPORTS is the later one
+    /// ([`Self::submission_status`]).
     pub cancel_status: Option<String>,
-    /// How the DELETE submission went, once a runs-delete reached this entry. Kept beside
-    /// the earlier outcomes for the same reason.
+    /// How the DELETE submission went, once a runs-delete reached this entry. Kept beside the
+    /// earlier outcomes for the same reason.
     pub delete_status: Option<String>,
     pub submission_failure_reason: Option<String>,
     pub submission_failure_message: Option<String>,
@@ -270,7 +279,7 @@ impl BatchRunEntry {
             run_id: Some(run.id.clone()),
             run_uuid: Some(run.uuid.clone()),
             run_arn: Some(run.arn.clone()),
-            start_status: SUBMISSION_STATUS_SUCCESS.to_string(),
+            start_status: Some(SUBMISSION_STATUS_SUCCESS.to_string()),
             cancel_status: None,
             delete_status: None,
             submission_failure_reason: None,
@@ -286,7 +295,7 @@ impl BatchRunEntry {
             run_id: None,
             run_uuid: None,
             run_arn: None,
-            start_status: SUBMISSION_STATUS_FAILED.to_string(),
+            start_status: Some(SUBMISSION_STATUS_FAILED.to_string()),
             cancel_status: None,
             delete_status: None,
             submission_failure_reason: Some(reason.to_string()),
@@ -294,19 +303,31 @@ impl BatchRunEntry {
         }
     }
 
+    /// The entry of a run setting the batch NEVER submitted anything for: a cancel closed the
+    /// batch while that run was still only planned, so no start was submitted for it, no run
+    /// was created and no cancel was submitted either.
+    pub fn not_submitted(run_setting_id: String) -> Self {
+        Self {
+            run_setting_id,
+            run_id: None,
+            run_uuid: None,
+            run_arn: None,
+            start_status: None,
+            cancel_status: None,
+            delete_status: None,
+            submission_failure_reason: None,
+            submission_failure_message: None,
+        }
+    }
+
     /// The `SubmissionStatus` this entry reports: the LAST submission that reached it — the
     /// delete outcome once a runs-delete reached it, else the cancel outcome, else the start
-    /// outcome.
-    pub fn submission_status(&self) -> &str {
+    /// outcome — and `None` for an entry no submission was ever made for.
+    pub fn submission_status(&self) -> Option<&str> {
         self.delete_status
             .as_deref()
             .or(self.cancel_status.as_deref())
-            .unwrap_or(&self.start_status)
-    }
-
-    /// Whether this entry's run was started.
-    pub fn started_ok(&self) -> bool {
-        self.start_status == SUBMISSION_STATUS_SUCCESS
+            .or(self.start_status.as_deref())
     }
 }
 
@@ -395,10 +416,17 @@ impl RunBatch {
 
     /// The submissions this batch has made, as `GetBatch` reports them.
     ///
-    /// Every count is read off the entries and the plan, so the summary is what the batch
-    /// really did: the runs it started, the ones it could not start, the ones it has not
-    /// submitted yet, and the cancels and run deletes its own cancel and runs-delete carried
-    /// out. A kind of submission nothing has made yet is reported by neither of its counts.
+    /// One submission per run setting the batch has acted on, counted under the status that
+    /// submission HOLDS — the same `SubmissionStatus` `ListRunsInBatch` reports for it, which
+    /// is the last submission made for that run ([`BatchRunEntry::submission_status`]). So a
+    /// run the batch started counts as a successful start until its own cancel or delete is
+    /// submitted, after which it counts under that submission instead: the summary says what
+    /// the batch's submissions ARE, not how many it has ever made, and the counts of one batch
+    /// therefore add up with its pending ones to the runs it was asked for.
+    ///
+    /// EVERY count is reported, and a status none of this batch's submissions holds is
+    /// reported as zero rather than left out. A run setting the batch never submitted anything
+    /// for is counted in no count at all.
     pub fn submission_summary(&self) -> SubmissionSummary {
         let mut summary = SubmissionSummary {
             successful_start_submission_count: Some(0),
@@ -406,50 +434,32 @@ impl RunBatch {
             pending_start_submission_count: Some(count_of(self.plan.len())),
             successful_cancel_submission_count: Some(0),
             failed_cancel_submission_count: Some(0),
-            successful_delete_submission_count: None,
-            failed_delete_submission_count: None,
+            successful_delete_submission_count: Some(0),
+            failed_delete_submission_count: Some(0),
         };
         for entry in &self.entries {
-            let started = if entry.started_ok() {
-                &mut summary.successful_start_submission_count
-            } else {
-                &mut summary.failed_start_submission_count
-            };
-            *started = Some(started.unwrap_or(0).saturating_add(1));
-            let cancelled = match entry.cancel_status.as_deref() {
+            let counted = match entry.submission_status() {
+                Some(SUBMISSION_STATUS_SUCCESS) => {
+                    &mut summary.successful_start_submission_count
+                }
+                Some(SUBMISSION_STATUS_FAILED) => &mut summary.failed_start_submission_count,
                 Some(SUBMISSION_STATUS_CANCEL_SUCCESS) => {
-                    Some(&mut summary.successful_cancel_submission_count)
+                    &mut summary.successful_cancel_submission_count
                 }
                 Some(SUBMISSION_STATUS_CANCEL_FAILED) => {
-                    Some(&mut summary.failed_cancel_submission_count)
+                    &mut summary.failed_cancel_submission_count
                 }
-                _ => None,
-            };
-            if let Some(cancelled) = cancelled {
-                *cancelled = Some(cancelled.unwrap_or(0).saturating_add(1));
-            }
-            let deleted = match entry.delete_status.as_deref() {
                 Some(SUBMISSION_STATUS_DELETE_SUCCESS) => {
-                    Some(&mut summary.successful_delete_submission_count)
+                    &mut summary.successful_delete_submission_count
                 }
                 Some(SUBMISSION_STATUS_DELETE_FAILED) => {
-                    Some(&mut summary.failed_delete_submission_count)
+                    &mut summary.failed_delete_submission_count
                 }
-                _ => None,
+                // No submission was ever made for this run setting, so it is in none of the
+                // counts; and a status outside the modelled enum is reported by none of them.
+                _ => continue,
             };
-            if let Some(deleted) = deleted {
-                *deleted = Some(deleted.unwrap_or(0).saturating_add(1));
-            }
-        }
-        // Both DELETE counts are reported from the moment a runs-delete has reached this
-        // batch, the way the start and cancel counts are reported from the start: a count of
-        // zero is what the batch did, while no count at all says nothing has submitted a
-        // delete of its runs yet.
-        if self.entries.iter().any(|e| e.delete_status.is_some()) {
-            summary.successful_delete_submission_count =
-                Some(summary.successful_delete_submission_count.unwrap_or(0));
-            summary.failed_delete_submission_count =
-                Some(summary.failed_delete_submission_count.unwrap_or(0));
+            *counted = Some(counted.unwrap_or(0).saturating_add(1));
         }
         summary
     }
@@ -458,6 +468,21 @@ impl RunBatch {
 /// A collection's size as the modelled `Integer` count members carry it.
 fn count_of(size: usize) -> i32 {
     i32::try_from(size).unwrap_or(i32::MAX)
+}
+
+/// A `RunSummary` with every count at zero: the summary of a batch none of whose runs is in
+/// any state yet, which is the summary `GetBatch` reports before anything has been submitted.
+fn zeroed_run_summary() -> RunSummary {
+    RunSummary {
+        pending_run_count: Some(0),
+        starting_run_count: Some(0),
+        running_run_count: Some(0),
+        stopping_run_count: Some(0),
+        completed_run_count: Some(0),
+        deleted_run_count: Some(0),
+        failed_run_count: Some(0),
+        cancelled_run_count: Some(0),
+    }
 }
 
 /// The ARN of the run batch `id` in `region`.
@@ -534,20 +559,15 @@ impl ComAmazonawsOmicsOmicsState {
                     .to_string(),
                 );
             }
-            // A run the batch had not submitted yet is never started: its submission is what
-            // the cancel stopped, so the entry names no run and reports the cancel it took.
+            // A run the batch had not submitted yet is never started, and nothing was ever
+            // submitted for it: the cancel stopped its SUBMISSION, so the entry names no run
+            // and reports no submission outcome at all — a start that was never made is
+            // neither a successful nor a failed start, and no cancel was submitted for a run
+            // that does not exist.
             for planned in std::mem::take(&mut batch.plan) {
-                batch.entries.push(BatchRunEntry {
-                    run_setting_id: planned.run_setting_id,
-                    run_id: None,
-                    run_uuid: None,
-                    run_arn: None,
-                    start_status: SUBMISSION_STATUS_FAILED.to_string(),
-                    cancel_status: Some(SUBMISSION_STATUS_CANCEL_SUCCESS.to_string()),
-                    delete_status: None,
-                    submission_failure_reason: None,
-                    submission_failure_message: None,
-                });
+                batch
+                    .entries
+                    .push(BatchRunEntry::not_submitted(planned.run_setting_id));
             }
             batch.status = BATCH_STATUS_STOPPING.to_string();
             batch.arm(now_ms);
@@ -607,10 +627,14 @@ impl ComAmazonawsOmicsOmicsState {
     ///
     /// Every count comes from the RUN STORE: a batch reports a run under the status that run's
     /// own reader reports, and a run whose record a delete has taken away is counted as
-    /// deleted. An entry whose start submission failed started no run, so it is counted in no
-    /// run status.
+    /// deleted. An entry whose start submission failed, or that was never submitted, started
+    /// no run, so it is counted in no run status.
+    ///
+    /// EVERY count is reported, and a status none of the batch's runs is in is reported as
+    /// zero rather than left out: the member says how many of the batch's runs are in that
+    /// status, and the answer for a batch with none there is none of them.
     pub fn batch_run_summary(&self, batch: &RunBatch) -> RunSummary {
-        let mut summary = RunSummary::default();
+        let mut summary = zeroed_run_summary();
         let bump = |member: &mut Option<i32>| {
             *member = Some(member.unwrap_or(0).saturating_add(1));
         };
@@ -664,21 +688,17 @@ impl ComAmazonawsOmicsOmicsState {
     fn advance_run_batch(&mut self, batch: &mut RunBatch, now_ms: i64) {
         while let Some(due) = batch.status_due_at_ms.filter(|due| *due <= now_ms) {
             match batch.status.as_str() {
-                BATCH_STATUS_CREATING => {
+                BATCH_STATUS_PENDING => {
                     // A batch whose setup did not succeed was holding that reason until the
-                    // step it was owed fell due; every other batch finishes being set up.
+                    // step it was owed fell due; every other batch goes on to submit its runs.
                     if batch.failure_reason.is_some() {
                         batch.status = BATCH_STATUS_FAILED.to_string();
                         batch.failed_time_ms = Some(due);
                         batch.status_due_at_ms = None;
                     } else {
-                        batch.status = BATCH_STATUS_PENDING.to_string();
+                        batch.status = BATCH_STATUS_SUBMITTING.to_string();
                         batch.arm(due);
                     }
-                }
-                BATCH_STATUS_PENDING => {
-                    batch.status = BATCH_STATUS_SUBMITTING.to_string();
-                    batch.arm(due);
                 }
                 BATCH_STATUS_SUBMITTING => {
                     self.submit_batch_runs(batch, due, now_ms);

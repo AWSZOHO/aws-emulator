@@ -11,9 +11,10 @@
 //! goes on to submit are the ones the latest call under that token listed, until it has
 //! submitted a run — after which it is what it is and a repeated call changes nothing.
 //!
-//! The batch is answered in the modelled `CREATING`, as its own documentation states, and
-//! the clock then walks it through `PENDING` and `SUBMITTING`: the runs the request listed
-//! are SUBMITTED into the one run store every run operation reads, so what the batch reports
+//! The batch is answered in `PENDING`: the runs it will submit are planned by this call, so
+//! the initial setup its documentation speaks of is complete when the start answers, and the
+//! clock then walks it through `SUBMITTING`. The runs the request listed are SUBMITTED into
+//! the one run store every run operation reads, so what the batch reports
 //! as started is a run `GetRun`, `ListRuns` and `CancelRun` serve. Each run's work is carried
 //! out here, the same way `StartRun` carries one out, so the run a batch submits reaches the
 //! terminal status its own performance establishes.
@@ -487,6 +488,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // did not specify one.
             let output_uri_prefix_mode =
                 crate::state::DEFAULT_RUN_OUTPUT_URI_PREFIX_MODE.to_string();
+            // "If not specified, this will default to RESTRICTED": the runs of a batch that
+            // named no networking mode still run under one, and so does the configuration the
+            // batch reports as shared.
+            let networking_mode = default
+                .networking_mode
+                .clone()
+                .unwrap_or_else(|| crate::state::DEFAULT_RUN_NETWORKING_MODE.to_string());
+            // "The default is false": likewise resolved once, so the flag the batch reports
+            // and the flag its runs were started with are one value.
+            let requester_pays_enabled = default
+                .requester_pays_enabled
+                .unwrap_or(crate::state::DEFAULT_RUN_REQUESTER_PAYS_ENABLED);
+            // The workflow every run of the batch runs is this account's own, so the shared
+            // configuration names this account as its owner.
+            let workflow_owner_id = crate::state::owner_account_id();
+            // Who submitted the batch, and so who started each run it submits.
+            let started_by = crate::state::caller_principal();
 
             // The batch's identity and the metadata it was created with: the record the
             // token already names, or freshly minted values for a token this service has not
@@ -541,8 +559,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 .clone()
                                 .map(|tags| tags.into_iter().collect())
                                 .unwrap_or_default(),
-                            // "Returns CREATING while the batch is being initialized."
-                            crate::state::BATCH_STATUS_CREATING.to_string(),
+                            // The runs the batch will submit are planned by this call, so
+                            // the setup "the batch transitions to PENDING once initial setup
+                            // completes" speaks of is complete when this start answers: the
+                            // batch is taken in `PENDING`, which is also the first state a
+                            // cancel of it is admitted in.
+                            crate::state::BATCH_STATUS_PENDING.to_string(),
                             now_ms,
                             // Armed below, once the runs this batch is to submit have been
                             // carried out.
@@ -604,7 +626,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     workflow_name: workflow_name.clone(),
                     // Refused above, so no run planned here can carry one.
                     workflow_version_name: None,
-                    networking_mode: default.networking_mode.clone(),
+                    // Every workflow this emulator holds is this account's own (a
+                    // `workflowOwnerId` naming another account is refused above), so each run
+                    // of the batch names this account as its workflow's owner.
+                    workflow_owner_id: crate::state::owner_account_id(),
+                    // Who started the runs: the principal that submitted the batch.
+                    started_by: started_by.clone(),
+                    networking_mode: Some(networking_mode.clone()),
                     scratch_storage_mode: default.scratch_storage_mode.clone(),
                     source_run_id: None,
                     role_arn: default.role_arn.clone(),
@@ -632,9 +660,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     output_uri,
                     run_output_uri,
                     output_uri_prefix_mode: output_uri_prefix_mode.clone(),
-                    requester_pays_enabled: default
-                        .requester_pays_enabled
-                        .unwrap_or(crate::state::DEFAULT_RUN_REQUESTER_PAYS_ENABLED),
+                    requester_pays_enabled,
                     log_level: default.log_level.clone(),
                     retention_mode: retention_mode.clone(),
                     accelerators: accelerators.clone(),
@@ -684,6 +710,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             default_run_setting.storage_type = Some(storage_type.clone());
             default_run_setting.storage_capacity = storage_capacity;
             default_run_setting.retention_mode = Some(retention_mode.clone());
+            default_run_setting.networking_mode = Some(networking_mode.clone());
+            default_run_setting.requester_pays_enabled = Some(requester_pays_enabled);
+            default_run_setting.workflow_owner_id = Some(workflow_owner_id);
 
             let batch = crate::state::RunBatch {
                 id: id.clone(),
@@ -792,7 +821,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         planned.run.execution = execution;
                     }
                 }
-                if batch.status == crate::state::BATCH_STATUS_CREATING
+                if batch.status == crate::state::BATCH_STATUS_PENDING
                     && batch.status_due_at_ms.is_none()
                 {
                     batch.arm(settled_at_ms);

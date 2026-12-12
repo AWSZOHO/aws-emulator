@@ -243,9 +243,11 @@ pub(crate) fn assert_uuid(case: &str, uuid: &str) {
     }
 }
 
-/// The hex SHA-256 of `bytes`: the digest a workflow's definition must report.
+/// The digest a workflow's definition must report: the algorithm that produced it, then the
+/// lowercase hex of the SHA-256 of `bytes` — the form a `WorkflowDigest` carries, which tells
+/// a client which hash to compute over the archive it uploaded before comparing.
 pub(crate) fn expected_digest(bytes: &[u8]) -> String {
-    hex::encode(sha2::Sha256::digest(bytes))
+    format!("sha256:{}", hex::encode(sha2::Sha256::digest(bytes)))
 }
 
 /// Assert `member` is present and is a date-time timestamp, and answer the instant it
@@ -1508,12 +1510,18 @@ async fn a_started_run_reads_back_from_state() {
             &body,
         );
         assert_timestamp(run.case, "creationTime", &body);
-        // Nothing executed, so nothing claims to have: no engine version, no log
-        // location, no resource digests.
+        // Nothing executed, so nothing claims to have: no engine version, no resource
+        // digests, and no address for logs of work that has not happened — only the run's own
+        // event log, which every run carries from the moment it exists.
+        assert_absent(run.case, &["engineVersion", "resourceDigests"], &body);
+        let location = body
+            .get("logLocation")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {:?}: expected a logLocation, got {body:?}", run.case));
         assert_absent(
             run.case,
-            &["engineVersion", "logLocation", "resourceDigests"],
-            &body,
+            &["engineLogStream", "manifestLogStream"],
+            &location,
         );
     }
 }
@@ -2001,12 +2009,24 @@ async fn a_run_advances_through_its_statuses_on_the_clock() {
     }
 
     // Nothing was carried out for this run, so nothing claims to have been: no engine
-    // version, no log streams, no image digests, even once it has reached its terminal
-    // status.
+    // version and no image digests. Its logs are addressed the way every run's are: its own
+    // event log, and nothing of work no engine account or manifest exists for.
+    assert_absent("clock run", &["engineVersion", "resourceDigests"], &again);
+    let location = again
+        .get("logLocation")
+        .cloned()
+        .unwrap_or_else(|| panic!("case \"clock run\": expected a logLocation, got {again:?}"));
+    assert!(
+        location
+            .get("runLogStream")
+            .and_then(Value::as_str)
+            .is_some_and(|stream| stream.ends_with(&format!(":log-stream:run/{id}"))),
+        "case \"clock run\": expected the run's own event log to be addressed, got {location:?}"
+    );
     assert_absent(
         "clock run",
-        &["engineVersion", "logLocation", "resourceDigests"],
-        &again,
+        &["engineLogStream", "manifestLogStream"],
+        &location,
     );
 }
 

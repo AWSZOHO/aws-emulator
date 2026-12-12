@@ -14,12 +14,15 @@
 //! of being served as a member no client's model knows.
 //!
 //! RULE 2 — a member naming a resource another service owns is reported only when that
-//! resource exists. A run's `logLocation` names the CloudWatch Logs streams the run wrote
-//! and a task's `logStream` the one its command wrote; this emulator performs a task's
-//! command in its own process and creates no log group, stream or run manifest, so NONE of
-//! the streams `RunLogLocation` declares is reported — at any log level, in any terminal
-//! status — rather than a well-formed ARN that resolves to nothing. The stream members are
-//! read off the model too, so a stream a refresh adds is covered without editing a list.
+//! resource exists. A run's `logLocation` names the CloudWatch Logs streams the run's logs
+//! live in and a task's `logStream` the one its command wrote. The run's OWN event log is
+//! addressed from the moment the run exists, whatever its log level leaves in it; everything
+//! else there is a log of WORK — the engine's account of carrying the run out, the run
+//! manifest, a task's own stream — and NONE of those is reported unless this emulator really
+//! published it, rather than a well-formed ARN that resolves to nothing. No CloudWatch Logs is
+//! mounted beside this service here, so nothing is published at all and no log of work is
+//! named at any log level, in any terminal status. The stream members are read off the model,
+//! so a stream a refresh adds is covered without editing a list.
 //!
 //! The rows differ along what the two rules generalise over: the read (`GetRun`,
 //! `ListRuns`, `GetRunTask`, `ListRunTasks`) and so the output shape, the run's log level
@@ -52,9 +55,10 @@ const RUN_LIST_ITEM: &str = "RunListItem";
 const GET_RUN_TASK: &str = "GetRunTaskResponse";
 const TASK_LIST_ITEM: &str = "TaskListItem";
 
-/// The member of a run report that names the run's log streams, and the member of a task
-/// report that names the task's.
+/// The member of a run report that names the run's log streams, the one of those streams that
+/// is the run's OWN event log, and the member of a task report that names the task's stream.
 const RUN_LOG_LOCATION_MEMBER: &str = "logLocation";
+const RUN_OWN_LOG_STREAM_MEMBER: &str = "runLogStream";
 const TASK_LOG_STREAM_MEMBER: &str = "logStream";
 
 /// One document a read answered, and the model shape it must agree with.
@@ -292,8 +296,8 @@ async fn every_member_a_run_read_reports_is_one_the_model_declares() {
     }
 }
 
-/// RULE 2: no log stream is reported for a run, a task or a run manifest, because this
-/// emulator creates none.
+/// RULE 2: no log stream is reported for work no log stream exists for — only the run's own
+/// event log, which every run addresses from the moment it exists.
 #[tokio::test]
 async fn no_log_stream_is_reported_for_work_no_log_stream_exists_for() {
     let model = model();
@@ -328,20 +332,57 @@ async fn no_log_stream_is_reported_for_work_no_log_stream_exists_for() {
     assert_table_spans_the_class(&rows);
 
     for row in &rows {
-        for member in [RUN_LOG_LOCATION_MEMBER, TASK_LOG_STREAM_MEMBER] {
+        assert!(
+            row.document.get(TASK_LOG_STREAM_MEMBER).is_none(),
+            "case {:?}: expected no {TASK_LOG_STREAM_MEMBER} for work no log stream exists \
+             for, got {:?} in {:?}",
+            row.case,
+            row.document.get(TASK_LOG_STREAM_MEMBER),
+            row.document
+        );
+        // Nothing was published, so the only stream a run names is the one its own events
+        // belong in; every other member of the location is a log of work and is left out.
+        let location = row
+            .document
+            .get(RUN_LOG_LOCATION_MEMBER)
+            .cloned()
+            .unwrap_or(Value::Null);
+        if row.shape == GET_RUN {
+            let own = location
+                .get(RUN_OWN_LOG_STREAM_MEMBER)
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: expected {RUN_OWN_LOG_STREAM_MEMBER} in {:?}",
+                        row.case, row.document
+                    )
+                });
+            let id = row
+                .document
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             assert!(
-                row.document.get(member).is_none(),
-                "case {:?}: expected no {member} for work no log stream exists for, \
-                 got {:?} in {:?}",
-                row.case,
-                row.document.get(member),
-                row.document
+                own.ends_with(&format!(":log-stream:run/{id}")),
+                "case {:?}: expected {RUN_OWN_LOG_STREAM_MEMBER} to address the run's own \
+                 events, got {own:?}",
+                row.case
             );
         }
         for stream in &streams {
+            if stream == RUN_OWN_LOG_STREAM_MEMBER {
+                continue;
+            }
+            assert!(
+                location.get(stream.as_str()).is_none(),
+                "case {:?}: expected no {stream}, got {:?} in {:?}",
+                row.case,
+                location.get(stream.as_str()),
+                row.document
+            );
             assert!(
                 row.document.get(stream.as_str()).is_none(),
-                "case {:?}: expected no {stream}, got {:?} in {:?}",
+                "case {:?}: expected no {stream} of its own, got {:?} in {:?}",
                 row.case,
                 row.document.get(stream.as_str()),
                 row.document
