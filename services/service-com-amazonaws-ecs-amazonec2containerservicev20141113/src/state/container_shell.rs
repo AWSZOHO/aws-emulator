@@ -88,6 +88,8 @@
 //!   carries ([`::service_common::posix_shell_files`]);
 //! * the TEXT FILTERS ([`::service_common::posix_shell_text_filters`]), and the `awk` LANGUAGE
 //!   its programs are written in ([`::service_common::posix_shell_awk`]);
+//! * the two utilities that write one PART of a path
+//!   ([`::service_common::posix_shell_pathnames`]);
 //! * the `test` questions about values alone
 //!   ([`::service_common::posix_shell_session::value_test_answer`]);
 //! * the in-memory TREE the files are held in ([`::service_common::posix_shell_volume`]),
@@ -316,6 +318,11 @@ mod word_expansion;
 /// The PYTHON PROGRAM an invocation of the interpreter names, RUN in this session: how the
 /// session hands it over and how what it writes, leaves and exits with comes back.
 mod guest_python;
+
+/// The programs that answer out of the WORDS they were handed and the ENVIRONMENT this session
+/// publishes: the two that write one part of a path, and the one that states the environment a
+/// utility is invoked with.
+mod path_and_environment_programs;
 
 /// The exit status of a command that ran to success.
 const EXIT_SUCCESS: i32 = 0;
@@ -603,6 +610,9 @@ const EXEC_COMMAND: &str = "exec";
 /// as a retry loop ends it. `seq` and `expr` write the NUMBERS such a loop counts with
 /// ([`SEQUENCE_COMMAND`], [`EXPRESSION_COMMAND`]) — the same two every other session of this
 /// workspace performs ([`::service_common::posix_shell_numbers`]).
+/// `basename` and `dirname` write one PART of a path the program named, and `env` states the
+/// ENVIRONMENT a utility is invoked with or writes the one this session holds
+/// ([`path_and_environment_programs`]).
 /// The commands that work over that filesystem are [`FILE_COMMANDS`]; a command outside either
 /// catalog and outside the text filters and the SERVERS the container's image ships
 /// ([`super::container_servers`]) needs a program or a network this container does not
@@ -616,6 +626,9 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     PROCESS_LISTING_COMMAND,
     SEQUENCE_COMMAND,
     EXPRESSION_COMMAND,
+    ::service_common::posix_shell_pathnames::BASE_NAME_COMMAND,
+    ::service_common::posix_shell_pathnames::DIRECTORY_NAME_COMMAND,
+    path_and_environment_programs::ENVIRONMENT_COMMAND,
     BREAK_COMMAND,
     CONTINUE_COMMAND, RETURN_COMMAND, "stty", "tput",
 ];
@@ -3605,6 +3618,18 @@ impl ContainerShell {
                 }
                 _ if PROCESS_REPORT_COMMANDS.contains(&name) => {
                     self.run_process_report(name, arguments, redirections).await
+                }
+                // "basename — return non-directory portion of a pathname" and "dirname — return
+                // directory portion of pathname": the one line each writes about the path it was
+                // handed ([`path_and_environment_programs`]).
+                _ if path_and_environment_programs::PATHNAME_COMMANDS.contains(&name) => {
+                    self.run_pathname_program(name, arguments, redirections).await
+                }
+                // "env — set the environment for command invocation": the environment the
+                // utility after it is invoked with, and with no utility the one this session
+                // holds ([`path_and_environment_programs`]).
+                path_and_environment_programs::ENVIRONMENT_COMMAND => {
+                    self.run_environment(arguments, redirections).await
                 }
                 // "The `ps` utility shall write information about processes": the processes of
                 // the namespace this container's own are in, in the format the invocation names
