@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelSubscription
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelSubscription`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Gives up the access a subscription holds from the SUBSCRIBER's side: this operation
+//! moves a subscription that still grants access to `CANCELLED`, recording who gave it up
+//! and when, and reports a subscription already cancelled as it stands (the operation is
+//! `@idempotent`).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelSubscription::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -169,20 +166,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelSubscription` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelSubscriptionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelSubscription"))
+        use crate::state::{caller_user_id, now_ms, subscription_view, ResourceKind};
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CancelSubscriptionErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // cancellation is denied before any resource lookup rather than reported as a
+        // miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CancelSubscriptionErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The prerequisites, read under the same lock the write takes: a domain already on
+        // its way out holds no subscription to cancel, and a subscription this domain does
+        // not hold is as absent as one nothing created — the liveness and miss notions
+        // `GetSubscription` and `RevokeSubscription` apply, so the read and both give-up
+        // operations agree about which subscriptions exist.
+        {
+            let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+                CancelSubscriptionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+            if !domain.subscriptions.contains_key(&input.identifier) {
+                return Err(CancelSubscriptionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Subscription.not_found_message(),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // Derived from the caller's own credential scope, never from the request body:
+        // whoever gave the access up is who updated the subscription.
+        let cancelled_by = caller_user_id();
+        // The subscription was found under this same lock just above, so it is still
+        // there; an impossible disappearance is reported as a server fault rather than
+        // answered as though the cancellation had been recorded.
+        let lost = || -> Self::Error {
+            CancelSubscriptionErrorModeled::InternalServerException(InternalServerException {
+                message: "the subscription disappeared while it was being cancelled".to_string(),
+            })
+            .into()
+        };
+        let subscription = store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .and_then(|domain| domain.subscriptions.get_mut(&input.identifier))
+            .ok_or_else(lost)?;
+        // A subscription already cancelled is reported as it stands rather than cancelled
+        // a second time: the operation is `@idempotent` (smithy_query
+        // operation="CancelSubscription"), so a retry leaves the same record behind as the
+        // call that gave the access up, with that call's instant and caller. Every other
+        // status is cancellable, because this operation is the SUBSCRIBER giving up its
+        // own subscription: it takes no `retainPermissions` and asks nothing about the
+        // grant the producer may already have taken away, so a subscription whose access
+        // a revoke has ended is still the subscriber's to cancel.
+        if subscription.status != crate::state::SUBSCRIPTION_STATUS_CANCELLED {
+            subscription.record_cancellation(cancelled_by, now);
+        }
+
+        // Built from the record that was actually stored, so a 200 can never report a
+        // status this call did not persist.
+        let domain = store
+            .domains
+            .get(&input.domain_identifier)
+            .ok_or_else(lost)?;
+        let subscription = domain
+            .subscriptions
+            .get(&input.identifier)
+            .ok_or_else(lost)?;
+        let rendered = subscription_view(domain, subscription).ok_or_else(|| {
+            CancelSubscriptionErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store lost a listing a subscription records".to_string(),
+            })
+        })?;
+        Ok(CancelSubscriptionOutput {
+            id: rendered.id,
+            created_by: rendered.created_by,
+            updated_by: rendered.updated_by,
+            domain_id: rendered.domain_id,
+            status: rendered.status,
+            created_at: rendered.created_at,
+            updated_at: rendered.updated_at,
+            subscribed_principal: rendered.subscribed_principal,
+            subscribed_listing: rendered.subscribed_listing,
+            subscription_request_id: rendered.subscription_request_id,
+            retain_permissions: rendered.retain_permissions,
+            default_subscribed_location: rendered.default_subscribed_location,
+        })
     }
 }

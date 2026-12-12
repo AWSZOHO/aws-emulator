@@ -241,10 +241,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // behind as the one that took the access away, with the instant and the
         // `retainPermissions` of the call that did. A subscription whose access was given
         // up some OTHER way is a different matter: the ask conflicts with the status it
-        // carries, which is the `ConflictException` this operation models. Only
-        // `CancelSubscription` leaves such a status, and that operation is still a
-        // scaffold, so no stored subscription carries one yet — the guard is written on
-        // the status rather than on which operation is missing.
+        // carries, which is the `ConflictException` this operation models — the status
+        // `CancelSubscription` leaves, which is the subscriber giving its own access up.
         if subscription.grants_access() {
             subscription.record_revocation(revoked_by, input.retain_permissions, now);
         } else if subscription.status != SUBSCRIPTION_STATUS_REVOKED {

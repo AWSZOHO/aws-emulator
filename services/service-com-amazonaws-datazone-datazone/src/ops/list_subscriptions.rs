@@ -203,22 +203,6 @@ fn owned_by_the_named_principal(
         && names(&input.owning_iam_principal_arn, iam)
 }
 
-/// The project that APPROVES access to what `subscription` is on: the project that owns
-/// the listing revision the subscription records, i.e. the one that published the entity
-/// and whose owners take the decision on a request for it.
-///
-/// `None` when the catalog no longer holds that listing revision, so an
-/// `approverProjectId` filter keeps no subscription whose approver this store cannot
-/// resolve rather than guessing one.
-fn approving_project_id(
-    domain: &crate::state::Domain,
-    subscription: &crate::state::Subscription,
-) -> Option<String> {
-    let listing = domain.listings.get(&subscription.listing.listing_id)?;
-    let revision = listing.revisions.get(&subscription.listing.revision)?;
-    Some(revision.owning_project_id.clone())
-}
-
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListSubscriptions<Eng>
 {
@@ -318,9 +302,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|listing| subscription.listing.listing_id == listing)
             })
             .filter(|subscription| owned_by_the_named_principal(&input, subscription))
+            // The project that APPROVES access to what a subscription is on is the one
+            // that published the listing revision it records — the project whose owners
+            // take the decision on a request for it — resolved through the one state
+            // helper that answers that reference. A subscription whose listing revision
+            // the catalog no longer holds resolves to no approver, so such a filter drops
+            // it rather than keeping it under an approver this store cannot stand behind.
             .filter(|subscription| {
                 input.approver_project_id.as_deref().is_none_or(|project| {
-                    approving_project_id(domain, subscription).as_deref() == Some(project)
+                    crate::state::publishing_project_id(domain, subscription) == Some(project)
                 })
             })
             .map(|subscription| (subscription.order_key(), subscription))

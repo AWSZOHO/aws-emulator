@@ -4,7 +4,8 @@
 //! A subscription request is a principal's ask for access to a catalog listing: this
 //! operation records it in the domain's store — already resolved when the caller making it
 //! owns the project that published every subscribed listing, awaiting a reviewer's decision
-//! otherwise — and `GetSubscriptionRequestDetails` reads it back.
+//! otherwise — materialises the `APPROVED` subscription the access is held under when the
+//! ask resolves itself, and `GetSubscriptionRequestDetails` reads the ask back.
 //!
 //! ## Shape of an operation
 //!
@@ -189,10 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             caller_principal_arn, caller_user_id, check_asset_references,
-            created_subscription_request_status, now_ms, requester, stored_forms,
-            AssetReferenceRefusal, IdempotencyKey, ResourceKind, SubscribedListingRef,
-            SubscriptionRequest, DOMAIN_STATUS_AVAILABLE, ENTITY_TYPE_ASSET,
-            MAX_SUBSCRIPTION_REQUESTS_PER_DOMAIN,
+            created_subscription_request_status, now_ms, record_approved_subscription, requester,
+            stored_forms, AssetReferenceRefusal, IdempotencyKey, ResourceKind,
+            SubscribedListingRef, SubscriptionRequest, DOMAIN_STATUS_AVAILABLE, ENTITY_TYPE_ASSET,
+            MAX_SUBSCRIPTION_REQUESTS_PER_DOMAIN, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
         };
 
         // The metadata forms the request carries, read by the rule
@@ -374,6 +375,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let status = created_subscription_request_status(domain, &asked_by, &listings);
 
         let id = store.mint_id(now);
+        // The id of the access the ask materialises when it resolves ITSELF: a request
+        // recorded ACCEPTED is granted, whoever resolved it, so the subscription is minted
+        // here under the same lock. A request awaiting a decision grants nothing yet, so
+        // nothing is minted for it.
+        let resolved_subscription_id = (status == SUBSCRIPTION_REQUEST_STATUS_ACCEPTED)
+            .then(|| store.mint_id(now));
         let request = SubscriptionRequest {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),
@@ -397,10 +404,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reviewer nor a decision comment is reported in either case.
             reviewer_id: None,
             decision_comment: None,
-            // `existingSubscriptionId` names the subscription the asked-for access
-            // already exists under. A subscription is materialised by a DECISION that
-            // accepts a request, and no decision has been taken on this one, so there is
-            // none to report.
+            // `existingSubscriptionId` names a subscription the asked-for access ALREADY
+            // existed under before this ask was made. Nothing in this store holds such an
+            // earlier access for a newly recorded ask, so there is none to report; the
+            // access this ask materialises when it resolves itself is a NEW subscription,
+            // not an existing one.
             existing_subscription_id: None,
             // The account and Region the grants of this request are to be fulfilled in,
             // recorded exactly as asked for; a request that named none records none, and
@@ -441,6 +449,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         stored_domain
             .subscription_requests
             .insert(id.clone(), request);
+        // The access a request this ask RESOLVED holds: an ACCEPTED request is granted,
+        // and nothing further will be decided on it, so the subscription it is held under
+        // exists from this call on — readable by `GetSubscription` and reported by
+        // `ListSubscriptions` exactly as the one an accept DECISION materialises, because
+        // both are written by the same place.
+        if let Some(subscription_id) = resolved_subscription_id {
+            if record_approved_subscription(
+                stored_domain,
+                subscription_id,
+                &id,
+                caller_user_id(),
+                now,
+            )
+            .is_none()
+            {
+                return Err(
+                    CreateSubscriptionRequestErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: "the resolved subscription request records no principal \
+                                      or listing to subscribe"
+                                .to_string(),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
         // Built from the record that was actually stored, so a 200 can never report a
         // request this call did not persist.
         let output = request_output(view(

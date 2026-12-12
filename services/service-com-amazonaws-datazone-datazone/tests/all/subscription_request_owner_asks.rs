@@ -9,8 +9,9 @@
 //! project that published every subscribed listing — a user owns a project it created, or
 //! one it holds the owner designation in — and `PENDING` otherwise, because an ask for
 //! access to data the asker already owns has nobody left to review it. A request resolved
-//! that way was decided by nobody, so it reports no reviewer and no decision comment,
-//! nothing has updated it, no subscription is materialised for it, and no FURTHER decision
+//! that way was decided by nobody, so it reports no reviewer and no decision comment and
+//! nothing has updated it — but it IS accepted, so the access it asked for is materialised
+//! with it — and no FURTHER decision
 //! is taken on it — the accept it already carries is answered with the stored record and a
 //! reject is refused: the whole already-resolved arm of the request's state machine,
 //! which only this rule makes reachable.
@@ -381,7 +382,7 @@ async fn the_created_status_follows_what_the_asker_owns() {
         assert_eq!(
             created.get("existingSubscriptionId"),
             None,
-            "case {:?}: the create materialises no subscription, got {created:?}",
+            "case {:?}: the ask names no access that already existed, got {created:?}",
             case.label
         );
         assert_eq!(
@@ -620,8 +621,9 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
              {created:?}"
         );
 
-        // The resolution granted nothing: only a DECISION materialises a subscription, and
-        // nobody took one, so the domain reports no access for this request.
+        // The resolution GRANTED the access: an ACCEPTED request holds exactly one
+        // APPROVED subscription, whichever path resolved it, so the domain reports one
+        // access for this request.
         let listed = dz
             .call(
                 "GET",
@@ -632,13 +634,21 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
                 None,
             )
             .await;
+        let granted: Vec<String> = listed
+            .body
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| member(item, "status"))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         assert_eq!(
-            (
-                listed.status,
-                listed.body.get("items").and_then(Value::as_array).cloned()
-            ),
-            (200, Some(Vec::new())),
-            "case {label:?}: a resolved ask materialises no subscription, got {} {:?}",
+            (listed.status, granted),
+            (200, vec!["APPROVED".to_string()]),
+            "case {label:?}: a resolved ask holds one APPROVED access, got {} {:?}",
             listed.status,
             listed.body
         );

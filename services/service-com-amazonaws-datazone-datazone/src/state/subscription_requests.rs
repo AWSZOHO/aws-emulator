@@ -46,9 +46,9 @@ pub const SUBSCRIPTION_REQUEST_STATUS_REJECTED: &str = "REJECTED";
 /// [`SUBSCRIPTION_REQUEST_STATUS_ACCEPTED`], and every other request is recorded
 /// [`SUBSCRIPTION_REQUEST_STATUS_PENDING`], awaiting a reviewer's decision. A request
 /// resolved this way was decided by nobody, so it carries no `reviewerId` and no
-/// `decisionComment`, nothing has updated it since it was made, and no `Subscription` is
-/// materialised for it — only a DECISION grants access
-/// ([`super::approved_subscription`]).
+/// `decisionComment` and nothing has updated it since it was made — but it IS accepted, so
+/// the access it asked for is materialised with it, by the one rule every ACCEPTED request
+/// is granted under ([`super::record_approved_subscription`]).
 ///
 /// RECORDED behaviour: the model declares `status` required and names its three members but
 /// does not state when a created request is already decided (smithy_query

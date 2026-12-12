@@ -4,7 +4,8 @@
 //!
 //! Removes the project from its domain in [`crate::state`], so the next
 //! `GetProject`/`ListProjects` no longer sees it and a second `DeleteProject` on the
-//! same id answers `ResourceNotFoundException`.
+//! same id answers `ResourceNotFoundException` — unless an access is still held through
+//! the project, which the delete is refused for before anything is removed.
 //!
 //! The operation's output carries no status member, so there is no in-progress state
 //! to report and nothing for the clock to settle: the removal is complete when the
@@ -177,6 +178,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::ResourceKind::Domain.not_found_message(),
                 })
             })?;
+        if !domain.projects.contains_key(&input.identifier) {
+            return Err(DeleteProjectErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::ResourceKind::Project.not_found_message(),
+                },
+            )
+            .into());
+        }
+        // The pre-delete guard: a project an access is still held through cannot be
+        // removed, because the subscription would go on naming a project nothing resolves
+        // — so the delete is refused and the caller is told to give that access up first,
+        // by the rule `crate::state::project_holds_subscriptions` states. Asked BEFORE
+        // anything is removed, so a refused delete leaves the project and its memberships
+        // exactly as they were.
+        //
+        // `skipDeletionCheck` does not reach it: the flag deletes "all child entities
+        // within the project" (smithy_query query="doc" shape="DeleteProjectInput"
+        // member="skipDeletionCheck"), and a subscription is no child of the project — it
+        // is the access one project holds on another's published listing, which only
+        // giving that access up removes.
+        if crate::state::project_holds_subscriptions(domain, &input.identifier) {
+            return Err(DeleteProjectErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::PROJECT_SUBSCRIPTIONS_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
         domain.projects.remove(&input.identifier).ok_or_else(|| {
             DeleteProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: crate::state::ResourceKind::Project.not_found_message(),

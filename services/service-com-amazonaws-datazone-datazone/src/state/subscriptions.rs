@@ -108,6 +108,20 @@ impl Subscription {
         self.updated_at_ms = now;
     }
 
+    /// Give the access up by CANCELLING it: the terminal status the SUBSCRIBER's own
+    /// give-up leaves, and the caller and instant that took it.
+    ///
+    /// The one writer of a cancellation, so a response can never report a status this
+    /// store did not persist. `retain_permissions` is left as it stands: the operation
+    /// takes no such member (smithy_query operation="CancelSubscription"), so a
+    /// cancellation says nothing about the permissions and whatever a revoke recorded
+    /// about them keeps reading back.
+    pub fn record_cancellation(&mut self, cancelled_by: String, now: i64) {
+        self.status = SUBSCRIPTION_STATUS_CANCELLED.to_string();
+        self.updated_by = Some(cancelled_by);
+        self.updated_at_ms = now;
+    }
+
     /// This subscription's position in the one total order a listing of subscriptions
     /// pages over: the instant it was last changed, then its own id.
     ///
@@ -125,6 +139,79 @@ impl Subscription {
     }
 }
 
+/// The project that PUBLISHED what `subscription` is on: the project that owns the
+/// listing revision the subscription records, i.e. the one that published the entity and
+/// whose owners the ask for access was reviewed by.
+///
+/// `None` when the catalog no longer holds that listing revision, so a caller asking
+/// about the publishing project of such a subscription is answered that this store cannot
+/// resolve one rather than with a guess.
+///
+/// One resolution of that reference, so the listing filter `ListSubscriptions` applies and
+/// the guard `DeleteProject` applies cannot name different projects for one access.
+pub fn publishing_project_id<'a>(
+    domain: &'a Domain,
+    subscription: &Subscription,
+) -> Option<&'a str> {
+    let listing = domain.listings.get(&subscription.listing.listing_id)?;
+    let revision = listing.revisions.get(&subscription.listing.revision)?;
+    Some(revision.owning_project_id.as_str())
+}
+
+/// The `ValidationException` message a project delete is refused with while subscriptions
+/// are still held through the project.
+///
+/// Entirely fixed text — recorded from the service — so it echoes nothing of the request
+/// or of the store back.
+pub const PROJECT_SUBSCRIPTIONS_FOUND_MESSAGE: &str =
+    "Project could not be deleted. Subscriptions found";
+
+/// Whether an access this domain still holds is held THROUGH the project `project_id`:
+/// either it was granted TO that project ([`Subscription::principal`]), or that project
+/// published the listing it is ON ([`publishing_project_id`]).
+///
+/// Only a subscription that still GRANTS access counts ([`Subscription::grants_access`]):
+/// one already given up — by the producer revoking it or by the subscriber cancelling it —
+/// holds nothing through the project any more, so it does not stand in the way of the
+/// project's removal, which is what makes giving the access up the way to clear a refused
+/// delete.
+pub fn project_holds_subscriptions(domain: &Domain, project_id: &str) -> bool {
+    domain
+        .subscriptions
+        .values()
+        .filter(|subscription| subscription.grants_access())
+        .any(|subscription| {
+            matches!(
+                &subscription.principal,
+                SubscribedPrincipalRef::Project(id) if id == project_id
+            ) || publishing_project_id(domain, subscription) == Some(project_id)
+        })
+}
+
+/// Materialise in `domain` the APPROVED subscription the access of its ACCEPTED
+/// subscription request `request_id` is held under, stored at the id `id` with
+/// `created_by` as the principal whose call resolved the request.
+///
+/// `None` — and nothing written — when the domain holds no request under `request_id`, or
+/// that request records no principal or no listing to subscribe
+/// ([`approved_subscription`]).
+///
+/// The ONE place an ACCEPTED request's access is recorded, so every path that resolves a
+/// request to `ACCEPTED` — a reviewer's decision, or the ask resolving itself because the
+/// asker already owns what it asked for — leaves the same record behind.
+pub fn record_approved_subscription(
+    domain: &mut Domain,
+    id: String,
+    request_id: &str,
+    created_by: String,
+    now: i64,
+) -> Option<()> {
+    let request = domain.subscription_requests.get(request_id)?;
+    let subscription = approved_subscription(id.clone(), request, created_by, now)?;
+    domain.subscriptions.insert(id, subscription);
+    Some(())
+}
+
 /// The subscription a decision that ACCEPTS `request` materialises, with the id
 /// `id` and `created_by` as the principal whose call took the decision.
 ///
@@ -134,8 +221,9 @@ impl Subscription {
 /// somehow recorded neither materialises nothing rather than a subscription missing a
 /// member the model requires.
 ///
-/// The one place a subscription is created, so `AcceptSubscriptionRequest` cannot leave a
-/// differently-shaped record behind than a later decision path would.
+/// The one place a subscription is BUILT, reached through the one place one is recorded
+/// ([`record_approved_subscription`]), so no path that resolves a request to ACCEPTED can
+/// leave a differently-shaped record behind than another.
 pub fn approved_subscription(
     id: String,
     request: &SubscriptionRequest,

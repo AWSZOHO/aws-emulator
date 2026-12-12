@@ -459,9 +459,9 @@ pub struct Domain {
     /// deleted. A `BTreeMap` so every listing of them iterates in one stable order and a
     /// pagination token can resume from a key.
     ///
-    /// Bounded without a ceiling of its own: a subscription is materialised only by a
-    /// decision that ACCEPTS a subscription request, and a request takes at most one
-    /// decision ([`SubscriptionRequest::awaits_a_decision`]), so this map holds at most
+    /// Bounded without a ceiling of its own: a subscription is materialised only where a
+    /// subscription request is resolved ACCEPTED, and a request is resolved at most once
+    /// ([`SubscriptionRequest::awaits_a_decision`]), so this map holds at most
     /// one entry per stored request and inherits
     /// [`MAX_SUBSCRIPTION_REQUESTS_PER_DOMAIN`].
     pub subscriptions: BTreeMap<String, Subscription>,
