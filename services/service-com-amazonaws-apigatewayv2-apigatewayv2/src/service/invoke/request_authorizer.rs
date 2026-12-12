@@ -83,13 +83,9 @@ const AUTHORIZER_TIMEOUT: Duration = Duration::from_secs(10);
 /// gateway answers `401` `{"message":"Unauthorized"}` rather than as a broken authorizer.
 ///
 /// The word is the error's own message, so it is matched against the message the run
-/// reported ([`raised_message`]) and against nothing else: an authorizer that raised anything
-/// else stated no decision and no refusal either.
+/// reported ([`lambda::Ran::raised_message`]) and against nothing else: an authorizer that
+/// raised anything else stated no decision and no refusal either.
 const UNAUTHORIZED_ERROR_MESSAGE: &str = "Unauthorized";
-
-/// The member Lambda's error document carries the message of the error a run ended in
-/// (`Invoke`: "Details about the error are included in the response payload").
-const ERROR_MESSAGE_MEMBER: &str = "errorMessage";
 
 /// What the authorizer decided, for the caller to carry into the integration's event.
 #[derive(Debug, Clone)]
@@ -99,6 +95,11 @@ pub struct Decided {
     pub context: Option<Value>,
     /// The principal a policy-document authorizer named.
     pub principal_id: Option<String>,
+    /// The key the function's answer named this caller for METERING, out of its own
+    /// [`USAGE_IDENTIFIER_KEY_MEMBER`] — the value a WebSocket api whose
+    /// `ApiKeySelectionExpression` reads the authorizer resolves its api key from
+    /// (`crate::service::websocket::api_key`). `None` for an answer naming none.
+    pub usage_identifier_key: Option<String>,
 }
 
 /// The decision for one invoke: the authorizer allowed it (with what it returned), or the
@@ -214,7 +215,7 @@ pub async fn decided(
         // returned no decision at all. WHICH refusal that earns is the error's own: the one
         // word a Lambda authorizer signals an unauthenticated caller with is a refusal of
         // the call, and every other error is an authorizer that broke.
-        let raised = raised_message(&ran.payload);
+        let raised = ran.raised_message();
         if raised.as_deref().map(str::trim) == Some(UNAUTHORIZED_ERROR_MESSAGE) {
             ::tracing::info!(
                 authorizer_id = %authorizer.authorizer_id,
@@ -321,18 +322,8 @@ fn decision_of(decision: &CachedDecision) -> Result<Decided, Refused> {
             .as_deref()
             .and_then(|context| serde_json::from_str(context).ok()),
         principal_id: decision.principal_id.clone(),
+        usage_identifier_key: decision.usage_identifier_key.clone(),
     })
-}
-
-/// The message of the error a run ENDED IN, read off Lambda's own error document: the
-/// handler's own message, never a sentence written here. `None` when the payload is no such
-/// document, or carries no message.
-fn raised_message(payload: &[u8]) -> Option<String> {
-    serde_json::from_slice::<Value>(payload)
-        .ok()?
-        .get(ERROR_MESSAGE_MEMBER)?
-        .as_str()
-        .map(str::to_string)
 }
 
 /// [`Refused::Unplaceable`] with the reason logged rather than told to the caller. An allow
@@ -390,6 +381,12 @@ pub enum Reading {
     AsAnswered,
 }
 
+/// The member of a Lambda authorizer's answer that names the key the caller it admitted is
+/// METERED under: "usageIdentifierKey", which AWS documents a `REQUEST` authorizer returning
+/// beside its decision. It is the answer's own top-level member rather than one of the
+/// `context` object it publishes, so it is read here and carried on [`Decided`].
+pub const USAGE_IDENTIFIER_KEY_MEMBER: &str = "usageIdentifierKey";
+
 /// The decision the function's `payload` states, or the reason it states none this
 /// authorizer can read.
 fn read_decision(
@@ -405,6 +402,12 @@ fn read_decision(
         .get("context")
         .filter(|context| !context.is_null())
         .map(|context| context.to_string());
+    // The key the answer names this caller for metering, whichever format the decision itself
+    // is in: it is a member of the answer rather than of either format's decision.
+    let usage_identifier_key = document
+        .get(USAGE_IDENTIFIER_KEY_MEMBER)
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let simple = match reading {
         Reading::AsConfigured => reads_simple_response(authorizer, payload_format),
         Reading::AsAnswered => document.get("isAuthorized").is_some(),
@@ -425,6 +428,7 @@ fn read_decision(
             authorized,
             context,
             principal_id: None,
+            usage_identifier_key,
         });
     }
     // Otherwise the answer must be an IAM policy: "By default, a Lambda authorizer must
@@ -454,6 +458,7 @@ fn read_decision(
             .get("principalId")
             .and_then(Value::as_str)
             .map(str::to_string),
+        usage_identifier_key,
     })
 }
 

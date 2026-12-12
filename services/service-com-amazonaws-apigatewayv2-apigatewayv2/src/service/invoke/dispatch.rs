@@ -467,23 +467,24 @@ pub(super) const MAX_FORWARDED_HOPS: u8 = 4;
 /// Serve the route with its `HTTP_PROXY` integration — "for integrating the route or method
 /// request with an HTTP endpoint, with the client request passed through as-is".
 ///
-/// Where this plane itself serves the upstream the integration resolved
-/// ([`super::serves_this_plane`]), the hop is PERFORMED: the message the gateway forwards
-/// carries the client's request with the gateway's own hop fields on it
-/// ([`http_proxy::forwarded_request`]) and is handed back to this plane's own serving
-/// ([`super::served_hop`]) — no connection is opened, no name is resolved and no address a
+/// Wherever this emulator serves the upstream the integration resolved, the hop is PERFORMED:
+/// the message the gateway forwards carries the client's request with the gateway's own hop
+/// fields on it ([`http_proxy::forwarded_request`]) and is then either handed back to this
+/// plane's own serving ([`super::served_hop`], for an endpoint this plane serves itself) or
+/// carried over the in-process transport to the service that claims it
+/// ([`http_proxy::delivered`]) — no connection is opened, no name is resolved and no address a
 /// stored configuration named is dialled — so what the client reads is the answer that
-/// upstream's own records produced, and the integration's `ResponseParameters` transform it
+/// endpoint's own records produced, and the integration's `ResponseParameters` transform it
 /// like any other backend's answer.
 ///
 /// `mapped_path` is the path an `overwrite:path` entry of the integration's own
 /// `RequestParameters` put on the request ([`request_parameters`]), which is the path the
 /// forwarded message is addressed at in place of the one the upstream names.
 ///
-/// Every OTHER upstream is a URI the CALLER can reach and this emulator makes no request of
-/// its own to one, so the caller is sent there instead ([`http_proxy::sent_to_the_upstream`]).
-/// The same answer covers a stored upstream that names no address a request can be made at,
-/// where there is no hop to perform at all.
+/// An upstream NOTHING in this emulator serves is a URI the CALLER can reach and this emulator
+/// makes no request of its own to one, so the caller is sent there instead
+/// ([`http_proxy::sent_to_the_upstream`]). The same answer covers a stored upstream that names
+/// no address a request can be made at, where there is no hop to perform at all.
 #[allow(clippy::too_many_arguments)]
 async fn http_proxy_hop<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -507,14 +508,13 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
     }
     let Some(forwarded) =
         http_proxy::forwarded_request(&dispatch.request, integration, upstream, mapped_path)
-            .filter(|forwarded| super::serves_this_plane(engine, forwarded))
     else {
         ::tracing::info!(
             api_id = %dispatch.request.api_id,
             stage = %dispatch.request.stage_name,
             route_key = %dispatch.route_key,
-            "sending the caller to this route's HTTP_PROXY upstream: this emulator serves \
-             nothing at that address, so it makes no request of its own to it"
+            "sending the caller to this route's HTTP_PROXY upstream: it is no address a \
+             request can be made at, so there is no hop to perform"
         );
         return http_proxy::sent_to_the_upstream(upstream);
     };
@@ -534,11 +534,24 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
     // no latency to report — the same reading every other backend of this plane is measured
     // by.
     let relayed = ::std::time::Instant::now();
-    let answered = ::tokio::time::timeout(
-        deadline(integration),
-        super::served_hop(engine, &forwarded, ctx, hop.saturating_add(1)),
-    )
-    .await;
+    // WHICH hop is made depends on which endpoint of this emulator the upstream is: one THIS
+    // plane serves itself re-enters its own serving, and every other one is reached over the
+    // in-process transport, where the service that claims it answers from its own records (see
+    // the module docs of [`http_proxy`]).
+    let answered = if super::serves_this_plane(engine, &forwarded) {
+        ::tokio::time::timeout(
+            deadline(integration),
+            super::served_hop(engine, &forwarded, ctx, hop.saturating_add(1)),
+        )
+        .await
+        .map(Some)
+    } else {
+        ::tokio::time::timeout(
+            deadline(integration),
+            http_proxy::delivered(ctx, forwarded, hop.saturating_add(1)),
+        )
+        .await
+    };
     let Ok(answered) = answered else {
         ::tracing::info!(
             api_id = %dispatch.request.api_id,
@@ -548,6 +561,18 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
              integration's timeout"
         );
         return json_response(UNAVAILABLE_STATUS, UNAVAILABLE_MESSAGE, None);
+    };
+    let Some(answered) = answered else {
+        // Nothing in this emulator serves that address, so there was no hop to make: the
+        // caller is sent to the upstream, which it can reach itself.
+        ::tracing::info!(
+            api_id = %dispatch.request.api_id,
+            stage = %dispatch.request.stage_name,
+            route_key = %dispatch.route_key,
+            "sending the caller to this route's HTTP_PROXY upstream: this emulator serves \
+             nothing at that address, so it makes no request of its own to it"
+        );
+        return http_proxy::sent_to_the_upstream(upstream);
     };
     reported.integration_latency = Some(relayed.elapsed());
     // The status the UPSTREAM answered the forwarded request with, read before the

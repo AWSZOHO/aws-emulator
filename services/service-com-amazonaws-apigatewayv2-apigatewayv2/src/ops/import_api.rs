@@ -1807,6 +1807,7 @@ fn read_authorizer(name: &str, scheme: &Node) -> Result<Option<ImportedAuthorize
         &imported.authorizer_type,
         imported.authorizer_uri.as_deref(),
         imported.authorizer_payload_format_version.as_deref(),
+        imported.authorizer_result_ttl_in_seconds,
         imported.jwt_configuration.as_ref(),
         &imported.identity_source,
     )?;

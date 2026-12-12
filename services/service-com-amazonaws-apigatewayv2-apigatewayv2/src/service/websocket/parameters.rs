@@ -134,6 +134,26 @@ pub fn destination(key: &str) -> Option<(MappedInto, &str)> {
         })
 }
 
+/// The HEADER of the call one entry's value reads, or `None` for a value that reads something
+/// else (a query-string parameter, a static value, a source this reader does not know).
+///
+/// Read by the hop a WebSocket `HTTP_PROXY` route makes
+/// (`crate::service::websocket::http_proxy`), which carries no value of a header the GATEWAY
+/// owns onto the message it relays — whichever name the mapping would travel it under.
+pub fn sourced_header(value: &str) -> Option<&str> {
+    source_name(value.trim(), &HEADER_SOURCE_PREFIXES)
+}
+
+/// The QUERY-STRING parameter of the call one entry's value reads, or `None` for a value that
+/// reads something else.
+///
+/// Read by that same hop, for the same reason: a connection request may be SIGNED in its query
+/// string, so a value reading one of the parameters that credential is carried in is not
+/// relayed under any name.
+pub fn sourced_query_parameter(value: &str) -> Option<&str> {
+    source_name(value.trim(), &QUERY_SOURCE_PREFIXES)
+}
+
 /// The value `value` maps for this call, or `None` when it maps nothing.
 ///
 /// The static form is the literal between the single quotes; a header and a query-string

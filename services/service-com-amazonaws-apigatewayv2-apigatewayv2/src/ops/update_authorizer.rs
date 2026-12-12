@@ -416,6 +416,7 @@ fn refusal_of(
         &updated.authorizer_type,
         updated.authorizer_uri.as_deref(),
         updated.authorizer_payload_format_version.as_deref(),
+        updated.authorizer_result_ttl_in_seconds,
         updated.jwt_configuration.as_ref(),
         &updated.identity_source,
     ) {

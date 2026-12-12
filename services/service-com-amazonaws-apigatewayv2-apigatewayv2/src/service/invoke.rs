@@ -190,7 +190,11 @@ pub(super) mod custom_domain_arrival;
 /// What an `HTTP_PROXY` route ANSWERS: the message the gateway FORWARDS to the upstream its
 /// integration resolved, and the redirect that sends the caller there instead for an upstream
 /// this emulator serves nothing at.
-mod http_proxy;
+///
+/// `pub(super)` for one reading the OTHER hop of this crate shares with it: which query
+/// parameters a presigned credential is carried in, which the WebSocket relay withholds too
+/// (`crate::service::websocket::http_proxy`).
+pub(super) mod http_proxy;
 /// What a PRIVATE integration of an `HTTP_PROXY` route DELIVERS: the backend behind the VPC
 /// link its `ConnectionId` names, resolved through the service that owns the listener its
 /// `IntegrationUri` names, and the answer that backend gave the request carried to it.

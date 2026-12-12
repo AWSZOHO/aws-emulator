@@ -42,6 +42,11 @@ pub struct CachedDecision {
     /// The principal the function identified, for a policy-document response
     /// (`principalId`). `None` for a simple response, which names no principal.
     pub principal_id: Option<String>,
+    /// The key the function's answer named the caller it admitted for METERING
+    /// (`crate::service::invoke::request_authorizer::USAGE_IDENTIFIER_KEY_MEMBER`), held with
+    /// the decision so a request served from this entry is metered under the same key the
+    /// invocation that produced it named.
+    pub usage_identifier_key: Option<String>,
 }
 
 /// One cached decision with the instant it stops being usable.
@@ -214,6 +219,7 @@ mod tests {
             authorized: true,
             context: None,
             principal_id: None,
+            usage_identifier_key: None,
         }
     }
 

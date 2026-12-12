@@ -27,6 +27,21 @@
 //! key-required REST method, which is where the rule is stated for that plane's methods
 //! (`service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`).
 //!
+//! WHERE the value comes from is the api's own `ApiKeySelectionExpression`, and it names one of
+//! two things:
+//!
+//! * a value of the REQUEST — the default `$request.header.x-api-key` and the other spellings
+//!   this plane reads a selected request value by ([`identity_source_value`]) — which the
+//!   handshake itself carries, so the records can be asked about it before anything else of
+//!   the route is reached;
+//! * a member of what the connection request's AUTHORIZER published
+//!   (`$context.authorizer.<member>`, the `usageIdentifierKey` AWS documents a `REQUEST`
+//!   authorizer returning among them). Such a value does not exist until that authorizer has
+//!   decided, so a route whose api reads one is METERED after it: the key the authorizer named
+//!   is what the records are asked about ([`RequiredKey::metered_by`]), and a handshake whose
+//!   authorizer named a key nothing admits is refused with nothing of the `$connect`
+//!   integration reached.
+//!
 //! A ROUTE THAT REQUIRES A KEY IS CLOSED WHILE NOTHING CAN ADMIT ONE. Only a stored, enabled,
 //! associated key admits such a call, so a handshake presenting no value, and one made where
 //! this emulator carries no store of the account's api keys at all — where no key exists, so
@@ -46,6 +61,7 @@ use super::super::data_plane::{
 };
 use super::dispatch::CONNECT_ROUTE_KEY;
 use super::HandshakeRefusal;
+use crate::service::invoke::request_authorizer;
 use crate::state::DeployedConfiguration;
 
 /// The store the account's API KEYS and USAGE PLANS live in, or nothing on an engine that
@@ -109,6 +125,15 @@ impl ApiKeyRecords {
 #[derive(Clone)]
 pub(crate) struct RequiredKey {
     presented: Option<String>,
+    /// The member of the connection request's AUTHORIZER the api's own
+    /// `ApiKeySelectionExpression` reads the key off, for an api whose expression names one
+    /// ([`authorizer_published_member`]) — and `None` for one that names a value of the
+    /// request, which the handshake carries itself.
+    ///
+    /// A value the authorizer publishes does not exist until it has decided, so the
+    /// requirement of such an api carries the member until then and the key is filled in
+    /// afterwards ([`RequiredKey::metered_by`]).
+    from_the_authorizer: Option<String>,
 }
 
 impl ::std::fmt::Debug for RequiredKey {
@@ -119,9 +144,83 @@ impl ::std::fmt::Debug for RequiredKey {
         formatter
             .debug_struct("RequiredKey")
             .field("presented", &self.presented.is_some())
+            .field("from_the_authorizer", &self.from_the_authorizer)
             .finish()
     }
 }
+
+impl RequiredKey {
+    /// Whether the value that carries the key is one the connection request's AUTHORIZER
+    /// publishes, so the records cannot be asked about it until that authorizer has decided.
+    pub(crate) fn awaits_the_authorizer(&self) -> bool {
+        self.from_the_authorizer.is_some()
+    }
+
+    /// This requirement with the value the AUTHORIZER published for it filled in: the member
+    /// of its `context` object the api's expression names, and — for the member AWS documents
+    /// an authorizer returning for metering — the key the answer itself named
+    /// ([`request_authorizer::USAGE_IDENTIFIER_KEY_MEMBER`], which is a member of the answer
+    /// rather than of the context it publishes).
+    ///
+    /// A requirement whose key comes from the REQUEST is unchanged: it was read off the
+    /// handshake already. One whose authorizer published nothing for the member presents no
+    /// key, and the route that requires one is closed to it — the same answer as a handshake
+    /// that presented nothing.
+    pub(crate) fn metered_by(&self, decided: Option<&request_authorizer::Decided>) -> Self {
+        let Some(member) = self.from_the_authorizer.as_deref() else {
+            return self.clone();
+        };
+        let published = decided
+            .and_then(|decided| decided.context.as_ref())
+            .and_then(|context| context.get(member))
+            .and_then(published_value)
+            .or_else(|| {
+                (member == request_authorizer::USAGE_IDENTIFIER_KEY_MEMBER)
+                    .then(|| {
+                        decided.and_then(|decided| decided.usage_identifier_key.clone())
+                    })
+                    .flatten()
+            });
+        Self {
+            presented: published,
+            from_the_authorizer: self.from_the_authorizer.clone(),
+        }
+    }
+}
+
+/// The value one member of an authorizer's published context carries, as the text an api key
+/// is resolved by: a string as written, any other scalar as it renders, and nothing for a
+/// member published as null (which publishes no value at all).
+fn published_value(value: &::serde_json::Value) -> Option<String> {
+    match value {
+        ::serde_json::Value::Null => None,
+        ::serde_json::Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// The member of the connection request's AUTHORIZER an `ApiKeySelectionExpression` reads the
+/// key off, or `None` for an expression that names a value of the request instead.
+///
+/// The namespace is read case-insensitively, the way every other reader of a selection
+/// expression in this service reads one, while the MEMBER is kept exactly as written: it names
+/// a member of a JSON object the function published, and those are case-sensitive.
+fn authorizer_published_member(expression: &str) -> Option<&str> {
+    let expression = expression.trim();
+    let head = expression.get(..AUTHORIZER_MEMBER_PREFIX.len())?;
+    if !head.eq_ignore_ascii_case(AUTHORIZER_MEMBER_PREFIX) {
+        return None;
+    }
+    expression
+        .get(AUTHORIZER_MEMBER_PREFIX.len()..)
+        .map(str::trim)
+        .filter(|member| !member.is_empty())
+}
+
+/// The prefix an `ApiKeySelectionExpression` that reads the AUTHORIZER is written with:
+/// `$context.authorizer.<member>`, the spelling AWS documents for metering a WebSocket
+/// connect under the key its authorizer returned.
+const AUTHORIZER_MEMBER_PREFIX: &str = "$context.authorizer.";
 
 /// `Some(RequiredKey)` when the route that serves the connection request REQUIRES an api key,
 /// carrying the value `selection_expression` selects out of this handshake — and `None` for a
@@ -134,10 +233,12 @@ impl ::std::fmt::Debug for RequiredKey {
 /// `ApiKeySelectionExpression`, which is where the api's own configuration lives, and an api
 /// that declares none selects by [`crate::state::DEFAULT_API_KEY_SELECTION_EXPRESSION`].
 ///
-/// The expression names a request value, in the spellings this data plane reads a selected
-/// value by ([`identity_source_value`]): the value it selects is what the client presented,
-/// and an expression that selects nothing out of this handshake presents no key at all. The
-/// query string is decoded only for a route that requires a key.
+/// The expression names one of the two sources the module docs state. A value of the REQUEST
+/// is read here, in the spellings this data plane reads a selected value by
+/// ([`identity_source_value`]), and an expression that selects nothing out of this handshake
+/// presents no key at all; a value the connection request's AUTHORIZER publishes is not read
+/// here at all, because it does not exist yet ([`RequiredKey::metered_by`]). The query string
+/// is decoded only for a route that requires a key.
 pub(crate) fn required<H>(
     selection_expression: &str,
     deployed: &DeployedConfiguration,
@@ -158,8 +259,15 @@ where
         "" => crate::state::DEFAULT_API_KEY_SELECTION_EXPRESSION,
         expression => expression,
     };
+    if let Some(member) = authorizer_published_member(expression) {
+        return Some(RequiredKey {
+            presented: None,
+            from_the_authorizer: Some(member.to_string()),
+        });
+    }
     Some(RequiredKey {
         presented: identity_source_value(expression, header, &query_parameters(uri)),
+        from_the_authorizer: None,
     })
 }
 
@@ -566,6 +674,174 @@ mod tests {
                 Some((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE.to_string())),
                 "case {case:?}: expected the endpoint's own refusal where no stored key can \
                  admit the call, got {refused:?}"
+            );
+        }
+    }
+
+    /// RULE: an `ApiKeySelectionExpression` that names a member of what the connection
+    /// request's AUTHORIZER published reads the key off that authorizer's answer, not off the
+    /// handshake — so the requirement waits for it, and the key it names has to resolve to an
+    /// enabled api key of this api stage exactly as a presented one does.
+    #[test]
+    fn an_expression_naming_the_authorizer_meters_the_connect_under_what_it_published() {
+        let engine = ::engine::InMemoryEngine::new();
+        store_key(&engine, "planned", PLANNED_VALUE, true, &[(API_ID, STAGE)]);
+        let records = ApiKeyRecords::of(&engine);
+
+        // The rows span the EXPRESSION: the member AWS documents an authorizer returning for
+        // metering, another member of the context it publishes, and the request forms — which
+        // are read off the handshake and so do not wait for the authorizer.
+        let waits: &[(&str, &str, bool)] = &[
+            (
+                "the usage identifier key the answer names",
+                "$context.authorizer.usageIdentifierKey",
+                true,
+            ),
+            (
+                "another member of the published context",
+                "$context.authorizer.tenantKey",
+                true,
+            ),
+            (
+                "the namespace written in another case",
+                "$Context.Authorizer.usageIdentifierKey",
+                true,
+            ),
+            (
+                "the documented default, a value of the request",
+                crate::state::DEFAULT_API_KEY_SELECTION_EXPRESSION,
+                false,
+            ),
+            (
+                "a query-string parameter of the request",
+                "$request.querystring.apikey",
+                false,
+            ),
+            (
+                "the authorizer namespace naming no member at all",
+                "$context.authorizer.",
+                false,
+            ),
+        ];
+        for (case, expression, awaits) in waits {
+            let required = required(expression, &deployed(true), |_| None, &format!("/{STAGE}"))
+                .expect("the route requires a key");
+            assert_eq!(
+                required.awaits_the_authorizer(),
+                *awaits,
+                "case {case:?}: expected awaits_the_authorizer {awaits}, got {required:?}"
+            );
+        }
+
+        /// One decision of an authorizer: the context it published and the key its answer
+        /// named for metering.
+        fn decided(
+            context: Option<::serde_json::Value>,
+            usage_identifier_key: Option<&str>,
+        ) -> request_authorizer::Decided {
+            request_authorizer::Decided {
+                context,
+                principal_id: None,
+                usage_identifier_key: usage_identifier_key.map(str::to_string),
+            }
+        }
+
+        // The rows span what the authorizer published for the member the expression names: the
+        // key its answer named, the same key in the context it published, a key nothing
+        // admits, a member published empty, one published as a number (a value, as it
+        // renders), one published null, a context naming no such member, and no decision at
+        // all (an api with no authorizer, which publishes nothing).
+        let planned_number = PLANNED_VALUE.len();
+        let cases: &[(&str, &str, Option<request_authorizer::Decided>, bool)] = &[
+            (
+                "the key the answer named for metering",
+                "$context.authorizer.usageIdentifierKey",
+                Some(decided(None, Some(PLANNED_VALUE))),
+                true,
+            ),
+            (
+                "that same key published in the context",
+                "$context.authorizer.usageIdentifierKey",
+                Some(decided(
+                    Some(::serde_json::json!({ "usageIdentifierKey": PLANNED_VALUE })),
+                    None,
+                )),
+                true,
+            ),
+            (
+                "another member of the context naming the planned key",
+                "$context.authorizer.tenantKey",
+                Some(decided(
+                    Some(::serde_json::json!({ "tenantKey": PLANNED_VALUE })),
+                    None,
+                )),
+                true,
+            ),
+            (
+                "a key no stored api key carries",
+                "$context.authorizer.usageIdentifierKey",
+                Some(decided(None, Some("a-key-no-plan-maps"))),
+                false,
+            ),
+            (
+                "the member published empty",
+                "$context.authorizer.usageIdentifierKey",
+                Some(decided(
+                    Some(::serde_json::json!({ "usageIdentifierKey": "" })),
+                    None,
+                )),
+                false,
+            ),
+            (
+                "the member published as a number, which is a value and not the key",
+                "$context.authorizer.usageIdentifierKey",
+                Some(decided(
+                    Some(::serde_json::json!({ "usageIdentifierKey": planned_number })),
+                    None,
+                )),
+                false,
+            ),
+            (
+                "the member published null, which publishes no value",
+                "$context.authorizer.usageIdentifierKey",
+                Some(decided(
+                    Some(::serde_json::json!({ "usageIdentifierKey": () })),
+                    Some(PLANNED_VALUE),
+                )),
+                true,
+            ),
+            (
+                "a context naming no such member",
+                "$context.authorizer.tenantKey",
+                Some(decided(Some(::serde_json::json!({ "other": "x" })), None)),
+                false,
+            ),
+            (
+                "no decision at all, so nothing was published",
+                "$context.authorizer.usageIdentifierKey",
+                None,
+                false,
+            ),
+        ];
+        for (case, expression, published, admitted) in cases {
+            let required = required(expression, &deployed(true), |_| None, &format!("/{STAGE}"))
+                .expect("the route requires a key");
+            let metered = required.metered_by(published.as_ref());
+            let refused = refusal(&records, &metered, API_ID, STAGE)
+                .map(|(status, message)| (status, message.to_string()));
+            if *admitted {
+                assert_eq!(
+                    refused, None,
+                    "case {case:?}: expected the connection request to be admitted, got \
+                     {refused:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                refused,
+                Some((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE.to_string())),
+                "case {case:?}: expected the endpoint's own refusal of a connect no key \
+                 admits, got {refused:?}"
             );
         }
     }

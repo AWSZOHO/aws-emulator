@@ -48,7 +48,6 @@
 //!
 //! Nothing here writes to any store: it only reads what a create persisted.
 
-use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::smithy_server_runtime::OperationContext;
 
@@ -255,47 +254,24 @@ async fn published_address(
 /// Deliver `forwarded` to the private backend and answer what it answered, or `None` when
 /// nothing answered it at all.
 ///
-/// The delivery goes over the transport `OperationContext::callback` hands this handler
-/// (`ctx.callback().http_connector()`), so the backend's own data plane serves it IN PROCESS:
-/// no socket is opened and no name is resolved. An address nothing in this emulator serves is
-/// answered by the front door's own refusal, which is not the backend answering
-/// ([`::service_common::in_process_refusal`]), so it is reported as no answer rather than
-/// passed off as the backend's.
-///
-/// `hops` is how many forwards the request will have been through once this delivery is made,
-/// and it travels WITH it ([`super::ForwardedHops`]): the request leaves this plane here, so a
-/// backend that led back to an api of this plane re-enters its serving carrying the count
-/// rather than starting again — which is what lets `super::dispatch`'s own bound cut a circle.
+/// The delivery goes over the one in-process hop this plane makes
+/// ([`super::http_proxy::delivered`], whose docs state the transport and the bound `hops`
+/// carries): the backend's own data plane serves it IN PROCESS, so no socket is opened and no
+/// name is resolved, and an address nothing in this emulator serves is reported as no answer
+/// rather than passed off as the backend's.
 pub(super) async fn delivered(
     ctx: &OperationContext<'_>,
     forwarded: RtRequest,
     hops: u8,
 ) -> Option<RtResponse> {
-    let mut forwarded = forwarded;
-    forwarded.add_extension(super::ForwardedHops(hops));
-    let answered = match ctx.callback().http_connector().call(forwarded).await {
-        Ok(answered) => answered,
-        Err(error) => {
-            ::tracing::warn!(
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the private backend this route's integration names did not answer the \
-                 request delivered to it"
-            );
-            return None;
-        }
-    };
-    let refused = answered
-        .body()
-        .bytes()
-        .is_some_and(::service_common::in_process_refusal::is_transport_refusal);
-    if refused {
+    let answered = super::http_proxy::delivered(ctx, forwarded, hops).await;
+    if answered.is_none() {
         ::tracing::warn!(
-            "this route's private integration names an address nothing in this emulator \
-             serves, so no backend answered the delivery"
+            "this route's private integration reached no backend of this emulator, so nothing \
+             answered the delivery"
         );
-        return None;
     }
-    Some(answered)
+    answered
 }
 
 /// An AWS SDK client for Elastic Load Balancing v2 over the in-process callback into this same

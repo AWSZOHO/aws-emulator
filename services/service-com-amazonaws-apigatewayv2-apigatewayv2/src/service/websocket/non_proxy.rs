@@ -112,10 +112,25 @@ pub async fn perform(
     )
     .await
     .map_err(|unreached| Unserved::Undelivered(unreached.reason()))?;
+    // This integration's responses are selected on the ERROR MESSAGE the backend's answer
+    // names — the value the integration-response selection expression AWS documents for a
+    // LAMBDA integration yields — so an answer carrying one is read through the response it
+    // selects, exactly as the proxy type's is
+    // ([`super::integration::error_reply`], the one owner of that mapping).
+    let raised = ran.raised_message();
+    if let Some(response) = raised
+        .as_deref()
+        .and_then(|message| dispatch::selected_integration_response(integration, Some(message)))
+    {
+        return super::integration::error_reply(
+            connection, selected, response, &ran, request_id,
+        );
+    }
     if ran.failed() {
         return Err(Unserved::FunctionError(format!(
-            "this route's backend ended in an unhandled error ({}), so the integration \
-             produced no reply",
+            "this route's backend ended in an unhandled error ({}), and this integration \
+             holds no integration response that selects it, so the integration produced no \
+             reply",
             ran.function_error.as_deref().unwrap_or_default()
         )));
     }

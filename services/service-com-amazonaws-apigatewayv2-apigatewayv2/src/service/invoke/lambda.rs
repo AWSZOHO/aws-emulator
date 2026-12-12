@@ -61,17 +61,6 @@ use std::time::Duration;
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use smithy_server_runtime::EmbeddedEmulator;
 
-/// The `aws.api#service$arnNamespace` a function ARN carries, which is what
-/// [`::service_common::arn::region_of`] matches an integration's or an authorizer's URI
-/// against.
-const LAMBDA_ARN_VENDOR: &str = "lambda";
-
-/// The path form an `AuthorizerUri` names a function with: "arn:aws:apigateway:{region}:
-/// lambda:path/2015-03-31/functions/{function-arn}/invocations" — the function ARN is
-/// EMBEDDED in that path, so the ARN is read out of the value wherever in it it sits.
-/// A function ARN carries no `/`, so the wrapper's own path segments end it.
-const ARN_PATH_SEPARATOR: char = '/';
-
 /// The service principal an API Gateway api invokes a route's function as, as a resource
 /// policy names one: "for Amazon Web Services services, the principal is a domain-style
 /// identifier that the service defines" (`AddPermission$Principal`). It is API Gateway's own
@@ -82,6 +71,10 @@ const GATEWAY_SERVICE_PRINCIPAL: &str = "apigateway.amazonaws.com";
 /// name: `Invoke` "requires permission for the `lambda:InvokeFunction` action".
 const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
 
+/// The member Lambda's error document carries the message of the error a run ended in
+/// (`Invoke`: "Details about the error are included in the response payload").
+const ERROR_MESSAGE_MEMBER: &str = "errorMessage";
+
 /// The condition key a grant narrowed to ONE invoking resource names the source by, which for
 /// an api's integration is the ROUTE the request was served by.
 const SOURCE_ARN_KEY: &str = "aws:SourceArn";
@@ -89,16 +82,11 @@ const SOURCE_ARN_KEY: &str = "aws:SourceArn";
 /// The condition key a grant narrowed to the account that owns the invoking api names it by.
 const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 
-/// The function one hop addresses: the ARN to invoke, and the Region whose Lambda endpoint
-/// the call is made to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionTarget {
-    /// The function ARN, qualified exactly as the api's record names it — a version or
-    /// alias suffix included, since `Invoke` resolves the qualifier the ARN carries.
-    pub arn: String,
-    /// The Region of that ARN, which is the endpoint the invocation is addressed to.
-    pub region: String,
-}
+/// The function one hop addresses, and the reading of the URI that names it: the rule the
+/// CONTROL plane shares with this data plane, which is why it lives beside the records
+/// ([`crate::state::lambda_function_uri`] states it in full) and is named here, where a hop is
+/// made.
+pub use crate::state::lambda_function_uri::{function_target, FunctionTarget};
 
 /// What the function RETURNED: the payload bytes, the error signal Lambda sets for a
 /// handler that raised rather than returned, and the status Lambda answered the invocation
@@ -129,6 +117,22 @@ impl Ran {
         self.function_error
             .as_deref()
             .is_some_and(|signal| !signal.trim().is_empty())
+    }
+
+    /// The message of the error this run ENDED IN, read off Lambda's own error document.
+    ///
+    /// The handler's own message, never a sentence written here; `None` when the payload is
+    /// no such document or carries no message. It is what the two readers of a failed run
+    /// select on — the signal an authorizer raises to refuse a caller
+    /// ([`super::request_authorizer`]) and the integration response a WebSocket route's
+    /// Lambda integration picks ([`crate::service::websocket::integration`]) — so both read
+    /// one member of one document.
+    pub fn raised_message(&self) -> Option<String> {
+        ::serde_json::from_slice::<::serde_json::Value>(&self.payload)
+            .ok()?
+            .get(ERROR_MESSAGE_MEMBER)?
+            .as_str()
+            .map(str::to_string)
     }
 }
 
@@ -162,34 +166,6 @@ impl Unreached {
             ),
         }
     }
-}
-
-/// The function `uri` names, or `None` when it names none.
-///
-/// Both documented spellings resolve, because both reach this data plane: an HTTP api's
-/// `AWS_PROXY` integration carries the function ARN itself, and an authorizer carries it
-/// inside the `arn:aws:apigateway:…:lambda:path/…/functions/{arn}/invocations` wrapper. The
-/// ARN is found by its OWN fields rather than by stripping a wrapper — the first `arn:`
-/// whose service field is `lambda` — so a wrapper spelled any other way resolves the same
-/// function.
-///
-/// The Region is read through [`::service_common::arn::region_of`], the tree's one owner of
-/// that rule, which reports the field only when it is a Region LABEL: the value ends up in
-/// the authority of the endpoint the invocation is addressed to, so a field carrying
-/// anything else names no endpoint and the URI addresses nothing.
-pub fn function_target(uri: &str) -> Option<FunctionTarget> {
-    let candidate = uri
-        .match_indices("arn:")
-        .map(|(start, _)| &uri[start..])
-        .find_map(|rest| {
-            let arn = rest.split(ARN_PATH_SEPARATOR).next()?;
-            (::service_common::arn::vendor(arn) == Some(LAMBDA_ARN_VENDOR)).then_some(arn)
-        })?;
-    let region = ::service_common::arn::region_of(candidate, LAMBDA_ARN_VENDOR)?;
-    Some(FunctionTarget {
-        arn: candidate.to_string(),
-        region: region.to_string(),
-    })
 }
 
 /// Run `target` with `payload` as its event, giving the gateway `timeout` to be answered in.

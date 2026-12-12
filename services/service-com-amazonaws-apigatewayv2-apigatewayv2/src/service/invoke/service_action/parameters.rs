@@ -35,7 +35,12 @@
 //! | `$response.body.<member>[.<member>]` | that member selected out of the JSON answer |
 //! | `$context.<variable>` | that context variable of the invocation |
 //! | `$stageVariables.<name>` | that variable of the serving stage |
-//! | anything not starting with `$` | itself, as a static value |
+//! | anything else | itself, as the static text it is |
+//!
+//! A value is static text and expressions TOGETHER: every `$`-expression in it is replaced by
+//! what it names and the text around them travels as written ([`Mapping::value_of`]), so a
+//! value that is one expression maps exactly what that expression names and
+//! `/rewritten/$request.path.id` maps a path built from the variable the route matched.
 //!
 //! A `$response.…` expression names nothing at all for a mapping read with no answer in hand
 //! (every request-leg mapping), the way a `$request.…` one names nothing the request does not
@@ -169,18 +174,17 @@ pub fn resolve(
     let mut resolved = BTreeMap::new();
     let mut unresolved = BTreeSet::new();
     for (parameter, value) in request_parameters {
-        match value.strip_prefix(EXPRESSION_SIGIL) {
-            None => {
-                resolved.insert(parameter.clone(), value.clone());
+        // The one reading of a value ([`Mapping::value_of`]): the text it is with every
+        // expression in it resolved, and nothing at all when one of those expressions names
+        // something this call does not carry — which is the parameter the request did not
+        // satisfy rather than one the integration never mapped.
+        match mapping.value_of(value) {
+            Some(mapped) => {
+                resolved.insert(parameter.clone(), mapped);
             }
-            Some(expression) => match mapping.expression(expression) {
-                Some(mapped) => {
-                    resolved.insert(parameter.clone(), mapped);
-                }
-                None => {
-                    unresolved.insert(parameter.clone());
-                }
-            },
+            None => {
+                unresolved.insert(parameter.clone());
+            }
         }
     }
     Mapped {
@@ -230,13 +234,32 @@ impl<'i> Mapping<'i> {
         mapping
     }
 
-    /// The value ONE entry maps for this call: a static value as the text it is, and a
-    /// mapping expression as what it names ([`Mapping::expression`]).
+    /// The value ONE entry maps for this call: the text it is, with every mapping EXPRESSION
+    /// in it replaced by what that expression names ([`Mapping::expression`]).
+    ///
+    /// A value is static text and mapping expressions together — "you can provide static
+    /// values, or map request data, stage variables, or context variables that are evaluated
+    /// at runtime" (`Integration$RequestParameters`) — so a value that is ONE expression maps
+    /// exactly what it names, and one that wraps an expression in text of its own maps that
+    /// text with the expression's value in it: `/rewritten/$request.path.id` addresses the
+    /// backend under the path variable the route matched.
+    ///
+    /// `None` when ANY expression in the value names nothing this call carries: a mapping is a
+    /// reference to a value, and a reference to an absent value is not the empty string (see
+    /// the module docs), so nothing is mapped for the entry at all rather than a value with a
+    /// hole in it.
     pub fn value_of(&mut self, value: &str) -> Option<String> {
-        match value.strip_prefix(EXPRESSION_SIGIL) {
-            None => Some(value.to_string()),
-            Some(expression) => self.expression(expression),
+        let mut mapped = String::new();
+        let mut rest = value;
+        while let Some(opens) = rest.find(EXPRESSION_SIGIL) {
+            let (text, from_sigil) = rest.split_at(opens);
+            mapped.push_str(text);
+            let (expression, beyond) = expression_at(&from_sigil[EXPRESSION_SIGIL.len_utf8()..]);
+            mapped.push_str(&self.expression(expression)?);
+            rest = beyond;
         }
+        mapped.push_str(rest);
+        Some(mapped)
     }
 
     /// The value the expression `$<expression>` selects, or `None` when it names nothing this
@@ -244,6 +267,29 @@ impl<'i> Mapping<'i> {
     pub fn expression(&mut self, expression: &str) -> Option<String> {
         self.0.value_of(expression)
     }
+}
+
+/// The expression `text` OPENS, and the text that follows it: everything up to the first
+/// character an expression cannot carry ([`is_expression_character`]), with a trailing
+/// [`PART_SEPARATOR`] left to the text, since an expression's last part names something.
+///
+/// Where one expression ends is what lets a value carry text around it: `/rewritten/` before
+/// `$request.path.id` and `/items` after it are both the value's own text.
+fn expression_at(text: &str) -> (&str, &str) {
+    let end = text
+        .char_indices()
+        .find(|(_, character)| !is_expression_character(*character))
+        .map_or(text.len(), |(index, _)| index);
+    let named = text[..end].trim_end_matches(PART_SEPARATOR);
+    (named, &text[named.len()..])
+}
+
+/// Whether a character can be part of a mapping expression: the parts of one are names —
+/// `$request.header.x-trace`, `$stageVariables.tenant_id` — separated by
+/// [`PART_SEPARATOR`], so a letter, a digit, that separator and the two characters a name
+/// carries are an expression's, and everything else is the value's own text.
+fn is_expression_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, PART_SEPARATOR | '-' | '_')
 }
 
 /// What the mappings of one invoke read, each computed AT MOST ONCE however many entries name
@@ -574,6 +620,28 @@ mod tests {
             ("a context variable nothing states", "$context.nothing", None),
             ("an expression naming no source", "$nothing.at.all", None),
             ("a bare sigil", "$", None),
+            // A value is text and expressions together: the text around an expression travels
+            // as written, and a value whose expression names nothing maps nothing at all.
+            (
+                "an expression wrapped in text of the value's own",
+                "/rewritten/$request.path.id",
+                Some("/rewritten/7"),
+            ),
+            (
+                "text on both sides of an expression",
+                "/orders/$request.path.id/items",
+                Some("/orders/7/items"),
+            ),
+            (
+                "two expressions in one value",
+                "/$stageVariables.tenant/$request.path.id",
+                Some("/blue/7"),
+            ),
+            (
+                "text around an expression this call carries nothing for",
+                "/rewritten/$request.path.other",
+                None,
+            ),
         ];
         for (case, value, expected) in rows {
             let actual = mapped(value);

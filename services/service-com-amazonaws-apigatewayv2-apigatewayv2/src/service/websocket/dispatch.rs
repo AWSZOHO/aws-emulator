@@ -53,7 +53,7 @@
 use std::collections::BTreeMap;
 
 use crate::service::metrics::CallOutcome;
-use crate::state::integration_response_key::{key_matches_status, DEFAULT_SELECTION_KEY};
+use crate::state::integration_response_key::{key_selects, DEFAULT_SELECTION_KEY};
 use crate::state::{Api, DeployedConfiguration, Integration, IntegrationResponse, Route};
 
 /// The `RouteKey` of the route that serves the CONNECTION REQUEST: AWS documents `$connect`
@@ -473,22 +473,25 @@ fn status_code_of(rendered: &str) -> Option<String> {
     }
 }
 
-/// The integration response `status` selects, or `None` when the integration holds none that
-/// this call selects.
+/// The integration response `selected` selects, or `None` when the integration holds none
+/// that this call selects.
 ///
-/// A patterned key is tried first, in key order so the choice is stable whatever order the
-/// map yields, and `$default` is the fallback — which is also the only key a call that
-/// produced NO status can select.
+/// `selected` is what the integration's own integration-response selection expression
+/// produced for the call: the STATUS for every integration whose backend answers one, and the
+/// message of the error a LAMBDA integration's function ended in
+/// ([`super::integration`]). A patterned key is tried first, in key order so the choice is
+/// stable whatever order the map yields, and `$default` is the fallback — which is also the
+/// only key a call that produced NO such value can select.
 pub(super) fn selected_integration_response<'i>(
     integration: &'i Integration,
-    status: Option<&str>,
+    selected: Option<&str>,
 ) -> Option<&'i IntegrationResponse> {
-    if let Some(status) = status {
+    if let Some(selected) = selected {
         let matched = integration
             .integration_responses
             .values()
             .filter(|response| response.integration_response_key != DEFAULT_SELECTION_KEY)
-            .find(|response| key_matches_status(&response.integration_response_key, status));
+            .find(|response| key_selects(&response.integration_response_key, selected));
         if matched.is_some() {
             return matched;
         }
@@ -508,9 +511,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_integration_response_key_selects_the_statuses_its_pattern_matches() {
+    fn an_integration_response_key_selects_the_values_its_pattern_matches() {
         // The rows span what the rule generalises over: each of the patterned forms a key
-        // takes, a literal key, the whole-match requirement, and a key no engine builds.
+        // takes, a literal key, the whole-match requirement, a key no engine builds, and the
+        // other subject such a key is matched against — the message of the error a Lambda
+        // integration's function ended in.
         let cases: &[(&str, &str, bool)] = &[
             (r"/2\d\d/", "200", true),
             (r"/2\d\d/", "299", true),
@@ -523,12 +528,14 @@ mod tests {
             ("200", "201", false),
             ("/(/", "200", false),
             ("//", "200", false),
+            ("/Missing item .*/", "Missing item 42", true),
+            ("/Missing item .*/", "Unexpected failure", false),
         ];
-        for (key, status, expected) in cases {
-            let selected = key_matches_status(key, status);
+        for (key, selected, expected) in cases {
+            let matched = key_selects(key, selected);
             assert_eq!(
-                selected, *expected,
-                "case ({key:?}, {status:?}): expected {expected}, got {selected}"
+                matched, *expected,
+                "case ({key:?}, {selected:?}): expected {expected}, got {matched}"
             );
         }
     }

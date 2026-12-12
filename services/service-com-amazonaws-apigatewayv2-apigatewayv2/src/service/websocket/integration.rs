@@ -18,7 +18,9 @@
 //!   invocation is made as API Gateway's OWN service principal, so it is made only where the
 //!   function's resource-based policy admits that principal for this route's `execute-api`
 //!   ARN ([`lambda::invocation_admitted`]); an invocation it does not admit is never made, and
-//!   the route produced no reply.
+//!   the route produced no reply. A run that ended in an UNHANDLED ERROR answered no reply to
+//!   read: such an integration's responses are selected on the MESSAGE of that error, so what
+//!   the client reads is the response that message selects ([`error_reply`]).
 //! * `MOCK` is answered from the integration's own records ([`super::dispatch::mock_reply`]) —
 //!   for the calls of an ESTABLISHED connection. It invokes no backend, so it decides no
 //!   CONNECTION REQUEST ([`super::dispatch::decides_the_connection_request`]): a `$connect`
@@ -26,10 +28,13 @@
 //! * `AWS` — the non-proxy integration — relays what its own request template RENDERS to the
 //!   backend, and reads the backend's answer back through the selected integration response's
 //!   template ([`super::non_proxy`]).
-//! * Every other type — `HTTP` with its templates, `HTTP_PROXY` with an upstream URI this
-//!   emulator opens no connection to, and a first-class service action — reaches a backend
-//!   this data plane does not call over a socket, so it is reported as unperformable: the
-//!   gateway's own `Internal server error` rather than an answer no backend gave.
+//! * `HTTP_PROXY` RELAYS the call to the endpoint its `IntegrationUri` names, over that same
+//!   in-process transport, and that endpoint's own answer is what the call produced
+//!   ([`super::http_proxy`]).
+//! * Every other type — `HTTP` with its templates, and a first-class service action — reaches
+//!   a backend this data plane does not call over a socket, so it is reported as
+//!   unperformable: the gateway's own `Internal server error` rather than an answer no backend
+//!   gave.
 //!
 //! Every answer is the backend's: a function that raised, one that could not be invoked, one
 //! that overran the integration's own `TimeoutInMillis` and one whose answer the structured
@@ -209,6 +214,13 @@ pub async fn perform(
             )
             .await;
         }
+        if integration.integration_type == crate::state::HTTP_PROXY_INTEGRATION_TYPE {
+            // The HTTP PROXY integration: the call is RELAYED to the endpoint the
+            // integration names and that endpoint's own answer is what the call produced
+            // ([`super::http_proxy`]).
+            return super::http_proxy::perform(callback, connection, selected, integration, call)
+                .await;
+        }
         return Err(Unserved::Unperformable(format!(
             "an integration of type {}{} fronts a backend this data plane does not call for \
              a WebSocket route",
@@ -289,6 +301,20 @@ async fn lambda_proxy(
     let ran = lambda::invoke_function(callback, &target, payload, deadline(integration))
         .await
         .map_err(|unreached| Unserved::Undelivered(unreached.reason()))?;
+    // A LAMBDA integration's own integration responses are selected on the ERROR MESSAGE the
+    // function's answer names — the value the integration-response selection expression AWS
+    // documents for such an integration yields — so an answer carrying one is read through the
+    // response it selects rather than as the structured reply a proxy integration owes
+    // ([`error_reply`]). That is the whole of what an unhandled error answers (the payload is
+    // Lambda's own error document), and it is also how a function that RETURNS such a
+    // document states one.
+    let raised = ran.raised_message();
+    if let Some(response) = raised
+        .as_deref()
+        .and_then(|message| dispatch::selected_integration_response(integration, Some(message)))
+    {
+        return error_reply(connection, selected, response, &ran, request_id);
+    }
     if ran.failed() {
         // "An unhandled error is still HTTP 200" to Lambda's own caller, so the signal is
         // what tells a run that ended in an error from one that answered: the payload is
@@ -296,8 +322,9 @@ async fn lambda_proxy(
         // reached and answered the invocation — so what did not reach a successful end is
         // this route's own execution.
         return Err(Unserved::FunctionError(format!(
-            "this route's function ended in an unhandled error ({}), so the integration \
-             produced no reply",
+            "this route's function ended in an unhandled error ({}), and this integration \
+             holds no integration response that selects it, so the integration produced no \
+             reply",
             ran.function_error.as_deref().unwrap_or_default()
         )));
     }
@@ -309,6 +336,58 @@ async fn lambda_proxy(
         status_code: Some(reply.status.to_string()),
         payload: (!reply.body.is_empty()).then_some(reply.body),
         headers: reply.headers,
+    })
+}
+
+/// The reply the integration response `response` maps for a function's answer that named an
+/// ERROR MESSAGE.
+///
+/// A WebSocket route's Lambda integration selects its integration responses on that message
+/// rather than on a status — it is what the integration's own integration-response selection
+/// expression yields for such an answer (`Integration$IntegrationResponseSelectionExpression`)
+/// — and `response` is the one the caller's selection already picked
+/// ([`dispatch::selected_integration_response`], the same selection a `MOCK` integration's
+/// status drives). Its own `ResponseTemplates` entry is rendered over the answer, and a
+/// response that carries no template maps nothing, so the answer itself is what a two-way
+/// route sends back.
+///
+/// The call produced NO status of its own — the function named an error rather than answering
+/// one — so the reply names none: a `$connect` route whose function did that admits no
+/// connection, whatever its integration responses say.
+pub(super) fn error_reply(
+    connection: &Connection,
+    selected: &Selected,
+    response: &crate::state::IntegrationResponse,
+    ran: &lambda::Ran,
+    request_id: &str,
+) -> Result<Answered, Unserved> {
+    let answered = String::from_utf8_lossy(&ran.payload).to_string();
+    let context = event::template_context_of(
+        connection,
+        &selected.route_key,
+        &Call::Message(answered.clone()),
+        request_id,
+    );
+    // The response template reads the ERROR DOCUMENT as `$input`: that is the payload being
+    // mapped here. WHICH entry of a template map keys the call is `dispatch::keyed_template`'s
+    // reading, the one owner of it.
+    let payload = match dispatch::keyed_template(&response.response_templates) {
+        Some(template) => dispatch::rendered_template(
+            template,
+            Some(TemplateCall::new(
+                &context,
+                &connection.stage_variables,
+                Some(&answered),
+            )),
+        )?,
+        None => answered,
+    };
+    Ok(Answered {
+        status_code: None,
+        payload: (!payload.is_empty()).then(|| payload.into_bytes()),
+        // Nothing of the error document is a response field: what the client reads back is the
+        // rendering of the selected integration response's template.
+        headers: Vec::new(),
     })
 }
 

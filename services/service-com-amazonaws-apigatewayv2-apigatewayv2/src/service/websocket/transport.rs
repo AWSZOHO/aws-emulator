@@ -1048,8 +1048,13 @@ async fn admission(
     // with the store lock of the records above released, because the keys are another
     // service's records (the lock order `crate::state::rest_endpoint` states) — and before
     // the authorizer and the `$connect` integration, so a handshake no key admits reaches
-    // neither.
-    if let Some(required) = offered.api_key.as_ref() {
+    // neither. An api whose expression reads the key off the AUTHORIZER is metered after it
+    // instead, below: that value does not exist until the authorizer has decided.
+    if let Some(required) = offered
+        .api_key
+        .as_ref()
+        .filter(|required| !required.awaits_the_authorizer())
+    {
         if let Some((status, message)) =
             super::api_key::refusal(&served_by.api_keys, required, api_id, &stage_name)
         {
@@ -1061,13 +1066,15 @@ async fn admission(
         }
     }
     let mut connection = offered.connection;
+    let mut decided_by_the_authorizer = None;
     if let Some((authorizer, identity)) = offered.authorizer {
         match super::connect_authorizer::decided(callback, &connection, &authorizer, &identity)
             .await
         {
             Ok(decided) => {
-                connection.authorizer_context = decided.context;
-                connection.authorizer_principal = decided.principal_id;
+                connection.authorizer_context = decided.context.clone();
+                connection.authorizer_principal = decided.principal_id.clone();
+                decided_by_the_authorizer = Some(decided);
             }
             Err((status, message)) => {
                 // Metered by the status the client was refused with: an authorizer that
@@ -1079,6 +1086,24 @@ async fn admission(
                     Refusal::gateway(status, message),
                 );
             }
+        }
+    }
+    // The API KEY of an api that meters the connect under what its AUTHORIZER published: the
+    // key that authorizer named has to resolve to an enabled api key of this api stage exactly
+    // as a key the handshake itself presents does, and it is asked for here because only now
+    // does that value exist — still before the `$connect` integration, so a connect no key
+    // admits reaches no backend.
+    if let Some(required) = offered
+        .api_key
+        .as_ref()
+        .filter(|required| required.awaits_the_authorizer())
+    {
+        let metered = required.metered_by(decided_by_the_authorizer.as_ref());
+        if let Some((status, message)) =
+            super::api_key::refusal(&served_by.api_keys, &metered, api_id, &stage_name)
+        {
+            metrics.served(route, refused_connection(status));
+            return Decided::refused(Some(connection), Refusal::gateway(status, &message));
         }
     }
     let admitted = |connection: Connection, connect_status: u16, subprotocol: Option<String>| {
@@ -1492,7 +1517,9 @@ async fn carry_frames<S>(
         "a WebSocket connection is open"
     );
     let (mut outgoing, mut incoming) = socket.split();
-    // How the client ended the connection, for the `$disconnect` route's own event.
+    // How the connection ENDED, for the `$disconnect` route's own event: the status and reason
+    // the client's close frame carried, or the ones this end stated when it closed the
+    // connection itself ([`stated_close`]).
     let mut closed: Option<(Option<u16>, Option<String>)> = None;
     loop {
         ::tokio::select! {
@@ -1505,6 +1532,15 @@ async fn carry_frames<S>(
                     // so a client library reports a NORMAL closure instead of an abnormal
                     // one it would otherwise retry through.
                     let _ = outgoing.send(Message::Close(Some(server_close()))).await;
+                    // And the close THIS END stated is what the `$disconnect` route is told
+                    // about ([`stated_close`]): a service-initiated close of a live
+                    // connection is the normal closure, so the route reads that status and
+                    // the sentence the gateway words it with instead of the "no status
+                    // received" a connection that ended with nothing said reports.
+                    closed = Some(stated_close(
+                        CloseCode::Normal,
+                        NORMAL_CLOSURE_REASON,
+                    ));
                     break;
                 };
                 if !write_message(&mut outgoing, &frame).await {
@@ -1532,6 +1568,10 @@ async fn carry_frames<S>(
                         );
                         refused(&mut outgoing, CloseCode::Unsupported, BINARY_UNSUPPORTED_REASON)
                             .await;
+                        closed = Some(stated_close(
+                            CloseCode::Unsupported,
+                            BINARY_UNSUPPORTED_REASON,
+                        ));
                         break;
                     }
                     Some(Ok(Message::Close(frame))) => {
@@ -1569,12 +1609,9 @@ async fn carry_frames<S>(
                             %exceeded,
                             "refusing a client message past the bounds this socket is read under"
                         );
-                        refused(
-                            &mut outgoing,
-                            CloseCode::Size,
-                            &size_bound_exceeded_reason(MAX_FRAME_BYTES),
-                        )
-                        .await;
+                        let reason = size_bound_exceeded_reason(MAX_FRAME_BYTES);
+                        refused(&mut outgoing, CloseCode::Size, &reason).await;
+                        closed = Some(stated_close(CloseCode::Size, &reason));
                         break;
                     }
                     Some(Err(error)) => {
@@ -1603,6 +1640,7 @@ async fn carry_frames<S>(
                         "refusing a client message past the per-message ceiling"
                     );
                     refused(&mut outgoing, CloseCode::Size, MESSAGE_TOO_BIG_REASON).await;
+                    closed = Some(stated_close(CloseCode::Size, MESSAGE_TOO_BIG_REASON));
                     break;
                 }
                 let served =
@@ -1816,6 +1854,29 @@ fn server_close() -> CloseFrame {
         code: CloseCode::Normal,
         reason: String::new().into(),
     }
+}
+
+/// The sentence API Gateway words a normal closure IT INITIATED with, which is what the
+/// `$disconnect` route reads as the close's reason: a `DeleteConnection` ends a live
+/// connection the way it was meant to end, so what the route is told is that the connection
+/// was closed normally.
+const NORMAL_CLOSURE_REASON: &str = "Connection Closed Normally";
+
+/// How the `$disconnect` route is told about a close THIS END stated: the status the close
+/// frame carried and the sentence the gateway worded it with.
+///
+/// A connection ends either because the CLIENT closed it — and then the status and reason are
+/// the ones its own close frame carried — or because this end did, and then they are the ones
+/// this end stated, whichever of its closes it was: the normal closure of a
+/// `DeleteConnection`, and the refusal of a message this api does not serve
+/// ([`refused`]). Only a connection that ended with NOTHING said — a close frame carrying no
+/// status, a socket that simply stopped — reports no status, which is the "no status code was
+/// actually present" of RFC 6455 §7.4.1 that `super::event` reports 1005 for.
+fn stated_close(code: CloseCode, reason: &str) -> (Option<u16>, Option<String>) {
+    (
+        Some(u16::from(code)),
+        (!reason.is_empty()).then(|| reason.to_string()),
+    )
 }
 
 /// Refuse the client's MESSAGE: state the close its refusal carries and end the connection.
@@ -2088,4 +2149,119 @@ struct ServedFrame {
 /// worded in ([`Refusal::rendered`]).
 fn gateway_frame(message: &str, connection_id: &str, request_id: &str) -> String {
     super::super::data_plane::websocket_gateway_body(message, connection_id, request_id)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one pure rule this module owns that a wire case cannot vary cheaply: WHAT the
+    //! `$disconnect` route is told about a close THIS END stated. The session itself — a
+    //! client's handshake, its frames and the close it reads — is driven over a real socket in
+    //! `tests/all/websocket_transport_data_plane.rs`, and the event a `$disconnect` route is
+    //! handed is driven through a function in `tests/all/websocket_lambda_routes.rs`.
+
+    use super::*;
+    use crate::state::DISCONNECT_ROUTE_KEY;
+
+    /// RULE: the close a connection's `$disconnect` route is told about is the close that
+    /// ENDED it — for a close THIS END stated, the status its frame carried and the sentence
+    /// the gateway worded it with; 1005 ("no status received") is reported only for a
+    /// connection that ended with nothing said.
+    #[test]
+    fn the_disconnect_event_reports_the_close_this_end_stated() {
+        // One row per close this plane states itself: the normal closure of a connection the
+        // gateway ends (what a `DeleteConnection` does to a live client), and the two refusals
+        // of a message this api does not serve.
+        let cases: &[(&str, CloseCode, &str, u16)] = &[
+            (
+                "the normal closure the gateway states when it ends a connection",
+                CloseCode::Normal,
+                NORMAL_CLOSURE_REASON,
+                1000,
+            ),
+            (
+                "the refusal of a frame that is not text",
+                CloseCode::Unsupported,
+                BINARY_UNSUPPORTED_REASON,
+                1003,
+            ),
+            (
+                "the refusal of a message past the per-message ceiling",
+                CloseCode::Size,
+                MESSAGE_TOO_BIG_REASON,
+                1009,
+            ),
+        ];
+        for (case, code, reason, expected) in cases {
+            let (status_code, stated) = stated_close(*code, reason);
+            assert_eq!(
+                status_code,
+                Some(*expected),
+                "case {case:?}: expected the close's own status, got {status_code:?}"
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(*reason),
+                "case {case:?}: expected the sentence the gateway worded the close with, got \
+                 {stated:?}"
+            );
+            // And that pair is what the event the `$disconnect` route is handed reports.
+            let event = Call::Disconnect {
+                status_code,
+                reason: stated,
+            };
+            let reported = event::event(&test_connection(), DISCONNECT_ROUTE_KEY, &event);
+            let context = reported.get("requestContext").cloned().unwrap_or_default();
+            assert_eq!(
+                context.get("disconnectStatusCode"),
+                Some(&::serde_json::json!(expected)),
+                "case {case:?}: expected the event to report the close's status, got {context}"
+            );
+            assert_eq!(
+                context.get("disconnectReason"),
+                Some(&::serde_json::json!(reason)),
+                "case {case:?}: expected the event to report the close's reason, got {context}"
+            );
+        }
+        // A connection that ended with NOTHING said reports the "no status received" of RFC
+        // 6455 §7.4.1 and no reason at all, which is what the close above is told apart from.
+        let unsaid = event::event(
+            &test_connection(),
+            DISCONNECT_ROUTE_KEY,
+            &Call::Disconnect {
+                status_code: None,
+                reason: None,
+            },
+        );
+        let context = unsaid.get("requestContext").cloned().unwrap_or_default();
+        assert_eq!(
+            context.get("disconnectStatusCode"),
+            Some(&::serde_json::json!(1005)),
+            "case {:?}: expected the no-status close reported, got {context}",
+            "a connection that ended with nothing said"
+        );
+        assert_eq!(
+            context.get("disconnectReason"),
+            None,
+            "case {:?}: expected no reason reported, got {context}",
+            "a connection that ended with nothing said"
+        );
+    }
+
+    /// One connection for the rows above: the fields the event reports about it are not what
+    /// this test is about, so they are the least a connection carries.
+    fn test_connection() -> Connection {
+        Connection {
+            api_id: "abc1230000".to_string(),
+            stage_name: "prod".to_string(),
+            connection_id: "L0SM9cOFyjUCIhA=".to_string(),
+            region: "eu-west-1".to_string(),
+            connected_at: ::std::time::SystemTime::UNIX_EPOCH,
+            headers: BTreeMap::new(),
+            query_parameters: BTreeMap::new(),
+            stage_variables: BTreeMap::new(),
+            authorizer_context: None,
+            authorizer_principal: None,
+            caller_identity: None,
+        }
+    }
 }

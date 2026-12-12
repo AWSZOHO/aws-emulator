@@ -41,22 +41,33 @@
 //! interpolated into it (`super::dispatch`), so a reference the stage carries no variable for
 //! names no backend at all.
 //!
-//! A hop is performed only where THIS api plane itself serves that address
-//! (`super::serves_this_plane`): the request is handed back to this plane's own serving
-//! ([`super::served_hop`]) with the hop fields above written onto it, which opens no
-//! connection, resolves no name and dials no address a stored configuration named. Every
-//! OTHER upstream is a URI the CALLER can reach — including, as the member's own documentation
-//! says, "a third party API" — and this emulator makes no request of its own to one: a
-//! destination an api's configuration names is chosen by whoever wrote that configuration
-//! rather than by this process, and the caller's own credential must not travel to one. The
+//! The hop is PERFORMED wherever this emulator serves that address, and how depends on which
+//! of its endpoints it is:
+//!
+//! * an endpoint THIS api plane serves itself (`super::serves_this_plane`) is reached by
+//!   handing the request back to this plane's own serving ([`super::served_hop`]);
+//! * every OTHER endpoint of this emulator — a Lambda function URL, any other service's
+//!   published data plane — is reached over the IN-PROCESS transport ([`delivered`]), so what
+//!   the client reads is the answer the service that CLAIMS that endpoint computed from its own
+//!   records.
+//!
+//! Neither opens a connection, resolves a name or dials an address a stored configuration
+//! named, and the caller's own credential travels to neither ([`HEADERS_NOT_FORWARDED`]).
+//!
+//! An upstream NOTHING in this emulator serves is a URI only the CALLER can reach — including,
+//! as the member's own documentation says, "a third party API" — and this emulator makes no
+//! request of its own to one: a destination an api's configuration names is chosen by whoever
+//! wrote that configuration rather than by this process. The
 //! caller is sent there instead ([`SENT_TO_THE_UPSTREAM`] with the resolved upstream in
 //! [`LOCATION_HEADER`], the redirect that PRESERVES the request's method and body, RFC 7231
 //! §6.4.7), so the client makes exactly the request the gateway would have forwarded and
 //! nothing about that endpoint's answer — its status, its headers, its body — is invented
 //! here.
 
+use ::aws_smithy_runtime_api::client::http::HttpConnector as _;
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
+use ::smithy_server_runtime::OperationContext;
 
 use super::super::data_plane::{json_response, UNPLACEABLE_STATUS};
 use super::proxy_event::{self, ProxyRequest};
@@ -119,6 +130,11 @@ const HEADERS_NOT_FORWARDED: &[&str] = &[
 /// the authentication headers [`HEADERS_NOT_FORWARDED`] withholds, for the same reason, and
 /// the set AWS documents a presigned request carries. Compared lowercased; every other
 /// parameter the client sent travels on, whatever it is named.
+///
+/// Read by the other hop this crate makes too — the one a WEBSOCKET route's `HTTP_PROXY`
+/// integration relays a frame over (`crate::service::websocket::http_proxy`), where a
+/// connection request is signed in exactly this form — through
+/// [`query_parameter_is_signed`], so the two hops withhold one set.
 const SIGNED_QUERY_PARAMETERS: &[&str] = &[
     "x-amz-algorithm",
     "x-amz-credential",
@@ -129,6 +145,15 @@ const SIGNED_QUERY_PARAMETERS: &[&str] = &[
     "x-amz-security-token",
     "x-amz-content-sha256",
 ];
+
+/// Whether `name` is a query parameter a PRESIGNED SigV4 credential is carried in
+/// ([`SIGNED_QUERY_PARAMETERS`]), compared without regard to letter case — a query-string
+/// parameter name is case-sensitive, but a client's own spelling of one of these is the
+/// credential either way.
+pub(in crate::service) fn query_parameter_is_signed(name: &str) -> bool {
+    let lowered = name.trim().to_ascii_lowercase();
+    SIGNED_QUERY_PARAMETERS.contains(&lowered.as_str())
+}
 
 /// The message the gateway FORWARDS to `upstream` for this call, or `None` when the upstream
 /// is not an address a request can be made at (so there is no hop to perform and no request
@@ -209,13 +234,22 @@ pub fn forwarded_request(
 /// this crate already holds the caller-supplied URLs of this service to, rather than by a
 /// second reading of RFC 3986 here; an upstream it cannot read is left exactly as stored,
 /// which is the same answer as for an upstream naming no address a request is made at.
+///
+/// What the mapped path replaces is the path ON THAT ENDPOINT, which is why the prefix an
+/// endpoint PUBLISHED BY THIS EMULATOR is addressed by survives it
+/// ([`published_endpoint_prefix`]).
 fn addressed_at(upstream: &str, path: Option<&str>) -> String {
     let Some(path) = path else {
         return upstream.to_string();
     };
     match ::url::Url::parse(upstream) {
         Ok(mut parsed) => {
-            parsed.set_path(path);
+            let addressed = format!(
+                "{}/{}",
+                published_endpoint_prefix(parsed.path()),
+                path.trim_start_matches('/')
+            );
+            parsed.set_path(&addressed);
             parsed.to_string()
         }
         Err(unreadable) => {
@@ -227,6 +261,37 @@ fn addressed_at(upstream: &str, path: Option<&str>) -> String {
             upstream.to_string()
         }
     }
+}
+
+/// The leading part of `path` that ADDRESSES AN ENDPOINT rather than naming a path on it, and
+/// the empty string for a path that is all path.
+///
+/// An AWS endpoint is named by its HOST, so everything after it is the path a request is made
+/// at — and a mapping that overwrites the path replaces all of it. This emulator serves its
+/// whole surface at ONE endpoint, so a resource whose own DNS name it cannot answer is
+/// published with its identity in the PATH instead, behind the reserved namespace
+/// (`::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`): a Lambda function URL
+/// is reached at `/_aws/lambda-url/{url-id}/…` and at `/_aws/{url-id}.lambda-url.{region}.{zone}/…`.
+/// Those leading segments are the ENDPOINT's, standing where a host stands in the address AWS
+/// publishes, so a mapped path replaces what follows them: overwriting them instead would
+/// address a request at an endpoint nothing publishes, which is no backend at all.
+///
+/// The two spellings are told apart the way the publisher writes them: the endpoint-HOST
+/// spelling carries the resource's own host in ONE segment behind the namespace, and a host
+/// name is dotted, while the plane spelling names the plane and then the resource in two
+/// undotted segments.
+fn published_endpoint_prefix(path: &str) -> String {
+    let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+    if segments.first() != Some(&::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE)
+    {
+        return String::new();
+    }
+    let named = if segments.get(1).is_some_and(|plane| plane.contains('.')) {
+        2
+    } else {
+        3
+    };
+    format!("/{}", segments[..named.min(segments.len())].join("/"))
 }
 
 /// The request target the hop is made at: the resolved `upstream`, carrying the client's own
@@ -276,6 +341,54 @@ pub fn sent_to_the_upstream(upstream: &str) -> RtResponse {
     }
     let _ = headers.try_insert(CONTENT_LENGTH_HEADER, "0");
     response
+}
+
+/// The response the endpoint `forwarded` is addressed at answered, or `None` when nothing in
+/// this emulator answered it at all.
+///
+/// The request is carried over the transport `OperationContext::callback` hands this handler
+/// (`ctx.callback().http_connector()`), which dispatches it back into this same emulator: no
+/// connection is opened, no name is resolved and no address a stored configuration named is
+/// dialled. What answers is therefore the service of this emulator that CLAIMS that endpoint —
+/// a Lambda function URL, another service's published data plane — deciding the call on its
+/// own records, which is what makes the status the caller reads the backend's rather than one
+/// invented here.
+///
+/// An address NO service of this emulator serves is answered by the front door's own refusal,
+/// which is not the addressed endpoint answering
+/// ([`::service_common::in_process_refusal`]), so it is reported as no answer rather than
+/// passed off as a backend's.
+///
+/// `hops` is how many forwards the request will have been through once this hop is made, and
+/// it travels WITH it ([`super::ForwardedHops`]): the request leaves this plane here, so a
+/// backend that led back to an api of this plane re-enters its serving carrying the count
+/// rather than starting again — which is what lets `super::dispatch`'s own bound cut a circle.
+pub(super) async fn delivered(
+    ctx: &OperationContext<'_>,
+    forwarded: RtRequest,
+    hops: u8,
+) -> Option<RtResponse> {
+    let mut forwarded = forwarded;
+    forwarded.add_extension(super::ForwardedHops(hops));
+    let answered = match ctx.callback().http_connector().call(forwarded).await {
+        Ok(answered) => answered,
+        Err(error) => {
+            ::tracing::warn!(
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the endpoint this route's integration names did not answer the request \
+                 carried to it"
+            );
+            return None;
+        }
+    };
+    let refused = answered
+        .body()
+        .bytes()
+        .is_some_and(::service_common::in_process_refusal::is_transport_refusal);
+    if refused {
+        return None;
+    }
+    Some(answered)
 }
 
 #[cfg(test)]
@@ -660,6 +773,79 @@ mod tests {
                 Some(expected),
                 "case {case:?}: expected the hop to state the authority {expected:?}, got \
                  {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a mapped path replaces the path the request is addressed at ON the upstream's
+    /// endpoint — so the leading segments by which THIS EMULATOR publishes a resource's own
+    /// endpoint survive it, where an ordinary endpoint's whole path is replaced.
+    #[test]
+    fn a_mapped_path_replaces_the_path_on_the_endpoint_the_upstream_names() {
+        // The rows differ along the upstream's own addressing: an ordinary endpoint (with a
+        // path and with none), the two spellings this emulator publishes a resource behind its
+        // reserved namespace in (a function URL by url id and by its own endpoint host), one
+        // with nothing but that prefix, an api of this plane's own endpoint space, a path
+        // under the namespace that names nothing beyond it, and a mapped path written without
+        // a leading slash.
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "an ordinary endpoint carrying a path",
+                "https://origin.example.test/configured",
+                "/rewritten/r-17",
+                "https://origin.example.test/rewritten/r-17",
+            ),
+            (
+                "an ordinary endpoint carrying none",
+                "https://origin.example.test",
+                "/rewritten/r-17",
+                "https://origin.example.test/rewritten/r-17",
+            ),
+            (
+                "a function URL published by url id",
+                "https://127.0.0.1:36731/_aws/lambda-url/0123456789abcdef/configured",
+                "/rewritten/r-17",
+                "https://127.0.0.1:36731/_aws/lambda-url/0123456789abcdef/rewritten/r-17",
+            ),
+            (
+                "that same URL published by its own endpoint host",
+                "https://127.0.0.1:36731/_aws/0123456789abcdef.lambda-url.us-east-1.on.aws/\
+                 configured",
+                "/rewritten/r-17",
+                "https://127.0.0.1:36731/_aws/0123456789abcdef.lambda-url.us-east-1.on.aws/\
+                 rewritten/r-17",
+            ),
+            (
+                "a published endpoint carrying nothing but its own prefix",
+                "https://127.0.0.1:36731/_aws/lambda-url/0123456789abcdef",
+                "/rewritten/r-17",
+                "https://127.0.0.1:36731/_aws/lambda-url/0123456789abcdef/rewritten/r-17",
+            ),
+            (
+                "an api of this plane's own endpoint space, whose stage is part of the path",
+                "https://127.0.0.1:36731/_aws/execute-api/abc1230000/live/configured",
+                "/live/rewritten/r-17",
+                "https://127.0.0.1:36731/_aws/execute-api/abc1230000/live/rewritten/r-17",
+            ),
+            (
+                "a mapped path written without a leading slash",
+                "https://origin.example.test/configured",
+                "rewritten/r-17",
+                "https://origin.example.test/rewritten/r-17",
+            ),
+        ];
+        for (case, upstream, mapped, expected) in cases {
+            let addressed = addressed_at(upstream, Some(mapped));
+            assert_eq!(
+                addressed, *expected,
+                "case {case:?}: expected the hop addressed at {expected:?}, got {addressed:?}"
+            );
+            // And an integration whose mapping overwrites no path is addressed exactly where
+            // it names.
+            let unmapped = addressed_at(upstream, None);
+            assert_eq!(
+                unmapped, *upstream,
+                "case {case:?}: expected the upstream as stored, got {unmapped:?}"
             );
         }
     }

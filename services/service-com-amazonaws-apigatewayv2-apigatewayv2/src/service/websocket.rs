@@ -135,6 +135,10 @@ pub mod dispatch;
 // is answered by this emulator's own front door rather than dropped.
 pub mod endpoint_http;
 pub mod event;
+// What an `HTTP_PROXY` route of a WebSocket api relays to the endpoint its `IntegrationUri`
+// names, and the reply that endpoint gave — the hop is made over the in-process transport the
+// api's socket was opened with, so nothing leaves this process.
+pub mod http_proxy;
 pub mod integration;
 // What a NON-PROXY (`AWS`) integration of a WebSocket route relays to its backend and reads
 // back: the request template the call selects, the pass-through behaviour of a call no
@@ -547,8 +551,9 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
     let request_id = offered.request_id.clone();
     let refusal = match seam_transport(engine, &offered) {
         Some((callback, handle, permit)) => {
+            let api_keys = api_key::ApiKeyRecords::of(engine);
             let decided = super::invoke::awaited(&handle, async move {
-                refused_by_the_decision(&callback, offered).await
+                refused_by_the_decision(&callback, &api_keys, offered).await
             });
             drop(permit);
             match decided {
@@ -587,12 +592,17 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
 /// [`crate::state::rest_endpoint`] states).
 ///
 /// It is answered BEFORE the two awaited steps, so a handshake no key admits reaches neither
-/// the `$connect` route's authorizer nor its integration.
+/// the `$connect` route's authorizer nor its integration. An api whose expression reads the
+/// key off that AUTHORIZER is metered after it instead ([`refused_by_the_decision`]): the
+/// value does not exist until the authorizer has decided.
 fn api_key_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     offered: &OfferedHandshake,
 ) -> Option<RtResponse> {
-    let required = offered.api_key.as_ref()?;
+    let required = offered
+        .api_key
+        .as_ref()
+        .filter(|required| !required.awaits_the_authorizer())?;
     let (status, message) = api_key::refusal(
         &api_key::ApiKeyRecords::of(engine),
         required,
@@ -801,7 +811,7 @@ pub async fn serve_with_transport<Eng: Send + Sync + 'static>(
         return refused;
     }
     let socket = apis_socket_location(&offered, req);
-    refused_by_the_decision(ctx.callback(), offered)
+    refused_by_the_decision(ctx.callback(), &api_key::ApiKeyRecords::of(engine), offered)
         .await
         .unwrap_or_else(|| switch_to_the_apis_socket(&socket))
 }
@@ -971,6 +981,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
 /// which is the point of sharing this.
 async fn refused_by_the_decision(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
+    api_keys: &api_key::ApiKeyRecords,
     offered: OfferedHandshake,
 ) -> Option<RtResponse> {
     let mut connection = offered.connection;
@@ -980,13 +991,35 @@ async fn refused_by_the_decision(
     let connection_id = connection.connection_id.clone();
     let refused =
         |status: u16, message: &str| gateway_refusal(status, message, &connection_id, &request_id);
+    let mut decided_by_the_authorizer = None;
     if let Some((authorizer, identity)) = offered.authorizer {
         match connect_authorizer::decided(callback, &connection, &authorizer, &identity).await {
             Ok(decided) => {
-                connection.authorizer_context = decided.context;
-                connection.authorizer_principal = decided.principal_id;
+                connection.authorizer_context = decided.context.clone();
+                connection.authorizer_principal = decided.principal_id.clone();
+                decided_by_the_authorizer = Some(decided);
             }
             Err((status, message)) => return Some(refused(status, message)),
+        }
+    }
+    // The API KEY of an api that meters the connect under what its AUTHORIZER published: the
+    // key that authorizer named has to resolve to an enabled api key of this api stage exactly
+    // as a key the handshake itself presents does ([`api_key_refusal`], which asks for every
+    // other api before anything of the route is reached). Asked here because only now does
+    // that value exist — and still before the `$connect` integration.
+    if let Some(required) = offered
+        .api_key
+        .as_ref()
+        .filter(|required| required.awaits_the_authorizer())
+    {
+        let metered = required.metered_by(decided_by_the_authorizer.as_ref());
+        if let Some((status, message)) = api_key::refusal(
+            api_keys,
+            &metered,
+            &connection.api_id,
+            &connection.stage_name,
+        ) {
+            return Some(refused(status, &message));
         }
     }
     // No `$connect` route: there is nothing to refuse the connection, and no integration was

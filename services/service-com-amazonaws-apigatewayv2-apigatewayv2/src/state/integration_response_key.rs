@@ -27,7 +27,6 @@
 //! non-Lambda integration's key has to be able to match a status code at all: a pattern
 //! that matches none of them selects nothing a backend can ever produce.
 
-use super::target_names_a_function;
 
 /// The selection key that matches whatever no other key of the same parent matches: "the
 /// `$default` route ... acts as a catch-all", and the same `$default` key AWS documents for
@@ -91,19 +90,25 @@ fn compiled(pattern: &str) -> Option<::regex::Regex> {
         .ok()
 }
 
-/// Whether an `IntegrationResponseKey` selects `status`.
+/// Whether an `IntegrationResponseKey` selects `selected` — the value this integration's
+/// own integration-response selection expression produced for the call.
+///
+/// What that value IS depends on the integration: the STATUS of the call for every
+/// integration whose backend answers one, and the message of the error a LAMBDA integration's
+/// function ended in, which is the subject AWS documents those keys as matched against.
+/// Either way this is the one matching rule.
 ///
 /// A key written between slashes is a regular expression — the form AWS documents for a
 /// WebSocket api's integration response keys (`/2\d\d/`) — and it selects the call when it
-/// matches the whole status. A key written without slashes names the status literally, which
+/// matches the whole value. A key written without slashes names the value literally, which
 /// is how a key spelled `200` selects one. The expression is compiled by the maintained
 /// engine under the budgets above, whose matching is linear in the subject, so a stored key
 /// cannot make a call expensive; a key those budgets refuse selects nothing.
-pub fn key_matches_status(key: &str, status: &str) -> bool {
+pub fn key_selects(key: &str, selected: &str) -> bool {
     let Some(pattern) = key_pattern(key) else {
-        return key == status;
+        return key == selected;
     };
-    compiled(pattern).is_some_and(|expression| expression.is_match(status))
+    compiled(pattern).is_some_and(|expression| expression.is_match(selected))
 }
 
 /// The refusal of a key that is neither [`DEFAULT_SELECTION_KEY`] nor a wrapped pattern.
@@ -133,13 +138,19 @@ fn not_status_shaped_message(key: &str) -> String {
 /// rather than on a status code: an integration whose `IntegrationUri` names a Lambda
 /// function.
 ///
-/// The URI is read through [`super::target_names_a_function`], the one reading of a Lambda
-/// function ARN this crate has, so "is this a Lambda integration" is decided the same way
-/// wherever it is asked. `MOCK`, `HTTP`, `HTTP_PROXY` and an `AWS`/`AWS_PROXY` integration
+/// The URI is read through [`super::lambda_function_uri::function_target`], the reading the
+/// DATA PLANE addresses a function by, so "is this a Lambda integration" is decided here
+/// exactly as it is decided when the integration is performed. That matters because an
+/// integration names its function in either of the two documented spellings — the function
+/// ARN itself, and the ARN embedded in the
+/// `arn:aws:apigateway:{region}:lambda:path/2015-03-31/functions/{function-arn}/invocations`
+/// wrapper a WebSocket api's integration carries — and both reach the same function, so both
+/// are Lambda integrations. `MOCK`, `HTTP`, `HTTP_PROXY` and an `AWS`/`AWS_PROXY` integration
 /// addressing another service's action all answer `false`: each of those answers with a
 /// status.
 pub fn selects_on_a_lambda_error(integration_uri: Option<&str>) -> bool {
-    integration_uri.is_some_and(target_names_a_function)
+    integration_uri
+        .is_some_and(|uri| super::lambda_function_uri::function_target(uri).is_some())
 }
 
 /// `Ok(())`, or why this `IntegrationResponseKey` cannot be stored — the message for the
@@ -188,6 +199,13 @@ mod tests {
     /// A Lambda function URI, the form an integration whose responses are selected on an
     /// error message carries.
     const FUNCTION_URI: &str = "arn:aws:lambda:us-west-2:000000000000:function:greeter";
+
+    /// The OTHER documented spelling of the same backend: the function ARN inside the
+    /// invocation-path wrapper, which is how a WebSocket api's integration names its
+    /// function.
+    const WRAPPED_FUNCTION_URI: &str = "arn:aws:apigateway:us-west-2:lambda:path/2015-03-31/\
+                                        functions/arn:aws:lambda:us-west-2:000000000000:\
+                                        function:greeter/invocations";
 
     /// RULE: a key is `$default` or a slash-wrapped pattern, whatever the integration is.
     #[test]
@@ -276,6 +294,14 @@ mod tests {
                 "case {key:?}: expected a Lambda integration to take any wrapped pattern, \
                  got {on_lambda:?}"
             );
+            // And the same backend named in the invocation-wrapper spelling is the same
+            // Lambda integration, so it takes the same keys.
+            let wrapped = validate_integration_response_key(key, Some(WRAPPED_FUNCTION_URI));
+            assert!(
+                wrapped.is_ok(),
+                "case {key:?}: expected a Lambda integration named through the invocation \
+                 wrapper to take any wrapped pattern, got {wrapped:?}"
+            );
         }
         // The catch-all selects without matching anything, so the second stage never
         // applies to it, on either kind of integration.
@@ -330,6 +356,19 @@ mod tests {
             (
                 "a qualified function ARN",
                 Some("arn:aws:lambda:us-west-2:000000000000:function:greeter:3"),
+                true,
+            ),
+            (
+                "the function ARN inside the invocation-path wrapper",
+                Some(WRAPPED_FUNCTION_URI),
+                true,
+            ),
+            (
+                "a qualified function ARN inside that wrapper",
+                Some(
+                    "arn:aws:apigateway:us-west-2:lambda:path/2015-03-31/functions/\
+                     arn:aws:lambda:us-west-2:000000000000:function:greeter:3/invocations",
+                ),
                 true,
             ),
             (

@@ -30,6 +30,13 @@
 //! languages, because all three spell a mapping's VALUE as where the parameter's value comes
 //! from ([`stored_parameters`]), so it is answered here once for every writer of such a map.
 //!
+//! WHICH SELECTION KEY a map of response mappings may be keyed by is this module's too, for
+//! the same reason: "specify a key-value map from a selection key to response parameters. The
+//! selection key must be a valid HTTP status code within the range of 200-599"
+//! (`Integration$ResponseParameters`), so a key naming no such status selects a response the
+//! api never answers and the mapping under it could never fire
+//! ([`invalid_selection_key_message`]).
+//!
 //! What a mapping KEY names is read here for both of its readers: the write, which refuses a
 //! mapping on a header the gateway owns, and the data plane, which carries the mapping out
 //! ([`mapping_key`], [`mapped_header`], [`mapped_query_parameter`], the operand that names
@@ -182,14 +189,66 @@ where
         .collect()
 }
 
+/// The lowest and highest SELECTION KEY an integration's `ResponseParameters` may be keyed
+/// by: "the selection key must be a valid HTTP status code within the range of 200-599"
+/// (`smithy_query(query="doc",shape="CreateIntegrationRequest",member="ResponseParameters")`).
+///
+/// A response is what such a mapping transforms, so the key names the status the
+/// transformation is selected FOR: a key outside the window names a status no response of the
+/// api carries, so the mapping it holds could never fire.
+const LOWEST_SELECTION_STATUS: u16 = 200;
+const HIGHEST_SELECTION_STATUS: u16 = 599;
+
+/// How many decimal digits a status code is written with: "the status code of a response is a
+/// three-digit integer code" (RFC 9110 §15), so a key with any other number of digits is no
+/// status code however it reads as a number.
+const STATUS_CODE_DIGITS: usize = 3;
+
+/// How API Gateway words the refusal of a `ResponseParameters` selection key that is no HTTP
+/// status code of the supported range.
+///
+/// The sentence is the requirement the member itself states — "the selection key must be a
+/// valid HTTP status code within the range of 200-599"
+/// (`smithy_query(query="doc",shape="CreateIntegrationRequest",member="ResponseParameters")`)
+/// — with the window built from the bounds above, so it cannot drift from the rule it
+/// explains. Fixed text: it quotes no value of the request.
+pub fn invalid_selection_key_message() -> String {
+    format!(
+        "The selection key must be a valid HTTP status code within the range of \
+         {LOWEST_SELECTION_STATUS}-{HIGHEST_SELECTION_STATUS}."
+    )
+}
+
+/// Whether `selection_key` names an HTTP status code of the range a response-parameter
+/// mapping may be selected for ([`LOWEST_SELECTION_STATUS`]..=[`HIGHEST_SELECTION_STATUS`]).
+///
+/// Three digits and nothing else: a key carrying a sign, whitespace, fewer or more digits, or
+/// anything that is not a decimal number names no status code at all.
+fn selection_key_names_a_status(selection_key: &str) -> bool {
+    if selection_key.len() != STATUS_CODE_DIGITS
+        || !selection_key.chars().all(|digit| digit.is_ascii_digit())
+    {
+        return false;
+    }
+    selection_key
+        .parse::<u16>()
+        .is_ok_and(|status| (LOWEST_SELECTION_STATUS..=HIGHEST_SELECTION_STATUS).contains(&status))
+}
+
 /// `Ok(())`, or why one of this integration's parameter mappings cannot be stored — the
 /// message for the writing operation's `BadRequestException`.
 ///
-/// Both maps are read, because both are the same mapping language: `RequestParameters`
-/// transforms what the backend is sent and `ResponseParameters` what the caller is
-/// answered, and a header the gateway owns is owned on either leg. The maps of a subtype
-/// integration and of a WebSocket api's integration are a different language and are left
-/// alone (see the module docs).
+/// Two rules, each over the map it is about:
+///
+/// * every SELECTION KEY of `ResponseParameters` names a status the mapping it holds could be
+///   selected for ([`selection_key_names_a_status`]). The key is the map's own, not a mapping,
+///   so the rule holds whatever the integration invokes — a subtype's response parameters are
+///   keyed the same way;
+/// * no mapping of either map operates on a header the GATEWAY owns. Both maps are read,
+///   because both are the same mapping language: `RequestParameters` transforms what the
+///   backend is sent and `ResponseParameters` what the caller is answered, and a header the
+///   gateway owns is owned on either leg. The maps of a subtype integration and of a WebSocket
+///   api's integration are a different language and are left alone (see the module docs).
 pub fn validate_integration_parameter_mappings(
     protocol_type: &str,
     integration_subtype: Option<&str>,
@@ -198,6 +257,11 @@ pub fn validate_integration_parameter_mappings(
 ) -> Result<(), String> {
     if protocol_type != crate::state::HTTP_PROTOCOL_TYPE {
         return Ok(());
+    }
+    for selection_key in response_parameters.keys() {
+        if !selection_key_names_a_status(selection_key) {
+            return Err(invalid_selection_key_message());
+        }
     }
     if integration_subtype.is_some_and(|subtype| !subtype.trim().is_empty()) {
         return Ok(());
@@ -279,7 +343,14 @@ fn keyed_header(key: &str) -> Option<&str> {
 
 /// Whether `header` is one of the headers a mapping may not operate on, read
 /// case-insensitively against the two catalogs above.
-fn header_is_restricted(header: &str) -> bool {
+///
+/// `pub` because the catalogs have a second reader: the WebSocket data plane, whose own
+/// mapping language is not held to them at the WRITE (see the module docs), does not carry a
+/// mapped value for one of these headers onto the message it RELAYS to a backend
+/// (`crate::service::websocket::http_proxy`) — the gateway writes those itself, and the
+/// credential the caller presented to the gateway authenticates nothing at the endpoint the
+/// hop is made at.
+pub fn header_is_restricted(header: &str) -> bool {
     let lowered = header.trim().to_ascii_lowercase();
     RESTRICTED_HEADERS.contains(&lowered.as_str())
         || RESTRICTED_HEADER_PREFIXES
@@ -536,6 +607,73 @@ mod tests {
                         Err(restricted_header_message(&header)),
                         "case {key:?}: expected the refusal to name the header the request \
                          spelled, got {validated:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: a map of response mappings is keyed by a SELECTION KEY that names an HTTP status
+    /// code of the supported range, whatever the integration invokes; a key naming no such
+    /// status is refused and the mapping under it is not stored.
+    #[test]
+    fn a_response_mapping_is_keyed_by_a_status_code_of_the_supported_range() {
+        // The rows span what the rule generalises over: each published bound and one past it
+        // on either side, codes inside the window from each class the window admits, and the
+        // ways a key fails to be a three-digit status code at all (too few and too many
+        // digits, a sign, whitespace around a code, a selection key of another language, text
+        // and emptiness). The window is the member's own
+        // (`Integration$ResponseParameters`: "a valid HTTP status code within the range of
+        // 200-599").
+        let cases: &[(&str, bool)] = &[
+            ("200", true),
+            ("599", true),
+            ("204", true),
+            ("301", true),
+            ("404", true),
+            ("502", true),
+            ("199", false),
+            ("600", false),
+            ("100", false),
+            ("20", false),
+            ("2000", false),
+            ("+200", false),
+            ("-200", false),
+            (" 200", false),
+            ("200 ", false),
+            ("2xx", false),
+            ("$default", false),
+            ("", false),
+        ];
+        for (selection_key, accepted) in cases {
+            let response = BTreeMap::from([(
+                (*selection_key).to_string(),
+                BTreeMap::from([(
+                    "overwrite:statuscode".to_string(),
+                    "'202'".to_string(),
+                )]),
+            )]);
+            // Judged for an integration that names a subtype and one that does not: the
+            // selection key is the map's own and not a mapping, so the rule holds for both.
+            for subtype in [None, Some("SQS-SendMessage")] {
+                let validated = validate_integration_parameter_mappings(
+                    crate::state::HTTP_PROTOCOL_TYPE,
+                    subtype,
+                    &BTreeMap::new(),
+                    &response,
+                );
+                assert_eq!(
+                    validated.is_ok(),
+                    *accepted,
+                    "case ({selection_key:?}, subtype {subtype:?}): expected accepted \
+                     {accepted}, got {validated:?}"
+                );
+                if !*accepted {
+                    assert_eq!(
+                        validated,
+                        Err(invalid_selection_key_message()),
+                        "case {selection_key:?}: expected the refusal to state the window a \
+                         selection key falls in, got {validated:?}"
                     );
                 }
             }

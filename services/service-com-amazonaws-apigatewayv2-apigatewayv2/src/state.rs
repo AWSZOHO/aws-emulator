@@ -49,6 +49,10 @@ pub mod invoke_transport;
 // authorizer.
 pub mod jwt_identity_source;
 pub mod jwt_issuer;
+// The FUNCTION an `IntegrationUri` or an `AuthorizerUri` names, in either of the two
+// documented spellings — the one reading the data plane addresses a function by and the
+// control plane decides what an integration's configuration means by.
+pub mod lambda_function_uri;
 pub mod listener_registry;
 pub mod model_reference;
 pub mod model_template;
@@ -792,6 +796,18 @@ pub fn authorizer_result_ttl_range_message() -> String {
          seconds.",
         AUTHORIZER_RESULT_TTL_RANGE.0, AUTHORIZER_RESULT_TTL_RANGE.1
     )
+}
+
+/// The sentence API Gateway refuses an `AuthorizerResultTtlInSeconds` on an api whose
+/// protocol does not cache authorizer results at all with.
+///
+/// The member is "supported only for HTTP API Lambda authorizers"
+/// (`CreateAuthorizer$AuthorizerResultTtlInSeconds`), so what the refusal states is that the
+/// member cannot be set for apis of the protocol the request named — the only variable part
+/// of the sentence, named the way this service's other authorizer refusals name a protocol
+/// ([`authorizer_type::unsupported_authorizer_type_message`]).
+pub fn authorizer_result_ttl_unsupported_message(protocol_type: &str) -> String {
+    format!("AuthorizerResultTtlInSeconds cannot be set for {protocol_type} protocol Apis.")
 }
 
 /// The `AuthorizerType` value that selects a JWT authorizer, from the generated
@@ -2125,6 +2141,13 @@ impl Authorizer {
 /// * `AuthorizerPayloadFormatVersion` — "Specifies the format of the payload sent to an
 ///   HTTP API Lambda authorizer. Required for HTTP API Lambda authorizers. Supported
 ///   values are 1.0 and 2.0."
+/// * `AuthorizerResultTtlInSeconds` — "The time to live (TTL) for cached authorizer results,
+///   in seconds. If it equals 0, authorization caching is disabled. If it is greater than 0,
+///   API Gateway caches authorizer responses … Supported only for HTTP API Lambda
+///   authorizers", so a value GREATER THAN ZERO asks for caching that an api of the other
+///   protocol has no implementation of, and is refused in that member's own words
+///   ([`authorizer_result_ttl_unsupported_message`]). A value of zero asks for no caching at
+///   all, which is what such an api does anyway, so it configures nothing and is accepted.
 ///
 /// `EnableSimpleResponses` is deliberately NOT cross-checked against the payload format
 /// version: a simple-response authorizer under payload format 1.0 is a configuration the
@@ -2137,6 +2160,7 @@ pub fn validate_authorizer_config(
     authorizer_type: &str,
     authorizer_uri: Option<&str>,
     payload_format_version: Option<&str>,
+    authorizer_result_ttl_in_seconds: Option<i32>,
     jwt_configuration: Option<&wire::JWTConfiguration>,
     identity_source: &[String],
 ) -> Result<(), String> {
@@ -2146,6 +2170,11 @@ pub fn validate_authorizer_config(
     // only `REQUEST` authorizers, and a value naming no modelled type names nothing either
     // api can run ([`authorizer_type`] states the whole rule and words the refusal).
     validate_authorizer_type_for_protocol(protocol_type, authorizer_type)?;
+    // And the member whose whole behaviour one protocol's APIs alone have: caching the
+    // authorizer's result (see the clause above).
+    if is_websocket && authorizer_result_ttl_in_seconds.is_some_and(|seconds| seconds > 0) {
+        return Err(authorizer_result_ttl_unsupported_message(protocol_type));
+    }
     if authorizer_type == AUTHORIZER_TYPE_JWT {
         let Some(configuration) = jwt_configuration else {
             return Err(jwt_issuer::JWT_CONFIGURATION_REQUIRED_MESSAGE.to_string());
