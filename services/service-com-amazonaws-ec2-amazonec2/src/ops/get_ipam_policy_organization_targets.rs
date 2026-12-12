@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIpamPolicyOrganizationTargets
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIpamPolicyOrganizationTargets`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIpamPolicyOrganizationTargets::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: this operation REPORTS the Amazon Web Services Organizations targets one IPAM
+//! policy is applied to — this is the ONLY file to touch for it.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +145,206 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIpamPolicyOrganizationTargets` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIpamPolicyOrganizationTargetsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIpamPolicyOrganizationTargets"))
+        use crate::state::{
+            CompiledFilter, MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
+            MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE,
+        };
+
+        // `ctx` carries request metadata only; this operation reads none of it — the policy is
+        // named in the request and the targets it is applied to are the account's own. The
+        // store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "The token for the next page of results" (`$NextToken`) — anything else is refused
+        // rather than read as a position, and it is refused before any other member is looked
+        // at, so whether a bogus token is caught never depends on the rest of the request.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_page_token(token)
+                    .ok_or_else(crate::state::invalid_pagination_token)?,
+            ),
+        };
+
+        // The request's own FORM, before anything is resolved: "not an id of this kind" is a
+        // malformed request rather than a policy that does not exist.
+        let policy_id = input.ipam_policy_id.as_str();
+        crate::state::require_well_formed_ipam_policy_id(policy_id)?;
+
+        // Matching cost is filters x values x held values x stored targets and the model bounds
+        // none of them (`Filters` is a plain `FilterList`), so every request-controlled factor
+        // is capped HERE, before any work proportional to it is done and before the store is
+        // locked — the same ceilings every other filtered read of this crate enforces, and
+        // their PRODUCT is charged to one [`MatchBudget`] below.
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > MAX_FILTERS {
+            return Err(crate::state::invalid_parameter_value(format!(
+                "The request carries {} filters, above the maximum of {MAX_FILTERS}",
+                filters.len()
+            )));
+        }
+        // A filter name this operation does not resolve is refused whether or not any target
+        // would have matched it, so an unsupported filter can never read as "no results".
+        let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            if !is_documented_filter(name) {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "The filter '{name}' is invalid"
+                )));
+            }
+            let values = filter.values.as_deref().unwrap_or_default();
+            if values.len() > MAX_FILTER_VALUES {
+                return Err(crate::state::filter_limit_exceeded());
+            }
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {} bytes, above the maximum of \
+                     {MAX_FILTER_VALUE_BYTES}",
+                    oversize.len()
+                )));
+            }
+            selectors.push(CompiledFilter::new(name.to_string(), values.to_vec()));
+        }
+
+        // "A check for whether you have the required permissions for the action without
+        // actually making the request" (`$DryRun`). Every caller of this emulator is
+        // permitted, so a dry run reports that outcome and reads nothing; it sits AFTER every
+        // parameter has been validated.
+        if input.dry_run.unwrap_or(false) {
+            return Err(crate::state::dry_run_operation());
+        }
+
+        let handle = crate::state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // The clock-owed moves this read is allowed to apply — the same call every other read
+        // of this crate makes: a policy whose `create-complete` or `delete-complete` has
+        // fallen due is already in that state whether or not anybody called, so applying it
+        // here changes nothing a later caller would not have seen anyway.
+        store.materialize_due_transitions();
+
+        // "The ID of the IPAM policy for which to get Amazon Web Services Organizations
+        // targets" (`$IpamPolicyId`): an id this account holds no policy for is an error, not
+        // an empty page — which is what lets a client tell a dangling reference from a policy
+        // applied to no entity of its organization.
+        crate::state::lookup_ipam_policy(&store, policy_id)?;
+
+        // The targets the policy is applied to, narrowed by every filter then holding ("If you
+        // specify multiple filters, the filters are joined with an AND" — `Filter`). Every
+        // comparison is charged to ONE budget, so the product of stored targets, filters,
+        // values and value length is bounded however the caller combines them — which is also
+        // what bounds how long this holds the store's lock.
+        let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<IpamPolicyOrganizationTarget> = Vec::new();
+        for target in store.ipam_policy_organization_targets(policy_id) {
+            if budget.exhausted() {
+                break;
+            }
+            let reported = IpamPolicyOrganizationTarget {
+                organization_target_id: Some(target),
+            };
+            if crate::state::matches_every_filter(&selectors, &mut budget, &|name| {
+                filter_values(&reported, name)
+            }) {
+                selected.push(reported);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more filtering than one call will do, and is told so
+        // rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                format!(
+                    "The request's filters would take more than {MAX_FILTER_MATCH_STEPS} \
+                     comparisons to evaluate; narrow them or page with MaxResults"
+                ),
+            ));
+        }
+
+        // Page in target-id order, which is the position the cursor below names: the API mints
+        // no id of its own for a target — the Organizations entity's id IS its identity.
+        selected.sort_by_key(page_cursor);
+        let from = match start_at.as_deref() {
+            None => 0,
+            Some(cursor) => {
+                selected.partition_point(|target| page_cursor(target).as_str() < cursor)
+            }
+        };
+        let page = selected.get(from..).unwrap_or_default();
+
+        // "The maximum number of results to return in a single call" (`$MaxResults`). A
+        // request that names none gets the largest page this service serves, so the
+        // `NextToken` path below behaves the same whether or not a page size was asked for.
+        // The model's range has already refused anything outside it, so the only value that
+        // cannot convert is one the boundary validator would have rejected.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(MAX_PAGE_SIZE)
+            .min(MAX_PAGE_SIZE);
+
+        // "The token to use to retrieve the next page of results" (`$NextToken`): a token only
+        // when a target follows this page.
+        let next_token = page
+            .get(limit)
+            .map(|target| crate::state::encode_page_token(&page_cursor(target)));
+
+        Ok(GetIpamPolicyOrganizationTargetsOutput {
+            organization_targets: Some(page.iter().take(limit).cloned().collect()),
+            next_token,
+        })
+    }
+}
+
+/// The position one target holds in the paging order: the id of the Organizations entity the
+/// policy is applied to, which is the only member the modelled `IpamPolicyOrganizationTarget`
+/// carries and so the only identity a target has.
+fn page_cursor(target: &IpamPolicyOrganizationTarget) -> String {
+    target.organization_target_id.clone().unwrap_or_default()
+}
+
+/// The filter names this operation resolves.
+///
+/// `$Filters` documents no list of its own — "One or more filters for the Amazon Web Services
+/// Organizations targets" is all of it
+/// (`smithy_query(query="doc",shape="GetIpamPolicyOrganizationTargetsRequest",member="Filters")`)
+/// — so the names are the ones EC2's filtering convention gives: each member of the resource
+/// the operation reports, spelled in kebab-case. The list is therefore derived mechanically
+/// from the `IpamPolicyOrganizationTarget` shape
+/// (`smithy_query(query="shape",shape="IpamPolicyOrganizationTarget")`), which carries exactly
+/// one member — its `OrganizationTargetId`. A target carries no tags — it is not a taggable
+/// resource of this API — so the `tag:` family every describe of a TAGGED resource accepts is
+/// not among them. Every entry must be answered by [`filter_values`].
+const ORGANIZATION_TARGET_FILTERS: [&str; 1] = ["organization-target-id"];
+
+/// Is `name` a filter this operation resolves? "Filter names are case-sensitive"
+/// (`Filter$Name`), so the comparison is exact.
+fn is_documented_filter(name: &str) -> bool {
+    ORGANIZATION_TARGET_FILTERS.contains(&name)
+}
+
+/// The values the EC2 filter `name` compares against this target.
+///
+/// A filter naming an attribute this target does not carry compares against NO values, so it
+/// selects nothing — the same answer AWS gives for any absent attribute. The AND/OR evaluation
+/// of these values, and the budget that bounds it, live in
+/// [`crate::state::matches_every_filter`], which every filtered read of this crate shares.
+fn filter_values<'a>(
+    target: &'a IpamPolicyOrganizationTarget,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+    match name {
+        "organization-target-id" => target
+            .organization_target_id
+            .as_deref()
+            .map_or_else(Vec::new, |value| vec![Cow::Borrowed(value)]),
+        // Unreachable: `is_documented_filter` has already refused every other name. An
+        // undefined name compares against nothing, so it could never widen a result even if
+        // that check were bypassed.
+        _ => Vec::new(),
     }
 }

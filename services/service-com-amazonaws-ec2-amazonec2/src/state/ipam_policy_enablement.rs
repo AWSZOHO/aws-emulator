@@ -137,6 +137,34 @@ impl ComAmazonawsEc2Amazonec2State {
         enabled_id
     }
 
+    /// Every Amazon Web Services Organizations target the policy `policy_id` names is applied
+    /// to, in target-id order.
+    ///
+    /// "A target can be an individual Amazon Web Services account or an entity within an
+    /// Amazon Web Services Organization to which an IPAM policy can be applied"
+    /// (`IpamPolicyOrganizationTarget$OrganizationTargetId`), and the ONE thing that applies a
+    /// policy to such an entity is an enablement naming it
+    /// (`EnableIpamPolicyRequest$OrganizationTargetId`) — so the targets of a policy are the
+    /// targets of its enablements, DERIVED from the one record those writers keep rather than
+    /// held a second time, which is what keeps this report and `GetEnabledIpamPolicy` from
+    /// disagreeing about one policy.
+    ///
+    /// The account holds at most one enablement (this module's own rule), so a policy reports
+    /// the target its enablement names and a policy enabled for the account itself — "omit
+    /// this parameter and the policy will apply to the current account" — reports none. An
+    /// enablement [`Self::enabled_ipam_policy`] no longer reports, because the policy is on its
+    /// way out, applies the policy to nothing either.
+    ///
+    /// A pure READ: it is the projection `GetIpamPolicyOrganizationTargets` pages through, so
+    /// two callers reading either side of it see the same thing.
+    pub fn ipam_policy_organization_targets(&self, policy_id: &str) -> Vec<String> {
+        self.enabled_ipam_policy()
+            .filter(|held| held.ipam_policy_id == policy_id)
+            .and_then(|held| held.organization_target_id.clone())
+            .into_iter()
+            .collect()
+    }
+
     /// Clear the enablement of `policy_id` for `organization_target_id`, and answer whether
     /// there was one to clear.
     ///
