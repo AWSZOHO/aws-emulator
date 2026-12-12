@@ -2008,6 +2008,21 @@ pub(super) enum Provisioner {
     /// its one published `Fn::GetAtt` attribute and the handle every call on a graph takes —
     /// so the ARN it answered is the resource's physical id ([`detective_graphs`]).
     DetectiveGraph,
+    /// `AWS::InspectorV2::Filter`: the finding filter Amazon Inspector's own `CreateFilter`
+    /// records and `DeleteFilter` removes. That create takes no identifier at all — the
+    /// declaration states the filter's name, criteria and action — and answers the `arn` it
+    /// drew, which is what this type's `Ref` returns, its one read-only value and the handle
+    /// every later call on a filter takes, so that ARN is the resource's physical id
+    /// ([`inspectorv2_resources`]).
+    InspectorV2Filter,
+    /// `AWS::InspectorV2::CodeSecurityScanConfiguration`: the code-security scan configuration
+    /// the same service's own `CreateCodeSecurityScanConfiguration` records,
+    /// `GetCodeSecurityScanConfiguration` reads back and
+    /// `DeleteCodeSecurityScanConfiguration` removes. It takes no identifier either, and
+    /// answers the `scanConfigurationArn` it minted — the type's `Ref`, its one read-only
+    /// value and the handle every later call takes — so that ARN is the resource's physical
+    /// id ([`inspectorv2_resources`]).
+    InspectorV2CodeSecurityScanConfiguration,
     /// `AWS::Chatbot::CustomAction`: the parameterized command AWS Chatbot's own
     /// `CreateCustomAction` stores under the `ActionName` the declaration states and
     /// `DeleteCustomAction` removes. "Ref returns the CustomActionArn", which is also the type's
@@ -3669,6 +3684,14 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 delete_detective_graph(ctx, region, physical_resource_id).await
             }
+            // A filter and a scan configuration are each addressed by the ARN Amazon Inspector
+            // minted for it, which is this resource's physical id.
+            Self::InspectorV2Filter => {
+                delete_inspectorv2_filter(ctx, region, physical_resource_id).await
+            }
+            Self::InspectorV2CodeSecurityScanConfiguration => {
+                delete_inspectorv2_scan_configuration(ctx, region, physical_resource_id).await
+            }
             // A custom action is addressed by the ARN AWS Chatbot stored it under, which is
             // this resource's physical id.
             Self::ChatbotCustomAction => {
@@ -4013,6 +4036,14 @@ mod cleanrooms_ml_training_datasets;
 /// created in the service that owns it so a client's own `ListGraphs`, `ListTagsForResource`
 /// and every member call resolve the ARN the stack publishes.
 mod detective_graphs;
+/// The AMAZON INSPECTOR arms: the finding filter an `AWS::InspectorV2::Filter` declares and the
+/// code-security scan configuration an `AWS::InspectorV2::CodeSecurityScanConfiguration`
+/// declares, each created in the service that owns it so a client's own `ListFilters`,
+/// `GetCodeSecurityScanConfiguration` and `ListTagsForResource` resolve the ARN the stack
+/// publishes. Visible to the rest of this service's state because the catalogue of declarable
+/// types, the return-value catalogue and the pre-deployment stage each key an entry for the
+/// types these arms provision.
+pub(in crate::state) mod inspectorv2_resources;
 /// The AWS CHATBOT CUSTOM ACTION arms: the parameterized command an
 /// `AWS::Chatbot::CustomAction` declares, created in the service that owns it so a client's own
 /// `ListCustomActions` and `GetCustomAction` resolve the ARN the stack publishes.
@@ -4522,6 +4553,7 @@ use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
+use inspectorv2_resources::*;
 use chatbot_custom_actions::*;
 /// The CloudHSM cluster arms. Visible to the rest of this service's state because the
 /// catalogue of declarable types, the naming rules and the return-value catalogue each key an

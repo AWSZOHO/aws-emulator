@@ -377,6 +377,10 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SYNTHETICS_CANARY => Some(Provisioner::SyntheticsCanary),
         SYNTHETICS_GROUP => Some(Provisioner::SyntheticsGroup),
         DETECTIVE_GRAPH => Some(Provisioner::DetectiveGraph),
+        inspectorv2_resources::INSPECTORV2_FILTER => Some(Provisioner::InspectorV2Filter),
+        inspectorv2_resources::INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION => {
+            Some(Provisioner::InspectorV2CodeSecurityScanConfiguration)
+        }
         CHATBOT_CUSTOM_ACTION => Some(Provisioner::ChatbotCustomAction),
         CONFIG_CONFIGURATION_RECORDER => Some(Provisioner::ConfigConfigurationRecorder),
         CONFIG_DELIVERY_CHANNEL => Some(Provisioner::ConfigDeliveryChannel),

@@ -507,6 +507,14 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
             Arc::clone(&engine),
         ),
     );
+    // Amazon Inspector, for the `AWS::InspectorV2::Filter` and the
+    // `AWS::InspectorV2::CodeSecurityScanConfiguration` a stack really creates there, so a
+    // suite that deploys one reads the filter back through that service's own `ListFilters` and
+    // the scan configuration through its own `GetCodeSecurityScanConfiguration`, by the ARN the
+    // stack publishes.
+    router.register_service(
+        service_com_amazonaws_inspector2_inspector2::EmulatedService::new(Arc::clone(&engine)),
+    );
     (router, engine)
 }
 

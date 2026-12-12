@@ -307,6 +307,13 @@ service-com-amazonaws-omics-omics = { workspace = true }
 # each resource the stack published is read back through its own service's wire.
 service-com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda = { workspace = true }
 service-com-amazonaws-cleanroomsml-awsstarkcontrolservice = { workspace = true }
+# Amazon Inspector, for the `AWS::InspectorV2::Filter` and the
+# `AWS::InspectorV2::CodeSecurityScanConfiguration` a stack really creates there
+# (`state::provisioner::inspectorv2_resources`): a suite that deploys one must have its owning
+# service mounted beside CloudFormation, or the create is refused and the stack fails — and the
+# filter and the scan configuration the stack published are read back through that service's
+# own wire.
+service-com-amazonaws-inspector2-inspector2 = { workspace = true }
 # AWS Amplify, for the `AWS::Amplify::App` and `AWS::Amplify::Branch` a stack really creates
 # there (`state::provisioner::amplify_apps`, `::amplify_branches`): a suite that deploys one
 # must have its owning service mounted beside CloudFormation, or the create is refused and the

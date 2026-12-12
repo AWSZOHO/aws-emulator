@@ -1611,6 +1611,15 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 create_detective_graph(ctx, region, resource, propagated).await
             }
+            // Both `AWS::InspectorV2::*` types publish `Tags`, which each create takes as its
+            // own `TagMap`, so a filter and a scan configuration a stack creates carry the tags
+            // the declaration asks for.
+            Self::InspectorV2Filter => {
+                create_inspectorv2_filter(ctx, region, resource, propagated).await
+            }
+            Self::InspectorV2CodeSecurityScanConfiguration => {
+                create_inspectorv2_scan_configuration(ctx, region, resource, propagated).await
+            }
             // `AWS::Chatbot::CustomAction` publishes `Tags` as a LIST of pairs, which
             // `CreateCustomAction` takes as its own `Tags` list of `Tag{TagKey, TagValue}`, so a
             // custom action a stack creates carries the tags CloudFormation gives it beside the
@@ -2189,8 +2198,19 @@ impl Provisioner {
         // `AWS::Detective::Graph` is one — the behavior graph a stack creates carries exactly
         // the tags the template asked for, which is what Detective's own `ListTagsForResource`
         // answers for it — so nothing is propagated to it and the reserved-key question above
-        // never arises.
-        if matches!(self, Self::DetectiveGraph) {
+        // never arises. The two `AWS::InspectorV2::*` types are in that same position: the
+        // filter and the scan configuration a stack creates carry exactly the tags their own
+        // declaration asks for, which is what Amazon Inspector's own `ListTagsForResource`
+        // answers for the ARN the stack publishes (recorded behaviour, in the behavioral
+        // corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__inspector2.deploy-inspectorv2-filter-and-scan-config-round-trip-\
+        // and-delete`).
+        if matches!(
+            self,
+            Self::DetectiveGraph
+                | Self::InspectorV2Filter
+                | Self::InspectorV2CodeSecurityScanConfiguration
+        ) {
             return Vec::new();
         }
         propagated

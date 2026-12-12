@@ -1259,6 +1259,15 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 describe_detective_graph(ctx, region, physical_resource_id).await
             }
+            // Amazon Inspector publishes no read of ONE filter, so the filter is read out of
+            // its own `ListFilters` narrowed to the ARN that is this resource's physical id;
+            // the scan configuration has a read of its own, addressed by that same ARN.
+            Self::InspectorV2Filter => {
+                describe_inspectorv2_filter(ctx, region, physical_resource_id).await
+            }
+            Self::InspectorV2CodeSecurityScanConfiguration => {
+                describe_inspectorv2_scan_configuration(ctx, region, physical_resource_id).await
+            }
             // AWS Chatbot's own read of ONE custom action, by the ARN it is stored under.
             Self::ChatbotCustomAction => {
                 describe_chatbot_custom_action(ctx, region, physical_resource_id).await

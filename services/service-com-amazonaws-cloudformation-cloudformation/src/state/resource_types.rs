@@ -99,6 +99,9 @@ use super::provisioner::neptune_relational::{
     NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
 };
 use super::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER;
+use super::provisioner::inspectorv2_resources::{
+    INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION, INSPECTORV2_FILTER,
+};
 use super::provisioner::appstream_resources::{
     APPSTREAM_FLEET, APPSTREAM_IMAGE_BUILDER, APPSTREAM_STACK,
     APPSTREAM_STACK_FLEET_ASSOCIATION,
@@ -985,6 +988,15 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::IAM::UserPolicy",
     "AWS::IAM::UserToGroupAddition",
     "AWS::IAM::VirtualMFADevice",
+    // Amazon Inspector. The finding FILTER and the code-security SCAN CONFIGURATION are both
+    // created in the owning service (`super::provisioner::inspectorv2_resources`), which mints
+    // each resource's own ARN: `CreateFilter` POST /filters/create and
+    // `CreateCodeSecurityScanConfiguration` POST /codesecurity/scan-configuration/create. The
+    // namespace is spelled as the resource reference publishes it (`InspectorV2`) rather than
+    // as that model's own `cloudFormationName` (`Inspector2`), because the type is what a
+    // template spells.
+    INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION,
+    INSPECTORV2_FILTER,
     // AWS IoT
     "AWS::IoT::Authorizer",
     "AWS::IoT::Certificate",

@@ -2063,6 +2063,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // later call on a graph takes as its `GraphArn`, and no name CloudFormation decides is
         // such an ARN, so the identity in force is the one that service answered.
         || resource_type == DETECTIVE_GRAPH
+        // The two AMAZON INSPECTOR types are two more: neither `CreateFilter` nor
+        // `CreateCodeSecurityScanConfiguration` takes an identifier — a declaration states the
+        // filter's name, criteria and action, or the configuration's name, level and settings —
+        // and each answers the ARN that service minted, whose last segment is an identifier of
+        // its own (a filter's `owner/<owner>/filter/<id>`, and a configuration's
+        // `codesecurity-configuration/[a-f0-9-]{36}`). That ARN is what either type's `Ref`
+        // returns and the handle every later Amazon Inspector call on the resource takes, and
+        // no name CloudFormation decides is such an ARN, so the identity in force is the one
+        // that service answered.
+        || resource_type == crate::state::provisioner::inspectorv2_resources::INSPECTORV2_FILTER
+        || resource_type
+            == crate::state::provisioner::inspectorv2_resources::INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION
         // An ARC REGION SWITCH plan is one more: `CreatePlan` takes the plan's `name` and no
         // identifier at all, and answers the `arn` that service minted, whose resource field is
         // `plan/<name>:<suffix>` — the six-character suffix being that service's own

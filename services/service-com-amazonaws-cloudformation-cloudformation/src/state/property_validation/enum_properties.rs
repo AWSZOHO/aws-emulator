@@ -244,7 +244,12 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// ([`BEDROCK_BLUEPRINT_TYPE_VALUES`]), that blueprint's `BlueprintStage` and the
 /// `ProjectStage` of an `AWS::Bedrock::DataAutomationProject`
 /// ([`BEDROCK_DATA_AUTOMATION_STAGE_VALUES`], the one set both schemas state), and that
-/// project's `ProjectType` ([`BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES`]).
+/// project's `ProjectType` ([`BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES`]). The last two are
+/// the Amazon Inspector pair, each a property of the resource itself: the `FilterAction` an
+/// `AWS::InspectorV2::Filter` applies to the findings it matches
+/// ([`INSPECTORV2_FILTER_ACTION_VALUES`]) and the `Level` an
+/// `AWS::InspectorV2::CodeSecurityScanConfiguration` applies at
+/// ([`INSPECTORV2_CONFIGURATION_LEVEL_VALUES`]).
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -427,7 +432,45 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["ProjectType"],
         values: BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES,
     },
+    // The ACTION an `AWS::InspectorV2::Filter` applies to the findings it matches: a value
+    // outside that enum is one no handler of the type could be given, so the schema validation
+    // refuses it before anything is asked of Amazon Inspector — which is what rolls the stack
+    // back rather than leaving a filter that service would have refused.
+    EnumProperty {
+        resource_type: crate::state::provisioner::inspectorv2_resources::INSPECTORV2_FILTER,
+        property: &["FilterAction"],
+        values: INSPECTORV2_FILTER_ACTION_VALUES,
+    },
+    // The LEVEL an `AWS::InspectorV2::CodeSecurityScanConfiguration` applies at, the same
+    // question asked of the other type of that service.
+    EnumProperty {
+        resource_type:
+            crate::state::provisioner::inspectorv2_resources::INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION,
+        property: &["Level"],
+        values: INSPECTORV2_CONFIGURATION_LEVEL_VALUES,
+    },
 ];
+
+/// The `enum` the registry schema of `AWS::InspectorV2::Filter` states for the action the
+/// filter applies to the findings its criteria match, in the order that schema states them —
+/// which is the order a refusal lists the set back in.
+///
+/// These are the values of Amazon Inspector's own `FilterAction` (`smithy_query(query="shape",
+/// shape="FilterAction", model_path="services/service-com-amazonaws-inspector2-inspector2/\
+/// smithy-model/com-amazonaws-inspector2-inspector2.json")`), the enum `CreateFilter$action`
+/// targets: "Defines the action that is to be applied to the findings that match the filter",
+/// which either leaves them alone or suppresses them — and setting it to the second "creates a
+/// suppression rule".
+pub const INSPECTORV2_FILTER_ACTION_VALUES: &[&str] = &["NONE", "SUPPRESS"];
+
+/// The `enum` the registry schema of `AWS::InspectorV2::CodeSecurityScanConfiguration` states
+/// for the level the configuration applies at, in the order that schema states them.
+///
+/// These are the values of that service's own `ConfigurationLevel` (`smithy_query(query="shape",
+/// shape="ConfigurationLevel")` of the same model), the enum
+/// `CreateCodeSecurityScanConfiguration$level` targets: "The security level for the scan
+/// configuration" is either the organization or the single account.
+pub const INSPECTORV2_CONFIGURATION_LEVEL_VALUES: &[&str] = &["ORGANIZATION", "ACCOUNT"];
 
 /// The `enum` the registry schema of
 /// `AWS::ARCZonalShift::AutoshiftObserverNotificationStatus` states for the setting a
