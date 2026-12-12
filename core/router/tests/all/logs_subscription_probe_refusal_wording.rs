@@ -9,12 +9,12 @@
 //! states what the probe LEARNED: where the destination's own service JUDGED the write and refused
 //! it, the refusal passes that service's authorization answer on — the session the write is made
 //! as, the action that service authorizes it under, the destination resource and the rule that
-//! withheld it. An IMPLICIT deny is such an answer: a role whose documents mention the write
-//! nowhere and a role carrying no permissions document at all both grant it nothing, so both earn
-//! the answer that names the action nothing granted. The stream-state sentence is reserved for a
-//! destination whose own STREAM could not take the record
-//! (`logs_subscription_probe_stream_state_sentence.rs` is that half of the rule's own suite). A
-//! configuration the write IS allowed for is stored and reported back.
+//! withheld it. An IMPLICIT deny is such an answer: a role whose documents in force mention the
+//! write nowhere grants it nothing, so it earns the answer that names the action nothing granted. A
+//! role carrying NO permissions document at all has an EMPTY policy set, which judges nothing, so
+//! it earns the stream-state sentence instead — the same sentence a destination whose own STREAM
+//! could not take the record earns (`logs_subscription_probe_stream_state_sentence.rs` is that half
+//! of the rule's own suite). A configuration the write IS allowed for is stored and reported back.
 //!
 //! The rows differ along what the rule generalises over: whether the role carries a permissions
 //! document at all, WHICH document carries it (an inline policy of the role, a customer-managed
@@ -37,9 +37,9 @@
 use serde_json::{json, Value};
 
 use super::logs_subscription_filter_test_delivery_authorization::{
-    delivery_stream_arn, error_code, identity_policy, policy_arn, role_arn, stream_arn, trust,
-    undeliverable, Emulator, FIREHOSE_PUT_RECORD, IDENTITY_POLICY_EXPLICIT_DENY, INVALID_PARAMETER,
-    PUT_RECORD,
+    delivery_stream_arn, error_code, identity_policy, not_deliverable_stream_state, policy_arn,
+    role_arn, stream_arn, trust, undeliverable, Emulator, FIREHOSE_PUT_RECORD,
+    IDENTITY_POLICY_EXPLICIT_DENY, INVALID_PARAMETER, PUT_RECORD,
 };
 
 /// The filter every row configures, and the pattern it carries — the empty pattern, which selects
@@ -108,6 +108,9 @@ enum Answer {
     AuthorizationNothingAllows,
     /// Refused with that answer closed by the explicit deny that refused it.
     AuthorizationExplicitDeny,
+    /// Refused with the class's own sentence about the stream to check: nothing in force judged the
+    /// write, the role stating no permissions at all.
+    StreamState,
 }
 
 /// One row: the documents in force on the delivery role, the destination they are judged against,
@@ -147,16 +150,16 @@ impl Resource {
 fn rows() -> Vec<Row> {
     vec![
         // The recorded case: a feed role created moments earlier, holding nothing at all, against
-        // an existing single-shard stream, for a Lambda function's own log group. A role that
-        // states no permissions grants the write nothing, which is what the destination's service
-        // answers it with.
+        // an existing single-shard stream, for a Lambda function's own log group. Its policy set is
+        // empty, so no document was ever evaluated against the write and no service answered
+        // anything about it: the client is sent to the stream to check.
         Row {
             case: "a role carrying no permissions document, on a function's log group",
             name: "fresh-no-policy",
             vendor: Vendor::Kinesis,
             group: "/aws/lambda/report-writer",
             document: None,
-            answer: Answer::AuthorizationNothingAllows,
+            answer: Answer::StreamState,
         },
         Row {
             case: "a role carrying no permissions document, on a log group of any other name",
@@ -164,7 +167,7 @@ fn rows() -> Vec<Row> {
             vendor: Vendor::Kinesis,
             group: "/aws/emulator/plain",
             document: None,
-            answer: Answer::AuthorizationNothingAllows,
+            answer: Answer::StreamState,
         },
         Row {
             case: "a Firehose destination under a role carrying no permissions document",
@@ -172,7 +175,7 @@ fn rows() -> Vec<Row> {
             vendor: Vendor::Firehose,
             group: "/aws/emulator/firehose-none",
             document: None,
-            answer: Answer::AuthorizationNothingAllows,
+            answer: Answer::StreamState,
         },
         Row {
             case: "an inline policy allowing another action of the destination's own service",
@@ -248,6 +251,7 @@ fn expected_message(row: &Row, destination: &str) -> String {
             destination,
             IDENTITY_POLICY_EXPLICIT_DENY,
         ),
+        Answer::StreamState => not_deliverable_stream_state(row.vendor.kind()),
     }
 }
 

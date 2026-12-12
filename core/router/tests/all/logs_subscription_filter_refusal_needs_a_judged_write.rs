@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An authorization answer follows WHAT GRANTS THE WRITE, not whether the role happens to carry a
-//! document.
+//! An authorization answer follows WHETHER A DOCUMENT IN FORCE JUDGED THE WRITE.
 //!
 //! RULE: `PutSubscriptionFilter` probes the wiring it configures by test-delivering one record to
 //! `destinationArn` under `roleArn`, and the refusal of a configuration that write is not allowed
 //! for carries the destination service's own authorization answer — the session the write is made
 //! as, the action that service authorizes it under, the destination resource and the rule that
-//! withheld it. An IMPLICIT deny is that answer as much as an explicit one: a role whose documents
-//! mention the write nowhere and a role carrying no document at all both grant it nothing, so the
-//! same role, the same stream and the same request earn the SAME answer — the default deny naming
-//! the action nothing granted — before a document is attached, while one granting another action of
-//! that service is in force, and after that document is taken away again. Only a document that
-//! grants the write itself changes the outcome, and then the put is served.
+//! withheld it — only where a document in force decided it. An IMPLICIT deny is such an answer: a
+//! role whose documents in force mention the write nowhere grants it nothing, and the client is sent
+//! to the grant. A role whose policy set is EMPTY states nothing for anything to judge, so the same
+//! role, the same stream and the same request earn the class's own sentence about the stream to
+//! check instead — before a document is attached, and again after it is taken away. A document that
+//! grants the write itself serves the put.
 //!
 //! The steps differ along the one dimension the rule turns on, the policy set in force at the
 //! probe: empty, then holding a customer-managed document that grants another action of the
@@ -29,13 +28,14 @@
 //! `logs_subscription_probe_refusal_wording.rs`, when the stream's own state is answered about
 //! instead by `logs_subscription_probe_stream_state_sentence.rs`, and that a grant resolves the
 //! refusal by `logs_subscription_probe_refusal_resolved_by_a_grant.rs`; this suite grades that
-//! attaching and detaching a document that grants the write nothing moves the answer not at all.
+//! attaching and detaching a document that grants the write nothing moves the answer from the
+//! stream sentence to the authorization answer and back.
 
 use serde_json::json;
 
 use super::logs_subscription_filter_test_delivery_authorization::{
-    error_code, identity_policy, no_identity_policy_allows, policy_arn, role_arn, stream_arn, trust,
-    undeliverable, Emulator, INVALID_PARAMETER, PUT_RECORD,
+    error_code, identity_policy, no_identity_policy_allows, not_deliverable_stream_state,
+    policy_arn, role_arn, stream_arn, trust, undeliverable, Emulator, INVALID_PARAMETER, PUT_RECORD,
 };
 
 /// The case every assertion below names: one configuration, read four times.
@@ -58,11 +58,12 @@ const KINESIS_DESCRIBE: &str = "kinesis:DescribeStream";
 /// Amazon Kinesis data stream".
 const KINESIS: &str = "Kinesis";
 
-/// RULE: the authorization answer follows what grants the write, so the identical put earns the
-/// same default-deny answer with no document on the role, with one granting another action, and
-/// after that document is detached again — and no refusal stores a filter.
+/// RULE: the authorization answer follows whether a document in force judged the write, so the
+/// identical put earns the stream sentence with no document on the role, the default-deny answer
+/// while one granting another action is in force, and the stream sentence again once it is detached
+/// — and no refusal stores a filter.
 #[tokio::test]
-async fn the_authorization_answer_is_the_same_whether_or_not_a_document_is_in_force() {
+async fn the_authorization_answer_follows_whether_a_document_in_force_judged_the_write() {
     let aws = Emulator::new();
     let stream = format!("stream-{NAME}");
     let group = format!("/aws/emulator/{NAME}");
@@ -102,8 +103,10 @@ async fn the_authorization_answer_is_the_same_whether_or_not_a_document_is_in_fo
         "roleArn": role_arn(NAME),
     });
 
-    // The answer the destination's own service gives a write nothing readable allows: the role
-    // states no permissions, so it grants the write nothing.
+    // The answer a write NOTHING judged earns: the role's policy set is empty, so no document was
+    // ever evaluated against the write and the client is sent to the stream to check.
+    let stream_state = not_deliverable_stream_state(KINESIS);
+    // The answer the destination's own service gives a write a document in force grants nowhere.
     let nothing_allows = undeliverable(
         KINESIS,
         NAME,
@@ -116,13 +119,13 @@ async fn the_authorization_answer_is_the_same_whether_or_not_a_document_is_in_fo
         "before any document is attached",
         &put,
         &group,
-        &nothing_allows,
+        &stream_state,
     )
     .await;
 
     // A customer-managed document, granting another action of that service, is created and
-    // attached: it is now in force on the role and it grants the write nothing either, so the
-    // answer is the same one.
+    // attached: it is now in force on the role and grants the write nothing, so the write IS judged
+    // and the answer is the destination service's own.
     aws.iam_ok(
         CASE,
         "CreatePolicy",
@@ -153,8 +156,8 @@ async fn the_authorization_answer_is_the_same_whether_or_not_a_document_is_in_fo
     )
     .await;
 
-    // Detaching it leaves the policy set empty again, which grants the write exactly as much:
-    // nothing. The identical put earns the identical answer.
+    // Detaching it leaves the policy set empty again, so nothing judges the write any more and the
+    // identical put earns the stream sentence once more.
     aws.iam_ok(
         CASE,
         "DetachRolePolicy",
@@ -169,7 +172,7 @@ async fn the_authorization_answer_is_the_same_whether_or_not_a_document_is_in_fo
         "after the document is detached again",
         &put,
         &group,
-        &nothing_allows,
+        &stream_state,
     )
     .await;
 

@@ -31,7 +31,9 @@
 //! permissions do not let CloudWatch Logs write to the destination puts nothing on it — and a
 //! configuration no readable document allows that write to is refused with
 //! `InvalidParameterException` before anything is stored, carrying the destination service's own
-//! authorization answer ([`crate::state::subscription_delivery::undeliverable_under_role_message`]).
+//! authorization answer where a document in force judged the write
+//! ([`crate::state::subscription_delivery::undeliverable_under_role_message`]) and this service's
+//! own sentence about the stream where nothing judged it.
 //! A destination whose STREAM could not take that record at all — one its own service reports it
 //! does not hold, or reports in any status other than the one it takes records in — is refused
 //! with this service's sentence about the stream, closed by what that service answered about the
