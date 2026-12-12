@@ -477,28 +477,56 @@ impl User {
         }
     }
 
+    /// Whether this user holds what ACTIVATING the `UserMFASettingList` setting
+    /// `setting` as an MFA preference needs — which is narrower than what
+    /// PRESENTING the factor at a sign-in challenge needs
+    /// ([`User::holds_mfa_delivery_config`]).
+    ///
+    /// A message-delivered factor needs the address its code is addressed to:
+    /// SMS message MFA the `phone_number` the text message is sent to — "the
+    /// attribute name of the MFA option type. The only valid value is
+    /// `phone_number`" (`MFAOptionType.AttributeName` in this service's model) —
+    /// and email message MFA the `email` the message is sent to. Holding that
+    /// address is all the enrolment asks for: the write records a preference
+    /// rather than sending anything, so whether the address has been PROVEN
+    /// ([`User::verified_destination_of`]) is read where a code is actually
+    /// delivered, not here, and a user whose address is still unproven is
+    /// enrolled. The software token is the one factor whose own prerequisite the
+    /// model states — "users must register a TOTP authenticator before they set
+    /// this as their preferred MFA method"
+    /// (`SetUserMFAPreference.SoftwareTokenMfaSettings`) — so it needs that
+    /// registration ([`User::software_token_registered`]). A value that names
+    /// none of the three settings is activated by nothing.
+    pub fn holds_mfa_activation_config(&self, setting: &str) -> bool {
+        match setting {
+            SMS_MFA_SETTING => self.destination_of("phone_number").is_some(),
+            EMAIL_OTP_MFA_SETTING => self.destination_of("email").is_some(),
+            SOFTWARE_TOKEN_MFA_SETTING => self.software_token_registered,
+            _ => false,
+        }
+    }
+
     /// Apply `requested` as this user's MFA preference as of `now`, or report why
     /// it is refused. `offered` is what the user's POOL turns on
     /// ([`UserPool::mfa_factors_offered`]).
     ///
     /// Each submitted setting REPLACES what this user held for the factor it
     /// configures, and a factor the request names none of is left exactly as it
-    /// was. ACTIVATING a factor needs the delivery configuration that factor
-    /// reaches this user through ([`User::holds_mfa_delivery_config`]): every one
-    /// of the three is a second factor Amazon Cognito has to be able to PRESENT —
-    /// the one-time password of a registered authenticator, a text message to a
-    /// verified phone number, an email message to a verified address — so a
-    /// request activating one the user holds nothing for asks for a factor that
-    /// could never be presented, and is refused for the precondition that is
-    /// missing ([`MfaPreferenceRejection::for_activation`]) with this user left
-    /// exactly as it was. The model states the prerequisite for the software
-    /// token — "users must register a TOTP authenticator before they set this as
-    /// their preferred MFA method"
-    /// (`SetUserMFAPreference.SoftwareTokenMfaSettings` in this service's model) —
-    /// and the message-delivered factors are held to the same rule over the
-    /// address their code is delivered to, which is what their own delivery
-    /// configuration is. Turning a factor OFF needs nothing: a factor that is off
-    /// is presented to nobody.
+    /// was. ACTIVATING a factor needs what that factor's own enrolment asks for
+    /// ([`User::holds_mfa_activation_config`]): the address a message-delivered
+    /// factor's code would be addressed to, and — the one prerequisite the model
+    /// states — the registered authenticator of the software token, since "users
+    /// must register a TOTP authenticator before they set this as their preferred
+    /// MFA method" (`SetUserMFAPreference.SoftwareTokenMfaSettings` in this
+    /// service's model). An activation the user holds nothing for is refused for
+    /// the precondition that is missing
+    /// ([`MfaPreferenceRejection::for_activation`]) with this user left exactly as
+    /// it was. Nothing beyond that is asked of the request: this write records a
+    /// preference rather than delivering a code, so neither the proof of the
+    /// address ([`User::verified_destination_of`]) nor this user's own
+    /// confirmation status gates it — both are read where a code is actually
+    /// delivered or a sign-in is actually attempted. Turning a factor OFF needs
+    /// nothing: a factor that is off is presented to nobody.
     ///
     /// A factor the request does
     /// not activate is not one it can also make PREFERRED, so a setting that asks
@@ -542,18 +570,17 @@ impl User {
         {
             return Err(MfaPreferenceRejection::PreferredWhileDisabled);
         }
-        // An activation needs the delivery configuration the factor reaches this
-        // user through, whichever of the three it is: the software token's
-        // authenticator, which "users must register ... before they set this as
-        // their preferred MFA method"
+        // An activation needs what the factor's own enrolment asks for: the
+        // software token's registered authenticator, which "users must register
+        // ... before they set this as their preferred MFA method"
         // (`SetUserMFAPreference.SoftwareTokenMfaSettings` in this service's
-        // model), and the verified address a message-delivered factor's code is
-        // sent to, without which the factor could never be presented at the
-        // sign-in challenge that delivers it ([`MfaChallenge`]).
-        if let Some(refused) = requested
-            .iter()
-            .find(|setting| setting.activates() && !self.holds_mfa_delivery_config(setting.setting))
-        {
+        // model), and the address a message-delivered factor's code would be
+        // addressed to ([`User::holds_mfa_activation_config`]) — whose PROOF
+        // belongs to the challenge that delivers the code ([`MfaChallenge`])
+        // rather than to this write.
+        if let Some(refused) = requested.iter().find(|setting| {
+            setting.activates() && !self.holds_mfa_activation_config(setting.setting)
+        }) {
             // Which precondition is missing depends on how far this user's own
             // enrolment got: a registration already UNDER WAY — the private key
             // an association minted, with no verification succeeded — is refused

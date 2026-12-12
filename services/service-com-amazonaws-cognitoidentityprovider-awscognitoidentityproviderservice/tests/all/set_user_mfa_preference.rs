@@ -9,11 +9,13 @@
 //! replacing what that user held for the factor it configures and leaving every
 //! factor the request does not name alone, with at most one factor preferred —
 //! and refuses with HTTP 400 `InvalidParameterException`, changing nothing, a
-//! request that asks to ACTIVATE a factor whose delivery configuration the user
-//! does not hold: the TOTP authenticator the model requires for the software token
+//! request that asks to ACTIVATE a factor the user holds nothing to be enrolled
+//! with: the TOTP authenticator the model requires for the software token
 //! ("users must register a TOTP authenticator before they set this as their
 //! preferred MFA method", `SoftwareTokenMfaSettings` in this service's model), and
-//! the verified address a factor whose code is DELIVERED to one is delivered to. A
+//! an address of the medium a factor whose code is DELIVERED to one would be sent
+//! to — an address the user HOLDS, whether or not it has been proven, that proof
+//! being read where a code is actually delivered rather than at this write. A
 //! factor the request does not activate is not
 //! one it can also make PREFERRED, so a setting that asks for the preference
 //! without the activation is refused for the preference itself. Turning a factor
@@ -532,31 +534,35 @@ const CASES: &[Case] = &[
         expected: Expect::Refused { setting: SMS_MFA },
     },
     Case {
-        case: "activating and preferring SMS MFA for a user whose phone number is not verified \
-               is refused",
+        case: "activating and preferring SMS MFA for a user whose phone number is held but \
+               not verified",
         attributes: UNVERIFIED_PHONE,
         software_token_registered: false,
         sms: Some((true, true)),
         software_token: None,
         email: None,
-        expected: Expect::Refused { setting: SMS_MFA },
+        expected: Expect::Stored {
+            settings: &[SMS_MFA],
+            preferred: Some(SMS_MFA),
+        },
     },
     Case {
-        case: "activating email message MFA for a user whose email address is not verified is \
-               refused",
+        case: "activating email message MFA for a user whose email address is held but not \
+               verified",
         attributes: UNVERIFIED_EMAIL,
         software_token_registered: false,
         sms: None,
         software_token: None,
         email: Some((true, false)),
-        expected: Expect::Refused {
-            setting: EMAIL_OTP_MFA,
+        expected: Expect::Stored {
+            settings: &[EMAIL_OTP_MFA],
+            preferred: None,
         },
     },
     Case {
-        case: "activating and preferring email message MFA for a user whose email address is \
-               not verified is refused too",
-        attributes: UNVERIFIED_EMAIL,
+        case: "activating and preferring email message MFA for a user holding no email \
+               address at all is refused",
+        attributes: UNVERIFIED_PHONE,
         software_token_registered: false,
         sms: None,
         software_token: None,
@@ -679,8 +685,7 @@ async fn set_user_mfa_preference_stores_the_factors_the_user_can_receive() {
                     "case {case:?}: expected InvalidParameterException, got {code:?} with {payload}"
                 );
                 let message = error_message(&payload);
-                // The delivery configuration the factor would reach the user
-                // through, naming the factor the request asked for: one
+                // The sentence names the factor the request asked for: one
                 // sentence for every factor, the software token's registered
                 // authenticator included.
                 let wanted = format!("User does not have delivery config set to turn on {setting}");

@@ -4,19 +4,18 @@
 //! driven exactly as an SDK drives it (`POST /` with `X-Amz-Target:
 //! AWSCognitoIdentityProviderService.AdminSetUserMFAPreference`).
 //!
-//! The rule under test: **activating an MFA factor needs the delivery configuration that
-//! factor reaches the user through — the registered TOTP authenticator a one-time password is
-//! read from, which "users must register … before they set this as their preferred MFA
-//! method"
+//! The rule under test: **activating an MFA factor needs what that factor's own enrolment
+//! asks for — the registered TOTP authenticator a one-time password is read from, which
+//! "users must register … before they set this as their preferred MFA method"
 //! (`smithy_query(query="doc",shape="SetUserMFAPreferenceRequest",member="SoftwareTokenMfaSettings")`),
-//! and the VERIFIED address a factor whose code is delivered to one is delivered to — so an
-//! activation the user holds nothing for is refused `InvalidParameterException` (400) with
-//! "User does not have delivery config set to turn on <the MFA type the request named>",
-//! leaving the user's activated factors and preferred factor exactly as they were.** A factor
-//! Amazon Cognito could never present is a factor the user cannot be enrolled in: the code of
-//! a message-delivered factor is sent to the address the user has proven
-//! (`phone_number_verified`, `email_verified`), so a user holding none, or an unproven one,
-//! has no delivery configuration for it. Turning a factor OFF needs nothing, so it is served.
+//! and, for a factor whose code is delivered to an address, an address of that medium the
+//! user HOLDS — so an activation the user holds nothing for is refused
+//! `InvalidParameterException` (400) with "User does not have delivery config set to turn on
+//! <the MFA type the request named>", leaving the user's activated factors and preferred
+//! factor exactly as they were.** Whether the address has been PROVEN
+//! (`phone_number_verified`, `email_verified`) is read where a code is actually delivered,
+//! not at this write, so a user whose address is still unproven is enrolled. Turning a factor
+//! OFF needs nothing, so it is served.
 //!
 //! Each row's pool stores no `SoftwareTokenMfaConfiguration`, which is what makes the
 //! refusal above the delivery-configuration sentence: a pool that DOES turn TOTP MFA on has
@@ -26,11 +25,11 @@
 //! The rows span what the rule generalises over: every `UserMFASettingList` value — "the
 //! possible values in this list are `SMS_MFA`, `EMAIL_OTP`, and `SOFTWARE_TOKEN_MFA`"
 //! (`smithy_query(query="shape",shape="UserMFASettingListType")`) — the software token, whose
-//! configuration is a registered authenticator rather than a message medium, and the two
-//! message factors, what the user holds for a message-delivered factor (nothing, an unverified
-//! address, a verified one), and whether the request also marks the factor as the preferred
-//! one. The self-service twin of this write is held to the same rule, over the same three
-//! settings, in `set_user_mfa_preference.rs`.
+//! enrolment is a registered authenticator rather than an address, and the two message
+//! factors, what the user holds for a message-delivered factor (nothing, an unproven address,
+//! a proven one), and whether the request also marks the factor as the preferred one. The
+//! self-service twin of this write is held to the same rule, over the same three settings, in
+//! `set_user_mfa_preference.rs`.
 //!
 //! The pools and users are real: they come from `CreateUserPool` and `AdminCreateUser`, and
 //! what a refused request left behind is read back through `AdminGetUser`.
@@ -45,10 +44,11 @@ use super::log_delivery_configuration::{call, error_code, error_message, ok, poo
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
 /// The user every row sets a preference for: created with no contact attribute at all and
-/// no registered authenticator, so no factor has a delivery configuration.
+/// no registered authenticator, so no factor has anything to be enrolled with.
 const USERNAME: &str = "mfa-preference-user";
 
-/// The sentence an activation the user has no delivery configuration for is refused with.
+/// The sentence an activation the user holds nothing the factor could be enrolled with is
+/// refused with.
 fn no_delivery_config(setting: &str) -> String {
     format!("User does not have delivery config set to turn on {setting}")
 }
@@ -254,21 +254,21 @@ async fn turning_a_factor_off_needs_no_delivery_configuration() {
     );
 }
 
-/// RULE, end to end: the delivery configuration is the only thing that changes between the
-/// refused call and the served one — the IDENTICAL activation is refused while the address the
-/// factor's code would be delivered to is unproven, and served once the verification flag the
-/// medium is proven by is set, after which the factor is activated and preferred.
+/// RULE, end to end: the ADDRESS the factor's code would be delivered to is the only thing
+/// that changes between the refused call and the served one — the IDENTICAL activation is
+/// refused while the user holds no address of that medium at all, and served once the address
+/// is held, after which the factor is activated and preferred. The verification flag of that
+/// address is never set by this test: proving the address is not what this write asks for.
 ///
 /// One row per message-delivered factor, each naming the attribute the code is delivered to
-/// and the flag that proves it ("the attribute name of the MFA option type. The only valid
-/// value is `phone_number`", `MFAOptionType.AttributeName`, beside the email address the
-/// `EMAIL_OTP` code is sent to).
+/// ("the attribute name of the MFA option type. The only valid value is `phone_number`",
+/// `MFAOptionType.AttributeName`, beside the email address the `EMAIL_OTP` code is sent to).
 #[tokio::test]
-async fn verifying_the_address_turns_the_refused_activation_into_a_stored_preference() {
+async fn holding_the_address_turns_the_refused_activation_into_a_stored_preference() {
     // (case, settings member, UserMFASettingList value, attribute, verification flag, value)
     let rows = [
         (
-            "SMS message MFA, delivered to the verified phone number",
+            "SMS message MFA, delivered to the phone number the user holds",
             "SMSMfaSettings",
             "SMS_MFA",
             "phone_number",
@@ -276,7 +276,7 @@ async fn verifying_the_address_turns_the_refused_activation_into_a_stored_prefer
             "+15550100001",
         ),
         (
-            "email message MFA, delivered to the verified email address",
+            "email message MFA, delivered to the email address the user holds",
             "EmailMfaSettings",
             "EMAIL_OTP",
             "email",
@@ -286,7 +286,7 @@ async fn verifying_the_address_turns_the_refused_activation_into_a_stored_prefer
     ];
     for (case, member, setting, attribute, flag, value) in rows {
         let router = router();
-        let user_pool_id = pool(&router, "a pool whose user proves an address", None).await;
+        let user_pool_id = pool(&router, "a pool whose user gains an address", None).await;
         ok(
             &router,
             "AdminCreateUser",
@@ -294,9 +294,6 @@ async fn verifying_the_address_turns_the_refused_activation_into_a_stored_prefer
                 "UserPoolId": user_pool_id,
                 "Username": USERNAME,
                 "MessageAction": "SUPPRESS",
-                // The address is held but NOT proven, so the factor has no delivery
-                // configuration yet.
-                "UserAttributes": [{ "Name": attribute, "Value": value }],
             }),
         )
         .await;
@@ -306,7 +303,8 @@ async fn verifying_the_address_turns_the_refused_activation_into_a_stored_prefer
         assert_eq!(
             (status, error_code(&payload)),
             (400, INVALID_PARAMETER),
-            "case {case:?}: an unproven address activates nothing, got {status} with {payload}"
+            "case {case:?}: no address of the medium activates nothing, got {status} with \
+             {payload}"
         );
         let message = error_message(&payload);
         let expected = no_delivery_config(setting);
@@ -315,20 +313,21 @@ async fn verifying_the_address_turns_the_refused_activation_into_a_stored_prefer
             "case {case:?}: expected {expected:?}, got {message:?}"
         );
 
+        // The address alone, left UNPROVEN: the verification flag below stays off.
         ok(
             &router,
             "AdminUpdateUserAttributes",
             &json!({
                 "UserPoolId": user_pool_id,
                 "Username": USERNAME,
-                "UserAttributes": [{ "Name": flag, "Value": "true" }],
+                "UserAttributes": [{ "Name": attribute, "Value": value }],
             }),
         )
         .await;
         let (status, payload) = call(&router, "AdminSetUserMFAPreference", &body).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: the identical call is served once the address is proven, got \
+            "case {case:?}: the identical call is served once the address is held, got \
              {status} with {payload}"
         );
         let read = ok(
@@ -345,6 +344,37 @@ async fn verifying_the_address_turns_the_refused_activation_into_a_stored_prefer
             (activated.clone(), read["PreferredMfaSetting"].as_str()),
             (vec![setting], Some(setting)),
             "case {case:?}: expected {setting:?} activated and preferred, got {read}"
+        );
+        let proven = read["UserAttributes"]
+            .as_array()
+            .map(|attributes| {
+                attributes.iter().any(|attribute| {
+                    attribute["Name"].as_str() == Some(flag)
+                        && attribute["Value"].as_str() == Some("true")
+                })
+            })
+            .unwrap_or_default();
+        assert!(
+            !proven,
+            "case {case:?}: the address was never proven, got {read}"
+        );
+        // Proving the address afterwards changes nothing about the stored preference: the
+        // enrolment was complete without it.
+        ok(
+            &router,
+            "AdminUpdateUserAttributes",
+            &json!({
+                "UserPoolId": user_pool_id,
+                "Username": USERNAME,
+                "UserAttributes": [{ "Name": flag, "Value": "true" }],
+            }),
+        )
+        .await;
+        let (status, payload) = call(&router, "AdminSetUserMFAPreference", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the same call is served for a proven address too, got {status} \
+             with {payload}"
         );
     }
 }

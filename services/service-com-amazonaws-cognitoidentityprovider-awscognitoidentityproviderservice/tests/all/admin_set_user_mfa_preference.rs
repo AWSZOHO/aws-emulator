@@ -386,7 +386,8 @@ enum Expect {
         preferred: Option<&'static str>,
     },
     /// The call is refused for ACTIVATING this `UserMFASettingList` setting while
-    /// the user holds no delivery configuration for it.
+    /// the user holds nothing the factor could be enrolled with: no address the
+    /// factor's code could be addressed to, or no registered authenticator.
     NoDeliveryConfig { setting: &'static str },
     /// The call is refused for asking that a factor be PREFERRED while the
     /// request does not activate it.
@@ -433,7 +434,9 @@ const VERIFIED_BOTH: &[(&str, &str)] = &[
 /// The rows differ along WHICH factor the request configures, HOW MANY factors it
 /// configures at once, whether it activates, prefers or deactivates each, and WHAT
 /// the user holds to receive that factor with (a verified address, an unverified
-/// one, none at all, a registered TOTP authenticator or none).
+/// one, none at all, a registered TOTP authenticator or none). An address the user
+/// HOLDS enrols the factor whether or not it has been proven; only a factor the
+/// user holds nothing for is refused.
 const CASES: &[Case] = &[
     Case {
         case: "SMS MFA activated and preferred for a user with a verified phone number",
@@ -530,18 +533,35 @@ const CASES: &[Case] = &[
         expected: Expect::NoDeliveryConfig { setting: SMS_MFA },
     },
     Case {
-        case: "activating SMS MFA for a user whose phone number is not verified is refused",
+        case: "SMS MFA activated and preferred for a user whose phone number is held but not \
+               verified",
         attributes: UNVERIFIED_PHONE,
         software_token_registered: false,
         sms: Some((true, true)),
         software_token: None,
         email: None,
-        expected: Expect::NoDeliveryConfig { setting: SMS_MFA },
+        expected: Expect::Stored {
+            settings: &[SMS_MFA],
+            preferred: Some(SMS_MFA),
+        },
     },
     Case {
-        case: "activating email message MFA for a user whose email address is not verified is \
-               refused",
+        case: "email message MFA activated for a user whose email address is held but not \
+               verified",
         attributes: UNVERIFIED_EMAIL,
+        software_token_registered: false,
+        sms: None,
+        software_token: None,
+        email: Some((true, false)),
+        expected: Expect::Stored {
+            settings: &[EMAIL_OTP_MFA],
+            preferred: None,
+        },
+    },
+    Case {
+        case: "activating email message MFA for a user holding no email address at all is \
+               refused",
+        attributes: UNVERIFIED_PHONE,
         software_token_registered: false,
         sms: None,
         software_token: None,
@@ -604,9 +624,9 @@ const CASES: &[Case] = &[
     },
 ];
 
-/// The refusal an unreceivable activation reports: the delivery configuration the factor
-/// would reach the user through, naming the factor the request asked for — one sentence for
-/// every factor, the software token's registered authenticator included
+/// The refusal an activation the user holds nothing for reports, naming the factor the
+/// request asked for — one sentence for every factor, the software token's registered
+/// authenticator included
 /// (`mfa_activation_delivery_config.rs` spans the three settings on its own).
 fn no_delivery_config_message(setting: &str) -> String {
     format!("User does not have delivery config set to turn on {setting}")
@@ -620,7 +640,7 @@ const PREFERRED_WHILE_DISABLED_MESSAGE: &str = "Can't mark a disabled mfa as pre
 #[derive(Clone, Copy, Debug)]
 enum Refusal {
     /// The `UserMFASettingList` setting the request asks to ACTIVATE while the
-    /// user holds no delivery configuration for it.
+    /// user holds nothing the factor could be enrolled with.
     NoDeliveryConfig(&'static str),
     /// A factor the request asks to PREFER while not activating it.
     PreferredWhileDisabled,
