@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateRunCache
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateRunCache`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateRunCache::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the settings this request names to the one stored run cache its path id
+//! identifies, and answers 202 with no body. A setting the request omits is left exactly
+//! as it stood: this operation updates the settings it carries, so an omitted member means
+//! "leave that one alone" and never "clear it". Every later read of the cache —
+//! `GetRunCache`, `ListRunCaches` — reports the settings last written, because the cache is
+//! stored exactly once.
 //!
 //! ## Shape of an operation
 //!
@@ -184,18 +182,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateRunCache` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateRunCacheErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateRunCache"))
+        // The lengths and patterns on `name` and `description`, and the `CacheBehavior`
+        // enum `cacheBehavior` must be one of, are modelled constraints the centralized
+        // walk has already refused anything outside of: reaching here means every value
+        // this request carries is admissible for the member it was sent in.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            UpdateRunCacheErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run cache registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        let cache = registry.run_cache_mut(&input.id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            UpdateRunCacheErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::run_cache_not_found_message(&input.id),
+            })
+        })?;
+
+        // One assignment per settable member, each applied only when the request named it,
+        // so a request carrying one setting changes exactly that one and leaves the rest of
+        // the record — its id, ARN, S3 location, bucket owner, status, creation time and
+        // tags included — as it stood.
+        if let Some(name) = input.name {
+            cache.name = Some(name);
+        }
+        if let Some(description) = input.description {
+            cache.description = Some(description);
+        }
+        if let Some(cache_behavior) = input.cache_behavior {
+            cache.cache_behavior = cache_behavior;
+        }
+
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::RunCacheUpdated,
+            Some(&input.id),
+        );
+
+        Ok(UpdateRunCacheOutput)
     }
 }

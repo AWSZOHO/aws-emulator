@@ -396,13 +396,14 @@ pub fn run_cache_entry_not_found_message(run_cache_id: &str) -> String {
     format!("Run Cache entry (id: {run_cache_id}) was not found")
 }
 
-/// What `GetWorkflowVersion` answers when the workflow version the request names is
-/// not one this emulator holds — either the workflow or the version is missing, which
-/// are the same answer: the pair was not found.
+/// What an operation that resolves a workflow version by the pair that names it answers
+/// when that pair reaches no version this emulator holds — either the workflow or the
+/// version is missing, which are the same answer: the pair was not found.
 ///
 /// The variable parts are the workflow id and the version name the REQUEST carried.
-/// `DeleteWorkflowVersion` words the same condition its own way, so each operation
-/// carries its own wording rather than sharing one.
+/// `GetWorkflowVersion` and `UpdateWorkflowVersion` resolve the same pair and share this
+/// wording; `DeleteWorkflowVersion` words the same condition its own way, so that
+/// operation carries its own wording rather than sharing one.
 pub fn get_workflow_version_not_found_message(workflow_id: &str, version_name: &str) -> String {
     format!("Workflow {workflow_id} with version name {version_name} not found")
 }
@@ -966,6 +967,28 @@ fn settle_creating(
     if status_due_at_ms.is_some_and(|due| due <= now_ms) {
         *status = active.to_string();
         *status_due_at_ms = None;
+    }
+}
+
+/// Apply the default storage settings an update names to a workflow or to one of its
+/// versions: one rule, stated once, because `UpdateWorkflow` and `UpdateWorkflowVersion`
+/// model the same two members over records that keep their own copy of them.
+///
+/// Each setting is written only when the request named it, so an update carrying one of
+/// them leaves the other exactly as it stood, and neither is ever cleared: the members are
+/// what runs started from the workflow or the version default to, and an update that says
+/// nothing about one is not an instruction to drop it.
+pub fn apply_storage_settings(
+    storage_type: &mut Option<String>,
+    storage_capacity: &mut Option<i32>,
+    requested_type: Option<String>,
+    requested_capacity: Option<i32>,
+) {
+    if let Some(requested) = requested_type {
+        *storage_type = Some(requested);
+    }
+    if let Some(requested) = requested_capacity {
+        *storage_capacity = Some(requested);
     }
 }
 
@@ -2894,10 +2917,14 @@ fn audit_field(value: &str) -> String {
 pub enum AuditOutcome {
     /// A private workflow was minted and stored.
     WorkflowCreated,
+    /// A stored workflow's information was changed in place.
+    WorkflowUpdated,
     /// A stored workflow was removed from the store.
     WorkflowDeleted,
     /// A version was minted and stored against a stored workflow.
     WorkflowVersionCreated,
+    /// A stored workflow version's information was changed in place.
+    WorkflowVersionUpdated,
     /// A stored workflow version was removed from its workflow.
     WorkflowVersionDeleted,
     /// A run was minted and stored against a stored workflow.
@@ -2921,6 +2948,8 @@ pub enum AuditOutcome {
     RunCancelled,
     /// A sequence store was minted and stored.
     SequenceStoreCreated,
+    /// A stored sequence store's settings were changed in place.
+    SequenceStoreUpdated,
     /// A reference store was minted and stored.
     ReferenceStoreCreated,
     /// A reference import job was minted and stored against a reference store: the clock
@@ -2953,6 +2982,8 @@ pub enum AuditOutcome {
     ReadSetDeleted,
     /// A run cache was minted and stored.
     RunCacheCreated,
+    /// A stored run cache's settings were changed in place.
+    RunCacheUpdated,
     /// A stored run cache was deleted: the registry no longer holds the metadata record.
     RunCacheDeleted,
     /// A run group was minted and stored.
@@ -2994,8 +3025,10 @@ impl AuditOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WorkflowCreated => "workflow-created",
+            Self::WorkflowUpdated => "workflow-updated",
             Self::WorkflowDeleted => "workflow-deleted",
             Self::WorkflowVersionCreated => "workflow-version-created",
+            Self::WorkflowVersionUpdated => "workflow-version-updated",
             Self::WorkflowVersionDeleted => "workflow-version-deleted",
             Self::RunStarted => "run-started",
             Self::RunBatchStarted => "run-batch-started",
@@ -3005,6 +3038,7 @@ impl AuditOutcome {
             Self::RunDeleted => "run-deleted",
             Self::RunCancelled => "run-cancelled",
             Self::SequenceStoreCreated => "sequence-store-created",
+            Self::SequenceStoreUpdated => "sequence-store-updated",
             Self::ReferenceStoreCreated => "reference-store-created",
             Self::ReferenceImportJobStarted => "reference-import-job-started",
             Self::ReadSetImportJobStarted => "read-set-import-job-started",
@@ -3017,6 +3051,7 @@ impl AuditOutcome {
             Self::MultipartReadSetUploadAborted => "multipart-read-set-upload-aborted",
             Self::ReadSetDeleted => "read-set-deleted",
             Self::RunCacheCreated => "run-cache-created",
+            Self::RunCacheUpdated => "run-cache-updated",
             Self::RunCacheDeleted => "run-cache-deleted",
             Self::RunGroupCreated => "run-group-created",
             Self::RunGroupUpdated => "run-group-updated",

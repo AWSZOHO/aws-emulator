@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateSequenceStore
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateSequenceStore`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateSequenceStore::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the parameters this request names to the one stored sequence store its path id
+//! identifies, stamps the store's `updateTime` with the instant of the change, and answers
+//! 200 with the store as it now stands. A parameter the request omits is left exactly as it
+//! stood: this operation updates "one or more parameters", so an omitted member means
+//! "leave that one alone" and never "clear it". Every later read of the store —
+//! `GetSequenceStore` — reports the values last written, because the store is stored
+//! exactly once and this response is read off that same record.
 //!
 //! ## Shape of an operation
 //!
@@ -188,18 +187,104 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateSequenceStore` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateSequenceStoreErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSequenceStore"))
+        // The lengths and patterns on `name`, `description`, `fallbackLocation` and
+        // `clientToken`, and the 0..50 length of `propagatedSetLevelTags`, are modelled
+        // constraints the centralized walk has already refused anything outside of:
+        // reaching here means every value this request carries is admissible for the member
+        // it was sent in.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            UpdateSequenceStoreErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics sequence store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        let store = registry.sequence_store_mut(&input.id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            UpdateSequenceStoreErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::SEQUENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+            })
+        })?;
+
+        // One assignment per updatable parameter, each applied only when the request named
+        // it, so a request carrying one parameter changes exactly that one and leaves the
+        // rest of the record — its id, ARN, encryption settings, ETag algorithm family,
+        // access point, status, creation time and tags included — as it stood.
+        if let Some(name) = input.name {
+            store.name = name;
+        }
+        if let Some(description) = input.description {
+            store.description = Some(description);
+        }
+        if let Some(fallback_location) = input.fallback_location {
+            store.fallback_location = Some(fallback_location);
+        }
+        // The propagated keys are a SET, so a request that names the list replaces the set
+        // with exactly the keys it named — the empty list included, which asks for no
+        // propagation at all and is not the same as naming no list.
+        if let Some(keys) = input.propagated_set_level_tags {
+            store.propagated_set_level_tags = keys.into_iter().collect();
+        }
+        // The access configuration is one member, so a request that names it sets the
+        // store's access log location to the one that configuration carries, and a
+        // configuration carrying none asks for no access logging.
+        if let Some(config) = input.s3_access_config {
+            store.access_log_location = config.access_log_location;
+        }
+        // `updateTime` is "the last-updated time of the Sequence Store": the instant an
+        // update was applied to it. Every accepted update stamps it — the operation is the
+        // modification event, and the record is written whatever the parameters happened to
+        // hold, so nothing here compares the new values against the old ones to decide. It
+        // is stamped here and nowhere else: a create is not an update, and no read moves it.
+        store.update_time_ms = Some(now_ms);
+        // `clientToken` dedupes a RETRY of this request. An update is idempotent in its
+        // effect — applying the same parameters again leaves the same record — so nothing
+        // is remembered for it: a token map for an operation callers may repeat without
+        // bound is a store this emulator could not bound, unlike the create tokens
+        // [`crate::state::MAX_IDEMPOTENCY_TOKENS`] covers one per creatable resource.
+
+        let response = reported(store);
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::SequenceStoreUpdated,
+            Some(&input.id),
+        );
+
+        Ok(response)
+    }
+}
+
+/// This operation's response for `store`, read from the stored record alone, so the update
+/// and a later `GetSequenceStore` cannot disagree about the store they both report.
+fn reported(store: &crate::state::SequenceStore) -> UpdateSequenceStoreOutput {
+    UpdateSequenceStoreOutput {
+        id: store.id.clone(),
+        arn: store.arn.clone(),
+        name: Some(store.name.clone()),
+        description: store.description.clone(),
+        sse_config: store.sse_config.clone(),
+        creation_time: crate::state::timestamp(store.creation_time_ms),
+        update_time: store.update_time_ms.map(crate::state::timestamp),
+        propagated_set_level_tags: store.propagated_set_level_tags_output(),
+        status: Some(store.status.clone()),
+        status_message: store.status_message.clone(),
+        fallback_location: store.fallback_location.clone(),
+        s3_access: store.s3_access_output(),
+        e_tag_algorithm_family: Some(store.e_tag_algorithm_family.clone()),
     }
 }

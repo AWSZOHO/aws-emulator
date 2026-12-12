@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateWorkflow
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateWorkflow`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateWorkflow::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes the workflow information this request names through to the one stored workflow
+//! its path id identifies, and answers 202 with no body. A member the request omits is
+//! left exactly as it stood: this operation updates the information it carries, so an
+//! omitted member means "leave that one alone" and never "clear it". Every later read of
+//! the workflow — `GetWorkflow`, `ListWorkflows` — reports the values last written,
+//! because the workflow is stored exactly once.
+//!
+//! No status guard stands in the way: the recorded lifecycle updates a workflow it has just
+//! created and the service applies it, so an update is refused only when its path id
+//! reaches no stored workflow.
 //!
 //! ## Shape of an operation
 //!
@@ -190,18 +192,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateWorkflow` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateWorkflowErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateWorkflow"))
+        // The 1..128 length and pattern on `name`, the 1..256 length and pattern on
+        // `description`, and `storageCapacity`'s 0..100000 range, are modelled constraints
+        // the centralized walk
+        // has already refused anything outside of: reaching here means every value this
+        // request carries is admissible for the member it was sent in.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            UpdateWorkflowErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics workflow store is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        store.settle(now_ms);
+
+        let workflow = store.workflow_mut(&input.id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            UpdateWorkflowErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::workflow_not_found_message(&input.id),
+            })
+        })?;
+
+        // One assignment per updatable member, each applied only when the request named it,
+        // so a request carrying one member changes exactly that one and leaves the rest of
+        // the record — its id, ARN, UUID, engine, definition, digest, status, creation time,
+        // tags and versions included — as it stood.
+        if let Some(name) = input.name {
+            workflow.name = Some(name);
+        }
+        if let Some(description) = input.description {
+            workflow.description = Some(description);
+        }
+        // The two default storage settings move together under the one rule a workflow and
+        // its versions share.
+        crate::state::apply_storage_settings(
+            &mut workflow.storage_type,
+            &mut workflow.storage_capacity,
+            input.storage_type,
+            input.storage_capacity,
+        );
+        // `readmeMarkdown` is the CONTENT of the workflow's README file, which this API
+        // hands back only as the presigned URL of an exported object (`GetWorkflow`'s
+        // `readme`). This emulator serves no object store, so it exports nothing and an
+        // export request is refused there rather than answered: the content has no read
+        // path, and `CreateWorkflow` carries it no further either. Nothing is stored for
+        // it here rather than keeping a copy no reader could ever reach.
+
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::WorkflowUpdated,
+            Some(&input.id),
+        );
+
+        Ok(UpdateWorkflowOutput)
     }
 }
