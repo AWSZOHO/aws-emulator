@@ -2,8 +2,9 @@
 
 //! @op GetSnapshotBlock
 //!
-//! Implemented: resolves the `BlockToken` to a stored block and returns the persisted
-//! bytes verbatim, with the length and checksum derived from those bytes.
+//! Implemented: resolves the `BlockToken` to a stored block and answers from that stored
+//! block — the persisted bytes verbatim, with the length, the checksum and the checksum
+//! algorithm the store holds for them.
 //!
 //! ## Shape of an operation
 //!
@@ -101,8 +102,7 @@ use ::aws_smithy_schema_server::constraints::{
 };
 
 use crate::state::{
-    checksum_base64_sha256, invalid_block_token_message, SnapshotIdRefusal, BLOCK_TOKEN_LENGTH,
-    BLOCK_TOKEN_PATTERN, CHECKSUM_ALGORITHM_SHA256,
+    invalid_block_token_message, SnapshotIdRefusal, BLOCK_TOKEN_LENGTH, BLOCK_TOKEN_PATTERN,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -248,14 +248,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // Everything on the wire is derived from the persisted bytes.
-        let data = entry.data.clone();
-        let data_length = i32::try_from(data.len()).unwrap_or(i32::MAX);
+        // Everything on the wire is the geometry the store PERSISTS for this block: its
+        // bytes, the length they were stored under, the checksum computed over them when
+        // they were stored and the algorithm that checksum was computed with
+        // ([`crate::state::BlockEntry`]). The sibling write path answers the same three
+        // off the same stored entry, so a block's reported geometry is derived once,
+        // where the block is stored, and a read can never report a derivation the store
+        // has moved on from.
         Ok(GetSnapshotBlockOutput {
-            data_length: Some(data_length),
-            checksum: Some(checksum_base64_sha256(&data)),
-            checksum_algorithm: Some(CHECKSUM_ALGORITHM_SHA256.to_string()),
-            block_data: data,
+            data_length: Some(entry.data_length),
+            checksum: Some(entry.checksum.clone()),
+            checksum_algorithm: Some(entry.checksum_algorithm.clone()),
+            block_data: entry.data.clone(),
         })
     }
 }

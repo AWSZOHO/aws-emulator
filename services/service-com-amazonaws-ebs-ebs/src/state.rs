@@ -246,11 +246,14 @@ pub struct StoredTag {
 pub struct BlockEntry {
     /// The bytes written, verbatim. `GetSnapshotBlock` returns exactly these.
     pub data: Vec<u8>,
-    /// The length the write declared, which equals `data.len()`.
+    /// The length the write declared, which equals `data.len()`. What `GetSnapshotBlock`
+    /// reports as `DataLength`.
     pub data_length: i32,
-    /// Base64 SHA256 of [`data`](Self::data), computed when the block was stored.
+    /// Base64 SHA256 of [`data`](Self::data), computed when the block was stored, and what
+    /// both `PutSnapshotBlock` and `GetSnapshotBlock` report as `Checksum`.
     pub checksum: String,
-    /// The algorithm [`checksum`](Self::checksum) was computed with.
+    /// The algorithm [`checksum`](Self::checksum) was computed with, and what both
+    /// `PutSnapshotBlock` and `GetSnapshotBlock` report as `ChecksumAlgorithm`.
     pub checksum_algorithm: String,
     /// The token `ListSnapshotBlocks` hands out for this block and
     /// `GetSnapshotBlock` resolves. Minted when the block is first written, so a
