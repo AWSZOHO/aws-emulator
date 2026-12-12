@@ -7,8 +7,10 @@
 //! object: every wave, application and source server the account holds is carried by the
 //! sheet exactly once, in the import template's own columns (`mgn:wave:name`,
 //! `mgn:app:description`, `mgn:server:id`) and in a row that also names the records it
-//! belongs to — so the sheet an export writes is a sheet an import reads back as the records
-//! it came from. The task the call answers (HTTP 202) echoes the object it was pointed at,
+//! belongs to — by their own ids (`mgn:wave:id`, `mgn:app:id`) as well as their properties,
+//! so the sheet an export writes is a sheet an import reads back as the records it came from
+//! and an edited copy of it changes those records in place. The task the call answers (HTTP
+//! 202) echoes the object it was pointed at,
 //! reports how many waves, applications and servers the sheet carried, and settles from
 //! `STARTED` to `SUCCEEDED`; a destination the object store would not take the sheet into
 //! settles `FAILED` and leaves no object. A `s3Key` outside the modelled
@@ -34,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use crate::application_lifecycle::{error_code, EMULATOR_ACCOUNT, OTHER_ACCOUNT, REGION};
-use crate::inventory_import::{counts, Imports, BUCKET};
+use crate::inventory_import::{by_name, counts, Imports, BUCKET};
 
 /// The `ExportStatus` values of an export that has not settled yet, from the model's
 /// `ExportStatus` (`PENDING`, `STARTED`, `FAILED`, `SUCCEEDED`).
@@ -45,9 +47,13 @@ use crate::inventory_import::{counts, Imports, BUCKET};
 pub(crate) const RUNNING_STATUSES: &[&str] = &["PENDING", "STARTED"];
 
 /// The header row the import template publishes, in the order it lays its columns out: the
-/// one every exported sheet opens with, and the one `StartImport` reads back.
-const TEMPLATE_HEADER: &str =
-    "mgn:wave:name,mgn:wave:description,mgn:app:name,mgn:app:description,mgn:server:id";
+/// one every exported sheet opens with, and the one `StartImport` reads back. The row's own
+/// columns — the account holding its records and the Region they live in — come first, and
+/// every entity then carries its own ID column beside its properties, which is what names
+/// the records a row came from.
+const TEMPLATE_HEADER: &str = "mgn:account-id,mgn:region,mgn:wave:id,mgn:wave:name,\
+                              mgn:wave:description,mgn:app:id,mgn:app:name,\
+                              mgn:app:description,mgn:server:id";
 
 /// The key the one-sheet cases stage the inventory they seed the account from under.
 const SEED_KEY: &str = "inventory/seed.csv";
@@ -167,12 +173,52 @@ pub(crate) fn recorded_errors(emulator: &Imports, case: &str, export_id: &str) -
 
 /// The sheet's header row and its data lines, sorted: the ROWS an exported object carries,
 /// whatever order the store walked its records in.
-fn header_and_rows(sheet: &str) -> (&str, Vec<&str>) {
+///
+/// A `waveID` and an `applicationID` are minted per record, so a field carrying one is read
+/// as the token for its kind ([`normalized_row`]): the rows the cases below state name the
+/// ids by their modelled FORM rather than by one run's values.
+fn header_and_rows(sheet: &str) -> (&str, Vec<String>) {
     let mut lines = sheet.lines();
     let header = lines.next().unwrap_or_default();
-    let mut rows: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    let mut rows: Vec<String> = lines
+        .filter(|line| !line.is_empty())
+        .map(normalized_row)
+        .collect();
     rows.sort_unstable();
     (header, rows)
+}
+
+/// The token a field carrying a minted `waveID` is read as, and the one for an
+/// `applicationID`.
+const WAVE_ID_TOKEN: &str = "<waveID>";
+const APPLICATION_ID_TOKEN: &str = "<applicationID>";
+
+/// `row` with every field carrying a minted id replaced by the token for its kind. No
+/// replaced field carries the separator, so the line is rejoined exactly as it came.
+fn normalized_row(row: &str) -> String {
+    row.split(',')
+        .map(|field| {
+            if is_minted_id(field, "wave-", 22) {
+                WAVE_ID_TOKEN.to_string()
+            } else if is_minted_id(field, "app-", 21) {
+                APPLICATION_ID_TOKEN.to_string()
+            } else {
+                field.to_string()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(",")
+}
+
+/// Whether `field` is an id of `prefix` in the modelled form — the model's `WaveID`
+/// (`^wave-[0-9a-zA-Z]{17}$`, length 22..22) and `ApplicationID` (`^app-[0-9a-zA-Z]{17}$`,
+/// length 21..21).
+fn is_minted_id(field: &str, prefix: &str, len: usize) -> bool {
+    field.len() == len
+        && field.starts_with(prefix)
+        && field[prefix.len()..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric())
 }
 
 /// `^export-[0-9a-zA-Z]{17}$` — the model's `ExportID` pattern (length 24..24).
@@ -192,7 +238,9 @@ struct Exported {
     registers_a_source_server: bool,
     /// `(wavesCount, applicationsCount, serversCount)` the task's summary must report.
     summary: (i64, i64, i64),
-    /// The data lines the exported sheet must carry, in no particular order.
+    /// The data lines the exported sheet must carry, in no particular order, WITHOUT the
+    /// account and Region columns every row of one account's export carries, and with a
+    /// minted id read as the token for its kind ([`normalized_row`]).
     rows: Vec<&'static str>,
 }
 
@@ -220,7 +268,10 @@ fn export_cases() -> Vec<(&'static str, Exported)> {
                 ),
                 registers_a_source_server: false,
                 summary: (2, 1, 0),
-                rows: vec!["wave-one,,billing,the billing app,", "wave-two,,,,"],
+                rows: vec![
+                    "<waveID>,wave-one,,<applicationID>,billing,the billing app,",
+                    "<waveID>,wave-two,,,,,",
+                ],
             },
         ),
         (
@@ -232,7 +283,10 @@ fn export_cases() -> Vec<(&'static str, Exported)> {
                 ),
                 registers_a_source_server: true,
                 summary: (1, 1, 1),
-                rows: vec!["wave-one,the first wave,billing,,s-0123456789abcdefg"],
+                rows: vec![
+                    "<waveID>,wave-one,the first wave,<applicationID>,billing,,\
+                     s-0123456789abcdefg",
+                ],
             },
         ),
         (
@@ -241,7 +295,7 @@ fn export_cases() -> Vec<(&'static str, Exported)> {
                 seed: None,
                 registers_a_source_server: true,
                 summary: (0, 0, 1),
-                rows: vec![",,,,s-0123456789abcdefg"],
+                rows: vec![",,,,,,s-0123456789abcdefg"],
             },
         ),
         (
@@ -253,7 +307,7 @@ fn export_cases() -> Vec<(&'static str, Exported)> {
                 ),
                 registers_a_source_server: false,
                 summary: (1, 1, 0),
-                rows: vec!["wave-one,,billing,\"first, second\","],
+                rows: vec!["<waveID>,wave-one,,<applicationID>,billing,\"first, second\","],
             },
         ),
     ]
@@ -354,7 +408,14 @@ async fn an_export_writes_the_accounts_records_into_the_object_it_names() {
             header, TEMPLATE_HEADER,
             "case {case:?}: the sheet opens with the template's header row, got {header:?}"
         );
-        let mut wanted = expected.rows.clone();
+        let mut wanted: Vec<String> = expected
+            .rows
+            .iter()
+            // Every row of this account's export is scoped by that account and by the Region
+            // its records were created in, so the cases above state only the per-entity
+            // columns that follow.
+            .map(|row| format!("{EMULATOR_ACCOUNT},{REGION},{row}"))
+            .collect();
         wanted.sort_unstable();
         assert_eq!(
             rows, wanted,
@@ -375,6 +436,170 @@ async fn an_export_writes_the_accounts_records_into_the_object_it_names() {
             );
         }
     }
+}
+
+/// The key the edited export below is staged back under.
+const EDITED_KEY: &str = "exports/plan-edited.csv";
+
+/// The one data row of `sheet`, by the heading of each of its columns — the way a client's
+/// own comma-separated reader takes it.
+fn row_by_heading(case: &str, sheet: &str) -> std::collections::BTreeMap<String, String> {
+    let mut lines = sheet.lines().filter(|line| !line.is_empty());
+    let header = lines
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: the sheet must carry a header row: {sheet:?}"));
+    let row = lines
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: the sheet must carry one data row: {sheet:?}"));
+    assert!(
+        lines.next().is_none(),
+        "case {case:?}: the sheet must carry exactly one data row, got {sheet:?}"
+    );
+    header
+        .split(',')
+        .map(str::to_string)
+        .zip(row.split(',').map(str::to_string))
+        .collect()
+}
+
+/// Every row of an exported sheet names the records it carries BY THEIR OWN IDS, so a caller
+/// can edit that sheet and import it again to change those records in place — the documented
+/// export, edit and re-import workflow — rather than placing second copies of them.
+#[tokio::test]
+async fn an_exported_sheet_is_reimported_onto_the_records_its_ids_name() {
+    let case = "an exported sheet edited and imported again";
+    let emulator = emulator().await;
+    emulator
+        .stage(
+            SEED_KEY,
+            "mgn:wave:name,mgn:app:name,mgn:app:description\n\
+             wave-one,billing,the billing app\n",
+        )
+        .await;
+    let seeded = emulator.started(case, SEED_KEY, json!({})).await;
+    let seed_id = seeded["importID"].as_str().unwrap_or_default().to_string();
+    emulator.settled(case, &seed_id).await;
+
+    let waves = emulator.waves().await;
+    let applications = emulator.applications().await;
+    let wave_id = by_name(&waves, "wave-one")
+        .and_then(|wave| wave["waveID"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let application_id = by_name(&applications, "billing")
+        .and_then(|application| application["applicationID"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !wave_id.is_empty() && !application_id.is_empty(),
+        "case {case:?}: the seed must place a wave and an application, got {waves:?} and \
+         {applications:?}"
+    );
+
+    let task = started(&emulator, case, EXPORT_KEY, json!({})).await;
+    let export_id = task["exportID"].as_str().unwrap_or_default().to_string();
+    let settled_task = settled(&emulator, case, &export_id).await;
+    assert_eq!(
+        settled_task["status"].as_str(),
+        Some("SUCCEEDED"),
+        "case {case:?}: the export must settle SUCCEEDED, got {settled_task:?}"
+    );
+
+    let (status, sheet) = emulator.object(EXPORT_KEY).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the exported object must be served, got {status} with {sheet:?}"
+    );
+    let row = row_by_heading(case, &sheet);
+    let scope = (
+        row.get("mgn:account-id").map(String::as_str),
+        row.get("mgn:region").map(String::as_str),
+    );
+    assert_eq!(
+        scope,
+        (Some(EMULATOR_ACCOUNT), Some(REGION)),
+        "case {case:?}: the row names the account holding its records and the Region they \
+         live in, got {row:?} in {sheet:?}"
+    );
+    let named = (
+        row.get("mgn:wave:id").map(String::as_str),
+        row.get("mgn:wave:name").map(String::as_str),
+        row.get("mgn:app:id").map(String::as_str),
+    );
+    assert_eq!(
+        named,
+        (
+            Some(wave_id.as_str()),
+            Some("wave-one"),
+            Some(application_id.as_str())
+        ),
+        "case {case:?}: the row names the records it came from by their own ids, got {row:?} \
+         in {sheet:?}"
+    );
+
+    // The exported sheet as a caller edits it: the IDS it carries stay, the names and
+    // descriptions change.
+    let exported_wave_id = row.get("mgn:wave:id").cloned().unwrap_or_default();
+    let exported_application_id = row.get("mgn:app:id").cloned().unwrap_or_default();
+    let edited = format!(
+        "mgn:account-id,mgn:region,mgn:wave:id,mgn:wave:name,mgn:app:id,mgn:app:name,\
+         mgn:app:description\n\
+         {EMULATOR_ACCOUNT},{REGION},{exported_wave_id},wave-renamed,\
+         {exported_application_id},invoicing,the invoicing app\n"
+    );
+    emulator.stage(EDITED_KEY, &edited).await;
+    let reimported = emulator.started(case, EDITED_KEY, json!({})).await;
+    let import_id = reimported["importID"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let settled_import = emulator.settled(case, &import_id).await;
+    assert_eq!(
+        settled_import["status"].as_str(),
+        Some("SUCCEEDED"),
+        "case {case:?}: the re-import must settle SUCCEEDED, got {settled_import:?}"
+    );
+    let errors = emulator.list_import_errors(&import_id).await;
+    assert_eq!(
+        errors["items"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: a row naming held ids runs into nothing, got {errors:?}"
+    );
+    let summary = &settled_import["summary"];
+    for part in ["waves", "applications"] {
+        assert_eq!(
+            counts(summary, part),
+            (0, 1),
+            "case {case:?}: the re-import modifies the {part} its ids name and creates none, \
+             got {settled_import:?}"
+        );
+    }
+
+    let waves = emulator.waves().await;
+    let applications = emulator.applications().await;
+    assert_eq!(
+        (waves.len(), applications.len()),
+        (1, 1),
+        "case {case:?}: no second record is placed, got {waves:?} and {applications:?}"
+    );
+    assert_eq!(
+        (
+            waves[0]["waveID"].as_str(),
+            waves[0]["name"].as_str(),
+            applications[0]["applicationID"].as_str(),
+            applications[0]["name"].as_str(),
+            applications[0]["description"].as_str()
+        ),
+        (
+            Some(wave_id.as_str()),
+            Some("wave-renamed"),
+            Some(application_id.as_str()),
+            Some("invoicing"),
+            Some("the invoicing app")
+        ),
+        "case {case:?}: the records the ids named carry the edited sheet, got {waves:?} and \
+         {applications:?}"
+    );
 }
 
 /// A destination the object store will not take the sheet into settles the task `FAILED`,

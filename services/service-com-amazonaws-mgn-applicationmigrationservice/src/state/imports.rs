@@ -6,10 +6,13 @@
 //! operations word.
 //!
 //! An import is a bulk WRITE of the migration plan: the sheet it is pointed at
-//! ([`super::import_sheet`]) names waves and applications by NAME, so a row whose name the
-//! account already holds changes that record in place and a row whose name it does not holds
-//! mints one. That is why the task's summary reports two counts per entity — how many of
-//! them the import created and how many it modified — and why an import is idempotent in
+//! ([`super::import_sheet`]) names a wave or an application either by its own ID or by NAME.
+//! A row carrying the id of a record the account holds changes THAT record in place — which
+//! is what lets a caller export the inventory, edit the sheet and import it again — a row
+//! carrying an id the account holds no such record under places nothing and is reported as
+//! an error of that row, and a row that names only a name changes the record held under that
+//! name or mints one. That is why the task's summary reports two counts per entity — how many
+//! of them the import created and how many it modified — and why an import is idempotent in
 //! the only sense a bulk write can be: running the same sheet twice creates nothing the
 //! first run already created.
 //!
@@ -170,6 +173,10 @@ pub struct ImportFailure {
     pub raw_error: String,
     /// The `sourceServerID` the row named, when it named one in the modelled form.
     pub source_server_id: Option<String>,
+    /// The `applicationID` the row named, when it named one in the modelled form.
+    pub application_id: Option<String>,
+    /// The `waveID` the row named, likewise.
+    pub wave_id: Option<String>,
 }
 
 impl ImportFailure {
@@ -181,6 +188,8 @@ impl ImportFailure {
             row_number: 0,
             raw_error,
             source_server_id: None,
+            application_id: None,
+            wave_id: None,
         }
     }
 
@@ -191,6 +200,8 @@ impl ImportFailure {
             row_number,
             raw_error,
             source_server_id: None,
+            application_id: None,
+            wave_id: None,
         }
     }
 
@@ -202,8 +213,8 @@ impl ImportFailure {
             error_type: Some(self.error_type.to_string()),
             error_data: Some(ImportErrorData {
                 source_server_id: self.source_server_id.clone(),
-                application_id: None,
-                wave_id: None,
+                application_id: self.application_id.clone(),
+                wave_id: self.wave_id.clone(),
                 ec2_launch_template_id: None,
                 row_number: self.row_number,
                 raw_error: Some(self.raw_error.clone()),
@@ -425,10 +436,17 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// Place every row of `rows` into `account_id`'s waves, applications and source servers,
     /// answering what was created and changed and which rows could not be placed.
     ///
-    /// A row names its records by NAME, so a name the account already holds is changed in
-    /// place and a name it does not hold mints a record. A row that places nothing — a blank
-    /// line, or a line whose placing columns are all empty — is no error: there is nothing
-    /// in it to place.
+    /// A row names its records by their own ID or by NAME: an id the account holds the record
+    /// under changes THAT record in place, an id it holds none under places nothing and is
+    /// reported as an error of the row, and a name it already holds is changed in place while
+    /// a name it does not hold mints a record. A row that places nothing — a blank line, or a
+    /// line whose placing columns are all empty — is no error: there is nothing in it to
+    /// place.
+    ///
+    /// A row's account and Region columns scope the records it carries: a row about ANOTHER
+    /// account's records places nothing (an import runs for the one account the request was
+    /// signed for), and a row naming a Region places the records it mints in that Region
+    /// rather than in the one the import was asked for.
     pub fn apply_import_sheet(
         &mut self,
         account_id: &str,
@@ -445,15 +463,43 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                 continue;
             }
 
+            // An import places records of the account the request was signed for, and this
+            // emulator presents no credentials for another, so a row about another account's
+            // records places nothing.
+            if let Some(named) = row
+                .account_id
+                .as_deref()
+                .filter(|named| *named != account_id)
+            {
+                failures.push(ImportFailure::of_row(
+                    IMPORT_ERROR_VALIDATION,
+                    row.row_number,
+                    other_account_raw_error(named, account_id),
+                ));
+                continue;
+            }
+            // The row's own Region is where the records it places live. A row that names
+            // none places them where the import runs; a row whose Region column is no Region
+            // NAME at all places nothing, for the reason a row about another account places
+            // nothing — what it asked for is not what would be done.
+            let region = match row.region.as_deref() {
+                None => region,
+                Some(named) => match ::service_common::arn::region_label(named) {
+                    Some(label) => label,
+                    None => {
+                        failures.push(ImportFailure::of_row(
+                            IMPORT_ERROR_VALIDATION,
+                            row.row_number,
+                            unreadable_region_raw_error(named),
+                        ));
+                        continue;
+                    }
+                },
+            };
+
             let mut wave_id: Option<String> = None;
-            if let Some(name) = row.wave_name.as_deref() {
-                let placed = self.place_wave(
-                    account_id,
-                    region,
-                    name,
-                    row.wave_description.as_deref(),
-                    &at,
-                );
+            if row.wave_id.is_some() || row.wave_name.is_some() {
+                let placed = self.place_wave(account_id, region, row, &at);
                 match &placed {
                     Placement::Created(_) => counts.waves_created += 1,
                     Placement::Modified(_) => counts.waves_modified += 1,
@@ -463,21 +509,42 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                         row.row_number,
                         wave_store_full_raw_error(),
                     )),
-                    Placement::Unknown => {}
+                    // The row named a `waveID` the account holds no wave under: only this
+                    // service creates a wave's id, so there is no such wave to change.
+                    Placement::Unknown => {
+                        let failure = match row.wave_id.as_deref() {
+                            Some(named) => {
+                                let mut failure = ImportFailure::of_row(
+                                    IMPORT_ERROR_VALIDATION,
+                                    row.row_number,
+                                    unknown_wave_raw_error(named),
+                                );
+                                // The member is modelled `^wave-[0-9a-zA-Z]{17}$`, so only a
+                                // value of that form travels in it; any other is named by the
+                                // sentence alone.
+                                if is_wave_id(named) {
+                                    failure.wave_id = Some(named.to_string());
+                                }
+                                failure
+                            }
+                            // The row named no id, so nothing it carries says WHICH wave: the
+                            // row could not be placed rather than naming an absent one.
+                            None => ImportFailure::of_row(
+                                IMPORT_ERROR_PROCESSING,
+                                row.row_number,
+                                wave_not_placed_raw_error(),
+                            ),
+                        };
+                        failures.push(failure);
+                    }
                 }
                 wave_id = placed.placed_id().map(str::to_string);
             }
 
             let mut application_id: Option<String> = None;
-            if let Some(name) = row.application_name.as_deref() {
-                let placed = self.place_application(
-                    account_id,
-                    region,
-                    name,
-                    row.application_description.as_deref(),
-                    wave_id.as_deref(),
-                    &at,
-                );
+            if row.application_id.is_some() || row.application_name.is_some() {
+                let placed =
+                    self.place_application(account_id, region, row, wave_id.as_deref(), &at);
                 match &placed {
                     Placement::Created(_) => counts.applications_created += 1,
                     Placement::Modified(_) => counts.applications_modified += 1,
@@ -487,7 +554,29 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                         row.row_number,
                         application_store_full_raw_error(),
                     )),
-                    Placement::Unknown => {}
+                    // Likewise for an `applicationID` the account holds no application under.
+                    Placement::Unknown => {
+                        let failure = match row.application_id.as_deref() {
+                            Some(named) => {
+                                let mut failure = ImportFailure::of_row(
+                                    IMPORT_ERROR_VALIDATION,
+                                    row.row_number,
+                                    unknown_application_raw_error(named),
+                                );
+                                // Modelled `^app-[0-9a-zA-Z]{17}$`, read the same way.
+                                if is_application_id(named) {
+                                    failure.application_id = Some(named.to_string());
+                                }
+                                failure
+                            }
+                            None => ImportFailure::of_row(
+                                IMPORT_ERROR_PROCESSING,
+                                row.row_number,
+                                application_not_placed_raw_error(),
+                            ),
+                        };
+                        failures.push(failure);
+                    }
                 }
                 application_id = placed.placed_id().map(str::to_string);
             }
@@ -526,37 +615,62 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         (counts, failures)
     }
 
-    /// Place the wave a row names: change the one the account holds under that name, or mint
-    /// one.
+    /// Place the wave a row is about: change the one the account holds under the `waveID` the
+    /// row names, else the one it holds under that name, else mint one.
+    ///
+    /// [`Placement::Unknown`] where the row named a `waveID` the account holds no wave under:
+    /// a wave's id is this service's to mint, so there is no such wave for the row to change
+    /// and nothing in the row says to create a second one.
     fn place_wave(
         &mut self,
         account_id: &str,
         region: &str,
-        name: &str,
-        description: Option<&str>,
+        row: &SheetRow,
         at: &str,
     ) -> Placement {
-        let held = self
-            .waves_of(account_id)
-            .into_iter()
-            .find(|wave| wave.name == name)
-            .map(|wave| wave.wave_id.clone());
+        let (id, name, description) = (
+            row.wave_id.as_deref(),
+            row.wave_name.as_deref(),
+            row.wave_description.as_deref(),
+        );
+        let held = match id {
+            Some(id) => match self.wave_of(account_id, id) {
+                Some(wave) => Some(wave.wave_id.clone()),
+                None => return Placement::Unknown,
+            },
+            None => name.and_then(|name| {
+                self.waves_of(account_id)
+                    .into_iter()
+                    .find(|wave| wave.name == name)
+                    .map(|wave| wave.wave_id.clone())
+            }),
+        };
         if let Some(wave_id) = held {
             let Some(wave) = self.waves.get_mut(&wave_id) else {
                 return Placement::Unknown;
             };
-            // A row that carries no description column says nothing about the description,
-            // so it leaves the stored one alone.
-            let changed = description.is_some_and(|description| {
+            // A row that carries no name or no description column says nothing about that
+            // property, so it leaves the stored one alone.
+            let renamed = name.is_some_and(|name| wave.name != name);
+            let described = description.is_some_and(|description| {
                 wave.description.as_deref() != Some(description)
             });
-            if changed {
+            if renamed {
+                wave.name = name.unwrap_or(&wave.name).to_string();
+            }
+            if described {
                 wave.description = description.map(str::to_string);
+            }
+            if renamed || described {
                 wave.last_modified_date_time = at.to_string();
                 return Placement::Modified(wave_id);
             }
             return Placement::Unchanged(wave_id);
         }
+        // Nothing is held, so the row mints a wave — which needs the name every wave carries.
+        let Some(name) = name else {
+            return Placement::Unknown;
+        };
         if self.wave_store_is_full(account_id) {
             return Placement::StoreFull;
         }
@@ -586,26 +700,42 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         Placement::Created(wave_id)
     }
 
-    /// Place the application a row names, in the wave that row placed: change the one the
-    /// account holds under that name, or mint one.
+    /// Place the application a row is about, in the wave that row placed: change the one the
+    /// account holds under the `applicationID` the row names, else the one it holds under
+    /// that name, else mint one.
+    ///
+    /// [`Placement::Unknown`] for an `applicationID` the account holds no application under,
+    /// for the reason [`Self::place_wave`] states for a `waveID`.
     fn place_application(
         &mut self,
         account_id: &str,
         region: &str,
-        name: &str,
-        description: Option<&str>,
+        row: &SheetRow,
         wave_id: Option<&str>,
         at: &str,
     ) -> Placement {
-        let held = self
-            .applications_of(account_id)
-            .into_iter()
-            .find(|application| application.name == name)
-            .map(|application| application.application_id.clone());
+        let (id, name, description) = (
+            row.application_id.as_deref(),
+            row.application_name.as_deref(),
+            row.application_description.as_deref(),
+        );
+        let held = match id {
+            Some(id) => match self.application_of(account_id, id) {
+                Some(application) => Some(application.application_id.clone()),
+                None => return Placement::Unknown,
+            },
+            None => name.and_then(|name| {
+                self.applications_of(account_id)
+                    .into_iter()
+                    .find(|application| application.name == name)
+                    .map(|application| application.application_id.clone())
+            }),
+        };
         if let Some(application_id) = held {
             let Some(application) = self.applications.get_mut(&application_id) else {
                 return Placement::Unknown;
             };
+            let renamed = name.is_some_and(|name| application.name != name);
             let described = description.is_some_and(|description| {
                 application.description.as_deref() != Some(description)
             });
@@ -613,18 +743,25 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             // leaves it where it is.
             let moved = wave_id
                 .is_some_and(|wave_id| application.wave_id.as_deref() != Some(wave_id));
+            if renamed {
+                application.name = name.unwrap_or(&application.name).to_string();
+            }
             if described {
                 application.description = description.map(str::to_string);
             }
             if moved {
                 application.wave_id = wave_id.map(str::to_string);
             }
-            if described || moved {
+            if renamed || described || moved {
                 application.last_modified_date_time = at.to_string();
                 return Placement::Modified(application_id);
             }
             return Placement::Unchanged(application_id);
         }
+        // Nothing is held, so the row mints an application, which needs its name.
+        let Some(name) = name else {
+            return Placement::Unknown;
+        };
         if self.application_store_is_full(account_id) {
             return Placement::StoreFull;
         }
@@ -716,9 +853,57 @@ fn is_source_server_id(value: &str) -> bool {
         && value[2..].chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+/// Whether `value` has the form the model's `WaveID` declares (`^wave-[0-9a-zA-Z]{17}$`,
+/// length 22..22), read for the same reason [`is_source_server_id`] is.
+fn is_wave_id(value: &str) -> bool {
+    value.len() == 22
+        && value.starts_with("wave-")
+        && value[5..].chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Whether `value` has the form the model's `ApplicationID` declares
+/// (`^app-[0-9a-zA-Z]{17}$`, length 21..21), likewise.
+fn is_application_id(value: &str) -> bool {
+    value.len() == 21
+        && value.starts_with("app-")
+        && value[4..].chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 /// The `rawError` of a row whose source server the account holds no record of.
 fn unknown_source_server_raw_error(source_server_id: &str) -> String {
     format!("No source server is registered under {source_server_id}.")
+}
+
+/// The `rawError` of a row about another account's records than the one the import runs for.
+fn other_account_raw_error(named: &str, account_id: &str) -> String {
+    format!("This import places records of account {account_id}, not of account {named}.")
+}
+
+/// The `rawError` of a row naming a `waveID` the account holds no wave under.
+fn unknown_wave_raw_error(wave_id: &str) -> String {
+    format!("No wave is held under {wave_id}.")
+}
+
+/// The `rawError` of a row naming an `applicationID` the account holds no application under.
+fn unknown_application_raw_error(application_id: &str) -> String {
+    format!("No application is held under {application_id}.")
+}
+
+/// The `rawError` of a row whose Region column is no Region NAME at all, so the records it
+/// carries would be placed somewhere other than where the row says they live.
+fn unreadable_region_raw_error(region: &str) -> String {
+    format!("{region} is not the name of an Amazon Web Services Region.")
+}
+
+/// The `rawError` of a row whose wave could not be placed though the row names one: it carries
+/// neither a `waveID` the account holds a wave under nor a name to mint one by.
+fn wave_not_placed_raw_error() -> String {
+    "The row names no wave this import could place.".to_string()
+}
+
+/// The `rawError` of a row whose application could not be placed, likewise.
+fn application_not_placed_raw_error() -> String {
+    "The row names no application this import could place.".to_string()
 }
 
 /// The `rawError` of a row whose wave could not be created because the store is full.
@@ -860,8 +1045,12 @@ mod tests {
     ) -> SheetRow {
         SheetRow {
             row_number,
+            account_id: None,
+            region: None,
+            wave_id: None,
             wave_name: wave.map(str::to_string),
             wave_description: None,
+            application_id: None,
             application_name: application.map(str::to_string),
             application_description: description.map(str::to_string),
             source_server_id: None,
@@ -958,6 +1147,282 @@ mod tests {
             (placed.application_id.as_str(), Some("second")),
             "case \"a changed description\": the SAME application carries it, got {after:?}"
         );
+    }
+
+    /// RULE: a row carrying the ID of a record the account holds is ABOUT that record, so it
+    /// changes it in place — its name included — and places no second record, whatever the
+    /// row's other columns say.
+    #[test]
+    fn a_row_updates_the_record_its_own_id_names_in_place() {
+        let account = "000000000000";
+        let region = "us-west-2";
+        let now = SystemTime::now();
+        let mut store = store(account);
+
+        let (counts, failures) = store.apply_import_sheet(
+            account,
+            region,
+            &[row(2, Some("wave-one"), Some("billing"), Some("first"))],
+            now,
+        );
+        assert!(
+            failures.is_empty() && counts.applications_created == 1,
+            "case \"a fresh sheet\": the records must be placed, got {counts:?} and {failures:?}"
+        );
+        let wave_id = store
+            .waves_of(account)
+            .into_iter()
+            .map(|wave| wave.wave_id.clone())
+            .next()
+            .expect("the wave the first sheet placed");
+        let application_id = store
+            .applications_of(account)
+            .into_iter()
+            .map(|application| application.application_id.clone())
+            .next()
+            .expect("the application the first sheet placed");
+
+        // The sheet an export delivers, edited: the ids are the records', the names and
+        // descriptions are new.
+        let rows = vec![SheetRow {
+            row_number: 2,
+            account_id: Some(account.to_string()),
+            region: Some(region.to_string()),
+            wave_id: Some(wave_id.clone()),
+            wave_name: Some("wave-renamed".to_string()),
+            wave_description: Some("the first wave".to_string()),
+            application_id: Some(application_id.clone()),
+            application_name: Some("invoicing".to_string()),
+            application_description: Some("second".to_string()),
+            source_server_id: None,
+        }];
+        let (counts, failures) = store.apply_import_sheet(account, region, &rows, now);
+        assert!(
+            failures.is_empty(),
+            "case \"the edited sheet\": nothing fails, got {failures:?}"
+        );
+        assert_eq!(
+            (
+                counts.waves_created,
+                counts.waves_modified,
+                counts.applications_created,
+                counts.applications_modified
+            ),
+            (0, 1, 0, 1),
+            "case \"the edited sheet\": each record is modified, none created, got {counts:?}"
+        );
+        assert_eq!(
+            (
+                store.waves_of(account).len(),
+                store.applications_of(account).len()
+            ),
+            (1, 1),
+            "case \"the edited sheet\": no second record is placed, got {:?} and {:?}",
+            store.waves_of(account),
+            store.applications_of(account)
+        );
+        let wave = store
+            .wave_of(account, &wave_id)
+            .cloned()
+            .expect("the wave the row's id named");
+        assert_eq!(
+            (wave.name.as_str(), wave.description.as_deref()),
+            ("wave-renamed", Some("the first wave")),
+            "case \"the edited sheet\": the wave the id named carries the row, got {wave:?}"
+        );
+        let application = store
+            .application_of(account, &application_id)
+            .cloned()
+            .expect("the application the row's id named");
+        assert_eq!(
+            (
+                application.name.as_str(),
+                application.description.as_deref(),
+                application.wave_id.as_deref()
+            ),
+            ("invoicing", Some("second"), Some(wave_id.as_str())),
+            "case \"the edited sheet\": the application the id named carries the row, got \
+             {application:?}"
+        );
+    }
+
+    /// RULE: a row naming an id the account holds no such record under places nothing and is
+    /// an error of that row, reporting the id it named in the member modelled for that
+    /// record's kind.
+    #[test]
+    fn a_row_naming_an_unheld_id_fails_that_row() {
+        let account = "000000000000";
+        let now = SystemTime::now();
+        let cases: &[(&str, SheetRow, Option<&str>, Option<&str>)] = &[
+            (
+                "a waveID of the modelled form the account holds no wave under",
+                SheetRow {
+                    row_number: 2,
+                    wave_id: Some("wave-0123456789abcdefg".to_string()),
+                    wave_name: Some("wave-one".to_string()),
+                    ..SheetRow::default()
+                },
+                Some("wave-0123456789abcdefg"),
+                None,
+            ),
+            (
+                "an applicationID of the modelled form the account holds none under",
+                SheetRow {
+                    row_number: 3,
+                    application_id: Some("app-0123456789abcdefg".to_string()),
+                    application_name: Some("billing".to_string()),
+                    ..SheetRow::default()
+                },
+                None,
+                Some("app-0123456789abcdefg"),
+            ),
+            (
+                "an id of no modelled form at all",
+                SheetRow {
+                    row_number: 4,
+                    application_id: Some("not-an-id".to_string()),
+                    ..SheetRow::default()
+                },
+                None,
+                None,
+            ),
+        ];
+
+        for (case, row, wave_id, application_id) in cases {
+            let mut store = store(account);
+            let (counts, failures) =
+                store.apply_import_sheet(account, "us-east-1", std::slice::from_ref(row), now);
+            assert_eq!(
+                counts,
+                ImportCounts::default(),
+                "case {case:?}: the row places nothing, got {counts:?}"
+            );
+            assert!(
+                store.waves_of(account).is_empty() && store.applications_of(account).is_empty(),
+                "case {case:?}: no record is minted, got {:?} and {:?}",
+                store.waves_of(account),
+                store.applications_of(account)
+            );
+            assert_eq!(
+                failures.len(),
+                1,
+                "case {case:?}: exactly that row fails, got {failures:?}"
+            );
+            let failure = &failures[0];
+            assert_eq!(
+                (failure.error_type, failure.row_number),
+                (IMPORT_ERROR_VALIDATION, row.row_number),
+                "case {case:?}: the failure names its row and kind, got {failure:?}"
+            );
+            assert_eq!(
+                (failure.wave_id.as_deref(), failure.application_id.as_deref()),
+                (*wave_id, *application_id),
+                "case {case:?}: the failure reports the id it could report, got {failure:?}"
+            );
+        }
+    }
+
+    /// RULE: a row's account and Region columns scope the records it carries — a row about
+    /// another account's records places nothing and is an error of that row, a row naming a
+    /// Region places the records it mints in THAT Region, and a row whose Region column names
+    /// no Region places nothing either.
+    #[test]
+    fn a_rows_account_and_region_scope_what_it_places() {
+        let account = "000000000000";
+        let other_account = "123456789012";
+        let now = SystemTime::now();
+
+        let mut scoped = store(account);
+        let (counts, failures) = scoped.apply_import_sheet(
+            account,
+            "us-east-1",
+            &[SheetRow {
+                account_id: Some(other_account.to_string()),
+                ..row(2, Some("wave-one"), Some("billing"), None)
+            }],
+            now,
+        );
+        assert_eq!(
+            counts,
+            ImportCounts::default(),
+            "case \"another account's row\": nothing is placed, got {counts:?}"
+        );
+        assert!(
+            scoped.waves_of(account).is_empty() && scoped.waves_of(other_account).is_empty(),
+            "case \"another account's row\": no account gets the record, got {:?} and {:?}",
+            scoped.waves_of(account),
+            scoped.waves_of(other_account)
+        );
+        assert_eq!(
+            failures
+                .iter()
+                .map(|failure| (failure.error_type, failure.row_number))
+                .collect::<Vec<(&str, i64)>>(),
+            vec![(IMPORT_ERROR_VALIDATION, 2)],
+            "case \"another account's row\": exactly that row fails, got {failures:?}"
+        );
+
+        // A row naming a Region places the records it mints there, whatever Region the
+        // import itself was asked for; a row whose Region column is no Region name places
+        // nothing and is an error of that row.
+        let cases: [(&str, Option<&str>, Option<&str>); 3] = [
+            (
+                "the row's own Region",
+                Some("eu-central-1"),
+                Some("eu-central-1"),
+            ),
+            ("no Region column at all", None, Some("us-east-1")),
+            ("a Region column that names no Region", Some("US East 1"), None),
+        ];
+        for (case, named, expected) in cases {
+            let mut store = store(account);
+            let (counts, failures) = store.apply_import_sheet(
+                account,
+                "us-east-1",
+                &[SheetRow {
+                    region: named.map(str::to_string),
+                    ..row(2, Some("wave-one"), None, None)
+                }],
+                now,
+            );
+            let Some(expected) = expected else {
+                assert_eq!(
+                    counts,
+                    ImportCounts::default(),
+                    "case {case:?}: the row places nothing, got {counts:?}"
+                );
+                assert!(
+                    store.waves_of(account).is_empty(),
+                    "case {case:?}: no record is minted, got {:?}",
+                    store.waves_of(account)
+                );
+                assert_eq!(
+                    failures
+                        .iter()
+                        .map(|failure| (failure.error_type, failure.row_number))
+                        .collect::<Vec<(&str, i64)>>(),
+                    vec![(IMPORT_ERROR_VALIDATION, 2)],
+                    "case {case:?}: exactly that row fails, got {failures:?}"
+                );
+                continue;
+            };
+            assert!(
+                failures.is_empty() && counts.waves_created == 1,
+                "case {case:?}: the wave must be placed, got {counts:?} and {failures:?}"
+            );
+            let arn = store
+                .waves_of(account)
+                .into_iter()
+                .map(|wave| wave.arn.clone())
+                .next()
+                .unwrap_or_default();
+            let region = ::service_common::arn::region_of(&arn, ARN_NAMESPACE);
+            assert_eq!(
+                region,
+                Some(expected),
+                "case {case:?}: expected the wave's ARN in {expected:?}, got {arn:?}"
+            );
+        }
     }
 
     /// RULE: a row naming a source server the account holds no record of is an error of that

@@ -414,6 +414,10 @@ fn servers_of<'a>(servers: &[&'a SourceServer], application_id: &str) -> Vec<&'a
 
 /// One row of the sheet, carrying whichever of the three records it is about.
 ///
+/// Each record is carried by its OWN id as well as its properties, so the sheet an export
+/// delivers names the records it came from and a later import of it changes those records
+/// rather than placing second copies of them ([`super::import_sheet`]).
+///
 /// The row number is filled in afterwards, once the sheet's row ORDER is settled.
 fn sheet_row(
     wave: Option<&Wave>,
@@ -422,12 +426,42 @@ fn sheet_row(
 ) -> SheetRow {
     SheetRow {
         row_number: 0,
+        account_id: row_account_id(wave, application, server),
+        region: row_region(wave, application, server),
+        wave_id: wave.map(|wave| wave.wave_id.clone()),
         wave_name: wave.map(|wave| wave.name.clone()),
         wave_description: wave.and_then(|wave| wave.description.clone()),
+        application_id: application.map(|application| application.application_id.clone()),
         application_name: application.map(|application| application.name.clone()),
         application_description: application.and_then(|application| application.description.clone()),
         source_server_id: server.map(|server| server.source_server_id.clone()),
     }
+}
+
+/// The account a row's records are held by, read off the FIRST record the row carries: every
+/// record one row carries is a record of the account the export ran for.
+fn row_account_id(
+    wave: Option<&Wave>,
+    application: Option<&Application>,
+    server: Option<&SourceServer>,
+) -> Option<String> {
+    wave.map(|wave| wave.account_id.clone())
+        .or_else(|| application.map(|application| application.account_id.clone()))
+        .or_else(|| server.map(|server| server.account_id.clone()))
+}
+
+/// The Region a row's records live in, read off the Region field of that record's own ARN —
+/// the Region it was created in — rather than off the Region this export was asked for.
+fn row_region(
+    wave: Option<&Wave>,
+    application: Option<&Application>,
+    server: Option<&SourceServer>,
+) -> Option<String> {
+    let arn = wave
+        .map(|wave| wave.arn.as_str())
+        .or_else(|| application.map(|application| application.arn.as_str()))
+        .or_else(|| server.map(|server| server.arn.as_str()))?;
+    ::service_common::arn::region_of(arn, ARN_NAMESPACE).map(str::to_string)
 }
 
 /// The ARN of an export task: `arn:aws:mgn:<region>:<account>:export/<exportID>`.

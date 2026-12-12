@@ -65,8 +65,12 @@ fn written(result: Result<(), ::csv::Error>) -> Option<()> {
 /// What `row` carries in `column`, or the empty field for a column it carries nothing in.
 fn value_of(row: &SheetRow, column: SheetColumn) -> &str {
     let carried = match column {
+        SheetColumn::AccountId => row.account_id.as_deref(),
+        SheetColumn::Region => row.region.as_deref(),
+        SheetColumn::WaveId => row.wave_id.as_deref(),
         SheetColumn::WaveName => row.wave_name.as_deref(),
         SheetColumn::WaveDescription => row.wave_description.as_deref(),
+        SheetColumn::ApplicationId => row.application_id.as_deref(),
         SheetColumn::ApplicationName => row.application_name.as_deref(),
         SheetColumn::ApplicationDescription => row.application_description.as_deref(),
         SheetColumn::SourceServerId => row.source_server_id.as_deref(),
@@ -89,8 +93,12 @@ mod tests {
                 "every column carried",
                 SheetRow {
                     row_number: 2,
+                    account_id: Some("000000000000".to_string()),
+                    region: Some("us-west-2".to_string()),
+                    wave_id: Some("wave-0123456789abcdefg".to_string()),
                     wave_name: Some("wave-one".to_string()),
                     wave_description: Some("the first wave".to_string()),
+                    application_id: Some("app-0123456789abcdefg".to_string()),
                     application_name: Some("billing".to_string()),
                     application_description: Some("the billing app".to_string()),
                     source_server_id: Some("s-0123456789abcdefg".to_string()),

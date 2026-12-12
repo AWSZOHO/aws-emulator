@@ -14,6 +14,19 @@
 //! of `Wave`, `Application` and `SourceServer`
 //! (`smithy_query(query="shape",shape="Wave,Application,SourceServer")`).
 //!
+//! Every entity of the template carries an ID column beside its properties — `mgn:wave:id`,
+//! `mgn:app:id`, `mgn:server:id` — which names the record a row is ABOUT: that is how the
+//! sheet an export delivers lets a caller edit it and import it again to change the records
+//! it came from instead of placing second copies of them. The modelled `ImportErrorData`
+//! carries a `waveID`, an `applicationID` and a `sourceServerID` for exactly that reason: a
+//! row names those records by id.
+//!
+//! Two further columns are about the ROW rather than about one of its entities —
+//! `mgn:account-id` and `mgn:region` — and are written with no entity label because they
+//! scope every record the row carries: which account holds those records, and which Region
+//! they live in. An inventory spans the accounts and Regions a migration is run across,
+//! which is why the modelled `ImportErrorData` carries an `accountID` as well.
+//!
 //! What a header is read as is settled HERE and nowhere else, so the import's own work
 //! ([`super::imports`]) never looks at text:
 //!
@@ -54,22 +67,38 @@ const NAME_LABELS: &[&str] = &["name"];
 /// The property labels that name an entity's DESCRIPTION.
 const DESCRIPTION_LABELS: &[&str] = &["description"];
 
-/// The property labels that name a source server's ID — the `sourceServerID` a row maps to
-/// its application.
-const ID_LABELS: &[&str] = &["id", "source-server-id"];
+/// The property labels that name an entity's OWN id — the `waveID`, `applicationID` or
+/// `sourceServerID` of the record a row is about.
+const ID_LABELS: &[&str] = &["id"];
+
+/// The further property labels a SOURCE SERVER's id is named by, the member the model spells
+/// it with being the one a sheet written by hand reaches for.
+const SOURCE_SERVER_ID_LABELS: &[&str] = &["id", "source-server-id"];
+
+/// The property labels that name the ACCOUNT a row's records are held by — a property of the
+/// row rather than of one of its entities, so it is written behind no entity label.
+const ACCOUNT_ID_LABELS: &[&str] = &["account-id", "accountid"];
+
+/// The property labels that name the REGION a row's records live in, likewise.
+const REGION_LABELS: &[&str] = &["region"];
 
 /// Every column of this template, in the order the published template lays them out — the
 /// order an export writes its header row in ([`super::export_sheet`]).
 pub const SHEET_COLUMNS: &[SheetColumn] = &[
+    SheetColumn::AccountId,
+    SheetColumn::Region,
+    SheetColumn::WaveId,
     SheetColumn::WaveName,
     SheetColumn::WaveDescription,
+    SheetColumn::ApplicationId,
     SheetColumn::ApplicationName,
     SheetColumn::ApplicationDescription,
     SheetColumn::SourceServerId,
 ];
 
 /// The heading the template publishes for `column`: the namespace label, the entity label
-/// and the property label, in the spelling the published template uses.
+/// where the column is about one entity, and the property label, in the spelling the
+/// published template uses.
 ///
 /// The one place a heading is SPELLED, as [`column_of`] is the one place a heading is read,
 /// and both work off the same labels — so what an export writes is what an import
@@ -77,24 +106,36 @@ pub const SHEET_COLUMNS: &[SheetColumn] = &[
 #[must_use]
 pub fn heading_of(column: SheetColumn) -> String {
     let (entity, property) = match column {
-        SheetColumn::WaveName => (WAVE_LABELS, NAME_LABELS),
-        SheetColumn::WaveDescription => (WAVE_LABELS, DESCRIPTION_LABELS),
-        SheetColumn::ApplicationName => (APPLICATION_LABELS, NAME_LABELS),
-        SheetColumn::ApplicationDescription => (APPLICATION_LABELS, DESCRIPTION_LABELS),
-        SheetColumn::SourceServerId => (SOURCE_SERVER_LABELS, ID_LABELS),
+        SheetColumn::AccountId => (None, ACCOUNT_ID_LABELS),
+        SheetColumn::Region => (None, REGION_LABELS),
+        SheetColumn::WaveId => (Some(WAVE_LABELS), ID_LABELS),
+        SheetColumn::WaveName => (Some(WAVE_LABELS), NAME_LABELS),
+        SheetColumn::WaveDescription => (Some(WAVE_LABELS), DESCRIPTION_LABELS),
+        SheetColumn::ApplicationId => (Some(APPLICATION_LABELS), ID_LABELS),
+        SheetColumn::ApplicationName => (Some(APPLICATION_LABELS), NAME_LABELS),
+        SheetColumn::ApplicationDescription => (Some(APPLICATION_LABELS), DESCRIPTION_LABELS),
+        SheetColumn::SourceServerId => (Some(SOURCE_SERVER_LABELS), SOURCE_SERVER_ID_LABELS),
     };
     // The first label of each set is the one the published template spells; the others are
     // further spellings a sheet written by hand is read by.
-    let entity = entity.first().copied().unwrap_or_default();
     let property = property.first().copied().unwrap_or_default();
-    format!("{COLUMN_NAMESPACE}{COLUMN_SEPARATOR}{entity}{COLUMN_SEPARATOR}{property}")
+    match entity.and_then(|labels| labels.first().copied()) {
+        Some(entity) => {
+            format!("{COLUMN_NAMESPACE}{COLUMN_SEPARATOR}{entity}{COLUMN_SEPARATOR}{property}")
+        }
+        None => format!("{COLUMN_NAMESPACE}{COLUMN_SEPARATOR}{property}"),
+    }
 }
 
 /// Which property of which entity one column of an inventory sheet carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetColumn {
+    AccountId,
+    Region,
+    WaveId,
     WaveName,
     WaveDescription,
+    ApplicationId,
     ApplicationName,
     ApplicationDescription,
     SourceServerId,
@@ -110,8 +151,16 @@ pub struct SheetRow {
     /// `rowNumber` an import error reports, so a caller can open the file at the row the
     /// error is about.
     pub row_number: i64,
+    /// The account the records this row carries are held by, when the row names one.
+    pub account_id: Option<String>,
+    /// The Region those records live in, when the row names one.
+    pub region: Option<String>,
+    /// The `waveID` of the wave this row is about, when the row names one.
+    pub wave_id: Option<String>,
     pub wave_name: Option<String>,
     pub wave_description: Option<String>,
+    /// The `applicationID` of the application this row is about, likewise.
+    pub application_id: Option<String>,
     pub application_name: Option<String>,
     pub application_description: Option<String>,
     pub source_server_id: Option<String>,
@@ -121,7 +170,9 @@ impl SheetRow {
     /// Whether this row places nothing at all: a blank line, or a line whose every placing
     /// column is empty.
     pub fn places_nothing(&self) -> bool {
-        self.wave_name.is_none()
+        self.wave_id.is_none()
+            && self.wave_name.is_none()
+            && self.application_id.is_none()
             && self.application_name.is_none()
             && self.source_server_id.is_none()
     }
@@ -219,8 +270,12 @@ pub fn read_sheet(bytes: &[u8], max_rows: usize) -> Result<Vec<SheetRow>, SheetF
             }
             let value = Some(value.to_string());
             match column {
+                SheetColumn::AccountId => row.account_id = value,
+                SheetColumn::Region => row.region = value,
+                SheetColumn::WaveId => row.wave_id = value,
                 SheetColumn::WaveName => row.wave_name = value,
                 SheetColumn::WaveDescription => row.wave_description = value,
+                SheetColumn::ApplicationId => row.application_id = value,
                 SheetColumn::ApplicationName => row.application_name = value,
                 SheetColumn::ApplicationDescription => row.application_description = value,
                 SheetColumn::SourceServerId => row.source_server_id = value,
@@ -248,9 +303,23 @@ pub fn column_of(header: &str) -> Option<SheetColumn> {
         .strip_prefix(COLUMN_NAMESPACE)
         .and_then(|rest| rest.strip_prefix(COLUMN_SEPARATOR))
         .unwrap_or(&header);
-    let (entity, property) = scoped.split_once(COLUMN_SEPARATOR)?;
+    let Some((entity, property)) = scoped.split_once(COLUMN_SEPARATOR) else {
+        // A heading behind no entity label names a property of the ROW: which account holds
+        // the records it carries, and which Region they live in.
+        let property = scoped.trim();
+        if ACCOUNT_ID_LABELS.contains(&property) {
+            return Some(SheetColumn::AccountId);
+        }
+        if REGION_LABELS.contains(&property) {
+            return Some(SheetColumn::Region);
+        }
+        return None;
+    };
     let (entity, property) = (entity.trim(), property.trim());
     if WAVE_LABELS.contains(&entity) {
+        if ID_LABELS.contains(&property) {
+            return Some(SheetColumn::WaveId);
+        }
         if NAME_LABELS.contains(&property) {
             return Some(SheetColumn::WaveName);
         }
@@ -260,6 +329,9 @@ pub fn column_of(header: &str) -> Option<SheetColumn> {
         return None;
     }
     if APPLICATION_LABELS.contains(&entity) {
+        if ID_LABELS.contains(&property) {
+            return Some(SheetColumn::ApplicationId);
+        }
         if NAME_LABELS.contains(&property) {
             return Some(SheetColumn::ApplicationName);
         }
@@ -268,7 +340,7 @@ pub fn column_of(header: &str) -> Option<SheetColumn> {
         }
         return None;
     }
-    if SOURCE_SERVER_LABELS.contains(&entity) && ID_LABELS.contains(&property) {
+    if SOURCE_SERVER_LABELS.contains(&entity) && SOURCE_SERVER_ID_LABELS.contains(&property) {
         return Some(SheetColumn::SourceServerId);
     }
     None
@@ -315,6 +387,26 @@ mod tests {
                 Some(SheetColumn::SourceServerId),
             ),
             (
+                "a wave's own id",
+                "mgn:wave:id",
+                Some(SheetColumn::WaveId),
+            ),
+            (
+                "the account a row's records are held by",
+                "mgn:account-id",
+                Some(SheetColumn::AccountId),
+            ),
+            (
+                "the Region they live in, without the namespace label",
+                "Region",
+                Some(SheetColumn::Region),
+            ),
+            (
+                "an application's own id, by the entity's full name",
+                "mgn:application:id",
+                Some(SheetColumn::ApplicationId),
+            ),
+            (
                 "the source server entity's full name",
                 "mgn:source-server:source-server-id",
                 Some(SheetColumn::SourceServerId),
@@ -348,8 +440,12 @@ mod tests {
             rows[0],
             SheetRow {
                 row_number: 2,
+                account_id: None,
+                region: None,
+                wave_id: None,
                 wave_name: Some("wave-one".to_string()),
                 wave_description: None,
+                application_id: None,
                 application_name: Some("app-one".to_string()),
                 application_description: Some("first, with a comma".to_string()),
                 source_server_id: None,
@@ -366,6 +462,51 @@ mod tests {
             },
             "a row whose other columns are empty places only its wave, got {:?}",
             rows[1]
+        );
+    }
+
+    /// RULE: a row's ID column carries the id of the record that row is ABOUT, read beside
+    /// that record's properties, and its account and Region columns scope every record it
+    /// carries — so a row that carries an id alone still places something.
+    #[test]
+    fn a_row_carries_the_ids_of_the_records_it_is_about() {
+        let sheet = "mgn:account-id,mgn:region,mgn:wave:id,mgn:wave:name,mgn:app:id,\
+                     mgn:app:description,mgn:server:id\n\
+                     000000000000,us-west-2,wave-0123456789abcdefg,wave-one,\
+                     app-0123456789abcdefg,billing app,s-0123456789abcdefg\n\
+                     ,,,,app-abcdefghij0123456,,\n";
+        let rows = read_sheet(sheet.as_bytes(), 10).expect("the sheet reads");
+        assert_eq!(rows.len(), 2, "two rows follow the header, got {rows:?}");
+        assert_eq!(
+            rows[0],
+            SheetRow {
+                row_number: 2,
+                account_id: Some("000000000000".to_string()),
+                region: Some("us-west-2".to_string()),
+                wave_id: Some("wave-0123456789abcdefg".to_string()),
+                wave_name: Some("wave-one".to_string()),
+                wave_description: None,
+                application_id: Some("app-0123456789abcdefg".to_string()),
+                application_name: None,
+                application_description: Some("billing app".to_string()),
+                source_server_id: Some("s-0123456789abcdefg".to_string()),
+            },
+            "case \"every id carried\": expected the ids beside the properties, got {:?}",
+            rows[0]
+        );
+        assert!(
+            !rows[1].places_nothing(),
+            "case \"an application id alone\": a row carrying an id alone places that \
+             record, got {:?}",
+            rows[1]
+        );
+        assert!(
+            SheetRow {
+                row_number: 4,
+                ..SheetRow::default()
+            }
+            .places_nothing(),
+            "case \"a row carrying nothing\": a row with no id and no name places nothing"
         );
     }
 
