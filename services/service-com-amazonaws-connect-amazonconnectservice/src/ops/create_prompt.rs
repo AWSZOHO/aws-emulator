@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePrompt
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePrompt`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePrompt::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a prompt inside an existing instance, from the audio file the request's `S3Uri`
+//! names: a parameter the service cannot accept is a 400 refused before anything is
+//! resolved, an unknown `InstanceId` is a 404, a location this account's Amazon S3 answers
+//! it holds nothing at is a 400 `InvalidRequestException` carrying the object store's own
+//! sentence for the part of the address it holds nothing of, a prompt `Name` already taken
+//! within that instance is a 409, and the stored prompt's ARN is the instance's own ARN plus
+//! `/prompt/<PromptId>`.
 //!
 //! ## Shape of an operation
 //!
@@ -83,6 +82,11 @@
 //! * `LimitExceededException` (HTTP 429) — The allowed limit for the resource has been
 //!   exceeded.
 //! * `ThrottlingException` (HTTP 429) — The throttling limit has been exceeded.
+//!
+//! Widened by one shape the SERVICE models that this operation's own list omits:
+//!
+//! * `ResourceNotFoundException` (HTTP 404) — The specified resource was not found: the
+//!   instance this create addresses.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -93,12 +97,17 @@ use super::types::*;
 // `CreatePromptError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `CreatePromptError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.connect#CreatePrompt")]
+// The operation's MODELED errors, widened with `extra_errors` by the one shape this
+// SERVICE models for the resource this create addresses and may not find: the instance
+// itself (`com.amazonaws.connect#ResourceNotFoundException`, HTTP 404), the shape every
+// other operation of the instance plane states for an instance this account does not hold
+// (`crate::state::resource_not_found`). Without it a create against an instance that is
+// not there would have to report a parameter fault for a well-formed identifier, or claim
+// it minted a prompt inside an instance that does not exist.
+#[smithy_macros::operation_error(
+    "com.amazonaws.connect#CreatePrompt",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum CreatePromptErrorModeled {
     DuplicateResourceException(DuplicateResourceException),
@@ -106,6 +115,7 @@ pub enum CreatePromptErrorModeled {
     InvalidParameterException(InvalidParameterException),
     InvalidRequestException(InvalidRequestException),
     LimitExceededException(LimitExceededException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
 }
 
@@ -160,18 +170,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePrompt` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePromptErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePrompt"))
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this
+        // request may write, and the whole request is refused for it — the crate's single
+        // tag-key check, judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+        // The path label is checked BEFORE any state is resolved: a label the service could
+        // never have minted names no instance that could exist, so it is a client-input
+        // fault (`InvalidParameterException`, HTTP 400) whatever the store happens to hold.
+        // The constraints come off the request boundary for this (`skip_validation` in
+        // `super::types::create_prompt_types`) so the refusal is this service's own modelled
+        // error rather than the framework's.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        // What the location NAMES is read by the tree's one reading of an object address,
+        // which accepts every spelling this member admits — the `s3://` URI and an Amazon S3
+        // endpoint URL, the form `GetPromptFile` hands back. A value that addresses no
+        // object at all is a parameter this service cannot accept, and nothing is asked of
+        // the object store for it.
+        let Some((bucket, key)) = ::service_common::s3_uri::url_object_address(&input.s3_uri)
+        else {
+            return Err(invalid_parameter(S3_URI_PARAMETER));
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        let region = crate::state::request_region(ctx.parts());
+
+        // The instance is resolved first, and the guard is dropped again before the object
+        // store is asked: a request naming an instance this account does not hold is refused
+        // as the missing resource it is, and no lock of this store is held across that call.
+        // The check is made again when the record is written, so what is decided here is
+        // never the only decision.
+        {
+            let store = state.lock();
+            if !store.instances.contains_key(&input.instance_id) {
+                return Err(instance_not_found());
+            }
+        }
+
+        // A prompt IS the audio file the location names ("the URI for the S3 bucket where
+        // the prompt is stored"), so a location the object store answers it holds nothing at
+        // describes a prompt that cannot be created: it is refused in the words this service
+        // states for what the store answered, and nothing is persisted. The question itself
+        // is the tree's one HEAD-and-classify reading of an object address, so no two
+        // services ask it differently. An emulator with no object store beside this one to
+        // ask establishes nothing, so the location stands as given.
+        let located =
+            ::service_common::s3_uri::object_location(ctx.callback(), &region, &bucket, &key).await;
+        if let Some(message) = crate::state::audio_file_refusal_message(located) {
+            return Err(CreatePromptErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message.to_string()),
+                    // The modelled `Reason` is a union of the attached-file reasons
+                    // (`smithy_query(query="shape",shape="InvalidRequestExceptionReason")`
+                    // -> `AttachedFileInvalidRequestExceptionReason`), none of which is
+                    // about a prompt's location, so this refusal states none.
+                    reason: None,
+                },
+            )
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused create simply leaves its id unused.
+        let id = store.mint_resource_id();
+        let instance = store
+            .instances
+            .get_mut(&input.instance_id)
+            .ok_or_else(instance_not_found)?;
+
+        // A prompt name is unique within its instance.
+        if instance.prompt_id_named(&input.name).is_some() {
+            return Err(CreatePromptErrorModeled::DuplicateResourceException(
+                DuplicateResourceException {
+                    message: Some(format!("A prompt with the name {} already exists", input.name)),
+                },
+            )
+            .into());
+        }
+
+        // The store is bounded: a prompt is kept for the life of the process, so a create
+        // that would grow this instance's prompt map past the quota is refused.
+        if instance.prompts.len() >= crate::state::PROMPTS_PER_INSTANCE_QUOTA {
+            return Err(CreatePromptErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "The maximum number of prompts ({}) for this instance has been \
+                         reached; delete a prompt before creating another",
+                        crate::state::PROMPTS_PER_INSTANCE_QUOTA
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let arn = crate::state::prompt_arn(&instance.arn, &id);
+        let record = crate::state::PromptRecord {
+            id: id.clone(),
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            s3_uri: input.s3_uri,
+            tags: crate::state::tags_in(input.tags),
+            last_modified_time: now,
+            last_modified_region: region,
+        };
+        instance.prompts.insert(id.clone(), record);
+
+        Ok(CreatePromptOutput {
+            prompt_id: Some(id),
+            prompt_arn: Some(arn),
+        })
     }
+}
+
+/// The member name the audio location travels in, as the model spells it
+/// (`smithy_query(query="operation",operation="CreatePrompt")` -> `S3Uri`): what a refusal
+/// of that member names.
+const S3_URI_PARAMETER: &str = "S3Uri";
+
+/// The modelled `InvalidParameterException` (HTTP 400) a parameter this operation
+/// cannot accept is refused with, naming the member
+/// ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> CreatePromptError {
+    CreatePromptErrorModeled::InvalidParameterException(crate::state::invalid_parameter(member))
+        .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an `InstanceId` that resolved to no
+/// instance is refused with: this service's fixed not-found sentence, as every operation
+/// whose addressed resource lives INSIDE an instance words it
+/// ([`crate::state::resource_not_found`]).
+///
+/// The operation's own error list does not name that shape, so the enum above widens by it
+/// (`extra_errors`): the instance is the resource this create addresses, and an instance
+/// this account does not hold is the same refusal here as everywhere else in the service.
+fn instance_not_found() -> CreatePromptError {
+    CreatePromptErrorModeled::ResourceNotFoundException(crate::state::resource_not_found()).into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry
+/// this service's store at all.
+fn store_unavailable() -> CreatePromptError {
+    CreatePromptErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
 }

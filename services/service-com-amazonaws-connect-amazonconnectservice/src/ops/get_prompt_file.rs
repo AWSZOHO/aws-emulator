@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetPromptFile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetPromptFile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetPromptFile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Announces the address one prompt's audio file is fetched from: a `GET` of that object in
+//! the account's own object store, pre-signed against the endpoint this emulator is reached
+//! on, beside the instant and Region the prompt was last modified at. A label the service
+//! could never have minted is a 400 refused before anything is resolved, and an instance or
+//! a prompt this account does not hold is this service's fixed 404.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +148,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetPromptFile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetPromptFileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetPromptFile"))
+        // Both path labels are checked BEFORE any state is resolved: a label the service
+        // could never have minted names no resource that could exist, so it is a
+        // client-input fault whatever the store happens to hold. The constraints come off
+        // the request boundary for this (`skip_validation` in
+        // `super::types::get_prompt_file_types`) so the refusal is this service's own
+        // modelled error rather than the framework's.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.prompt_id) {
+            return Err(invalid_parameter("PromptId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetPromptFileErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        // What the announcement is built from is read out of the store and the guard is
+        // dropped again: the address is derived from the location the prompt was created
+        // from, so announcing it changes nothing a later caller sees.
+        let (s3_uri, last_modified_time, last_modified_region) = {
+            let store = state.lock();
+            let instance = store
+                .instances
+                .get(&input.instance_id)
+                .ok_or_else(prompt_not_found)?;
+            let prompt = instance
+                .prompts
+                .get(&input.prompt_id)
+                .ok_or_else(prompt_not_found)?;
+            (
+                prompt.s3_uri.clone(),
+                prompt.last_modified_time,
+                prompt.last_modified_region.clone(),
+            )
+        };
+
+        // A stored location always names an object — a create resolves it before it stores
+        // it — so a location that does not is this emulator's own inconsistency rather than
+        // anything the request did, and no address is announced for it.
+        let url = crate::state::prompt_file_url(ctx, &s3_uri).ok_or_else(|| {
+            GetPromptFileErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the prompt's stored location names no object".to_string()),
+            })
+        })?;
+
+        Ok(GetPromptFileOutput {
+            prompt_presigned_url: Some(url),
+            last_modified_time: Some(crate::state::to_date_time(last_modified_time)),
+            last_modified_region: Some(last_modified_region),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> GetPromptFileError {
+    GetPromptFileErrorModeled::InvalidParameterException(crate::state::invalid_parameter(member))
+        .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) this read states for an instance or
+/// a prompt this account does not hold: this service's fixed not-found sentence, as every
+/// operation whose addressed resource lives INSIDE an instance words it
+/// ([`crate::state::resource_not_found`]).
+fn prompt_not_found() -> GetPromptFileError {
+    GetPromptFileErrorModeled::ResourceNotFoundException(crate::state::resource_not_found()).into()
 }

@@ -16,7 +16,8 @@
 //!   authority the maintained URL parser reports for a caller-supplied URI rather than
 //!   anything split by hand, and the key, which is the raw text after that authority
 //!   because an Amazon S3 key is a byte string and not a URL path;
-//! * whether the store HOLDS it ([`object_is_absent`], [`bucket_is_absent`]) — answered by
+//! * whether the store HOLDS it ([`object_location`], [`object_is_absent`],
+//!   [`bucket_is_absent`]) — answered by
 //!   Amazon S3 itself over the in-process hop, so absence is what the STORE said and never
 //!   what an unanswered call implied. With no object store mounted to ask, nothing is
 //!   established and nothing is the caller's fault. The Region that hop is addressed with
@@ -211,32 +212,81 @@ pub fn decoded_key(path: &str) -> String {
 /// all ([`object_address`] — there is nothing for any store to hold), or one this
 /// emulator's own Amazon S3 ANSWERED that it holds no object at.
 ///
-/// The answer is read by [`crate::s3_object_read::answered_refusal`], so only the store
-/// itself saying there is nothing there counts: a call nothing answered — no object store
-/// mounted, or a call that could not be dispatched — establishes nothing, and a store
-/// answering something else about the object (a denied read, say) has not said the object
-/// is missing.
+/// The answer is read by [`object_location`], so only the store itself saying there is
+/// nothing there counts: a call nothing answered — no object store mounted, or a call that
+/// could not be dispatched — establishes nothing, and a store answering something else
+/// about the object (a denied read, say) has not said the object is missing. A caller that
+/// has to tell WHICH part of the address the store holds nothing of — the key or the bucket
+/// — asks [`object_location`] itself rather than this question.
 pub async fn object_is_absent(callback: &EmbeddedEmulator, region: &str, s3_uri: &str) -> bool {
     let Some((bucket, key)) = object_address(s3_uri) else {
         return true;
     };
+    matches!(
+        object_location(callback, region, &bucket, &key).await,
+        ObjectLocation::NoSuchKey | ObjectLocation::NoSuchBucket
+    )
+}
+
+/// What this emulator's own Amazon S3 ANSWERED about one object ADDRESS — the ONE reading of
+/// that answer, so no two services disagree about which answers establish what, nor about
+/// which PART of an address the store holds nothing of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectLocation {
+    /// The store holds an object at the address.
+    Held,
+    /// The store answered that the bucket holds no object under that key.
+    NoSuchKey,
+    /// The store answered that it holds no bucket of that name.
+    NoSuchBucket,
+    /// Nothing the store answered places the address as one it holds nothing at: no object
+    /// store mounted to ask, a read it would not permit, a Region that is no Region label,
+    /// or any other answer. Evidence of nothing, so nothing may be refused for it.
+    Unestablished,
+}
+
+/// Ask this emulator's own Amazon S3 what it holds at `bucket`/`key`, in `region`.
+///
+/// A HEAD, not a GET: what is asked is whether the store holds an object there, so none of
+/// its bytes are read and asking changes nothing a later caller of the object store sees.
+/// The store's refusal is classified by [`crate::s3_object_read::answered_refusal`], this
+/// tree's one reading of what such an answer establishes, and which part of the address the
+/// store holds nothing of is settled by asking about the BUCKET on its own
+/// ([`crate::s3_client::bucket_is_absent_over`]) — so a location whose bucket is not there
+/// is told apart from one whose key is not.
+///
+/// The Region the hop is addressed with is held to the Region-label grammar
+/// ([`crate::arn::region_label`]) and nothing else of a request reaches the address at all;
+/// a value that is no Region label establishes nothing.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn object_location(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    bucket: &str,
+    key: &str,
+) -> ObjectLocation {
     let Some(region) = crate::arn::region_label(region) else {
-        return false;
+        return ObjectLocation::Unestablished;
     };
-    // A HEAD, not a GET: what is asked is whether the store holds an object there, so none
-    // of its bytes are read. The hop is the shared in-process one — nothing outside this
-    // process is reachable through it.
-    match crate::s3_client::s3_client(callback, region)
+    let answered = crate::s3_client::s3_client(callback, region)
         .head_object()
         .bucket(bucket)
         .key(key)
         .send()
-        .await
+        .await;
+    let refusal = match answered {
+        Ok(_) => return ObjectLocation::Held,
+        Err(refusal) => refusal,
+    };
+    if crate::s3_object_read::answered_refusal(&refusal) != crate::s3_object_read::ObjectRead::Absent
     {
-        Ok(_) => false,
-        Err(error) => {
-            crate::s3_object_read::answered_refusal(&error) == crate::s3_object_read::ObjectRead::Absent
-        }
+        return ObjectLocation::Unestablished;
+    }
+    if crate::s3_client::bucket_is_absent_over(callback, region, bucket).await {
+        ObjectLocation::NoSuchBucket
+    } else {
+        ObjectLocation::NoSuchKey
     }
 }
 

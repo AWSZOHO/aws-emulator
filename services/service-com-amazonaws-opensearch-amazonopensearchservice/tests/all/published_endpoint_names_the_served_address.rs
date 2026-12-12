@@ -25,9 +25,10 @@
 //! emulator can route to"
 //! (`service_common::data_plane_addressing::authority_names_a_bound_socket`) — the listener this
 //! emulator opened for that one domain where one could be opened, and the address the emulator
-//! itself is served at, with the domain named in the path, where none could. The two names the
-//! record ALSO holds for the same endpoint are read out of the store as the contrast, each being
-//! a name this process answers on for nobody who has to resolve it.
+//! itself is served at, with the domain named in the path, where none could. It names ONE domain
+//! per address, so two domains of one emulator never publish the same authority. The two names
+//! the record ALSO holds for the same endpoint are read out of the store as the contrast, each
+//! being a name this process answers on for nobody who has to resolve it.
 //!
 //! The rows span what the rule generalises over: the address this emulator is served at (a
 //! loopback address with a port, and the loopback NAME with another port — so what is published
@@ -158,8 +159,9 @@ fn opened_plane_authority(emulator: &Emulator, domain: &str) -> Option<String> {
 }
 
 /// RULE: the published endpoint carries the address this emulator is served at — an address a
-/// client routes to — and neither of the names the record holds for the same endpoint; and a
-/// document written through that value reads back and is found by `_search` through it.
+/// client routes to, naming one domain — and neither of the names the record holds for the same
+/// endpoint; and a document written through that value reads back and is found by `_search`
+/// through it.
 #[tokio::test]
 async fn the_published_endpoint_carries_the_address_this_emulator_is_served_at() {
     use ::service_common::data_plane_addressing as addressing;
@@ -178,11 +180,15 @@ async fn the_published_endpoint_carries_the_address_this_emulator_is_served_at()
             );
         }
 
+        // Every authority published on this emulator, so the rows can be held to naming one
+        // domain per address rather than only to being dialable one at a time.
+        let mut published: Vec<(&str, String)> = Vec::new();
         for row in ROWS {
             let case = format!("{} / {}", served.case, row.case);
             settled_domain(&emulator, row.domain).await;
             let address = published_endpoint(&emulator, row.domain, &case).await;
             let (authority, prefix) = split_address(&address);
+            published.push((row.case, authority.to_string()));
 
             // WHOSE address it is: the address THIS process answers this domain at — the
             // listener it opened for that one domain where one could be opened, and the
@@ -312,6 +318,20 @@ async fn the_published_endpoint_carries_the_address_this_emulator_is_served_at()
                 searched.status,
                 searched.body
             );
+        }
+
+        // One domain per address: each domain of this emulator publishes an authority of its
+        // own, so a published value names WHICH domain a client reaches rather than only this
+        // process.
+        for (index, (case, authority)) in published.iter().enumerate() {
+            for (other_case, other) in published.iter().skip(index + 1) {
+                assert_ne!(
+                    authority, other,
+                    "case {:?}: expected {case:?} and {other_case:?} to publish authorities of \
+                     their own, got {authority:?} for both",
+                    served.case
+                );
+            }
         }
     }
 }

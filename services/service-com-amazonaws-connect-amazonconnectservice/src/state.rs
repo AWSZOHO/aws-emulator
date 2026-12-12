@@ -89,6 +89,17 @@ pub use integration_target::{
     GET_FUNCTION_CONFIGURATION_ACTION, INTEGRATION_FUNCTION_ACTIONS, INVOKE_FUNCTION_ACTION,
 };
 
+/// The prompts of an instance: the record a create writes, the shapes a reader projects it
+/// to, and the one reading of the Amazon S3 location a prompt's audio file lives at. Its own
+/// file because it is one concern of its own, and it is re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod prompts;
+pub use prompts::{
+    audio_file_refusal_message, prompt_arn, prompt_file_url, PromptRecord,
+    LIST_PROMPTS_DEFAULT_PAGE_SIZE, NO_SUCH_BUCKET_MESSAGE, NO_SUCH_KEY_MESSAGE,
+    PROMPTS_PER_INSTANCE_QUOTA, PROMPT_FILE_URL_VALIDITY,
+};
+
 /// The file scanning an instance holds its chat files to: which integration association scans
 /// an attached file and what the service that CONFIRMS an upload is handed for it. Its own
 /// file because it is one concern of its own, and it is re-exported so a handler reaches it
@@ -1257,6 +1268,9 @@ pub struct InstanceRecord {
     /// writes (`CreateDataTable` and the rest of it are scaffolds of their own) and
     /// [`Self::data_table`] resolves.
     pub data_tables: BTreeMap<String, DataTableRecord>,
+    /// This instance's prompts, keyed by prompt id — the records `CreatePrompt` writes and
+    /// `DescribePrompt` projects. Bounded by [`PROMPTS_PER_INSTANCE_QUOTA`].
+    pub prompts: BTreeMap<String, PromptRecord>,
     /// This instance's quick connects (transfer destinations), keyed by quick connect id —
     /// the records `CreateQuickConnect` writes and `DescribeQuickConnect` projects. Bounded
     /// by [`QUICK_CONNECTS_PER_INSTANCE_QUOTA`].
@@ -1306,6 +1320,7 @@ impl InstanceRecord {
             integration_associations: BTreeMap::new(),
             test_case_executions: BTreeMap::new(),
             data_tables: BTreeMap::new(),
+            prompts: BTreeMap::new(),
             quick_connects: BTreeMap::new(),
         }
     }
@@ -1376,6 +1391,15 @@ impl InstanceRecord {
         DEFAULT_QUEUE_NAMES
             .iter()
             .find_map(|name| self.queues.values().find(|queue| queue.name == *name))
+    }
+
+    /// The id of this instance's prompt called `name`, if it has one. A prompt name is
+    /// unique within an instance, which is what makes a same-name create a duplicate.
+    pub fn prompt_id_named(&self, name: &str) -> Option<&str> {
+        self.prompts
+            .values()
+            .find(|prompt| prompt.name == name)
+            .map(|prompt| prompt.id.as_str())
     }
 
     /// The id of this instance's flow called `name`, if it has one. Flow names are

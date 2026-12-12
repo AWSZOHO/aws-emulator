@@ -55,6 +55,72 @@ impl Connect {
         }
     }
 
+    /// Connect and Amazon S3 on ONE engine, the shape `core/router/src/lib.rs` mounts them
+    /// in — for a suite whose operation reads an object out of the account's object store,
+    /// so the objects it reads are the ones S3's own surface was asked to hold.
+    pub(crate) fn with_object_store() -> Self {
+        let mut connect = Self::default();
+        connect.router.register_service(
+            service_com_amazonaws_s3_amazons3::EmulatedService::new(Arc::clone(&connect.engine)),
+        );
+        connect
+    }
+
+    /// One path-style Amazon S3 request, answered as `(status, body)` — the one place a
+    /// suite of this crate builds an S3 request, so a write that must succeed and one whose
+    /// refusal is the point cannot disagree about how it is addressed or signed. The
+    /// signature is never checked: the router has request authentication off.
+    pub(crate) async fn s3_send(&self, method: &str, uri: &str, body: &[u8]) -> (u16, String) {
+        let host = format!("s3.{}.amazonaws.com", self.region);
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{uri}"))
+            .header("host", host.clone())
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=TESTKEY/20240101/{}/s3/aws4_request, \
+                     SignedHeaders=host, Signature=abc",
+                    self.region
+                ),
+            )
+            .body(Bytes::copy_from_slice(body))
+            .expect("a well-formed test request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let answered = String::from_utf8_lossy(&response.into_body()).to_string();
+        (status, answered)
+    }
+
+    /// One path-style Amazon S3 request that must be served.
+    pub(crate) async fn s3_ok(&self, case: &str, method: &str, uri: &str, body: &[u8]) {
+        let (status, answered) = self.s3_send(method, uri, body).await;
+        assert!(
+            (200..300).contains(&status),
+            "case {case:?}: S3 {method} {uri} must succeed, got {status} {answered}"
+        );
+    }
+
+    /// `GET` of an ABSOLUTE url this emulator announced, dispatched back into it the way a
+    /// client that was handed that address would — the host the URL names and nothing of
+    /// this fixture's own addressing.
+    pub(crate) async fn fetch(&self, url: &str) -> (u16, Vec<u8>) {
+        let host = url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split('/').next())
+            .unwrap_or_default()
+            .to_string();
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(url)
+            .header("host", host)
+            .body(Bytes::new())
+            .expect("a well-formed test request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, response.into_body().to_vec())
+    }
+
     pub(crate) fn new() -> Self {
         Self::default()
     }

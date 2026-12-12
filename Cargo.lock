@@ -14638,6 +14638,7 @@ dependencies = [
  "percent-encoding",
  "serde_json",
  "service-com-amazonaws-connectparticipant-amazonconnectparticipantservicelambda",
+ "service-com-amazonaws-s3-amazons3",
  "service-common",
  "sha2 0.10.9",
  "tokio",

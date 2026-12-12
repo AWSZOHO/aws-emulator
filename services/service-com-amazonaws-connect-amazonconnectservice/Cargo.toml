@@ -46,6 +46,10 @@ emulator-core-build-support = { workspace = true }
 # One integration-test target rooted at `tests/all/main.rs`: `automod::dir!` declares
 # one module per `tests/all/<name>.rs`, so a new suite is just a new file.
 automod = { workspace = true }
+# The emulator's own Amazon S3, mounted beside Connect by the prompt suite: a prompt IS an
+# audio file of the account's object store, so the suite stages the objects it reads through
+# S3's own `CreateBucket`/`PutObject` rather than reaching into any store by hand.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # `time` for `tokio::time::sleep`: the lifecycle test waits past the clock-owed
 # CREATION_IN_PROGRESS -> ACTIVE instant without blocking the test's worker.
 tokio = { workspace = true, features = ["time"] }
