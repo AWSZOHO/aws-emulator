@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelStatement
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelStatement`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelStatement::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! "Cancels the statement": the statement a session minted an `Id` for
+//! ([`crate::state::SessionEntry::statements`]) is ENDED in the state the model names for a
+//! statement a cancel stopped ([`crate::state::STATEMENT_STATE_CANCELLED`]), so its code is
+//! owed no execution any more and every later read of it reports that state
+//! ([`crate::state::StatementEntry::cancel`]). The response carries no member, so the record
+//! this call writes is the whole of what it asserts.
+//!
+//! The statement is addressed exactly as the statement read addresses it
+//! ([`crate::ops::get_statement`]) — the Region the session was created through, the
+//! `SessionId`, and then an `Id` of that session's own id space — and the same refusals
+//! follow from that address: a session this Region never created is a miss, an `Id` outside
+//! the id space of the session it was asked for is a statement miss, and an `Id` INSIDE that
+//! space the session does not hold is refused as a state of the session
+//! ([`crate::state::SessionEntry::statement_id_in_live_space`]).
+//!
+//! The statements of a session are held by the remote Spark runtime environment it IS, so a
+//! session that has ENDED ([`crate::state::session_has_ended`]) has no runtime a statement of
+//! it could be stopped on: the cancel is then refused as invalid input rather than rewriting a
+//! record no runtime holds any more.
+//!
+//! A statement that has already come to rest keeps the state it reached — its code ran and
+//! its own execution decided what it came to — so a cancel of it changes nothing and is
+//! reported as the success it is, rather than as a refusal this operation models for no such
+//! case.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +164,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelStatement` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelStatementErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelStatement"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported
+            // as that rather than as a client error the caller could act on.
+            return Err(CancelStatementErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue session store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // "The origin of the request to cancel the statement" names who is asking, not which
+        // statement is cancelled, so it changes nothing about this write.
+        let _ = &input.request_origin;
+        // A session is served only through the endpoint that created it, so the Region, the
+        // session id and the statement id together are the whole address this cancel resolves.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(session) = store.session_mut(&region, &input.session_id) else {
+            return Err(CancelStatementErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    // The refusal names the member that resolved to nothing, which is the
+                    // whole address of the session the statement was asked for on — the
+                    // wording the rest of the statement surface words its session miss with.
+                    message: Some(crate::state::messages::session_id_not_found(
+                        &input.session_id,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        // The states the clock had already made due are materialised BEFORE the cancel is
+        // decided, so a statement the clock has already brought to rest keeps the state its
+        // own execution decided instead of being cancelled on the strength of a state it had
+        // already left. Both were owed at that instant whether or not anybody called.
+        session.settle_if_due(now);
+        session.settle_due_statements(now);
+
+        // The statements of a session are held by the remote Spark runtime environment it
+        // IS, so a session that has ENDED — its environment never came up, its own timeout
+        // ended it, or a stop took it down — has no runtime a statement of it could be
+        // stopped on, and the cancel is refused as invalid input rather than rewriting a
+        // record no runtime holds any more. The same reading `GetStatement` and
+        // `ListStatements` take of the same statuses.
+        if crate::state::session_has_ended(&session.status) {
+            return Err(CancelStatementErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::session_not_ready(
+                        &input.session_id,
+                        &session.status,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        let in_live_space = session.statement_id_in_live_space(input.id);
+        let Some(statement) = session.statement_mut(input.id) else {
+            // Which refusal an id this session does not hold answers follows from whether the
+            // id is one of this session's own at all, exactly as the statement read decides it
+            // ([`crate::ops::get_statement`]): an `Id` the session has minted, or the one it
+            // would mint next, names a statement slot of this session's runtime, so what the
+            // call cannot act on is reported as a state of the SESSION; an id outside that
+            // space names no statement of any session, which is the statement miss.
+            if in_live_space {
+                return Err(CancelStatementErrorModeled::IllegalSessionStateException(
+                    IllegalSessionStateException {
+                        // The service's fixed sentence for this refusal, which has no
+                        // variable part: neither the session nor the id appears in it.
+                        message: Some(
+                            crate::state::messages::STATEMENT_ILLEGAL_SESSION_STATUS.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
+            return Err(CancelStatementErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    // The refusal names the statement id that resolved to nothing, and
+                    // nothing else.
+                    message: Some(crate::state::messages::statement_not_found(input.id)),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        // "Cancels the statement": the one write this call makes. A statement still queued or
+        // in flight ends in the state the model names for a cancelled one and owes its code no
+        // execution any more, so no later call picks it up; one that has already come to rest
+        // keeps the state its own execution decided.
+        statement.cancel(now);
+        let statement_state = statement.state.clone();
+        ::tracing::info!(
+            operation = "CancelStatement",
+            region = %region,
+            session = %input.session_id,
+            statement = input.id,
+            state = %statement_state,
+            "cancelled a statement of a Glue interactive session"
+        );
+
+        // `CancelStatementResponse` carries no member, so the record just written is the whole
+        // of what this call asserts: a read of that statement reports the state it ended in.
+        Ok(CancelStatementOutput {})
     }
 }

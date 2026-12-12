@@ -796,6 +796,12 @@ impl StatementEntry {
         self.awaiting_execution = false;
         self.settles_at = None;
         self.rests_at = None;
+        // Nor is the ANSWER of an execution that has already run reported: a statement
+        // cancelled before it reached the state that execution decided never reached the state
+        // in which its output is readable, so the record carries no outcome and the `Output`
+        // built from it is the one a statement whose code nothing ran reports. What the clock
+        // owed it stands cancelled with it.
+        self.outcome = None;
         self.settles_to = STATEMENT_STATE_CANCELLED.to_string();
         self.state = STATEMENT_STATE_CANCELLED.to_string();
         self.completed_on = Some(now);
