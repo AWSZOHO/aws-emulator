@@ -3131,9 +3131,14 @@ fn not_found(name: &str) -> RequestError {
 /// `ResourceNotFoundException` doc): the caller addressed this one by a table and an
 /// index name, so the refusal names both, exactly as the name-addressed [`not_found`]
 /// above names the table it could not find.
+///
+/// Recorded behaviour for the wording: each name stands after the label of the member that
+/// carried it — the INDEX the request could not resolve first, then the table it was looked
+/// for on — around the fixed text `Requested resource not found: Index: ` and
+/// ` not found for table: `.
 pub fn index_not_found(table: &str, index: &str) -> RequestError {
     RequestError::NotFound(format!(
-        "Requested resource not found: Index not found for table {table}: {index}"
+        "Requested resource not found: Index: {index} not found for table: {table}"
     ))
 }
 

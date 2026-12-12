@@ -259,8 +259,8 @@ async fn an_index_the_table_does_not_carry_is_refused_by_name() {
                     400,
                     "ResourceNotFoundException".to_string(),
                     format!(
-                        "Requested resource not found: Index not found for table \
-                         InsightsIndexed: {index}"
+                        "Requested resource not found: Index: {index} not found for table: \
+                         InsightsIndexed"
                     )
                 ),
                 "case {case} on {operation}: an index the table does not carry is refused, \

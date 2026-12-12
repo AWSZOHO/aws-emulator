@@ -73,3 +73,34 @@ Cause 4 — service=dynamodb|ExecuteStatement|status=400->200: expected status 4
 3. Cause 2: replay fixture dynamodb-contributor-insights-index-name-length-limit step task#7 — UpdateContributorInsights naming an index that does not exist on the table; compare the ResourceNotFoundException message wording.
 4. Cause 3: replay fixture dynamodb-export-filter-expression-attribute-name-value-length step task#1 — ExportTableToPointInTime whose FilterSpecification expression-attribute map has an over-long key AND whose TableArn does not resolve; AWS reports ValidationException for the expression attribute map, the emulator reports TableNotFoundException.
 5. Cause 4: replay fixture dynamodb-partiql-select-or-non-key-beside-sort-key-branch-rejected steps task#5 and task#6 — ExecuteStatement with a SELECT whose WHERE clause ORs a non-key attribute beside a sort-key predicate; AWS refuses 400 ValidationException 'Overlapping conditions with range keys are not supported in where clause', the emulator answers 200 with rows.
+
+## Resolution
+
+Causes 2, 3 and 4 replay clean:
+
+2. One sentence refuses a request addressing an index the table it names does not carry, with
+   each name after the label of the member that carried it — the index first, then the table
+   (`src/state.rs`, `index_not_found`). Every surface that answers that lookup miss states it:
+   `DescribeContributorInsights`, `UpdateContributorInsights` (`src/state/table.rs`) and
+   `UpdateTableReplicaAutoScaling` (`src/state/auto_scaling.rs`, `check_scaled_index`).
+3. Already correct at this commit: `ExportTableToPointInTime` reads the criteria the request
+   states, and refuses what is wrong with them, before the table its `TableArn` names is looked
+   up (`src/ops/export_table_to_point_in_time.rs`, `StatedExportFilter::of` ahead of
+   `store.table`). The replay of that step passes untouched.
+4. A disjunction whose every branch pins the partition key is served as one read per branch
+   only while those reads walk ranges of the source's range key that stay apart: a branch that
+   never names the range key walks the whole range of its partition and so covers whatever a
+   branch beside it narrowed, which is the overlap DynamoDB refuses
+   (`src/state/partiql.rs`, `overlapping_range_key_conditions`).
+
+Cause 1 is NOT fixed, and nothing about request admission was changed for it: the request in
+that step IS signed, and carries an interior horizontal tab in a signed header value. Every AWS
+SDK signer folds each run of HTTP whitespace in a header value to a single space before signing
+(botocore joins the value's whitespace-split words), while the framework re-signs the request
+with the raw header value — `vendor/server/src/request_authentication.rs`, `header_values`
+(line 388), which hands `SignableRequest::new` the value as received, and the `aws-sigv4`
+canonicaliser collapses ASCII spaces only. Signature verification runs in the router ahead of
+every service, on immutable request parts
+(`vendor/smithy-server-runtime/src/multi_service_router.rs`, `authenticate`), so no
+`can_handle`, routing, refusal or operation seam in this crate can reach it. The step is still
+refused `InvalidSignatureException`; closing it needs that fold in the framework.

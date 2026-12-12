@@ -4574,6 +4574,15 @@ pub const OVERLAPPING_RANGE_KEY_MESSAGE: &str =
 /// ([`OVERLAPPING_RANGE_KEY_MESSAGE`]) rather than planning one of the branches and
 /// filtering the rest, which would report rows from a plan the service never ran.
 ///
+/// A union of per-branch reads is only a union while the ranges those reads walk stay apart,
+/// and a branch that does not CONSTRAIN the range key at all — one that never names it —
+/// walks the whole range of the partition it pins, which covers whatever a branch beside it
+/// narrows: that pair of reads overlaps, and the clause is refused just as a disjunction
+/// served by one read is. A branch that names the range key states a range of its own in any
+/// form it names it — key condition or filter — so a disjunction whose every branch names it
+/// is served as their union, negated and non-key-condition forms included
+/// (`pk = <v> AND NOT sk = <a> OR pk = <v> AND sk = <b>` RUNS).
+///
 /// `partition_key` is therefore the key a branch pins to BE a read of its own, and a caller
 /// that cannot report a union at all — a batch read, which reports at most one item per
 /// statement — names NONE: every branch of its clause has to be served by the one read it
@@ -4591,9 +4600,9 @@ pub const OVERLAPPING_RANGE_KEY_MESSAGE: &str =
 ///
 /// The walk is a single LINEAR pass over the tree: the nodes are collected into a flat
 /// arena in pre-order (children after their parent, so one reverse sweep answers every
-/// node after its own children), each node's two facts — whether it pins the partition key
-/// and whether it narrows the range key — are computed ONCE, and the disjunctions are then
-/// judged from their branches' facts. No subtree is re-walked per enclosing `Any`, and
+/// node after its own children), each node's three facts — whether it pins the partition
+/// key, whether it narrows the range key, and whether it constrains that key at all — are
+/// computed ONCE, and the disjunctions are then judged from their branches' facts. No subtree is re-walked per enclosing `Any`, and
 /// nothing recurses on how deeply a clause nests, so a clause's own shape cannot drive
 /// superlinear work here.
 pub fn overlapping_range_key_conditions(
@@ -4603,6 +4612,14 @@ pub fn overlapping_range_key_conditions(
 ) -> bool {
     let names_sort_key = |operand: &PredicateOperand| {
         matches!(operand, PredicateOperand::Path(path) if path.attribute() == sort_key)
+    };
+    // The same question for a branch's MENTION of the range key, in whichever form it names
+    // it: a path into it, or its size.
+    let mentions_sort_key = |operand: &PredicateOperand| match operand {
+        PredicateOperand::Path(path) | PredicateOperand::Size(path) => {
+            path.attribute() == sort_key
+        }
+        PredicateOperand::Value(_) => false,
     };
 
     // The tree as a flat arena: each entry is a node with the index of its first child and
@@ -4632,11 +4649,15 @@ pub fn overlapping_range_key_conditions(
     // through nothing else. `narrows` is whether the node states a key condition on the
     // range key, which a disjunction states as much as a conjunction does, and which a
     // negation states not at all.
+    //
+    // `constrains` is whether the node speaks about the range key AT ALL, which is what tells
+    // a branch that states a range of its own from one that walks the whole of its partition.
     let mut pins = vec![false; nodes.len()];
     let mut narrows = vec![false; nodes.len()];
+    let mut constrains = vec![false; nodes.len()];
     for index in (0..nodes.len()).rev() {
         let (predicate, first, count) = nodes[index];
-        let mut children = first..first + count;
+        let children = first..first + count;
         pins[index] = match predicate {
             Predicate::All(_) => children.clone().any(|child| pins[child]),
             Predicate::Compare(left, CompareOp::Equal, right) => {
@@ -4648,7 +4669,9 @@ pub fn overlapping_range_key_conditions(
             _ => false,
         };
         narrows[index] = match predicate {
-            Predicate::All(_) | Predicate::Any(_) => children.any(|child| narrows[child]),
+            Predicate::All(_) | Predicate::Any(_) => {
+                children.clone().any(|child| narrows[child])
+            }
             // Nothing a negation covers is a range of its own.
             Predicate::Not(_) => false,
             Predicate::Compare(left, op, right) => {
@@ -4658,6 +4681,28 @@ pub fn overlapping_range_key_conditions(
             Predicate::Between(value, _, _) => names_sort_key(value),
             Predicate::BeginsWith(path, _) => path.attribute() == sort_key,
             _ => false,
+        };
+        constrains[index] = match predicate {
+            Predicate::All(_) | Predicate::Any(_) | Predicate::Not(_) => {
+                children.clone().any(|child| constrains[child])
+            }
+            Predicate::Compare(left, _, right) => {
+                mentions_sort_key(left) || mentions_sort_key(right)
+            }
+            Predicate::Between(value, low, high) => {
+                mentions_sort_key(value) || mentions_sort_key(low) || mentions_sort_key(high)
+            }
+            Predicate::In(value, candidates) => {
+                mentions_sort_key(value) || candidates.iter().any(mentions_sort_key)
+            }
+            Predicate::IsNull(path, _)
+            | Predicate::IsMissing(path, _)
+            | Predicate::Exists(path, _) => path.attribute() == sort_key,
+            Predicate::BeginsWith(path, operand)
+            | Predicate::Contains(path, operand)
+            | Predicate::AttributeType(path, operand) => {
+                path.attribute() == sort_key || mentions_sort_key(operand)
+            }
         };
     }
 
@@ -4670,10 +4715,18 @@ pub fn overlapping_range_key_conditions(
         .iter()
         .filter(|(predicate, _, _)| matches!(predicate, Predicate::Any(_)))
         .any(|(_, first, count)| {
-            let mut children = *first..*first + *count;
+            let children = *first..*first + *count;
             let branches_are_their_own_reads =
                 partition_key.is_some() && children.clone().all(|child| pins[child]);
-            !branches_are_their_own_reads && children.any(|child| narrows[child])
+            let narrowed = children.clone().any(|child| narrows[child]);
+            if branches_are_their_own_reads {
+                // One read per branch: the narrowed range one branch asks for is covered by
+                // the whole range a branch that constrains the range key nowhere walks, so
+                // the two reads overlap.
+                narrowed && children.clone().any(|child| !constrains[child])
+            } else {
+                narrowed
+            }
         })
 }
 
