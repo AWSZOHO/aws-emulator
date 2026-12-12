@@ -188,20 +188,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A gateway's task is addressed by the gateway id alone (`GetWirelessGatewayTask`
-        // and `DeleteWirelessGatewayTask` take nothing else), so a gateway holds at most
-        // one: asking for a second one while the first is still held is the inconsistent
-        // state this operation models `ConflictException` for.
-        if let Some(existing) = store.wireless_gateway_tasks.get(&input.id) {
-            return Err(CreateWirelessGatewayTaskErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(format!(
-                        "WirelessGateway {} already has a task for \
-                         WirelessGatewayTaskDefinition {}",
-                        input.id, existing.wireless_gateway_task_definition_id
-                    )),
-                    resource_id: Some(input.id.clone()),
-                    resource_type: Some("WirelessGatewayTask".to_string()),
-                },
+        // and `DeleteWirelessGatewayTask` take nothing else), so a gateway runs at most
+        // one: while the task it already has is still ACTIVE, asking for another is bad
+        // input rather than a state the service can take on, and the refusal is worded from
+        // the task in flight — its definition and the status it currently carries, read off
+        // the store — so the caller is told which task is blocking it. A task that has
+        // finished blocks nothing: the gateway is free, and this create replaces it.
+        if let Some(existing) = store
+            .wireless_gateway_tasks
+            .get(&input.id)
+            .filter(|existing| existing.is_active())
+        {
+            return Err(CreateWirelessGatewayTaskErrorModeled::ValidationException(
+                crate::state::existing_active_wireless_gateway_task(
+                    &input.id,
+                    &existing.wireless_gateway_task_definition_id,
+                    &existing.status,
+                ),
             )
             .into());
         }

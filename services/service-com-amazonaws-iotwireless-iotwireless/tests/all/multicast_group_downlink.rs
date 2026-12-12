@@ -8,12 +8,11 @@
 //!
 //! The rule under test, asserted over a SET of inputs rather than one recorded request: a
 //! multicast downlink is transmitted by the addressed group's multicast SESSION, so it is
-//! served only while one is open — from the instant the accepted session was scheduled to
-//! start until that session's `SessionTimeout` has elapsed — recorded on the group under the
-//! `MessageId` the call answers with; outside an open session it is refused on the lifecycle
-//! state the group is in, which is the same state the group's own reader reports, and for an
-//! `Id` the account does not hold it is the service's not-found refusal. A refusal records
-//! nothing.
+//! served only while one is open — from the instant that accepted session opens until its
+//! `SessionTimeout` has elapsed — recorded on the group under the `MessageId` the call answers
+//! with; outside an open session it is refused on the lifecycle state the group is in, which is
+//! the same state the group's own reader reports, and for an `Id` the account does not hold it
+//! is the service's not-found refusal. A refusal records nothing.
 //!
 //! The cases vary the payload across its published length bound, whether the send names a
 //! LoRaWAN port and where in its published range, the session length across its published
@@ -22,11 +21,12 @@
 //! deleted), and how many downlinks one group has carried (none, one, several, past the log's
 //! ceiling).
 //!
-//! The clock is driven rather than waited on: the service accepts a `SessionStartTime` only
-//! at least `MULTICAST_SESSION_MIN_LEAD` ahead, so a case that needs an OPEN session schedules
-//! one the way a client does and then moves the stored start instant back, which is the same
-//! instant the handler compares the clock against. Nothing sleeps and nothing asserts on
-//! elapsed time.
+//! The clock is driven rather than waited on: an accepted start opens its session a fixed span
+//! later, so a case that needs an OPEN session schedules one the way a client does and then
+//! moves the stored opening instant back, which is the same instant the handler compares the
+//! clock against. Nothing sleeps and nothing asserts on elapsed time. The span itself — a
+//! session reaching the open state by the clock alone — is the sibling suite
+//! `multicast_session_opens_after_the_start`.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -70,7 +70,9 @@ const DL_FREQ: i64 = 923_300_000;
 /// AWS's sentence for an operation the addressed multicast group's CURRENT lifecycle state
 /// does not admit, spelled out here — AWS's own spelling of "sate" included — so the suite
 /// pins the wording rather than whatever the service emits.
-fn state_refusal(id: &str, state: &str) -> String {
+///
+/// Shared with the sibling session suites, which refuse the same send on another state.
+pub(crate) fn state_refusal(id: &str, state: &str) -> String {
     format!(
         "operation is not allowed in current sate. ResourceType: MulticastGroup, \
          ResourceId: {id}, state: {state}"
@@ -86,7 +88,14 @@ fn not_found_message(id: &str) -> String {
 }
 
 /// `SendDataToMulticastGroup` over the wire.
-async fn send(router: &MultiServiceRouter, group: &str, body: Value) -> (StatusCode, Value) {
+///
+/// Shared with the sibling session suites, which drive the same send against the state they
+/// bring a group into.
+pub(crate) async fn send(
+    router: &MultiServiceRouter,
+    group: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     call(
         router,
         Method::POST,
@@ -97,7 +106,9 @@ async fn send(router: &MultiServiceRouter, group: &str, body: Value) -> (StatusC
 }
 
 /// `GetMulticastGroup`'s reported `Status`.
-async fn reported_status(router: &MultiServiceRouter, group: &str) -> String {
+///
+/// Shared with the sibling session suites, which read the same lifecycle state.
+pub(crate) async fn reported_status(router: &MultiServiceRouter, group: &str) -> String {
     let (status, fetched) = call(
         router,
         Method::GET,
@@ -141,10 +152,10 @@ async fn schedule(router: &MultiServiceRouter, group: &str, timeout: i64) {
 
 /// Move the session stored on `group` so that it OPENED `elapsed` ago.
 ///
-/// The one step of the lifecycle a client cannot drive: the service accepts a start time only
-/// at least [`MULTICAST_SESSION_MIN_LEAD`] ahead, so the session a case needs OPEN is
-/// scheduled over the wire and then re-based here against the clock the handler reads. No
-/// case waits for the clock.
+/// The one step of the lifecycle a client cannot drive at an instant of its choosing: an
+/// accepted start opens its session a fixed span later, so the session a case needs OPEN (or
+/// already CLOSED) is scheduled over the wire and then re-based here against the clock the
+/// handler reads. No case waits for the clock.
 ///
 /// Shared with the sibling session suites, which need that same one step for the same reason.
 pub(crate) fn opened_ago(engine: &Arc<engine::InMemoryEngine>, group: &str, elapsed: Duration) {
@@ -157,11 +168,17 @@ pub(crate) fn opened_ago(engine: &Arc<engine::InMemoryEngine>, group: &str, elap
         .session
         .as_mut()
         .expect("a scheduled session");
-    session.start_time = SystemTime::now() - elapsed;
+    session.opens_at = SystemTime::now() - elapsed;
 }
 
 /// The downlinks `group` has recorded, oldest first, as `(MessageId, PayloadData, FPort)`.
-fn recorded(engine: &Arc<engine::InMemoryEngine>, group: &str) -> Vec<(String, String, Option<i32>)> {
+///
+/// Shared with the sibling session suites, so a served send is asserted against the record it
+/// left rather than only against its own answer.
+pub(crate) fn recorded(
+    engine: &Arc<engine::InMemoryEngine>,
+    group: &str,
+) -> Vec<(String, String, Option<i32>)> {
     let state = service_state(&**engine).expect("the iotwireless store");
     let store = state.lock();
     store

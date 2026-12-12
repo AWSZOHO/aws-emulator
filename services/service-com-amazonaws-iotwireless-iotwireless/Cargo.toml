@@ -41,6 +41,9 @@ sha2 = { workspace = true }
 # Declares one `mod` per `tests/all/<name>.rs`, so a new suite needs no edit to the
 # integration-test root.
 automod = { workspace = true }
+# `time` only for the integration tests' poll loops, which look again for a clock-owed
+# transition instead of waiting a fixed time; the production build pulls no timer driver.
+tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

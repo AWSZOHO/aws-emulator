@@ -96,7 +96,7 @@ fn opened_ago(engine: &Arc<engine::InMemoryEngine>, group: &str, elapsed: Durati
         .session
         .as_mut()
         .expect("a scheduled session");
-    session.start_time = SystemTime::now() - elapsed;
+    session.opens_at = SystemTime::now() - elapsed;
 }
 
 /// The group's own reader, for the rows where the account holds the group.

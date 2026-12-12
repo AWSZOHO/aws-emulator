@@ -14,9 +14,11 @@
 //! device, and the device is free to join a group again. Releasing a membership does not
 //! unmake the request that created it, so `NumberOfDevicesRequested` counts the devices
 //! whose association with the group was asked for and does not fall when one leaves; it
-//! falls only when the device itself is gone. Removal is idempotent, a membership the
-//! request does not name is left exactly as it stands, and either end of the pair the
-//! store does not hold is a 404 that persists nothing.
+//! falls only when the device itself is gone. A release that names a membership the store does
+//! not hold is refused 404 `ResourceNotFoundException` — a device that never joined, one
+//! already released, or one another group holds — a membership the request does not name is
+//! left exactly as it stands, and either end of the pair the store does not hold is a 404 that
+//! persists nothing.
 //!
 //! The cases vary the device type and its optional technology record, how many devices a
 //! group holds (one, several), which member of a group is removed and in what order, the
@@ -28,7 +30,7 @@
 //! than copied.
 
 use http::{Method, StatusCode};
-use serde_json::json;
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::destination_and_wireless_device_lifecycle::{call, error_code, router};
@@ -51,7 +53,7 @@ async fn disassociate(
     router: &MultiServiceRouter,
     group_id: &str,
     device_id: &str,
-) -> (StatusCode, serde_json::Value) {
+) -> (StatusCode, Value) {
     call(
         router,
         Method::DELETE,
@@ -297,11 +299,12 @@ async fn a_disassociated_device_can_join_another_group() {
     }
 }
 
-/// Releasing a membership is idempotent, and it releases only the membership the request
-/// names: a device that never joined, and a device that belongs to another group, are
-/// both the same empty success with the stored memberships untouched.
+/// Releasing a membership the group does not hold is refused 404, and it releases only the
+/// membership the request names: a device that never joined, a device that belongs to another
+/// group, and a membership a first release already took are all refused with the stored
+/// memberships untouched.
 #[tokio::test]
-async fn removing_a_membership_that_is_not_held_changes_nothing() {
+async fn removing_a_membership_that_is_not_held_is_not_found() {
     let router = router();
     seed_destination(&router, "McIdemDisassocDest").await;
     let held = seed_group(
@@ -315,16 +318,21 @@ async fn removing_a_membership_that_is_not_held_changes_nothing() {
     for (case, body) in device_bodies("McIdemDisassocDest") {
         let device_id = seed_device(&router, body).await;
 
-        // (1) A device in no group at all: nothing to release, for either group, and
-        // nothing was ever requested of either.
+        // (1) A device in no group at all: there is no membership to release, for either
+        // group, and nothing was ever requested of either.
         for group_id in [&held, &other] {
             for attempt in 1..=3 {
-                let (status, answered) = disassociate(&router, group_id, &device_id).await;
-                assert_eq!(
-                    status,
-                    StatusCode::NO_CONTENT,
-                    "case {case:?} unjoined attempt {attempt}: expected 204, got {status} \
-                     {answered}"
+                let answered = assert_not_associated(
+                    &router,
+                    &format!("{case} unjoined attempt {attempt}"),
+                    group_id,
+                    &device_id,
+                )
+                .await;
+                assert!(
+                    answered.get("ResourceId").is_none() && answered.get("ResourceType").is_none(),
+                    "case {case:?} unjoined attempt {attempt}: the refusal names the link, not \
+                     one resource, got {answered}"
                 );
             }
         }
@@ -343,15 +351,15 @@ async fn removing_a_membership_that_is_not_held_changes_nothing() {
         requested += 1;
 
         // (2) A membership the request does not name: releasing the device from the OTHER
-        // group leaves the one it really holds in place.
+        // group is refused and leaves the one it really holds in place.
         for attempt in 1..=3 {
-            let (status, answered) = disassociate(&router, &other, &device_id).await;
-            assert_eq!(
-                status,
-                StatusCode::NO_CONTENT,
-                "case {case:?} other-group attempt {attempt}: expected 204, got {status} \
-                 {answered}"
-            );
+            assert_not_associated(
+                &router,
+                &format!("{case} other-group attempt {attempt}"),
+                &other,
+                &device_id,
+            )
+            .await;
         }
         assert!(
             member_ids(&router, &held, 0).await.contains(&device_id),
@@ -369,14 +377,26 @@ async fn removing_a_membership_that_is_not_held_changes_nothing() {
         );
 
         // (3) Repeating the release of a membership that WAS held: the first call releases
-        // it, every later one is the same success and nothing moves.
+        // it, every later one is refused because there is nothing left to release, and
+        // nothing moves.
         for attempt in 1..=3 {
-            let (status, answered) = disassociate(&router, &held, &device_id).await;
-            assert_eq!(
-                status,
-                StatusCode::NO_CONTENT,
-                "case {case:?} repeat attempt {attempt}: expected 204, got {status} {answered}"
-            );
+            if attempt == 1 {
+                let (status, answered) = disassociate(&router, &held, &device_id).await;
+                assert_eq!(
+                    status,
+                    StatusCode::NO_CONTENT,
+                    "case {case:?}: the held membership must be released, got {status} \
+                     {answered}"
+                );
+            } else {
+                assert_not_associated(
+                    &router,
+                    &format!("{case} repeat attempt {attempt}"),
+                    &held,
+                    &device_id,
+                )
+                .await;
+            }
             assert!(
                 !member_ids(&router, &held, 0).await.contains(&device_id),
                 "case {case:?} repeat attempt {attempt}: the membership must stay released"
@@ -389,6 +409,44 @@ async fn removing_a_membership_that_is_not_held_changes_nothing() {
             );
         }
     }
+}
+
+/// The sentence a release of a membership the store does not hold is refused with. Spelled
+/// out here rather than imported, so a changed sentence fails this suite.
+fn not_associated_message(device_id: &str, group_id: &str) -> String {
+    format!(
+        "Cannot complete the step because wirelessDevice {device_id} is not associated with \
+         multicastGroup {group_id}"
+    )
+}
+
+/// Drive one release that must be refused 404 as a membership the group does not hold, and
+/// answer the refusal body so a caller can assert more about it.
+async fn assert_not_associated(
+    router: &MultiServiceRouter,
+    case: &str,
+    group_id: &str,
+    device_id: &str,
+) -> Value {
+    let (status, answered) = disassociate(router, group_id, device_id).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "case {case:?}: expected 404, got {status} {answered}"
+    );
+    assert_eq!(
+        error_code(&answered),
+        "ResourceNotFoundException",
+        "case {case:?}: expected ResourceNotFoundException, got {answered}"
+    );
+    assert_eq!(
+        answered["Message"],
+        json!(not_associated_message(device_id, group_id)),
+        "case {case:?}: expected {:?}, got {:?}",
+        not_associated_message(device_id, group_id),
+        answered["Message"]
+    );
+    answered
 }
 
 /// The requested count follows the devices the store holds: a device that is deleted was

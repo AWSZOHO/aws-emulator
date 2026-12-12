@@ -16,9 +16,10 @@
 //! * a created task is persisted against its gateway, so `GetWirelessGatewayTask`
 //!   reports back the definition it applies, its `PENDING` status and the instant it was
 //!   created, for every definition shape in the table;
-//! * a gateway holds at most one task (its reader and its delete address a task by the
-//!   gateway id alone), so a second create while one is held is a 409 that leaves the
-//!   held task untouched;
+//! * a gateway runs at most one task (its reader and its delete address a task by the
+//!   gateway id alone), so a second create while the task it has is still active is a 400
+//!   `ValidationException` that leaves the held task untouched — the whole guard, over every
+//!   modelled task status, is the sibling suite `wireless_gateway_task_active_guard`;
 //! * a gateway that holds no task is REPORTED as holding none — every output member of
 //!   the reader is optional — while a gateway the account does not hold is refused;
 //! * each gateway's task is its own record, independent of every other gateway's;
@@ -82,7 +83,7 @@ async fn create_definition(router: &MultiServiceRouter, body: Value) -> (StatusC
     .await
 }
 
-async fn create_task(
+pub(crate) async fn create_task(
     router: &MultiServiceRouter,
     gateway_id: &str,
     body: Value,
@@ -96,7 +97,7 @@ async fn create_task(
     .await
 }
 
-async fn get_task(router: &MultiServiceRouter, gateway_id: &str) -> (StatusCode, Value) {
+pub(crate) async fn get_task(router: &MultiServiceRouter, gateway_id: &str) -> (StatusCode, Value) {
     call(
         router,
         Method::GET,
@@ -106,7 +107,10 @@ async fn get_task(router: &MultiServiceRouter, gateway_id: &str) -> (StatusCode,
     .await
 }
 
-async fn delete_task(router: &MultiServiceRouter, gateway_id: &str) -> (StatusCode, Value) {
+pub(crate) async fn delete_task(
+    router: &MultiServiceRouter,
+    gateway_id: &str,
+) -> (StatusCode, Value) {
     call(
         router,
         Method::DELETE,
@@ -117,7 +121,7 @@ async fn delete_task(router: &MultiServiceRouter, gateway_id: &str) -> (StatusCo
 }
 
 /// Seed one wireless gateway and return the `Id` the create minted.
-async fn seed_gateway(router: &MultiServiceRouter, body: Value) -> String {
+pub(crate) async fn seed_gateway(router: &MultiServiceRouter, body: Value) -> String {
     let (status, created) = create_gateway(router, body).await;
     assert_eq!(
         status,
@@ -131,7 +135,7 @@ async fn seed_gateway(router: &MultiServiceRouter, body: Value) -> String {
 }
 
 /// Seed one task definition and return the `Id` the create minted.
-async fn seed_definition(router: &MultiServiceRouter, body: Value) -> String {
+pub(crate) async fn seed_definition(router: &MultiServiceRouter, body: Value) -> String {
     let (status, created) = create_definition(router, body).await;
     assert_eq!(
         status,
@@ -571,9 +575,10 @@ fn assert_not_found(case: &str, answered: &Value, expected: &Value) {
     }
 }
 
-/// A gateway holds at most ONE task: while a task is held, another create is a 409 that
-/// leaves the held task exactly as it was — whether it names the same definition or a
-/// different one.
+/// A gateway runs at most ONE task: while the task it has is still active, another create is
+/// refused 400 `ValidationException` — worded from the task in flight, its definition and the
+/// status it carries — and leaves the held task exactly as it was, whether the refused create
+/// names the same definition or a different one.
 #[tokio::test]
 async fn a_gateway_holds_at_most_one_task() {
     let router = router();
@@ -631,13 +636,26 @@ async fn a_gateway_holds_at_most_one_task() {
         .await;
         assert_eq!(
             status,
-            StatusCode::CONFLICT,
-            "case {case:?}: expected 409 while a task is held, got {status} {conflict}"
+            StatusCode::BAD_REQUEST,
+            "case {case:?}: expected 400 while an active task is held, got {status} {conflict}"
         );
         assert_eq!(
             error_code(&conflict),
-            "ConflictException",
-            "case {case:?}: expected ConflictException, got {conflict}"
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {conflict}"
+        );
+        // The sentence is read off the task IN FLIGHT: the definition it applies — the first
+        // one, never the one the refused create named — and the status it currently carries.
+        let expected = format!(
+            "There is an existing active task for WirelessGatewayId {gateway_id} with task \
+             definition id {first} and status {}",
+            held["Status"].as_str().unwrap_or_default()
+        );
+        assert_eq!(
+            conflict["Message"],
+            json!(expected),
+            "case {case:?}: expected {expected:?}, got {:?}",
+            conflict["Message"]
         );
 
         let (status, after) = get_task(&router, &gateway_id).await;

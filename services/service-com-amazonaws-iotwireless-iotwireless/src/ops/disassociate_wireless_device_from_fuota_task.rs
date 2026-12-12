@@ -3,7 +3,8 @@
 //! @op DisassociateWirelessDeviceFromFuotaTask
 //! IMPLEMENTED: drops the stored membership that joins one wireless device to the FUOTA
 //! task this call names, so every reader that selects on that membership stops reporting
-//! it. This is the ONLY file to touch for this operation.
+//! it, and refuses a call that names a membership the store does not hold. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -173,13 +174,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // Removing a membership is idempotent: once the device does not belong to the
-        // task this call names there is nothing left to remove, so the same empty
-        // success is reported again. A membership this call does NOT name is left
-        // exactly as it stands, so a device held by another task keeps that task.
-        if device.fuota_task_id.as_deref() == Some(input.id.as_str()) {
-            device.fuota_task_id = None;
+        // The membership is a stored fact on the device, and this call addresses exactly ONE
+        // of them: the one joining the device to the task the path names. A device that task
+        // does not hold — one it never held, one already released, or one another task holds
+        // — leaves nothing to release, so the call is refused on that state rather than
+        // reported as the removal of a membership that was not there; a membership this call
+        // does NOT name is left exactly as it stands, so a device held by another task keeps
+        // that task.
+        if device.fuota_task_id.as_deref() != Some(input.id.as_str()) {
+            return Err(
+                DisassociateWirelessDeviceFromFuotaTaskErrorModeled::ResourceNotFoundException(
+                    crate::state::wireless_device_not_associated_with_fuota_task(
+                        &input.wireless_device_id,
+                        &input.id,
+                    ),
+                )
+                .into(),
+            );
         }
+        device.fuota_task_id = None;
         Ok(DisassociateWirelessDeviceFromFuotaTaskOutput {})
     }
 }

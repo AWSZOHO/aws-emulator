@@ -169,6 +169,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .session_timeout
             .ok_or_else(|| plan_member_absent("SessionTimeout"))?;
 
+        // ONE clock reading for the whole call, so the window the start is gated on and the
+        // instant the accepted session opens at are read off the same instant.
+        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // `Id` is this operation's `@httpLabel`, so it ADDRESSES the group whose session
         // is being scheduled; an id the account does not hold — a group never created, or
@@ -188,14 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // published schedule window, and an instant the platform's own clock type cannot
         // represent is as unschedulable as one outside it, so both are refused in the one
         // sentence the service words for an unschedulable start time.
-        let start_time = ::std::time::SystemTime::try_from(requested_start)
+        let requested_start_time = ::std::time::SystemTime::try_from(requested_start)
             .ok()
-            .filter(|start| {
-                crate::state::multicast_session_start_is_schedulable(
-                    *start,
-                    ::std::time::SystemTime::now(),
-                )
-            })
+            .filter(|start| crate::state::multicast_session_start_is_schedulable(*start, now))
             .ok_or_else(|| {
                 StartMulticastGroupSessionError::from(
                     StartMulticastGroupSessionErrorModeled::ValidationException(
@@ -211,11 +209,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An accepted session is written onto the group: the group's status moves to the
         // one a group with a session waiting carries, and the session's own channel is
         // what the group's reader reports as its `DefaultSessionParameters` for as long as
-        // the session stands.
+        // the session stands. The instant the session OPENS is the one the clock owes this
+        // accepted start — the setup span after it was accepted, which is when the group
+        // leaves the waiting state by itself — while the instant the request asked for is
+        // kept as the caller's own value for the session reader to report back.
         group.schedule_session(crate::state::MulticastSession {
             dl_dr,
             dl_freq,
-            start_time,
+            requested_start_time,
+            opens_at: crate::state::multicast_session_opens_at(now),
             session_timeout,
             ping_slot_period: lorawan.ping_slot_period,
         });

@@ -154,11 +154,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `Id` is this operation's `@httpLabel`, so it ADDRESSES the device being updated: an
         // id the account holds no device under is the modelled 404, worded by the one helper
-        // every device-addressing operation refuses through. Read under the guard and the
-        // guard then dropped, because the thing question below is AWAITED: nothing of this
-        // store is held while it is in flight.
-        if !state.lock().wireless_devices.contains_key(&input.id) {
-            return Err(device_not_found(&input.id));
+        // every device-addressing operation refuses through.
+        //
+        // The thing binding is also SINGLE-VALUED — one `ThingArn`/`ThingName` per device —
+        // and it is released by `DisassociateWirelessDeviceFromThing` rather than overwritten:
+        // a device that already carries a thing is refused the modelled 409 for ANOTHER thing,
+        // so a caller cannot take a device from the thing that holds it without saying so, and
+        // two things cannot both believe they hold it. Asking for the thing the device already
+        // carries is the state the caller asks for, so it is the same success again.
+        //
+        // Both are read under the guard and the guard then dropped, because the thing question
+        // below is AWAITED: nothing of this store is held while it is in flight.
+        {
+            let store = state.lock();
+            let device = store
+                .wireless_devices
+                .get(&input.id)
+                .ok_or_else(|| device_not_found(&input.id))?;
+            if device
+                .thing_arn
+                .as_deref()
+                .is_some_and(|held| held != input.thing_arn)
+            {
+                return Err(AssociateWirelessDeviceWithThingErrorModeled::ConflictException(
+                    crate::state::wireless_device_thing_already_associated(),
+                )
+                .into());
+            }
         }
 
         // The thing is the OTHER end of the association, and it belongs to the AWS IoT
@@ -180,17 +202,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the name that ARN spells, which is what `GetWirelessDevice` reports as
         // `ThingArn`/`ThingName` and what its `ThingName` identifier kind resolves the device
         // by. The device is resolved again, because the store was not held across the
-        // question above: one deleted meanwhile is the same 404.
-        //
-        // A device's thing association is single-valued — one `ThingArn` and one `ThingName`
-        // per device — and this operation UPDATES the device (`Id` is "the ID of the resource
-        // to update"), so associating it with another thing re-points the association, and
-        // asking for the one that already holds is the same success again.
+        // question above: one deleted meanwhile is the same 404, and one BOUND meanwhile is
+        // the same conflict, so the binding stays single-valued however the calls interleave.
         let mut store = state.lock();
         let device = store
             .wireless_devices
             .get_mut(&input.id)
             .ok_or_else(|| device_not_found(&input.id))?;
+        if device
+            .thing_arn
+            .as_deref()
+            .is_some_and(|held| held != input.thing_arn)
+        {
+            return Err(AssociateWirelessDeviceWithThingErrorModeled::ConflictException(
+                crate::state::wireless_device_thing_already_associated(),
+            )
+            .into());
+        }
         device.thing_arn = Some(input.thing_arn.clone());
         device.thing_name = Some(thing_name);
 

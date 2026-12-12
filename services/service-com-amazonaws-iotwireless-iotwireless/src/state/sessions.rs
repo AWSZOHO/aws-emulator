@@ -74,9 +74,9 @@ impl MulticastGroup {
     /// The `MulticastGroupStatus` this group reports at `now`.
     ///
     /// The stored status is what the group's own operations wrote, and the CLOCK owes the
-    /// rest of the lifecycle: a scheduled session opens by itself once its start instant
-    /// arrives, so a group whose session is open reports
-    /// [`MULTICAST_GROUP_STATUS_IN_SESSION`] with nobody having called, and one whose
+    /// rest of the lifecycle: a scheduled session opens by itself once the clock reaches the
+    /// instant it opens at ([`MulticastSession::opens_at`]), so a group whose session is open
+    /// reports [`MULTICAST_GROUP_STATUS_IN_SESSION`] with nobody having called, and one whose
     /// session has since closed reports [`MULTICAST_GROUP_STATUS_PENDING`] — the state a
     /// group with no session open is in, the same one a cancel leaves it in. Derived rather
     /// than stored, so reporting it changes nothing a later caller sees.
@@ -105,10 +105,10 @@ impl MulticastGroup {
     /// than an instant no start ever asked for.
     ///
     /// Every scheduled member is the one the accepted `StartMulticastGroupSession` carried,
-    /// so the read answers from the schedule rather than restating a request: the instant
-    /// the session opens goes back out in the `@timestampFormat("date-time")` form its
-    /// member declares, and `PingSlotPeriod` is reported only where the session carries one,
-    /// because only a class-B session does.
+    /// so the read answers from the schedule rather than restating a request: the instant the
+    /// start asked the session to open at goes back out in the
+    /// `@timestampFormat("date-time")` form its member declares, and `PingSlotPeriod` is
+    /// reported only where the session carries one, because only a class-B session does.
     ///
     /// A slot a cancel CLEARED is the third state, between the two: the group holds no
     /// session to report a schedule of, but the slot the accepted start created is still
@@ -130,7 +130,7 @@ impl MulticastGroup {
                             MULTICAST_SESSION_CLEARED_START_TIME_SECS,
                         )
                     },
-                    |session| ::aws_smithy_types::DateTime::from(session.start_time),
+                    |session| ::aws_smithy_types::DateTime::from(session.requested_start_time),
                 )
             }),
             session_timeout: schedule_slot.then(|| {
@@ -161,16 +161,23 @@ pub const MULTICAST_SESSION_CLEARED_START_TIME_SECS: i64 = 0;
 /// value it may hold.
 pub const MULTICAST_SESSION_CLEARED_TIMEOUT: i32 = 60;
 
-/// The multicast session one group has scheduled: when the downlink session opens, how
-/// long it stays open, and the channel it transmits on.
+/// The multicast session one group has scheduled: the instant the start asked it to open at,
+/// the instant it actually opens, how long it stays open, and the channel it transmits on.
 ///
 /// Every member is a value `StartMulticastGroupSession` requires, so none is optional
-/// here — except `PingSlotPeriod`, which only a class-B session carries.
+/// here — except `PingSlotPeriod`, which only a class-B session carries, and `opens_at`,
+/// which the accepted start settles from the clock ([`multicast_session_opens_at`]).
 #[derive(Debug, Clone)]
 pub struct MulticastSession {
     pub dl_dr: i32,
     pub dl_freq: i32,
-    pub start_time: SystemTime,
+    /// The `SessionStartTime` the accepted start carried — the caller's own value, which is
+    /// what the group's session reader reports back and what nothing here rewrites.
+    pub requested_start_time: SystemTime,
+    /// The instant this session OPENS, which is [`multicast_session_opens_at`] of the instant
+    /// the start was accepted. The group's whole lifecycle is derived from it, so it is also
+    /// the instant the session's `SessionTimeout` is counted from.
+    pub opens_at: SystemTime,
     pub session_timeout: i32,
     pub ping_slot_period: Option<i32>,
 }
@@ -189,24 +196,49 @@ impl MulticastSession {
     /// as closing the moment it opens rather than as a session that never ends.
     #[must_use]
     pub fn end_time(&self) -> SystemTime {
-        self.start_time
+        self.opens_at
             .checked_add(Duration::from_secs(
                 u64::try_from(self.session_timeout).unwrap_or(0),
             ))
-            .unwrap_or(self.start_time)
+            .unwrap_or(self.opens_at)
     }
 
-    /// Whether this session is OPEN at `now`: the clock has reached the instant it was
-    /// scheduled to open at and has not yet reached the instant it closes at.
+    /// Whether this session is OPEN at `now`: the clock has reached the instant the session
+    /// opens at and has not yet reached the instant it closes at.
     #[must_use]
     pub fn is_open(&self, now: SystemTime) -> bool {
-        now >= self.start_time && now < self.end_time()
+        now >= self.opens_at && now < self.end_time()
     }
 }
 
+/// How long after an accepted `StartMulticastGroupSession` the session it scheduled OPENS:
+/// the span the service takes to set that session up with the gateways that will transmit
+/// it, after which the group reports [`MULTICAST_GROUP_STATUS_IN_SESSION`] with nobody
+/// having called again.
+///
+/// RECORDED: a group polled after an accepted start reaches the in-session state while the
+/// `SessionStartTime` that start asked for — which the service accepts only at least
+/// [`MULTICAST_SESSION_MIN_LEAD`] ahead — is still ahead of the clock. So the instant a
+/// session opens at is this span after the start was accepted rather than the instant the
+/// request asked for, and that requested instant stays the caller's value, reported back
+/// unchanged by the group's session reader.
+pub const MULTICAST_SESSION_SETUP_SPAN: Duration = Duration::from_secs(3);
+
+/// The instant a session accepted at `accepted_at` opens: [`MULTICAST_SESSION_SETUP_SPAN`]
+/// later.
+///
+/// Total, so no clock reading can panic here: an instant the platform's clock type cannot
+/// add the span to is read as opening the moment the start was accepted.
+#[must_use]
+pub fn multicast_session_opens_at(accepted_at: SystemTime) -> SystemTime {
+    accepted_at
+        .checked_add(MULTICAST_SESSION_SETUP_SPAN)
+        .unwrap_or(accepted_at)
+}
+
 /// The `MulticastGroupStatus` a group carries while the session scheduled on it is OPEN:
-/// what a group reports from its session's start instant until that session's
-/// `SessionTimeout` has elapsed, which is the state its devices are reachable by a
+/// what a group reports from the instant that session opens ([`multicast_session_opens_at`])
+/// until its `SessionTimeout` has elapsed, which is the state its devices are reachable by a
 /// multicast downlink in.
 ///
 /// `MulticastGroupStatus` is a plain string in the model, like

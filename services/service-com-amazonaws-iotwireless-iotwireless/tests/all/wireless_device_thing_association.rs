@@ -11,11 +11,12 @@
 //! service's own records and the thing against the plane that OWNS thing records, and stores
 //! the pair on the device — so every reader of the device reports the `ThingArn` the request
 //! named and the `ThingName` that ARN spells, and `GetWirelessDevice`'s `ThingName`
-//! identifier kind resolves the device by that name. The association is single-valued, so a
-//! later associate re-points it, and `DisassociateWirelessDeviceFromThing` releases it — both
-//! members at once. A `ThingArn` that names no thing of that plane at all is refused 404
-//! `ResourceNotFoundException`, as is an `Id` the account holds no device under, and a refused
-//! call persists nothing.
+//! identifier kind resolves the device by that name. The binding is single-valued AND
+//! EXCLUSIVE: asking for the thing the device already carries is the same success again, while
+//! naming another thing is refused 409 `ConflictException` until
+//! `DisassociateWirelessDeviceFromThing` releases the one it holds. A `ThingArn` that names no
+//! thing of that plane at all is refused 404 `ResourceNotFoundException`, as is an `Id` the
+//! account holds no device under, and a refused call persists nothing.
 //!
 //! THIS assembly mounts AWS IoT Wireless alone, so nothing here can ANSWER whether the
 //! registry holds a thing — and a question nothing answered refuses nothing, which is why a
@@ -41,6 +42,11 @@ const THING_NOT_FOUND: &str = "ThingName doesn't exist";
 /// The sentence an `Id` the account holds no wireless device under is refused with, spelled
 /// out for the same reason.
 const DEVICE_NOT_FOUND: &str = "WirelessDevice record not found";
+
+/// The sentence an association naming a second thing is refused with, spelled out for the same
+/// reason.
+const THING_ALREADY_ASSOCIATED: &str = "Wireless device already associated with another IoT \
+     thing, please call disassociate before retrying";
 
 /// `ThingName`'s modelled bound in the AWS IoT family (len 1..128), which is what bounds the
 /// name a `ThingArn` can spell.
@@ -317,63 +323,131 @@ async fn an_association_stores_the_thing_its_arn_names() {
     }
 }
 
-/// A device's thing association is single-valued: asking for the one that already holds is
-/// the same success again, and associating the device with another thing re-points it, so the
-/// name it carried no longer resolves it.
+/// A device's thing binding is single-valued and EXCLUSIVE: asking for the one that already
+/// holds is the same success again, naming another thing is refused 409 with the binding left
+/// exactly as it stands, and only an explicit release lets the device be pointed at another
+/// thing.
 #[tokio::test]
-async fn a_later_association_re_points_the_devices_thing() {
+async fn a_second_thing_is_refused_until_the_binding_is_released() {
     let router = router();
     seed_destination(&router, "RepointDest").await;
     let device_id = seed_device(&router, "RepointDest").await;
 
-    // (case, the thing ARN, the name it spells)
+    // (case, the thing ARN, the name it spells, whether the call is served)
     let series = [
         (
             "the first thing",
             "arn:aws:iot:us-west-2:000000000000:thing/repoint-first",
             "repoint-first",
+            true,
         ),
         (
             "the same thing again",
             "arn:aws:iot:us-west-2:000000000000:thing/repoint-first",
             "repoint-first",
+            true,
         ),
         (
             "another thing in another Region",
             "arn:aws:iot:ap-south-1:000000000000:thing/repoint-second",
             "repoint-second",
+            false,
+        ),
+        (
+            "another thing of the same Region",
+            "arn:aws:iot:us-west-2:000000000000:thing/repoint-third",
+            "repoint-third",
+            false,
+        ),
+        (
+            "another thing of another partition",
+            "arn:aws-us-gov:iot:us-gov-west-1:000000000000:thing/repoint-gov",
+            "repoint-gov",
+            false,
         ),
     ];
 
-    let mut previous: Option<&str> = None;
-    for (case, thing_arn, thing_name) in series {
+    let mut held: Option<(&str, &str)> = None;
+    for (case, thing_arn, thing_name, served) in series {
         let (status, answered) = associate(&router, &device_id, thing_arn).await;
-        assert_eq!(
-            status,
-            StatusCode::NO_CONTENT,
-            "case {case:?}: expected 204, got {status} {answered}"
-        );
-
-        let read = device(&router, case, &device_id).await;
-        assert_eq!(
-            (&read["ThingArn"], &read["ThingName"]),
-            (&json!(thing_arn), &json!(thing_name)),
-            "case {case:?}: expected ({thing_arn:?}, {thing_name:?}), got ({:?}, {:?})",
-            read["ThingArn"],
-            read["ThingName"]
-        );
-
-        if let Some(dropped) = previous.filter(|dropped| *dropped != thing_name) {
-            let (status, body) = read_device(&router, "ThingName", dropped).await;
+        if served {
+            assert_eq!(
+                status,
+                StatusCode::NO_CONTENT,
+                "case {case:?}: expected 204, got {status} {answered}"
+            );
+            held = Some((thing_arn, thing_name));
+        } else {
+            assert_eq!(
+                status,
+                StatusCode::CONFLICT,
+                "case {case:?}: expected 409 while the device carries another thing, got \
+                 {status} {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {answered}"
+            );
+            assert_eq!(
+                answered["Message"],
+                json!(THING_ALREADY_ASSOCIATED),
+                "case {case:?}: expected {THING_ALREADY_ASSOCIATED:?}, got {:?}",
+                answered["Message"]
+            );
+            assert!(
+                answered.get("ResourceId").is_none() && answered.get("ResourceType").is_none(),
+                "case {case:?}: the conflict carries neither optional member, got {answered}"
+            );
+            // The refused call left the binding the served one wrote, and the thing it
+            // named resolves no device.
+            let (status, body) = read_device(&router, "ThingName", thing_name).await;
             assert_eq!(
                 status,
                 StatusCode::NOT_FOUND,
-                "case {case:?}: the dropped thing {dropped:?} must resolve no device, got \
+                "case {case:?}: the refused thing {thing_name:?} must resolve no device, got \
                  {status} {body}"
             );
         }
-        previous = Some(thing_name);
+
+        let (expected_arn, expected_name) = held.expect("a served association comes first");
+        let read = device(&router, case, &device_id).await;
+        assert_eq!(
+            (&read["ThingArn"], &read["ThingName"]),
+            (&json!(expected_arn), &json!(expected_name)),
+            "case {case:?}: expected ({expected_arn:?}, {expected_name:?}), got ({:?}, {:?})",
+            read["ThingArn"],
+            read["ThingName"]
+        );
     }
+
+    // Only an explicit release lets the device be pointed at another thing, and then the
+    // name it carried resolves no device.
+    let (status, answered) = disassociate(&router, &device_id).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "releasing the binding expected 204, got {status} {answered}"
+    );
+    let next_arn = "arn:aws:iot:ap-south-1:000000000000:thing/repoint-second";
+    let (status, answered) = associate(&router, &device_id, next_arn).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "a released device must take another thing, got {status} {answered}"
+    );
+    let read = device(&router, "after the release", &device_id).await;
+    assert_eq!(
+        (&read["ThingArn"], &read["ThingName"]),
+        (&json!(next_arn), &json!("repoint-second")),
+        "expected the device to report the thing it was pointed at, got {read}"
+    );
+    let (status, body) = read_device(&router, "ThingName", "repoint-first").await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the dropped thing must resolve no device, got {status} {body}"
+    );
 }
 
 /// The device end of the association is resolved against real state: an `Id` the account

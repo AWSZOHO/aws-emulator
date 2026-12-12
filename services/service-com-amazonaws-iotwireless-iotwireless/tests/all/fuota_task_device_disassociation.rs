@@ -15,10 +15,10 @@
 //! devices the task holds, which member is removed, the page size the list is walked
 //! at, and how many times the removal is repeated.
 //!
-//! The refusals and the idempotence belong to the same rule: both ends are resolved
-//! against real state (an absent task or device is a 404 that persists nothing), and a
-//! membership that is already gone — or that was never there — is the same empty
-//! success again.
+//! The refusals belong to the same rule: both ends are resolved against real state (an
+//! absent task or device is a 404 that persists nothing), and a membership that is already
+//! gone — or that was never there — is refused 404 too, because there is no membership for
+//! the call to release.
 //!
 //! The wire harness is the one the sibling destination/device suite already has:
 //! `tests/all/*.rs` are modules of ONE test target, so `router`, `call` and
@@ -358,10 +358,52 @@ async fn a_disassociated_device_leaves_the_filtered_list() {
     }
 }
 
-/// Removing a membership that is already gone — or that was never written — is the same
-/// empty success again, for every device shape.
+/// The sentence a release of a membership the store does not hold is refused with. Spelled
+/// out here rather than imported, so a changed sentence fails this suite.
+fn not_associated_message(device_id: &str, task_id: &str) -> String {
+    format!(
+        "Cannot complete the step because wirelessDevice {device_id} is not associated with \
+         fuotaTask {task_id}"
+    )
+}
+
+/// Drive one release that must be refused as a membership the task does not hold: 404
+/// `ResourceNotFoundException`, worded around the pair the call named, with neither optional
+/// member set — what did not resolve is the LINK rather than either resource.
+async fn assert_not_associated(
+    router: &MultiServiceRouter,
+    case: &str,
+    task_id: &str,
+    device_id: &str,
+) {
+    let (status, answered) = disassociate(router, task_id, device_id).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "case {case:?}: expected 404, got {status} {answered}"
+    );
+    assert_eq!(
+        error_code(&answered),
+        "ResourceNotFoundException",
+        "case {case:?}: expected ResourceNotFoundException, got {answered}"
+    );
+    assert_eq!(
+        answered["Message"],
+        json!(not_associated_message(device_id, task_id)),
+        "case {case:?}: expected {:?}, got {:?}",
+        not_associated_message(device_id, task_id),
+        answered["Message"]
+    );
+    assert!(
+        answered.get("ResourceId").is_none() && answered.get("ResourceType").is_none(),
+        "case {case:?}: the refusal names the link, not one resource, got {answered}"
+    );
+}
+
+/// Releasing a membership that is already gone — or that was never written — is refused 404:
+/// there is nothing left to release, for every device shape.
 #[tokio::test]
-async fn disassociating_a_device_that_is_not_a_member_is_idempotent() {
+async fn releasing_a_membership_that_is_not_held_is_not_found() {
     let router = router();
     seed_destination(&router, "IdemDisDest").await;
     let task_id = seed_task(&router, "IdemRemoval").await;
@@ -369,7 +411,9 @@ async fn disassociating_a_device_that_is_not_a_member_is_idempotent() {
     for (case, body) in device_bodies("IdemDisDest", "idem") {
         let device_id = seed_device(&router, body).await;
 
-        // (case, how many memberships were written before the removals)
+        // The rows differ along how many memberships were written before the releases: a
+        // device that never joined the task, and one whose single membership the first
+        // release takes.
         for associations in [0_usize, 1] {
             for _ in 0..associations {
                 let (status, answered) = associate(&router, &task_id, &device_id).await;
@@ -380,13 +424,18 @@ async fn disassociating_a_device_that_is_not_a_member_is_idempotent() {
                 );
             }
             for attempt in 1..=3 {
-                let (status, answered) = disassociate(&router, &task_id, &device_id).await;
-                assert_eq!(
-                    status,
-                    StatusCode::NO_CONTENT,
-                    "case {case:?} associations={associations} attempt {attempt}: expected 204, \
-                     got {status} {answered}"
-                );
+                let case = format!("{case} associations={associations} attempt {attempt}");
+                if associations == 1 && attempt == 1 {
+                    let (status, answered) = disassociate(&router, &task_id, &device_id).await;
+                    assert_eq!(
+                        status,
+                        StatusCode::NO_CONTENT,
+                        "case {case:?}: the held membership must be released, got {status} \
+                         {answered}"
+                    );
+                } else {
+                    assert_not_associated(&router, &case, &task_id, &device_id).await;
+                }
             }
             let ids = sorted_ids(&list_for_task(&router, &task_id, 0).await);
             assert!(
@@ -396,13 +445,14 @@ async fn disassociating_a_device_that_is_not_a_member_is_idempotent() {
             );
         }
 
-        // The membership can be written again after it was removed: the removal cleared
-        // state, it did not retire the device.
+        // The membership can be written again after it was released: the release cleared
+        // state, it did not retire the device — and the release of the new membership is
+        // served again, so the refusals above are about the membership and not the device.
         let (status, answered) = associate(&router, &task_id, &device_id).await;
         assert_eq!(
             status,
             StatusCode::NO_CONTENT,
-            "case {case:?}: re-associating after a removal expected 204, got {status} {answered}"
+            "case {case:?}: re-associating after a release expected 204, got {status} {answered}"
         );
         assert!(
             sorted_ids(&list_for_task(&router, &task_id, 0).await).contains(&device_id),
@@ -417,8 +467,8 @@ async fn disassociating_a_device_that_is_not_a_member_is_idempotent() {
     }
 }
 
-/// A call removes only the membership it names: a device held by another task keeps that
-/// task, and so does every other member of it.
+/// A call releases only the membership it names: naming another task is refused, and the
+/// device held by the task it really joined keeps that task, as does every other member of it.
 #[tokio::test]
 async fn disassociating_from_another_task_leaves_the_stored_membership() {
     let router = router();
@@ -440,12 +490,7 @@ async fn disassociating_from_another_task_leaves_the_stored_membership() {
     }
 
     for (case, device_id) in &device_ids {
-        let (status, answered) = disassociate(&router, &other, device_id).await;
-        assert_eq!(
-            status,
-            StatusCode::NO_CONTENT,
-            "case {case:?}: removing an unnamed membership expected 204, got {status} {answered}"
-        );
+        assert_not_associated(&router, case, &other, device_id).await;
         assert!(
             sorted_ids(&list_for_task(&router, &holder, 0).await).contains(device_id),
             "case {case:?}: the device must still be held by the task it joined"

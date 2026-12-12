@@ -4,25 +4,23 @@
 //! it, at each edge of that window.
 //!
 //! The rule under test: **a scheduled multicast session opens by itself once the clock reaches
-//! the instant it was scheduled to start at, so the status a group reports is derived from that
-//! session and the clock at READ time — the waiting state before the start instant, the
-//! in-session state from the start instant until that session's `SessionTimeout` has elapsed,
-//! and the pending state from the close instant on — and a read derives it without writing
-//! anything, so the session the group holds and the status its own operations wrote are exactly
-//! what the next caller sees.**
+//! the instant it opens at, so the status a group reports is derived from that session and the
+//! clock at READ time — the waiting state before that instant, the in-session state from it
+//! until the session's `SessionTimeout` has elapsed, and the pending state from the close
+//! instant on — and a read derives it without writing anything, so the session the group holds
+//! and the status its own operations wrote are exactly what the next caller sees.**
 //!
 //! The rows differ along what the rule generalises over: WHERE the clock stands relative to the
-//! session's window (ahead of its start, exactly at its start, inside it, with its close still
-//! ahead, exactly at its close, well past it) and how LONG the session is (both ends of
+//! session's window (ahead of its opening, exactly at it, inside the window, with its close
+//! still ahead, exactly at its close, well past it) and how LONG the session is (both ends of
 //! `SessionTimeout`'s published range), so the two edges are asserted at each session length
 //! rather than at one.
 //!
-//! The clock is driven rather than waited on: the service accepts a `SessionStartTime` only at
-//! least `MULTICAST_SESSION_MIN_LEAD` ahead, so every row schedules its session the way a
-//! client does and then re-bases the stored start instant against the clock the handler reads.
-//! Nothing sleeps and nothing asserts on elapsed time; every instant a row places is a whole
-//! number of seconds, and the two edge rows place the edge at or behind the clock, so no row
-//! can be decided by how fast the host runs.
+//! The clock is driven rather than waited on: an accepted start opens its session a fixed span
+//! later, so every row schedules its session the way a client does and then re-bases the stored
+//! opening instant against the clock the handler reads. Nothing sleeps and nothing asserts on
+//! elapsed time; every instant a row places is a whole number of seconds, and the two edge rows
+//! place the edge at or behind the clock, so no row can be decided by how fast the host runs.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -83,10 +81,10 @@ fn date_time_string(instant: SystemTime) -> String {
 
 /// Move the session stored on `group` so that it opens at `start`.
 ///
-/// The one step of the lifecycle a client cannot drive: the service accepts a start time only
-/// at least [`MULTICAST_SESSION_MIN_LEAD`] ahead, so a window a row needs placed relative to
-/// the clock is scheduled over the wire and then re-based here, against the very instant the
-/// read compares the clock against.
+/// The one step of the lifecycle a client cannot drive at an instant of its choosing: an
+/// accepted start opens its session a fixed span later, so a window a row needs placed
+/// relative to the clock is scheduled over the wire and then re-based here, against the very
+/// instant the read compares the clock against.
 fn session_opens_at(engine: &Arc<engine::InMemoryEngine>, group: &str, start: SystemTime) {
     let state = service_state(&**engine).expect("the iotwireless store");
     let mut store = state.lock();
@@ -97,7 +95,7 @@ fn session_opens_at(engine: &Arc<engine::InMemoryEngine>, group: &str, start: Sy
         .session
         .as_mut()
         .expect("a scheduled session");
-    session.start_time = start;
+    session.opens_at = start;
 }
 
 /// The status the group's own operations WROTE, and whether it still holds a session — what a
@@ -217,15 +215,15 @@ async fn the_reported_status_follows_the_sessions_window() {
         for row in ROWS {
             let case = format!("{} ({timeout}s session)", row.case);
             let group = seed_group(&router, DL_DR, DL_FREQ).await;
+            let requested_start =
+                whole_second_now() + MULTICAST_SESSION_MIN_LEAD + GENEROUS_MARGIN;
             let (status, body) = start_session(
                 &router,
                 &group,
                 json!({
                     "DlDr": DL_DR,
                     "DlFreq": DL_FREQ,
-                    "SessionStartTime": date_time_string(
-                        whole_second_now() + MULTICAST_SESSION_MIN_LEAD + GENEROUS_MARGIN,
-                    ),
+                    "SessionStartTime": date_time_string(requested_start),
                     "SessionTimeout": timeout,
                 }),
             )
@@ -248,14 +246,15 @@ async fn the_reported_status_follows_the_sessions_window() {
 
             // The session itself is the schedule it was accepted with, wherever the clock
             // stands: the read of the group's status reports a derived value and does not
-            // rewrite the schedule under it.
+            // rewrite the schedule under it, and the start instant it reports is the one the
+            // request asked for rather than the instant the session opened at.
             let session = reported_session(&router, &case, &group).await;
             assert_eq!(
                 session,
                 json!({
                     "DlDr": DL_DR,
                     "DlFreq": DL_FREQ,
-                    "SessionStartTime": date_time_string(opens_at),
+                    "SessionStartTime": date_time_string(requested_start),
                     "SessionTimeout": timeout,
                 }),
                 "case {case:?}: expected the accepted session reported back, got {session}"
@@ -272,15 +271,14 @@ async fn the_reported_status_follows_the_sessions_window() {
 async fn reading_a_group_whose_session_is_open_rewrites_nothing() {
     let (router, engine) = router_with_engine();
     let group = seed_group(&router, DL_DR, DL_FREQ).await;
+    let requested_start = whole_second_now() + MULTICAST_SESSION_MIN_LEAD + GENEROUS_MARGIN;
     let (status, body) = start_session(
         &router,
         &group,
         json!({
             "DlDr": DL_DR,
             "DlFreq": DL_FREQ,
-            "SessionStartTime": date_time_string(
-                whole_second_now() + MULTICAST_SESSION_MIN_LEAD + GENEROUS_MARGIN,
-            ),
+            "SessionStartTime": date_time_string(requested_start),
             "SessionTimeout": SESSION_TIMEOUT_MAX,
         }),
     )
@@ -320,8 +318,8 @@ async fn reading_a_group_whose_session_is_open_rewrites_nothing() {
     let session = reported_session(&router, "after the reads", &group).await;
     assert_eq!(
         session["SessionStartTime"],
-        json!(date_time_string(opens_at)),
-        "expected the open session's own start instant reported, got {session}"
+        json!(date_time_string(requested_start)),
+        "expected the accepted session's own requested start instant reported, got {session}"
     );
     let held = stored(&engine, &group);
     assert_eq!(

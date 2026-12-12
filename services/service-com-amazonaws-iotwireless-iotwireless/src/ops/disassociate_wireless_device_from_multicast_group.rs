@@ -4,7 +4,8 @@
 //! IMPLEMENTED: releases the membership that joins one stored wireless device to the
 //! multicast group named in the path, so every reader of the CURRENT membership — the
 //! group's `NumberOfDevicesInGroup` and `ListWirelessDevices?multicastGroupId=` — stops
-//! reporting it, while the request that created it stays counted. This is the ONLY file
+//! reporting it, while the request that created it stays counted; a call that names a
+//! membership the store does not hold is refused. This is the ONLY file
 //! to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -185,15 +186,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // Removing a membership is idempotent, and it addresses exactly ONE membership:
-        // the device's record is cleared only while it names the group in the path. A
-        // device that holds no membership, or one with another group, is left exactly as
-        // it stands and the same empty success is reported — this operation models no
-        // conflict, and clearing a membership the request does not name would drop the
-        // device out of a group nobody asked about.
-        if device.multicast_group_id.as_deref() == Some(input.id.as_str()) {
-            device.multicast_group_id = None;
+        // The membership is a stored fact on the device, and this call addresses exactly ONE
+        // of them: the one joining the device to the group the path names. A device that
+        // group does not hold — one it never held, one already released, or one another
+        // group holds — leaves nothing to release, so the call is refused on that state
+        // rather than reported as the removal of a membership that was not there; a
+        // membership this call does NOT name is left exactly as it stands, so a device held
+        // by another group keeps that group.
+        if device.multicast_group_id.as_deref() != Some(input.id.as_str()) {
+            return Err(
+                DisassociateWirelessDeviceFromMulticastGroupErrorModeled::ResourceNotFoundException(
+                    crate::state::wireless_device_not_associated_with_multicast_group(
+                        &input.wireless_device_id,
+                        &input.id,
+                    ),
+                )
+                .into(),
+            );
         }
+        device.multicast_group_id = None;
         Ok(DisassociateWirelessDeviceFromMulticastGroupOutput {})
     }
 }

@@ -112,7 +112,7 @@ fn stored_session_start(
         .expect("a stored group")
         .session
         .as_ref()
-        .map(|session| session.start_time)
+        .map(|session| session.requested_start_time)
 }
 
 /// One point of the session lifecycle a cancel can arrive at.

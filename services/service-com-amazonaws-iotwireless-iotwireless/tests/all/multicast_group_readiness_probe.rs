@@ -158,7 +158,7 @@ fn opened_ago(engine: &Arc<engine::InMemoryEngine>, group: &str, elapsed: Durati
         .session
         .as_mut()
         .expect("a scheduled session");
-    session.start_time = SystemTime::now() - elapsed;
+    session.opens_at = SystemTime::now() - elapsed;
 }
 
 /// How many downlinks `group` has on record, and `None` for an id the store does not hold.

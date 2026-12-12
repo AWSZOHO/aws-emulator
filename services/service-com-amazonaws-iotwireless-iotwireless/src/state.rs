@@ -52,6 +52,12 @@ mod downlink_queue;
 /// not admit is refused with. One concern, so the records below hold the group and that
 /// module holds what broadcasting to one is.
 mod multicast_downlink;
+/// The association one wireless resource holds with another: the refusal of a release that
+/// names a membership the store does not hold, and of a second binding where the service
+/// holds only one. One concern, so every operation that guards an association words its
+/// refusal the same way.
+mod associations;
+pub use associations::*;
 pub use downlink_queue::*;
 pub use multicast_downlink::*;
 pub use instants::*;
@@ -1215,6 +1221,46 @@ pub struct WirelessGatewayTask {
 /// the firmware transfer is a physical radio this emulator does not run, so nothing
 /// moves the task off this status: a later value would be progress no engine made.
 pub const WIRELESS_GATEWAY_TASK_STATUS_PENDING: &str = "PENDING";
+
+impl WirelessGatewayTask {
+    /// Whether this task is still ACTIVE: in flight, rather than finished.
+    ///
+    /// A task is finished once it carries one of
+    /// [`WIRELESS_GATEWAY_TASK_TERMINAL_STATUSES`]; every other
+    /// `WirelessGatewayTaskStatus` is a step of the transfer that has not finished yet, so a
+    /// task carrying one still occupies the gateway.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        !WIRELESS_GATEWAY_TASK_TERMINAL_STATUSES.contains(&self.status.as_str())
+    }
+}
+
+/// The `WirelessGatewayTaskStatus` values a FINISHED gateway task carries: the transfer
+/// either ran to the end or gave up, and either way the gateway is free to be given another
+/// task.
+///
+/// The two outcomes of the modelled set `COMPLETED | FAILED | FIRST_RETRY | IN_PROGRESS |
+/// PENDING | SECOND_RETRY` (`smithy_query(query="shape",
+/// shape="WirelessGatewayTaskStatus")`): the other four are steps on the way to one of them.
+pub const WIRELESS_GATEWAY_TASK_TERMINAL_STATUSES: &[&str] = &["COMPLETED", "FAILED"];
+
+/// The `ValidationException` body for a `CreateWirelessGatewayTask` on a gateway that already
+/// has an ACTIVE task: the sentence this service words for that state, naming the gateway the
+/// request addressed and — read off the task already in flight, not off the request — the
+/// task definition it applies and the status it currently carries, so a caller is told which
+/// task is blocking it and how far that task has got.
+pub fn existing_active_wireless_gateway_task(
+    wireless_gateway_id: &str,
+    task_definition_id: &str,
+    status: &str,
+) -> ValidationException {
+    ValidationException {
+        message: Some(format!(
+            "There is an existing active task for WirelessGatewayId {wireless_gateway_id} \
+             with task definition id {task_definition_id} and status {status}"
+        )),
+    }
+}
 
 /// The `ResourceNotFoundException` body for a wireless gateway the account does not
 /// hold.
