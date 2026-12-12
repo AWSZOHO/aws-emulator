@@ -465,6 +465,11 @@ pub async fn absent_allocation_id(
 /// Region, the last by provisioning a range to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpamPoolDefect {
+    /// The value is not a pool id EC2 can read AT ALL, so no pool of any account could be
+    /// held under it: a malformed parameter rather than a resource that is missing, which is
+    /// what makes it the one defect this service words itself out of the two the id can have
+    /// (`crate::state::INVALID_IPAM_POOL_ID_MESSAGE`).
+    Unreadable,
     /// EC2 holds no IPAM pool under the id, carrying the refusal it answered — which is what
     /// names that id to the caller.
     Absent(NetworkRefusal),
@@ -484,6 +489,16 @@ pub enum IpamPoolDefect {
 /// `InvalidIpamPoolId.NotFound` for one no pool carries, `InvalidIpamPoolId.Malformed` for a
 /// value that is not a pool id at all. Both say the same thing about an address source.
 const IPAM_POOL_ID_REFUSAL_PREFIX: &str = "InvalidIpamPoolId";
+
+/// The EC2 error code for a value that is not an IPAM pool id at all — the SYNTAX verdict,
+/// answered before any pool is looked up — as opposed to `InvalidIpamPoolId.NotFound`, which
+/// is the existence one.
+///
+/// The two are not the same answer to a caller: a value outside the id space names no pool
+/// that could ever exist, so it is the request's own parameter to fix
+/// ([`IpamPoolDefect::Unreadable`]), while a well-formed id nothing holds is a pool that may
+/// yet be created ([`IpamPoolDefect::Absent`]).
+const IPAM_POOL_ID_MALFORMED: &str = "InvalidIpamPoolId.Malformed";
 
 /// How EC2 reports an IPAM pool that is bound to no Region at all: "Default is none and means
 /// any locale" (`CreateIpamPoolRequest$Locale`), which a read of such a pool carries under
@@ -546,6 +561,13 @@ pub async fn ipam_pool_defect(
         .and_then(ProvideErrorMetadata::code)
         .unwrap_or_default()
         .to_string();
+    if code == IPAM_POOL_ID_MALFORMED {
+        // EC2 could not read the value as a pool id at all, which is a verdict on the
+        // PARAMETER the request sent rather than on any pool: no pool of any account can be
+        // held under such a value, so there is nothing of EC2's to relay and the refusal is
+        // this service's own sentence for a pool id it cannot use.
+        return Some(IpamPoolDefect::Unreadable);
+    }
     if code.starts_with(IPAM_POOL_ID_REFUSAL_PREFIX) {
         // EC2 worded this refusal around the pool id it would not resolve, so the sentence
         // is carried along with the code: it is what names that id to the caller. When it

@@ -167,6 +167,28 @@ impl QuotedRefusals {
         }
     }
 
+    /// [`Self::over_restoring_elided_values`] for a service whose clause about a COLLECTION
+    /// member quotes that collection too.
+    ///
+    /// Two classes of clause carry a value the framework's own walk did not write from the
+    /// request, and a service whose recordings show both needs both restored out of ONE read
+    /// of it: a value the walk ELIDED (the scalar case
+    /// [`Self::over_restoring_elided_values`] answers) and a collection the walk could only
+    /// SUMMARISE — `<n> items` for a list, `<n> entries` for a map, neither of which any
+    /// caller sent — where AWS quotes the collection itself, rendered the way a list or a map
+    /// renders ([`crate::validation_message::quoting_the_submitted_collection`]). Both
+    /// restorations run over the same collected violations, so a request is still read once
+    /// and every other clause keeps the framework's own text: a collection whose elements the
+    /// shared walk cannot render, or one past the bounds that walk states, keeps the summary.
+    pub fn over_restoring_elided_values_and_collections<S: Operation>(
+        operation: Box<dyn ErasedOperation>,
+    ) -> Self {
+        Self {
+            operation,
+            collect: restoring_elided_values_and_collections::<S>,
+        }
+    }
+
     /// [`Self::over_restoring_elided_values`] for a service whose clause states NO value at a
     /// member the validating walk WITHHELD one for.
     ///
@@ -235,6 +257,29 @@ fn restoring_elided_values<O: Operation>(
         .into_iter()
         .map(|(violation, echo)| {
             crate::validation_message::quoting_the_whole_submitted_value(violation, &echo)
+        })
+        .collect()
+}
+
+/// [`restoring_elided_values`], with the value half of a clause about a COLLECTION member
+/// restored to the collection the request carried
+/// ([`QuotedRefusals::over_restoring_elided_values_and_collections`]).
+///
+/// The same single collecting walk, read through the echo it pairs each violation with, and
+/// the two shared restoring rules applied in turn: a clause whose stored text is the
+/// framework's elision of a value is restored from the echo, and a clause whose stored text
+/// is the framework's size summary of a collection is restored to that collection's own
+/// rendering. A clause that is neither keeps the framework's own text.
+fn restoring_elided_values_and_collections<O: Operation>(
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    crate::validation::refusing_violations_with_echoes::<O>(protocol, req)
+        .into_iter()
+        .map(|(violation, echo)| {
+            let restored =
+                crate::validation_message::quoting_the_whole_submitted_value(violation, &echo);
+            crate::validation_message::quoting_the_submitted_collection(restored, echo)
         })
         .collect()
 }

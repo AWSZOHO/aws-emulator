@@ -163,6 +163,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::request_region(ctx),
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        // And so is the FORM of every `QuicServerId` the request carries: the member's own
+        // documentation fixes its width, so a value of another width names no server id of
+        // any listener and is the request's to fix — the same rule, read in the same place,
+        // that `RegisterTargets` and `DeregisterTargets` apply to the targets they add and
+        // remove ([`crate::state::check_quic_server_ids`]).
+        if let Some(targets) = input.targets.as_deref() {
+            crate::state::check_quic_server_ids(targets)
+                .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        }
         let now = std::time::SystemTime::now();
 
         let mut guard = state.lock();

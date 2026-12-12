@@ -199,6 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
+        // And so is the FORM of every `QuicServerId` the request carries: the member's own
+        // documentation fixes its width, so a value of another width names no server id of
+        // any listener and is the request's to fix rather than a registration to store
+        // ([`crate::state::check_quic_server_ids`], shared with the operations that remove
+        // and report the same targets).
+        crate::state::check_quic_server_ids(&input.targets)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
         // What the group is, read and released before anything is resolved against
         // another service: the store's guard is never held across a call out of this
         // handler.

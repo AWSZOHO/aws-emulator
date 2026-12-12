@@ -158,6 +158,11 @@ pub mod listener_socket;
 
 pub mod management_events;
 
+/// The value a constraint clause of this service quotes: the one the request carried,
+/// rendered in full rather than through the framework's own elision or its summary of a
+/// collection.
+mod quoted_values;
+
 /// Whether the IAM policies in force on the calling principal permit a call addressed to the
 /// target group it names, which every call that WRITES one takes before it reads the store.
 pub mod target_group_authorization;

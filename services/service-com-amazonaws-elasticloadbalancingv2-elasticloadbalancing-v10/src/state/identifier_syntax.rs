@@ -186,6 +186,47 @@ pub fn check_target_forms(
     Ok(addresses)
 }
 
+/// How many characters a QUIC server id is: `TargetDescription$QuicServerId` states the form
+/// — "the `0x` prefix followed by 16 hexadecimal characters" — so the value is the two
+/// prefix characters plus those sixteen, and nothing else is one.
+const QUIC_SERVER_ID_CHARS: usize = 18;
+
+/// The sentence a target whose `QuicServerId` is not a server id of that form is refused
+/// with: the WIDTH the value has to have, which is what the caller corrects.
+///
+/// Recorded behaviour, and entirely fixed text: Elastic Load Balancing states the length it
+/// expected and quotes neither the value the request sent nor the position it sat at.
+pub const QUIC_SERVER_ID_WIDTH_MESSAGE: &str = "The QUIC server ID must be 18 characters";
+
+/// Whether every `QuicServerId` a request carries is written the way a QUIC server id is
+/// written, and — when one is not — the rule it broke.
+///
+/// `TargetDescription$QuicServerId` fixes the form of the value: "the ID consists of the
+/// `0x` prefix followed by 16 hexadecimal characters", which is
+/// [`QUIC_SERVER_ID_CHARS`] characters. A value of any other width is no server id of any
+/// listener — the model's `@length` 1..256 admits it, so nothing ahead of the handler
+/// refuses it — so it is the request that has to be fixed rather than a registration to
+/// carry, which is this service's `ValidationError` under
+/// [`QUIC_SERVER_ID_WIDTH_MESSAGE`].
+///
+/// One reading for every operation that takes a `Targets` list, like the two readings beside
+/// it ([`check_target_ports`], [`check_target_forms`]): the form of the member does not
+/// depend on what is being asked of the target group, so a registration that adds a target
+/// and a deregistration that removes one judge it alike. The whole list is judged before
+/// anything is done with any of it, so a refusal leaves the target group exactly as it was.
+pub fn check_quic_server_ids(
+    targets: &[crate::ops::types::TargetDescription],
+) -> Result<(), String> {
+    for target in targets {
+        if let Some(server_id) = target.quic_server_id.as_deref() {
+            if server_id.chars().count() != QUIC_SERVER_ID_CHARS {
+                return Err(QUIC_SERVER_ID_WIDTH_MESSAGE.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The message a registration naming a value that is no INSTANCE ID is refused with: a
 /// verdict on the instance id the request carried, which is the one thing the caller can
 /// act on.

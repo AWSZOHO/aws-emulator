@@ -374,12 +374,13 @@ pub use role_target_group_access::{
 pub mod identifier_syntax;
 
 pub use identifier_syntax::{
-    arn_format_message, check_arn_format, check_resource_arn, check_target_forms,
-    check_target_group_name, check_target_group_name_as, check_target_id, check_target_ports,
-    invalid_arn_message, invalid_instance_id_message, invalid_instance_targets_message,
-    is_resource_arn, targets_not_in_target_group_vpc_message, ArnKind,
-    INVALID_LAMBDA_FUNCTION_ARN_MESSAGE, PORT_NOT_FOR_LAMBDA_TARGET_MESSAGE,
-    SELECTED_TARGET_GROUP_NAME_SUBJECT, TARGET_GROUP_NAME_SUBJECT,
+    arn_format_message, check_arn_format, check_quic_server_ids, check_resource_arn,
+    check_target_forms, check_target_group_name, check_target_group_name_as, check_target_id,
+    check_target_ports, invalid_arn_message, invalid_instance_id_message,
+    invalid_instance_targets_message, is_resource_arn, targets_not_in_target_group_vpc_message,
+    ArnKind, INVALID_LAMBDA_FUNCTION_ARN_MESSAGE, PORT_NOT_FOR_LAMBDA_TARGET_MESSAGE,
+    QUIC_SERVER_ID_WIDTH_MESSAGE, SELECTED_TARGET_GROUP_NAME_SUBJECT,
+    TARGET_GROUP_NAME_SUBJECT,
 };
 
 /// The rules every operation that writes tags holds a caller's `Tags` list to: the reserved
@@ -2501,18 +2502,23 @@ pub fn security_group_not_found_message(lookup: &network::SecurityGroupLookup) -
 ///
 /// Whether a value names an IPAM pool, which Region that pool allocates in, and whether it
 /// has a range to hand out, is EC2's to say, and the read this service made to ask is the
-/// caller's own: when that read was REFUSED, the fault it ran into is what reaches the caller
-/// — EC2's sentence, which names the value at fault, under the clause an SDK renders around a
-/// failed call ([`network::NetworkRefusal::relayed_message`]), exactly as the refusals for a
-/// subnet and for an Elastic IP allocation state it. A pool EC2 HOLDS, bound to no Region or
-/// with no range provisioned to it, is no fault of EC2's to relay: those refusals are this
-/// service's own sentences — the locale the pool is bound at
+/// caller's own: when that read was REFUSED for a pool it could not find, the fault it ran
+/// into is what reaches the caller — EC2's sentence, which names the value at fault, under
+/// the clause an SDK renders around a failed call
+/// ([`network::NetworkRefusal::relayed_message`]), exactly as the refusals for a
+/// subnet and for an Elastic IP allocation state it. A value EC2 could not read as a pool id
+/// AT ALL is not that: it names no pool of any account, so there is nothing of EC2's to relay
+/// about a resource and the refusal is this service's own verdict on the parameter
+/// ([`INVALID_IPAM_POOL_ID_MESSAGE`]). A pool EC2 HOLDS, bound to no Region or
+/// with no range provisioned to it, is no fault of EC2's to relay either: those refusals are
+/// this service's own sentences — the locale the pool is bound at
 /// ([`IPAM_POOL_LOCALE_MESSAGE`]), and the pool the request asked for and what it lacks.
 ///
 /// The ONE reading of that wording, for every write that records an IPAM pool on a load
 /// balancer.
 pub fn ipam_pool_refusal_message(pool_id: &str, defect: &network::IpamPoolDefect) -> String {
     match defect {
+        network::IpamPoolDefect::Unreadable => INVALID_IPAM_POOL_ID_MESSAGE.to_string(),
         network::IpamPoolDefect::Absent(refusal) => refusal.relayed_message(),
         network::IpamPoolDefect::NoLocale => IPAM_POOL_LOCALE_MESSAGE.to_string(),
         network::IpamPoolDefect::NoProvisionedCidr => {
@@ -2520,6 +2526,16 @@ pub fn ipam_pool_refusal_message(pool_id: &str, defect: &network::IpamPoolDefect
         }
     }
 }
+
+/// The sentence a write naming a value that is no IPAM pool id at all is refused with, in
+/// Elastic Load Balancing's own wording (recorded behaviour).
+///
+/// Fixed text with no variable part: the clause states what the member has to carry and
+/// quotes nothing of the request, so a value of any length or spelling outside the id space
+/// earns the same sentence. It is this service's own refusal rather than the one the service
+/// that owns the id space answered, because what the caller has to fix is the PARAMETER it
+/// sent and not a pool anyone could create.
+pub const INVALID_IPAM_POOL_ID_MESSAGE: &str = "You must provide a valid IPAM pool ID.";
 
 /// The sentence a write naming an IPAM pool that is bound to NO Region is refused with, in
 /// Elastic Load Balancing's own wording (recorded behaviour).
