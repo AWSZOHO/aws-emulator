@@ -43,10 +43,12 @@
 //! Optimizer, and is read from its store through
 //! [`opted_into_compute_optimizer`].
 
+mod account_scope;
 mod commitment;
 mod compute_optimizer;
 mod page_scope;
 
+pub use account_scope::{in_account_scope, ACCOUNT_SCOPE_LINKED, ACCOUNT_SCOPE_PAYER};
 pub use commitment::under_preferred_commitment;
 pub use compute_optimizer::opted_into_compute_optimizer;
 pub use page_scope::ListScope;
@@ -501,6 +503,15 @@ pub struct StoredRecommendation {
     pub currency_code: String,
     /// `Source` value: `ComputeOptimizer` | `CostExplorer`.
     pub source: String,
+    /// The accounts this recommendation's figures were calculated over, as the
+    /// commitment configurations' `accountScope` member reports them:
+    /// [`ACCOUNT_SCOPE_PAYER`] or [`ACCOUNT_SCOPE_LINKED`].
+    ///
+    /// Resolved from the organization role of the account that OWNS the row,
+    /// where every reader is served its rows ([`in_account_scope`]), so the
+    /// scope a detail view reports is the scope the store the read is served
+    /// from records rather than one frozen into the catalog.
+    pub account_scope: String,
     pub last_refresh_timestamp: DateTime,
     pub tags: Vec<(String, String)>,
 }
@@ -556,11 +567,19 @@ impl StoredRecommendation {
     }
 
     pub fn current_resource_details(&self) -> ResourceDetails {
-        resource_details(&self.current_resource_config, &self.current_pricing)
+        resource_details(
+            &self.current_resource_config,
+            &self.current_pricing,
+            &self.account_scope,
+        )
     }
 
     pub fn recommended_resource_details(&self) -> ResourceDetails {
-        resource_details(&self.recommended_resource_config, &self.recommended_pricing)
+        resource_details(
+            &self.recommended_resource_config,
+            &self.recommended_pricing,
+            &self.account_scope,
+        )
     }
 
     /// Whether this recommendation satisfies `filter`: every member the filter
@@ -882,9 +901,14 @@ pub fn percentage_of(part: f64, whole: f64) -> f64 {
     round_cents(part / whole * 100.0)
 }
 
-/// Build the modelled `ResourceDetails` union for one resource configuration and
-/// its price.
-fn resource_details(config: &ResourceConfig, pricing: &Pricing) -> ResourceDetails {
+/// Build the modelled `ResourceDetails` union for one resource configuration,
+/// its price, and the accounts the recommendation it belongs to was calculated
+/// over (`account_scope`, which the commitment configurations report).
+fn resource_details(
+    config: &ResourceConfig,
+    pricing: &Pricing,
+    account_scope: &str,
+) -> ResourceDetails {
     match config {
         ResourceConfig::Ec2Instance { instance_type } => {
             ResourceDetails::ec2Instance(Ec2Instance {
@@ -935,7 +959,7 @@ fn resource_details(config: &ResourceConfig, pricing: &Pricing) -> ResourceDetai
             hourly_commitment,
         } => ResourceDetails::computeSavingsPlans(ComputeSavingsPlans {
             configuration: Some(ComputeSavingsPlansConfiguration {
-                account_scope: Some("Payer".to_string()),
+                account_scope: Some(account_scope.to_string()),
                 term: Some(term.clone()),
                 payment_option: Some(payment_option.clone()),
                 hourly_commitment: Some(hourly_commitment.clone()),
@@ -1474,6 +1498,11 @@ impl ComAmazonawsCostoptimizationhubCostoptimizationhubserviceState {
     /// the term and payment option a commitment-purchase row recommends and so
     /// what that commitment costs and saves ([`under_preferred_commitment`]).
     ///
+    /// Each row's account scope is resolved here too
+    /// ([`Self::commitment_account_scope`], [`in_account_scope`]): it follows
+    /// from the organization role of the account that owns the row, which is a
+    /// fact of this store rather than of the catalog.
+    ///
     /// Written once here so the preferences a reader presents its rows under,
     /// and the narrowing it applies to the rows it selects, cannot be changed
     /// for one reader and left behind in another: which accounts a reader
@@ -1493,6 +1522,10 @@ impl ComAmazonawsCostoptimizationhubCostoptimizationhubserviceState {
                 .visible_recommendations_for(accounts)
                 .into_iter()
                 .map(|row| under_preferred_commitment(row, preferred_commitment.as_ref()))
+                .map(|row| {
+                    let scope = self.commitment_account_scope(&row.account_id);
+                    in_account_scope(row, scope)
+                })
                 .filter(|row| filter.is_none_or(|filter| row.matches_filter(filter)))
                 .collect(),
         }
@@ -1584,6 +1617,14 @@ pub struct OrganizationViewRequired;
 /// these rows.
 fn seed_recommendations() -> Vec<StoredRecommendation> {
     let account_id = caller_account_id().to_string();
+    // Every seeded row belongs to the account the emulator presents, in a store
+    // that records no organization, so that account pays for the spend its
+    // recommendations are about and they are calculated over the payer's scope.
+    // A reader resolves the scope again from the organization the store records
+    // when the read is served ([`in_account_scope`]), so a row that comes to
+    // belong to a member account of an organization another account manages is
+    // reported under that member account's own scope instead.
+    let account_scope = ACCOUNT_SCOPE_PAYER.to_string();
     let now = DateTime::from(std::time::SystemTime::now());
     let east = "us-east-1";
     let west = "us-west-2";
@@ -1618,6 +1659,7 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             cost_calculation_lookback_period_in_days: 30,
             currency_code: CURRENCY_CODE.to_string(),
             source: "ComputeOptimizer".to_string(),
+            account_scope: account_scope.clone(),
             last_refresh_timestamp: now,
             tags: vec![
                 ("environment".to_string(), "production".to_string()),
@@ -1650,6 +1692,7 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             cost_calculation_lookback_period_in_days: 30,
             currency_code: CURRENCY_CODE.to_string(),
             source: "ComputeOptimizer".to_string(),
+            account_scope: account_scope.clone(),
             last_refresh_timestamp: now,
             tags: vec![
                 ("environment".to_string(), "production".to_string()),
@@ -1688,6 +1731,7 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             cost_calculation_lookback_period_in_days: 30,
             currency_code: CURRENCY_CODE.to_string(),
             source: "ComputeOptimizer".to_string(),
+            account_scope: account_scope.clone(),
             last_refresh_timestamp: now,
             tags: vec![("environment".to_string(), "production".to_string())],
         },
@@ -1719,6 +1763,7 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             cost_calculation_lookback_period_in_days: 30,
             currency_code: CURRENCY_CODE.to_string(),
             source: "ComputeOptimizer".to_string(),
+            account_scope: account_scope.clone(),
             last_refresh_timestamp: now,
             tags: vec![("environment".to_string(), "staging".to_string())],
         },
@@ -1772,6 +1817,7 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             cost_calculation_lookback_period_in_days: 60,
             currency_code: CURRENCY_CODE.to_string(),
             source: "CostExplorer".to_string(),
+            account_scope: account_scope.clone(),
             last_refresh_timestamp: now,
             tags: Vec::new(),
         },
@@ -1801,6 +1847,7 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             cost_calculation_lookback_period_in_days: 14,
             currency_code: CURRENCY_CODE.to_string(),
             source: "CostExplorer".to_string(),
+            account_scope: account_scope.clone(),
             last_refresh_timestamp: now,
             tags: vec![("environment".to_string(), "sandbox".to_string())],
         },
@@ -1830,6 +1877,7 @@ fn seed_recommendations() -> Vec<StoredRecommendation> {
             cost_calculation_lookback_period_in_days: 30,
             currency_code: CURRENCY_CODE.to_string(),
             source: "CostExplorer".to_string(),
+            account_scope: account_scope.clone(),
             last_refresh_timestamp: now,
             tags: vec![("team".to_string(), "ledger".to_string())],
         },
