@@ -1562,7 +1562,11 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// execution a caller canceled, or one the step list of which has moved on, is not
     /// moved by what came back. A PAUSED execution keeps its pause — the invocation
     /// already ran, so the step is recorded as what it came to, and the resume is what
-    /// drives the workflow on.
+    /// drives the workflow on. What that resume is owed is REWRITTEN with the step: the
+    /// remainder the pause recorded was the rest of the window the step was being
+    /// performed in, and that step is now finished, so the resume puts the execution
+    /// between steps with [`EXECUTION_START_SPAN`] owed instead of waiting out a window
+    /// nothing is waiting for any more.
     pub fn complete_lambda_step(
         &mut self,
         pending: &PendingLambdaStep,
@@ -1586,8 +1590,14 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         match outcome {
             Ok(()) => {
                 let name = self.mark_step(key, pending.index, STEP_COMPLETED, at, true);
-                if !paused {
-                    if let Some(execution) = self.executions.get_mut(key) {
+                if let Some(execution) = self.executions.get_mut(key) {
+                    if paused {
+                        // The step the pause interrupted is finished, so the resume puts
+                        // the execution between steps rather than back into the wait for
+                        // it.
+                        execution.resumes_to = Some(IN_PROGRESS.to_string());
+                        execution.owed_on_resume = Some(EXECUTION_START_SPAN);
+                    } else {
                         execution.execution_state = IN_PROGRESS.to_string();
                         execution.updated_at = at;
                     }
@@ -1878,6 +1888,11 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             if let Some(execution) = self.executions.get_mut(key) {
                 execution.execution_state = IN_PROGRESS.to_string();
                 execution.updated_at = at;
+                // The decision is what the step was waiting for, so it takes the execution
+                // on itself: nothing is waiting on a resume any more, and the remainder a
+                // pause had recorded for that wait is gone with the step.
+                execution.resumes_to = None;
+                execution.owed_on_resume = None;
             }
             self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, name, comment, None, at);
             self.schedule(key, Some(now + EXECUTION_START_SPAN));
