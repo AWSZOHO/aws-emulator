@@ -51,8 +51,8 @@ use crate::target_dispatch::{cloudwatch, emulator, events, Emulator, DETAIL_TYPE
 /// how long one wait between two looks is. Generous: the deadline is only there so
 /// a counter that never arrives fails an assertion instead of hanging, and nothing
 /// below asserts on how long anything took.
-const READ_BUDGET: Duration = Duration::from_secs(30);
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const READ_BUDGET: Duration = Duration::from_secs(30);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How far back and ahead of now a read's window reaches, in seconds: wide enough
 /// that a just-published datapoint is inside it whichever minute it landed in, and
@@ -61,19 +61,23 @@ const WINDOW_BEFORE_SECS: f64 = 1_200.0;
 const WINDOW_AFTER_SECS: f64 = 300.0;
 
 /// The three counters ONE ingestion API meters its own calls on.
+///
+/// Stated once for the whole test crate, so a suite reading these series names
+/// them the way this one does rather than keeping a second copy that a rename
+/// could leave disagreeing.
 #[derive(Debug, Clone, Copy)]
-struct Metering {
+pub(crate) struct Metering {
     /// The counter of the calls made to that API.
-    calls: &'static str,
+    pub(crate) calls: &'static str,
     /// The counter of the entries those calls carried.
-    entries: &'static str,
+    pub(crate) entries: &'static str,
     /// The counter of the entries it refused.
-    failed: &'static str,
+    pub(crate) failed: &'static str,
 }
 
 /// What `PutEvents` meters its calls on, as the EventBridge monitoring
 /// documentation names the series.
-const PUT_EVENTS: Metering = Metering {
+pub(crate) const PUT_EVENTS: Metering = Metering {
     calls: "PutEventsApproximateCallCount",
     entries: "PutEventsEntriesCount",
     failed: "PutEventsFailedEntriesCount",
@@ -103,7 +107,7 @@ const UNREGISTERED_PARTNER_SOURCE: &str = "aws.partner/example.com/orders";
 
 /// One entry that names an event: the source and detail type the harness
 /// publishes, a `Detail` that is a JSON object, and the bus when the row names one.
-fn published_entry(bus: Option<&str>, nonce: &str) -> Value {
+pub(crate) fn published_entry(bus: Option<&str>, nonce: &str) -> Value {
     let mut entry = json!({
         "Source": SOURCE,
         "DetailType": DETAIL_TYPE,
@@ -126,7 +130,7 @@ fn malformed_detail_entry() -> Value {
 }
 
 /// An entry claiming the reserved source namespace: refused on its own row.
-fn reserved_source_entry() -> Value {
+pub(crate) fn reserved_source_entry() -> Value {
     json!({
         "Source": RESERVED_SOURCE,
         "DetailType": DETAIL_TYPE,
