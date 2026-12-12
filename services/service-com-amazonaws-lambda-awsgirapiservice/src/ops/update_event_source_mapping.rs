@@ -706,6 +706,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .as_ref()
                         .or(record.filter_criteria.as_ref()),
                     &record.arn,
+                    &record.function_arn,
                 )
             })
         {
@@ -940,8 +941,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.filter_criteria =
                 Some(criteria).filter(|stated| !crate::state::criteria_carry_no_filter(stated));
         }
-        if input.kms_key_arn.is_some() {
-            record.kms_key_arn = input.kms_key_arn.clone();
+        if let Some(kms_key_arn) = input.kms_key_arn.clone() {
+            // The key a request states replaces the stored one — and the EMPTY value the
+            // member's own pattern admits
+            // (`smithy_query(query="shape", shape="KMSKeyArn")`:
+            // `^(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()$`) names no key, so it is what STOPS
+            // the encryption of the mapping's filter criteria: the mapping is left with no
+            // customer managed key rather than with the empty string stored as a reference,
+            // and every reader of it reports the member not at all. It is the same reading of
+            // that value every other decision about this member makes
+            // (`crate::state::filter_criteria_key_denial` asks the key service nothing for it).
+            record.kms_key_arn = Some(kms_key_arn).filter(|stated| !stated.is_empty());
         }
         if input.metrics_config.is_some() {
             record.metrics_config = input.metrics_config.clone();
@@ -964,8 +974,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.parallelization_factor.is_some() {
             record.parallelization_factor = input.parallelization_factor;
         }
-        if input.destination_config.is_some() {
-            record.destination_config = input.destination_config.clone();
+        if let Some(destination_config) = input.destination_config.as_ref() {
+            // A destination configuration the request states replaces the stored one, and a
+            // slot stating the EMPTY destination is what REMOVES that destination, so the
+            // mapping is left with the slot and no destination in it rather than with the
+            // empty string stored as an ARN
+            // ([`crate::state::stored_destination_config`]).
+            record.destination_config =
+                Some(crate::state::stored_destination_config(destination_config));
         }
         if input.maximum_record_age_in_seconds.is_some() {
             record.maximum_record_age_in_seconds = input.maximum_record_age_in_seconds;

@@ -251,6 +251,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
+        // And the tag propagation has to SAY WHAT IT PROPAGATES: the explicit mode propagates
+        // "the tags specified in `ExplicitTags`", so a request that asks for it and names no
+        // tags asks for a propagation of nothing and is refused before anything is stored
+        // ([`crate::state::capacity_provider::propagate_tags_without_explicit_tags_refusal`]).
+        if let Some(message) =
+            crate::state::capacity_provider::propagate_tags_without_explicit_tags_refusal(
+                input.propagate_tags.as_ref(),
+            )
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);

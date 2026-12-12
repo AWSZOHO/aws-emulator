@@ -9,7 +9,9 @@
 //! stable order (by `CodeSigningConfigArn`, the identifier the store keys them by), one
 //! page of at most `MaxItems` entries starting after the `Marker` the previous page
 //! answered, carrying a `NextMarker` only while configurations remain; and it changes
-//! nothing a later caller sees.
+//! nothing a later caller sees. A `Marker` is the OPAQUE token the page before it handed
+//! back, so a value this listing never issued names no place in that order and is refused
+//! rather than read as 'past the end'.
 //!
 //! Every row drives real HTTP requests through the router and compares the listing
 //! against `GetCodeSigningConfig`, so a configuration the listing invented rather than
@@ -17,8 +19,9 @@
 //! configurations held (none, one, several), the configuration each one carries (profile
 //! count, policy, description), the page size (each published bound of `MaxItems`, sizes
 //! between, sizes outside the range, and no size at all), and where the page starts (no
-//! marker, a marker naming a configuration, a marker ordered before every configuration,
-//! a marker ordered after every one).
+//! marker, each marker this listing issued, and values it never issued — an ARN of a
+//! configuration it holds, a token of the right alphabet, text of the wrong one and the
+//! empty string).
 
 use std::sync::Arc;
 
@@ -58,6 +61,13 @@ const POLICY_ENFORCE: &str = "Enforce";
 const MAX_ITEMS_MIN: i64 = 1;
 /// See [`MAX_ITEMS_MIN`].
 const MAX_ITEMS_MAX: i64 = 10_000;
+
+/// The sentence this service words a `Marker` it did not issue with for THIS listing: the
+/// fixed text, then the value the request carried
+/// (`service_com_amazonaws_lambda_awsgirapiservice::state::invalid_marker_value_message`).
+fn invalid_marker_sentence(marker: &str) -> String {
+    format!("Invalid marker value: {marker}")
+}
 
 /// What a dispatched request answered.
 struct Answer {
@@ -428,13 +438,15 @@ async fn list_code_signing_configs_pages_over_every_configuration() {
 
             match page.next_marker() {
                 Some(next) => {
-                    // A marker is answered only while configurations remain, and it is
-                    // the key of the last entry this page reported.
-                    assert_eq!(
-                        Some(next.clone()),
-                        arns.last().cloned(),
-                        "case {label:?}: expected the marker to be the last entry of the \
-                         page, got {next:?} after {arns:?}"
+                    // A marker is answered only while configurations remain, and it is an
+                    // opaque token of this listing's own rather than the key of the entry
+                    // it continues after.
+                    assert!(
+                        !next.is_empty()
+                            && next.bytes().all(|byte| byte.is_ascii_hexdigit())
+                            && !arns.contains(&next),
+                        "case {label:?}: expected a minted marker rather than an entry's own \
+                         key, got {next:?} after {arns:?}"
                     );
                     assert!(
                         seen.len() < expected.len(),
@@ -455,48 +467,79 @@ async fn list_code_signing_configs_pages_over_every_configuration() {
     }
 }
 
+/// RULE: one page continues after the `Marker` the page before it handed back — the entry
+/// ordered next after the one that marker names — and a value this listing never ISSUED
+/// names no place in that order at all, so it is refused rather than read as 'past the end'.
+///
+/// The rows for the refusal span the ways a value can fail to be a marker of this listing:
+/// the ARN of a configuration this account really holds (the position itself, which is not
+/// the token), a value of a minted token's own alphabet that was never minted, text of
+/// another alphabet, and the empty string.
 #[tokio::test]
 async fn list_code_signing_configs_starts_the_page_after_the_marker() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let expected = create_all(&router, &create_requests()).await;
 
-    // A marker naming a configuration this account holds: the page starts at the first
-    // configuration ordered after it, so that configuration is not reported twice.
+    // Each page of one: the marker the page hands back continues at the configuration
+    // ordered after the one it reported, so nothing is reported twice and nothing skipped.
+    let mut marker: Option<String> = None;
     for (index, arn) in expected.iter().enumerate() {
-        let page = list_configs(&router, &format!("?Marker={arn}")).await;
-        let remaining: Vec<String> = expected[index + 1..].to_vec();
+        let query = match marker.as_deref() {
+            Some(marker) => format!("?MaxItems=1&Marker={marker}"),
+            None => "?MaxItems=1".to_string(),
+        };
+        let page = list_configs(&router, &query).await;
         assert_eq!(
             (page.status, page.arns()),
-            (200, remaining.clone()),
-            "case marker {arn:?}: expected {remaining:?} after it, got {} {}",
+            (200, vec![arn.clone()]),
+            "case page {index}: expected {arn:?}, got {} {}",
             page.status,
             page.text()
         );
+        marker = page.next_marker();
+        assert_eq!(
+            marker.is_some(),
+            index + 1 < expected.len(),
+            "case page {index}: expected a marker only while configurations remain, got \
+             {marker:?}"
+        );
     }
 
-    // A marker ordered BEFORE every configuration names none of them, and the page still
-    // starts at the first configuration after it: the whole ordered sequence.
-    let before = list_configs(&router, "?Marker=arn:aws:lambda:").await;
-    assert_eq!(
-        (before.status, before.arns()),
-        (200, expected.clone()),
-        "case a marker before every configuration: expected {expected:?}, got {} {}",
-        before.status,
-        before.text()
-    );
-
-    // A marker ordered AFTER every configuration leaves nothing to report, and nothing to
-    // continue after either.
-    let after = list_configs(&router, "?Marker=zzz-past-every-configuration").await;
-    assert_eq!(
-        (after.status, after.arns(), after.next_marker()),
-        (200, Vec::new(), None),
-        "case a marker past every configuration: expected an empty page and no marker, \
-         got {} {}",
-        after.status,
-        after.text()
-    );
+    // A value this listing never issued is refused, whatever it is spelled like.
+    for (case, unissued) in [
+        ("the ARN of a configuration this account holds", expected[0].clone()),
+        ("a token of the right alphabet that was never minted", "deadbeef".to_string()),
+        ("text of another alphabet", "zzz-past-every-configuration".to_string()),
+        ("the empty string", String::new()),
+    ] {
+        let answer = list_configs(&router, &format!("?Marker={unissued}")).await;
+        assert_eq!(
+            answer.status,
+            400,
+            "case {case:?}: expected 400 for a marker this listing never issued, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        let body = answer.json();
+        let message = body
+            .get("Message")
+            .or_else(|| body.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let expected = invalid_marker_sentence(&unissued);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // Nothing of the listing is answered beside the refusal.
+        assert!(
+            answer.json().get("CodeSigningConfigs").is_none(),
+            "case {case:?}: a refused listing must report no configurations, got {}",
+            answer.text()
+        );
+    }
 }
 
 #[tokio::test]
@@ -531,16 +574,22 @@ async fn list_code_signing_configs_refuses_a_page_size_outside_the_modelled_rang
         );
     }
 
-    // Each published bound is served: the minimum answers one configuration and a
-    // marker, the maximum answers all three and none.
+    // Each published bound is served: the minimum answers one configuration and a marker of
+    // this listing's own, the maximum answers all three and none.
     let smallest = list_configs(&router, &format!("?MaxItems={MAX_ITEMS_MIN}")).await;
     assert_eq!(
-        (smallest.status, smallest.arns(), smallest.next_marker()),
-        (200, expected[..1].to_vec(), Some(expected[0].clone())),
-        "case MaxItems at the minimum: expected the first configuration and its marker, \
-         got {} {}",
+        (smallest.status, smallest.arns()),
+        (200, expected[..1].to_vec()),
+        "case MaxItems at the minimum: expected the first configuration, got {} {}",
         smallest.status,
         smallest.text()
+    );
+    let answered = smallest.next_marker();
+    assert!(
+        answered
+            .as_deref()
+            .is_some_and(|marker| !marker.is_empty() && marker != expected[0]),
+        "case MaxItems at the minimum: expected a minted marker, got {answered:?}"
     );
     let largest = list_configs(&router, &format!("?MaxItems={MAX_ITEMS_MAX}")).await;
     assert_eq!(

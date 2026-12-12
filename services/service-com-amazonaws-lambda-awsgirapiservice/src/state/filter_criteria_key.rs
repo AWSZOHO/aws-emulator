@@ -57,6 +57,22 @@ const SERVICE_PRINCIPAL_ZONE: &str = "amazonaws.com";
 /// (`EventSourceMappingConfiguration$FilterCriteria`).
 const FILTER_CRITERIA_KEY_OPERATION: &str = "Decrypt";
 
+/// The ENCRYPTION CONTEXT key Lambda presents for every cryptographic use it makes of a
+/// mapping's filter-criteria key, as the key policy AWS documents for that use is written
+/// against: `kms:EncryptionContext:aws:lambda:FunctionArn`, whose value is the ARN of the
+/// function whose criteria are being sealed or opened.
+///
+/// It is part of the REQUEST this service makes of the key, not of the key or of the caller:
+/// "an encryption context is a collection of non-secret key-value pairs that represent
+/// additional authenticated data", and a key policy may be scoped by the pairs the requester
+/// presents. Lambda seals ONE mapping's criteria under the key as the function those criteria
+/// belong to, so the pair it presents names that function — which is what lets a key policy
+/// confine the use of the key to the one function that needs it, and is why a policy written
+/// that way has to be judged WITH the pair rather than without it (a statement conditioned on
+/// a context key the request declares no value for cannot be decided, and an undecided
+/// statement grants nothing).
+const FILTER_CRITERIA_ENCRYPTION_CONTEXT_KEY: &str = "aws:lambda:FunctionArn";
+
 /// What this service was asking the key service, for the operator-visible line an emulator
 /// with no key service mounted leaves behind
 /// ([`super::kms_key_lookup::mounted_key_store`]).
@@ -129,8 +145,8 @@ pub fn invalid_filter_criteria_key_arn(kms_key_arn: Option<&str>) -> Option<&'st
 }
 
 /// Why the key `kms_key_arn` names does not let this service decrypt the filter criteria of the
-/// mapping `mapping_arn`, or `None` when it does — and for every case the module docs record as
-/// establishing nothing.
+/// mapping `mapping_arn` of the function `function_arn`, or `None` when it does — and for every
+/// case the module docs record as establishing nothing.
 ///
 /// `criteria` are the criteria in force after the call: a mapping whose criteria carry no filter
 /// seals nothing under the key, so there is nothing to decrypt and nothing to ask about — the
@@ -140,9 +156,12 @@ pub fn invalid_filter_criteria_key_arn(kms_key_arn: Option<&str>) -> Option<&'st
 /// The use is one this service makes for its own resource rather than one the configuring caller
 /// asked KMS for, so it is judged FOR this service's own principal acting for the mapping
 /// ([`kms_authorization::Caller::service_principal`], which is what gives a statement scoped by
-/// `aws:SourceArn` or `aws:SourceAccount` its values) and as arriving THROUGH this service
+/// `aws:SourceArn` or `aws:SourceAccount` its values), as arriving THROUGH this service
 /// ([`kms_authorization::RequestedUse::through_service`], which is what a statement scoped by
-/// `kms:ViaService` is written against).
+/// `kms:ViaService` is written against), and WITH the encryption context Lambda presents for
+/// the use ([`FILTER_CRITERIA_ENCRYPTION_CONTEXT_KEY`], which is what a statement scoped by
+/// `kms:EncryptionContext:…` is written against — the form the key policy AWS documents for
+/// this very use takes).
 ///
 /// A READ of the key store: it decides, and writes nothing — in KMS or here.
 #[must_use]
@@ -152,6 +171,7 @@ pub fn filter_criteria_key_denial<Eng: Send + Sync + 'static>(
     kms_key_arn: Option<&str>,
     criteria: Option<&FilterCriteria>,
     mapping_arn: &str,
+    function_arn: &str,
 ) -> Option<&'static str> {
     // `KMSKeyArn`'s own pattern admits the empty string beside a key ARN, and a mapping
     // carrying it is a mapping whose criteria are sealed under no customer managed key: there
@@ -181,6 +201,12 @@ pub fn filter_criteria_key_denial<Eng: Send + Sync + 'static>(
     // The key's own refusal is not relayed as KMS worded it: the DECISION is what KMS answers,
     // and the sentence is this service's own ([`FILTER_CRITERIA_KEY_DENIED_MESSAGE`]), because
     // the caller asked Lambda for a mapping rather than asking KMS for a decrypt.
+    // The pair Lambda presents for the use, which is the function whose criteria are sealed
+    // under the key (see [`FILTER_CRITERIA_ENCRYPTION_CONTEXT_KEY`]).
+    let context = ::std::collections::HashMap::from([(
+        FILTER_CRITERIA_ENCRYPTION_CONTEXT_KEY.to_string(),
+        function_arn.to_string(),
+    )]);
     kms_authorization::authorize_use(
         &caller,
         &store,
@@ -190,10 +216,7 @@ pub fn filter_criteria_key_denial<Eng: Send + Sync + 'static>(
             FILTER_CRITERIA_KEY_OPERATION,
             &via_service,
         ),
-        // Lambda presents no encryption context for a mapping's criteria, so a grant
-        // constrained to one does not permit this use: the authority it carries is not claimed
-        // rather than assumed.
-        None,
+        Some(&context),
         None,
     )
     .err()

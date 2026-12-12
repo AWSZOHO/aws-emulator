@@ -302,6 +302,62 @@ pub fn propagated_tag_key_refusal(propagate_tags: Option<&super::PropagateTags>)
     )
 }
 
+/// The `PropagateTagsMode` that propagates the tags the request states, as the model spells
+/// it (`smithy_query(query="shape", shape="PropagateTagsMode")`: `Explicit` propagates "the
+/// tags specified in `ExplicitTags`", `None` disables propagation).
+pub const PROPAGATE_TAGS_MODE_EXPLICIT: &str = "Explicit";
+
+/// The refusal a request whose tag propagation names the EXPLICIT mode without the tags that
+/// mode propagates gets, or `None` for every propagation configuration that states what it
+/// propagates — and for one that states no mode at all.
+///
+/// `PropagateTags$Mode` is "the tag propagation mode. Set to `Explicit` to propagate the tags
+/// specified in `ExplicitTags` to managed resources", and `ExplicitTags` is "a list of tags to
+/// apply to managed resources when `Mode` is set to `Explicit`"
+/// (`smithy_query(query="shape", shape="PropagateTags")`), so the two members are one setting:
+/// the mode says the provider propagates the tags the request names, and the map is where it
+/// names them. A request that asks for that mode and names no tags — the member left out, or a
+/// map carrying no entry — asks for a propagation of nothing, which is a provider AWS does not
+/// create: it is refused on the request, before anything is stored, so the caller learns its
+/// request was incomplete instead of holding a provider that propagates nothing.
+///
+/// It is answered with the modelled `InvalidParameterValueException` (400) — "one of the
+/// parameters in the request is not valid", which is what an incomplete pair of parameters is —
+/// in the sentence AWS words it with: wholly fixed text that states the member that is empty,
+/// the mode that needs it (spelled as the enum's own value is spelled in it) and what the
+/// caller has to do about it ([`EXPLICIT_TAGS_REQUIRED_MESSAGE`]). It carries nothing of the
+/// request, because what is wrong is only that the map holds no tag.
+#[must_use]
+pub fn propagate_tags_without_explicit_tags_refusal(
+    propagate_tags: Option<&super::PropagateTags>,
+) -> Option<&'static str> {
+    let propagate_tags = propagate_tags?;
+    if propagate_tags.mode.as_deref() != Some(PROPAGATE_TAGS_MODE_EXPLICIT) {
+        return None;
+    }
+    let names_tags = propagate_tags
+        .explicit_tags
+        .as_ref()
+        .is_some_and(|tags| !tags.is_empty());
+    (!names_tags).then_some(EXPLICIT_TAGS_REQUIRED_MESSAGE)
+}
+
+/// How Lambda words the refusal of a tag propagation that asks for the explicit mode and names
+/// no tags to propagate.
+///
+/// Wholly FIXED text — it quotes neither the map nor the mode the request spelled, so a caller
+/// compares it exactly — and it names the member that is empty, the mode that needs it (as the
+/// sentence itself spells that mode) and the one thing that makes the request complete.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.capacity-provider-explicit-mode-without-explicit-tags-rejected` and
+/// `lambda.capacity-provider-explicit-mode-without-tags-rejected`, where
+/// `CreateCapacityProvider` with `PropagateTags.Mode` `Explicit` and no `ExplicitTags` is
+/// answered `400 InvalidParameterValueException` with `message` exactly this.
+pub const EXPLICIT_TAGS_REQUIRED_MESSAGE: &str =
+    "The ExplicitTags list can't be null or empty when PropagateTags mode is set to EXPLICIT. \
+     Specify at least one tag and try again.";
+
 /// Why a request naming an operator role this service cannot manage compute with is
 /// refused.
 ///

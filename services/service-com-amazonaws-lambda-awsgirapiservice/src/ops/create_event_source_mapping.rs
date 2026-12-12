@@ -1061,6 +1061,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.kms_key_arn.as_deref(),
             input.filter_criteria.as_ref(),
             &mapping_arn,
+            &function_arn,
         ) {
             return Err(invalid_parameter(message.to_string()));
         }
@@ -1172,7 +1173,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter_criteria
                 .clone()
                 .filter(|stated| !crate::state::criteria_carry_no_filter(stated)),
-            kms_key_arn: input.kms_key_arn.clone(),
+            // The EMPTY value the member's own pattern admits names no key, so a create that
+            // states it asks for criteria sealed under no customer managed key: the mapping is
+            // stored with none and reports the member not at all — the same reading of that
+            // value the update makes.
+            kms_key_arn: input.kms_key_arn.clone().filter(|stated| !stated.is_empty()),
             metrics_config: input.metrics_config.clone(),
             logging_config: input.logging_config.clone(),
             // A `ScalingConfig` that limits nothing is no scaling configuration, for the
@@ -1184,7 +1189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .scaling_config
                 .clone()
                 .filter(|stated| !crate::state::scaling_config_sets_no_limit(stated)),
-            destination_config: input.destination_config.clone(),
+            // A slot stating the EMPTY destination names no resource, so it is stored as the
+            // slot with no destination in it rather than as an ARN of nothing — the same
+            // reading of that value the update applies
+            // ([`crate::state::stored_destination_config`]).
+            destination_config: input
+                .destination_config
+                .as_ref()
+                .map(crate::state::stored_destination_config),
             // The error-handling options the model scopes to stream sources, each with
             // the default its own member documents: "The default value is -1, which sets
             // the maximum age to infinite", the same for the retries, and "If the

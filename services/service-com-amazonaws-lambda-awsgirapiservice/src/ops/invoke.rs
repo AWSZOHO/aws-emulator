@@ -850,7 +850,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .clone(),
                     layer_zips: crate::state::layer_archives(&resolved_config.layers),
                     layer_arns: crate::state::layer_version_arns(&resolved_config.layers),
-                    payload: payload.clone(),
+                    // The event the DELIVERY hands the handler carries the durable execution
+                    // this invocation started — its ARN and its current checkpoint token —
+                    // under the same rule the synchronous run's event carries them
+                    // (`crate::state::durable_run::durable_handler_event`); an invocation of a
+                    // function configured for nothing durable starts none, and its event is
+                    // the payload the caller sent.
+                    payload: match (
+                        started.durable_execution_arn.as_deref(),
+                        started.checkpoint_token.as_deref(),
+                    ) {
+                        (Some(arn), Some(token)) => {
+                            crate::state::durable_run::durable_handler_event(&payload, arn, token)
+                        }
+                        _ => payload.clone(),
+                    },
                     client_context: client_context.clone(),
                     tenant_id: input.tenant_id.clone(),
                     // The identity the CALLER of this accepting call was vended, which is
@@ -1224,6 +1238,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // The run of a durable execution is handed the execution it is the run OF: the event
+        // carries the execution's ARN and its current checkpoint token, because every durable
+        // operation the handler makes addresses that execution and presents that token, and
+        // neither value is derivable inside the function — the execution is registered by the
+        // invocation that started it (`crate::state::durable_run::durable_handler_event`,
+        // which also states what of the caller's own payload is kept).
+        let invocation = match (
+            started_durable.durable_execution_arn.as_deref(),
+            started_durable.checkpoint_token.as_deref(),
+        ) {
+            (Some(arn), Some(token)) => crate::state::Invocation {
+                payload: crate::state::durable_run::durable_handler_event(
+                    &invocation.payload,
+                    arn,
+                    token,
+                ),
+                ..invocation
+            },
+            _ => invocation,
+        };
+
         // "RequestResponse (default) – Invoke the function synchronously. Keep the
         // connection open until the function returns a response or times out. The API
         // response includes the function response and additional data." So the handler is
@@ -1527,6 +1562,15 @@ fn start_durable_execution(
     match record.start_durable_execution_for_tenant(&name, &resolved, payload, tenant_id, now) {
         crate::state::DurableExecutionStart::Started(arn) => Ok(StartedDurableExecution {
             durable_execution_arn: Some(arn),
+            // The token the execution was minted with, read off the record that holds it: it
+            // is the one a checkpoint of this run has to present
+            // (`crate::state::DurableExecutionRecord::current_checkpoint_token`), and the run
+            // is handed it in its event.
+            checkpoint_token: record
+                .durable_executions
+                .get(&name)
+                .and_then(|execution| execution.current_checkpoint_token())
+                .map(str::to_string),
             execution_name: Some(name),
             deduplicated: false,
         }),
@@ -1539,6 +1583,7 @@ fn start_durable_execution(
                 // No run follows a de-duplicated repeat, so there is no execution for one
                 // to settle: the execution already started is the running one.
                 execution_name: None,
+                checkpoint_token: None,
                 deduplicated: true,
             })
         }
@@ -1589,6 +1634,11 @@ struct StartedDurableExecution {
     /// The NAME of the execution this invocation started, which is the one the run that
     /// follows settles; absent when the invocation started none of its own.
     execution_name: Option<String>,
+    /// The execution's CURRENT checkpoint token, which the run is handed beside the ARN so the
+    /// handler can checkpoint the execution it is the run of
+    /// ([`crate::state::durable_run::durable_handler_event`]); absent when this invocation
+    /// started no execution, and for a repeat that runs nothing.
+    checkpoint_token: Option<String>,
     /// Whether this invocation named an execution the function already held, carrying the
     /// same payload — the repeat the model answers with "the existing execution instead of
     /// creating a duplicate", which therefore performs nothing a second time.

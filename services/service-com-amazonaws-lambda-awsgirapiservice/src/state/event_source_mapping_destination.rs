@@ -134,6 +134,45 @@ pub fn on_success_destination_refusal(
         .map(|_| ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE)
 }
 
+/// The `DestinationConfig` a mapping is left HOLDING for the one a request stated: each slot
+/// as supplied, except that a slot stating the EMPTY destination holds no destination at all.
+///
+/// `OnFailure$Destination` is "the Amazon Resource Name (ARN) of the destination resource",
+/// and the member's own pattern admits the empty string beside an ARN and a Kafka topic
+/// (`smithy_query(query="shape",shape="OnFailure,DestinationArn")`:
+/// `^$|arn:(aws[a-zA-Z-]*)?:([a-zA-Z0-9\-])+:…|^kafka://…`), which is the one value that names
+/// no resource: it is how a caller takes a destination AWAY, exactly as it is for an
+/// asynchronous invocation's destinations ([`super::event_invoke_config::named_destination`],
+/// the one reading of that value this service has) and as an empty scaling configuration is
+/// how one takes a mapping's polling limits away.
+///
+/// So the empty string is not STORED: a mapping that held a failure destination and is updated
+/// with an empty one is left with the slot and no destination in it — which is what every read
+/// of the mapping then reports (`DestinationConfig {OnFailure: {}}`, the same shape a stream
+/// mapping that never named one reports) — rather than with a destination that is no valid ARN
+/// and that nothing resolving it could write to.
+#[must_use]
+pub fn stored_destination_config(destination_config: &DestinationConfig) -> DestinationConfig {
+    DestinationConfig {
+        on_failure: destination_config
+            .on_failure
+            .as_ref()
+            .map(|slot| crate::ops::types::OnFailure {
+                destination: super::event_invoke_config::named_destination(
+                    slot.destination.as_deref(),
+                ),
+            }),
+        on_success: destination_config
+            .on_success
+            .as_ref()
+            .map(|slot| crate::ops::types::OnSuccess {
+                destination: super::event_invoke_config::named_destination(
+                    slot.destination.as_deref(),
+                ),
+            }),
+    }
+}
+
 /// The sentence a request stating a destination for a mapping on an event source that HAS no
 /// destination configuration is refused with (see [`destination_unsupported_for_source`]).
 ///

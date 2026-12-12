@@ -2826,7 +2826,8 @@ pub mod event_source_mapping_destination;
 pub use event_source_mapping_destination::{
     destination_unsupported_for_source, is_supported_mapping_destination,
     kafka_destination_is_a_consumed_topic_message, kafka_destination_topic,
-    on_success_destination_refusal, unsupported_kafka_topic_destination,
+    on_success_destination_refusal, stored_destination_config,
+    unsupported_kafka_topic_destination,
     unsupported_mapping_destination, unwritable_mapping_destination,
     KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE,
     ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE, UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE,

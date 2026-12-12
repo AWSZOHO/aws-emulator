@@ -6,8 +6,10 @@
 //! `GetCodeSigningConfig` reports it, out of
 //! [`crate::state::ComAmazonawsLambdaAwsgirapiserviceState::code_signing_configs`] — the
 //! single slice `CreateCodeSigningConfig` persists into. The store keys a configuration
-//! by its ARN, so the iteration order is a stable order to page through, and the
-//! pagination token is the ARN of the last configuration the previous page reported.
+//! by its ARN, so the iteration order is a stable order to page through, and one page
+//! continues after the `Marker` the page before it handed back — a token this listing
+//! MINTED over that ARN (`crate::state::page_marker`), so a value this listing never issued
+//! names no place in the order and is refused rather than read as 'past the end'.
 //!
 //! This operation only reports: nothing it answers is written anywhere.
 //!
@@ -179,15 +181,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clamp(1, MAX_CODE_SIGNING_CONFIGS_PER_PAGE);
 
         let store = state.lock();
+        // Taken off the store before the records it reports are borrowed: `PageTokenKey` is
+        // `Copy`, so this page's own marker is minted under this store's secret while the
+        // entries are being read.
+        let page_token_key = store.page_token_key;
+        // `Marker` is "the pagination token that's returned by a previous request", so the
+        // only values this listing continues from are the ones it handed back: the position
+        // travels inside a token THIS store minted (see [`crate::state::page_marker`]), and a
+        // value it did not issue names no place in the order at all. It is refused rather than
+        // paged from, because a listing that treated an unissued token as 'past the end' would
+        // answer an EMPTY page and tell a client paginating with a corrupted or foreign token
+        // that this account holds no configuration.
+        //
+        // The refusal is the MODELLED parameter error, not the boundary walk's: `Marker`
+        // carries no modelled constraint for that walk to decide
+        // (`smithy_query(query="operation", operation="ListCodeSigningConfigs")` — `Marker` is
+        // a plain `String` on `httpQuery`, and `InvalidParameterValueException` is the one 400
+        // the operation binds), so what refuses it is this service's own reading of the value,
+        // with the sentence THIS listing words for a marker it did not issue — the one that
+        // QUOTES the value the request carried, which is recorded for this operation and not
+        // derived (`crate::state::invalid_marker_value_message`, which cites the trace:
+        // corpus `simparity-behavioral-aws-v1`,
+        // `lambda.code-signing-config-listing-unissued-marker-rejected`).
+        let start_after = match input.marker.as_deref() {
+            Some(marker) => Some(
+                crate::state::marker_cursor(&page_token_key, marker).ok_or_else(|| {
+                    invalid_parameter(crate::state::invalid_marker_value_message(marker))
+                })?,
+            ),
+            None => None,
+        };
         // The store keys a configuration by its ARN, so its own order is the order the
         // entries are reported and paginated in.
         let entries: Vec<(&String, &crate::state::CodeSigningConfigRecord)> =
             store.code_signing_configs.iter().collect();
 
-        // The marker is the ARN of the last configuration the previous page reported, so
-        // the next page starts at the first configuration ordered after it and no
-        // configuration is ever reported twice.
-        let start = match input.marker.as_deref() {
+        // The marker names the last configuration the previous page reported, so the next page
+        // starts at the first configuration ordered after it and no configuration is ever
+        // reported twice.
+        let start = match start_after.as_deref() {
             Some(marker) => entries
                 .iter()
                 .position(|(arn, _)| arn.as_str() > marker)
@@ -206,12 +238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `GetCodeSigningConfig` reports one configuration with.
             code_signing_configs: Some(page.iter().map(|(_, record)| record.to_wire()).collect()),
             // "The pagination token that's included if more results are available" — so
-            // it is absent on the last page, and it is the ARN of the last configuration
-            // THIS page reported, which is what the next page continues after.
+            // it is absent on the last page, and it carries the ARN of the last
+            // configuration THIS page reported, which is what the next page continues
+            // after, inside a token this store minted.
             next_marker: page
                 .last()
                 .filter(|_| truncated)
-                .map(|(arn, _)| (*arn).clone()),
+                .map(|(arn, _)| crate::state::minted_marker(&page_token_key, arn)),
         })
     }
 }
@@ -223,3 +256,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// therefore both the page size a caller that names no `MaxItems` gets and the ceiling
 /// on the one who does.
 const MAX_CODE_SIGNING_CONFIGS_PER_PAGE: usize = 10_000;
+
+/// The modelled 400 this listing refuses a request it cannot satisfy with.
+fn invalid_parameter(message: String) -> ListCodeSigningConfigsError {
+    ListCodeSigningConfigsErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            r#type: None,
+            message: Some(message),
+        },
+    )
+    .into()
+}

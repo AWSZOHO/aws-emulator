@@ -120,6 +120,17 @@ struct Row {
 }
 
 impl Row {
+    /// The on-failure destination the mapping HOLDS for the one this row states: the
+    /// destination itself, except for the EMPTY value the member's pattern admits, which names
+    /// no resource and is how a caller takes a destination away — so the mapping holds none
+    /// ([`crate::event_source_mapping_destination_removal`] pins that rule over its own
+    /// table).
+    fn held_destination(&self) -> Option<&'static str> {
+        self.on_failure.filter(|stated| !stated.is_empty())
+    }
+}
+
+impl Row {
     /// The members this row's create needs beside its source and its destination: a position
     /// for the sources `StartingPosition` is "Required for", the topic a mapping on a Kafka
     /// cluster consumes, the cluster itself for the row that names no ARN, and the
@@ -367,7 +378,7 @@ async fn a_create_stating_a_destination_for_a_source_without_one_is_refused() {
             let reading = get_mapping(&router, &uuid).await;
             assert_eq!(
                 reported_destination(&reading).as_deref(),
-                row.on_failure,
+                row.held_destination(),
                 "case {case:?}: the stored mapping must report the destination its create \
                  stated, got {}",
                 reading.text()
@@ -435,7 +446,7 @@ async fn an_update_stating_a_destination_for_a_source_without_one_changes_nothin
             );
             assert_eq!(
                 reported_destination(&answer).as_deref(),
-                row.on_failure,
+                row.held_destination(),
                 "case {case:?}: the update must report the destination it stated, got {}",
                 answer.text()
             );

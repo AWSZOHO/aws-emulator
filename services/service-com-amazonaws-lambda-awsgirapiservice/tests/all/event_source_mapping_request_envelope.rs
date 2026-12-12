@@ -327,10 +327,12 @@ async fn a_create_naming_no_kms_key_is_refused() {
                 .string("UUID")
                 .unwrap_or_else(|| panic!("case {case:?}: no UUID in {}", answer.text()));
             // Read back through the implemented reader: the key the create accepted is the one
-            // the mapping holds, exactly as the request stated it — which for the empty value
-            // the member's pattern admits is that empty value.
+            // the mapping holds, exactly as the request stated it — except for the EMPTY value
+            // the member's pattern admits, which names no key at all, so the mapping holds none
+            // and reports the member not at all (the value a later update STOPS the encryption
+            // of the criteria with).
             let reading = get_mapping(&router, &uuid).await;
-            let expected = row.key_arn.as_deref();
+            let expected = row.key_arn.as_deref().filter(|stated| !stated.is_empty());
             assert_eq!(
                 reading.string("KMSKeyArn").as_deref(),
                 expected,

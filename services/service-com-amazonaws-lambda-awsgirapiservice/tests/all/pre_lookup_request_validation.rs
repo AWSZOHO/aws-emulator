@@ -65,6 +65,11 @@ const FUNCTION_ONLY_SENTENCE: &str = "This operation is permitted on Lambda func
 /// The sentence every paginated listing refuses a `Marker` it did not issue with.
 const INVALID_MARKER_SENTENCE: &str = "Invalid marker value from user.";
 
+/// The fixed half of the sentence the listing of CODE-SIGNING CONFIGURATIONS words it with,
+/// which quotes the value the request carried after it
+/// (`service_com_amazonaws_lambda_awsgirapiservice::state::invalid_marker_value_message`).
+const QUOTING_MARKER_SENTENCE: &str = "Invalid marker value: ";
+
 /// The `message` of a wire error, under either casing the JSON envelopes use.
 fn message(answer: &Answer) -> Option<String> {
     answer.string("message").or_else(|| answer.string("Message"))
@@ -303,10 +308,11 @@ async fn an_unqualified_identifier_reaches_the_lookup() {
 /// service words for it.
 ///
 /// One row per kind of order this service pages in — alias names, version labels, minted
-/// page tokens and layer version numbers — crossed with the ways a value can name no place
-/// in that order: the wrong alphabet, the wrong shape, the right shape under another
-/// listing's reading, and the empty string. The last row of each listing is a value that
-/// DOES name a place in its order, which must not be refused.
+/// page tokens, layer version numbers and code-signing configuration ARNs — crossed with the
+/// ways a value can name no place in that order: the wrong alphabet, the wrong shape, the
+/// right shape under another listing's reading, a position of the order itself, and the empty
+/// string. The last row of each listing that HOLDS entries is a value that DOES name a place
+/// in its order, which must not be refused.
 #[tokio::test]
 async fn a_marker_this_service_did_not_issue_is_refused() {
     let (_engine, router) = emulator_holding_a_function().await;
@@ -398,6 +404,33 @@ async fn a_marker_this_service_did_not_issue_is_refused() {
             "7",
             true,
         ),
+        (
+            "ListCodeSigningConfigs",
+            "/2020-04-22/code-signing-configs".to_string(),
+            "not a marker",
+            false,
+        ),
+        (
+            "ListCodeSigningConfigs",
+            "/2020-04-22/code-signing-configs".to_string(),
+            // The right alphabet for a minted token, but no token this store issued.
+            "deadbeef",
+            false,
+        ),
+        (
+            "ListCodeSigningConfigs",
+            "/2020-04-22/code-signing-configs".to_string(),
+            // A configuration ARN is a POSITION in this listing's order and not the token
+            // that names one.
+            "arn:aws:lambda:us-east-1:000000000000:code-signing-config:csc-0123456789abcdef0",
+            false,
+        ),
+        (
+            "ListCodeSigningConfigs",
+            "/2020-04-22/code-signing-configs".to_string(),
+            "",
+            false,
+        ),
     ];
 
     for (operation, uri, marker, names_a_position) in rows {
@@ -432,10 +465,19 @@ async fn a_marker_this_service_did_not_issue_is_refused() {
             answer.error_code()
         );
         let worded = message(&answer);
+        // WHICH sentence a listing words it with is recorded per operation, exactly as the
+        // fault class a refusal names is: the listing of code-signing configurations QUOTES
+        // the value the request carried after the fixed text, where the listings above state
+        // fixed text alone.
+        let expected = if *operation == *"ListCodeSigningConfigs" {
+            format!("{QUOTING_MARKER_SENTENCE}{marker}")
+        } else {
+            INVALID_MARKER_SENTENCE.to_string()
+        };
         assert_eq!(
             worded.as_deref(),
-            Some(INVALID_MARKER_SENTENCE),
-            "case {case:?}: expected {INVALID_MARKER_SENTENCE:?}, got {worded:?}"
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {worded:?}"
         );
     }
 }

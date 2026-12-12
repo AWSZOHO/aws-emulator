@@ -186,6 +186,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
+        // And a propagation this update states has to say WHAT it propagates, under the same
+        // rule the create applies
+        // ([`crate::state::capacity_provider::propagate_tags_without_explicit_tags_refusal`]):
+        // the explicit mode propagates the tags the request names, so one naming none is
+        // refused before the provider is touched.
+        if let Some(message) =
+            crate::state::capacity_provider::propagate_tags_without_explicit_tags_refusal(
+                input.propagate_tags.as_ref(),
+            )
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
 
         // IAM has already decided this call: it is served behind this service's front-door
         // gate (`crate::service::control_plane_authorization`), which judges it against the

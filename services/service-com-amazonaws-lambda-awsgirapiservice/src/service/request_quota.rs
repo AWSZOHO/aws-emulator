@@ -142,6 +142,18 @@ const BODY_QUOTAS: &[BodyQuota] = &[
         named: "CreateEventSourceMapping",
         max_bytes: 5_120,
     },
+    // CreateCodeSigningConfig: 5 KB, the same envelope quota. Recorded behaviour (corpus
+    // `simparity-behavioral-aws-v1`, trace
+    // `lambda.create-code-signing-config-body-at-5120-bytes-and-one-over-rejected`): a body AT
+    // the ceiling is served `201` and a body one byte over it is refused, with no configuration
+    // minted — which is why the ceiling is measured on the BODY and not on the
+    // `AllowedPublishers` list the body is filled with, whose own `@length` the request walk
+    // ahead of the handler already applies.
+    BodyQuota {
+        operation: "CreateCodeSigningConfig",
+        named: "CreateCodeSigningConfig",
+        max_bytes: 5_120,
+    },
     // The operations that carry an ARCHIVE INLINE — a deployment package
     // (`FunctionCode$ZipFile` on a create, `UpdateFunctionCodeRequest$ZipFile` on an update)
     // or a layer archive (`LayerVersionContentInput$ZipFile`) — each have a published

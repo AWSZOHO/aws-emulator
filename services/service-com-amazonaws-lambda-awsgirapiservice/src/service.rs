@@ -743,6 +743,10 @@ fn stated_refusal<O: Operation>(
     // ([`submitted_collections`]).
     let violations =
         submitted_collections::quoting_the_submitted_lists::<O>(protocol, req, violations);
+    // And a clause about a MAP member's own `@length` quotes the map the request carried,
+    // which the walk has no text rendering for and reports its own `<n> entries` summary of
+    // ([`validation::quoting_the_submitted_maps`]).
+    let violations = validation::quoting_the_submitted_maps(req, violations);
     collections.extend(validation::submitted_maps(req, &violations));
     let stated = stated_violations(Some(O::NAME), &violations, &collections)?;
     Some((violations, stated))

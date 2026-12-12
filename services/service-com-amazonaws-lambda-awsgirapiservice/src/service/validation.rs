@@ -337,6 +337,70 @@ pub(crate) fn submitted_maps(
         .collect()
 }
 
+/// `violations` with the value half of every clause about a MAP MEMBER'S OWN `@length`
+/// restored to the map the request carried at that member.
+///
+/// The framework's constraint walk has no text rendering for a map, so it length-checks one
+/// against its own summary of it (`<n> entries`) and the clause it writes quotes that summary;
+/// a service that drops the summary is left with a clause stating the member and the bound
+/// and no value at all (`service_common::validation_message::collection_length_clause`), while
+/// AWS quotes the map the request carried — `{<key>=<value>, …}` — exactly as it quotes the
+/// value of any other refused member. So the map is read back out of the request here, through
+/// the same bounded reader [`submitted_maps`] reads one with, and restored into the clause
+/// through the shared rule for restoring a collection the walk summarised
+/// (`service_common::validation_message::quoting_the_submitted_collection`).
+///
+/// ONLY that one clause is touched: a violation that is not a collection's own `@length`, one
+/// whose stored value is already the caller's own text, and a member the body carries no map
+/// of scalars at keep exactly what the walk wrote. The reads are bounded by the shared
+/// reader's own ceilings (`service_common::submitted_collections`) and the violations by the
+/// walk's (`service_common::validation::MAX_VIOLATIONS`), so neither the work nor the response
+/// is sized by the request.
+pub(crate) fn quoting_the_submitted_maps(
+    req: &::aws_smithy_runtime_api::http::Request,
+    violations: Vec<Violation>,
+) -> Vec<Violation> {
+    let Some(body) = req.body().bytes() else {
+        return violations;
+    };
+    violations
+        .into_iter()
+        .map(|violation| {
+            if !states_a_map_summary(&violation) {
+                return violation;
+            }
+            match rendered_submitted_map(body, &violation.path) {
+                Some(rendered) => {
+                    ::service_common::validation_message::quoting_the_submitted_collection(
+                        violation,
+                        ::service_common::validation::SubmittedEcho::Rendered(rendered),
+                    )
+                }
+                None => violation,
+            }
+        })
+        .collect()
+}
+
+/// Whether `violation` is a `@length` the walk judged over its own summary of a MAP — the one
+/// clause [`quoting_the_submitted_maps`] restores the value of.
+///
+/// Read off the summary the walk stored in place of a value it has no text for, through the
+/// shared reading of that summary (`service_common::validation_message::map_entry_count`): the
+/// violation carries the constraint that was broken and not the kind of shape that broke it,
+/// so that summary is the only signal there is — which is the same reading the shared
+/// restoring rule makes before it touches a clause at all.
+fn states_a_map_summary(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) && violation
+        .value
+        .as_deref()
+        .and_then(::service_common::validation_message::map_entry_count)
+        .is_some()
+}
+
 /// The map the request body `body` carries at the member path `map`, rendered as a clause
 /// quotes one, or `None` when the body carries no map of scalars there.
 fn rendered_submitted_map(body: &[u8], map: &str) -> Option<String> {

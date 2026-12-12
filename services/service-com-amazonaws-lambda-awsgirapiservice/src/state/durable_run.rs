@@ -26,6 +26,61 @@
 
 use super::*;
 
+/// The member the EVENT a durable function's handler is given carries the execution's ARN in:
+/// `DurableExecutionArn`, the name the model gives that value everywhere else it appears (the
+/// member `Invoke` answers it in, and the label every durable-execution operation addresses an
+/// execution by).
+///
+/// A durable invocation's handler is the run OF an execution, and every durable operation it
+/// makes — the checkpoint it records, the heartbeat it sends, the state it reads — addresses
+/// that execution and presents its current checkpoint token. Neither value is derivable inside
+/// the handler: the execution is registered by the invocation that started it, and the token is
+/// minted with it. So the event the handler is handed carries both, which is what lets a handler
+/// written against this programming model checkpoint at all, and hand the pair to a caller that
+/// drives the execution from outside.
+pub const DURABLE_EXECUTION_ARN_MEMBER: &str = "DurableExecutionArn";
+
+/// The member that event carries the execution's current checkpoint token in: `CheckpointToken`,
+/// the name the model gives it on every operation that takes one
+/// (`smithy_query(query="operation", operation="CheckpointDurableExecution")` — a required
+/// member of the checkpoint's own request, and a required query parameter of the state read).
+/// See [`DURABLE_EXECUTION_ARN_MEMBER`].
+pub const CHECKPOINT_TOKEN_MEMBER: &str = "CheckpointToken";
+
+/// The EVENT the handler of a durable invocation is given: the payload the caller sent, with
+/// the execution's ARN and its current checkpoint token added to it.
+///
+/// A payload that is not a JSON OBJECT carries nothing addressable: there is no member position
+/// to state the pair at, so such a payload is handed over exactly as it arrived rather than
+/// wrapped in something the caller did not send. The caller's own members are never replaced
+/// either — a payload that already states one of the two keeps the value it sent, which is what
+/// keeps this from rewriting a handler's own data.
+///
+/// The payload the execution RECORDS is the caller's own (`InputPayload`, "the input payload
+/// that was provided when the execution was started"), so only the event the run is handed
+/// carries the pair.
+#[must_use]
+pub fn durable_handler_event(
+    payload: &[u8],
+    execution_arn: &str,
+    checkpoint_token: &str,
+) -> Vec<u8> {
+    let Ok(::serde_json::Value::Object(mut event)) =
+        ::serde_json::from_slice::<::serde_json::Value>(payload)
+    else {
+        return payload.to_vec();
+    };
+    event
+        .entry(DURABLE_EXECUTION_ARN_MEMBER.to_string())
+        .or_insert_with(|| ::serde_json::Value::String(execution_arn.to_string()));
+    event
+        .entry(CHECKPOINT_TOKEN_MEMBER.to_string())
+        .or_insert_with(|| ::serde_json::Value::String(checkpoint_token.to_string()));
+    ::serde_json::Value::Object(event)
+        .to_string()
+        .into_bytes()
+}
+
 /// The members a runtime's error document carries, which is where the error of a handler
 /// that FAILED is read from: the runtimes report `errorMessage` and `errorType`
 //  (`super::execution`'s own `error_document` writes both).

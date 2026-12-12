@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the shape of the tag keys a capacity provider PROPAGATES.
+//! End-to-end tests for the tags a capacity provider PROPAGATES: the SHAPE of their keys,
+//! HOW MANY of them a request may carry, and the COUPLING between the propagation mode and the
+//! map it propagates.
 //!
 //! The rule under test: `PropagateTags$ExplicitTags` is a `Tags` map, so each of its keys is
 //! judged against the constraints the model declares for a tag key — 1 to 128 characters of
@@ -19,6 +21,19 @@
 //! its first in key order). Every row drives real HTTP requests through the router and reads
 //! the provider back, so an accepted map that was never stored, or a refused one that was,
 //! fails here.
+//!
+//! Two further rules about the same member are pinned here, both of them about the map as a
+//! WHOLE rather than about one key:
+//!
+//! * its `@length` maximum of 40 (`smithy_query(query="shape", shape="PropagateTags")`: the
+//!   member is `@length(min: 0, max: 40)`, "you can specify up to 40 tags"), whose clause
+//!   QUOTES the map the request carried, exactly as a clause about any other refused member
+//!   quotes the value it held
+//!   ([`a_propagated_tag_map_past_its_maximum_is_refused_quoting_the_map`]);
+//! * the coupling with `PropagateTags$Mode`: the `Explicit` mode propagates "the tags
+//!   specified in `ExplicitTags`", so a request asking for it and naming no tags asks for a
+//!   propagation of nothing and is refused `400 InvalidParameterValueException` in AWS's own
+//!   sentence for it ([`the_explicit_mode_has_to_name_the_tags_it_propagates`]).
 
 use std::sync::Arc;
 
@@ -41,14 +56,33 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// A well-formed operator role ARN, satisfying the model's `RoleArn` pattern.
 const OPERATOR_ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-capacity";
 
+/// The sentence Lambda refuses a tag propagation that asks for the explicit mode and names no
+/// tags with: wholly fixed text naming the member that is empty, the mode that needs it and
+/// what makes the request complete
+/// (`service_com_amazonaws_lambda_awsgirapiservice::state::capacity_provider::EXPLICIT_TAGS_REQUIRED_MESSAGE`).
+const EXPLICIT_TAGS_REQUIRED: &str =
+    "The ExplicitTags list can't be null or empty when PropagateTags mode is set to EXPLICIT. \
+     Specify at least one tag and try again.";
+
 /// The refusal class a broken constraint travels in: the request's SHAPE is what is wrong, so
 /// it is answered the way the framework's own constraint walk answers one.
 const VALIDATION: &str = "ValidationException";
+
+/// The modelled 400 an incomplete PAIR of parameters is refused under: "one of the parameters
+/// in the request is not valid" (`smithy_query(query="operation",
+/// operation="CreateCapacityProvider")`, where `InvalidParameterValueException` is
+/// `@httpError(400)`).
+const INVALID_PARAMETER: &str = "InvalidParameterValueException";
 
 /// The `@length` bounds the model declares for a tag key (`smithy_query(query="shape",
 /// shape="Tags,TagKey")`: `@length(min: 1, max: 128)`), which are also the bounds the clause
 /// below lists.
 const TAG_KEY_MAX_LEN: usize = 128;
+
+/// The `@length` maximum the model declares for `PropagateTags$ExplicitTags`
+/// (`smithy_query(query="shape", shape="PropagateTags")`: `@length(min: 0, max: 40)`, which
+/// the member's own documentation states as "you can specify up to 40 tags").
+const EXPLICIT_TAGS_MAX: usize = 40;
 
 /// The value every row's tag entry carries, so the quoted map a refusal states is predictable.
 const TAG_VALUE: &str = "owner";
@@ -193,12 +227,21 @@ fn quoted_map(keys: &[String]) -> String {
 /// A create request body for `provider`, with `tags` as the tag propagation when the row
 /// states one.
 fn create_request(provider: &str, keys: &[String]) -> Value {
-    json!({
+    create_request_propagating(provider, propagate_tags(keys))
+}
+
+/// A create request body for `provider`, with `propagation` as its `PropagateTags` member —
+/// `Value::Null` for a create that states none at all.
+fn create_request_propagating(provider: &str, propagation: Value) -> Value {
+    let mut body = json!({
         "CapacityProviderName": provider,
         "VpcConfig": { "SubnetIds": ["subnet-10000000"], "SecurityGroupIds": [] },
         "PermissionsConfig": { "CapacityProviderOperatorRoleArn": OPERATOR_ROLE },
-        "PropagateTags": propagate_tags(keys),
-    })
+    });
+    if !propagation.is_null() {
+        body["PropagateTags"] = propagation;
+    }
+    body
 }
 
 /// One row: the keys the propagated tag map carries, and whether the modelled key shape
@@ -457,6 +500,347 @@ async fn a_propagated_tag_key_outside_its_modelled_shape_is_refused_by_the_updat
                 propagate_tags(&stored_keys),
                 read.text()
             );
+        }
+    }
+}
+
+/// The clause a map past its `@length` maximum is refused with: the map the request carried,
+/// quoted in key order, and the bound it broke.
+///
+/// The bound is the one the model declares for the member ([`EXPLICIT_TAGS_MAX`]) and the
+/// requirement sentence is the framework's own for a `@length` maximum, so this is the clause
+/// any other member of this model gets for the same broken constraint — with the value half
+/// AWS always writes, which for a map-valued member is the map itself.
+fn explicit_tags_length_clause(quoted_map: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{quoted_map}' at 'propagateTags.explicitTags' \
+         failed to satisfy constraint: Member must have length less than or equal to \
+         {EXPLICIT_TAGS_MAX}"
+    )
+}
+
+/// `count` tag keys for the propagated map, each inside the modelled key shape and ordering
+/// the same way as text and as a number, so the map a clause quotes is predictable.
+fn propagated_keys(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("tag-{index:03}")).collect()
+}
+
+/// RULE: `PropagateTags$ExplicitTags` carries at most the 40 tags the model admits, and a map
+/// past that bound is refused with one clause QUOTING the map the request carried — the value
+/// half every AWS validation clause states — with nothing created or changed.
+///
+/// The rows are the published bound itself, one past it and well past it, on both operations
+/// that accept the member.
+#[tokio::test]
+async fn a_propagated_tag_map_past_its_maximum_is_refused_quoting_the_map() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    // (case, how many tags the map carries, whether the bound admits it)
+    let rows: &[(&str, usize, bool)] = &[
+        ("one tag", 1, true),
+        ("the published maximum", EXPLICIT_TAGS_MAX, true),
+        ("one tag past the maximum", EXPLICIT_TAGS_MAX + 1, false),
+        ("far past the maximum", EXPLICIT_TAGS_MAX * 3, false),
+    ];
+
+    let provider = "propagate-length-target";
+    let stored_keys = propagated_keys(1);
+    let created = call(
+        &router,
+        "POST",
+        CAPACITY_PROVIDERS_URI,
+        &create_request(provider, &stored_keys),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        202,
+        "setup: the create must be accepted, got {} {}",
+        created.status,
+        created.text()
+    );
+
+    for (index, (case, count, admitted)) in rows.iter().enumerate() {
+        let keys = propagated_keys(*count);
+        // The CREATE, under a name of its own so an accepted row cannot collide.
+        let name = format!("propagate-length-{index}");
+        let answered = call(
+            &router,
+            "POST",
+            CAPACITY_PROVIDERS_URI,
+            &create_request(&name, &keys),
+        )
+        .await;
+        // And the UPDATE of a provider that already holds a map inside the bound.
+        let updated = call(
+            &router,
+            "PUT",
+            &format!("{CAPACITY_PROVIDERS_URI}/{provider}"),
+            &json!({ "PropagateTags": propagate_tags(&keys) }),
+        )
+        .await;
+
+        if *admitted {
+            assert_eq!(
+                (answered.status, updated.status),
+                (202, 202),
+                "case {case:?}: a map inside the bound must be accepted by both calls, got \
+                 {} {} and {} {}",
+                answered.status,
+                answered.text(),
+                updated.status,
+                updated.text()
+            );
+            // Put the provider back to the map every refused row is measured against.
+            let restored = call(
+                &router,
+                "PUT",
+                &format!("{CAPACITY_PROVIDERS_URI}/{provider}"),
+                &json!({ "PropagateTags": propagate_tags(&stored_keys) }),
+            )
+            .await;
+            assert_eq!(
+                restored.status,
+                202,
+                "case {case:?}: restoring the stored map must be accepted, got {} {}",
+                restored.status,
+                restored.text()
+            );
+            continue;
+        }
+
+        let expected = explicit_tags_length_clause(&quoted_map(&keys));
+        for (label, refused) in [("the create", &answered), ("the update", &updated)] {
+            assert_eq!(
+                (refused.status, refused.error_code()),
+                (400, VALIDATION.to_string()),
+                "case {case:?}: {label} must be refused 400 {VALIDATION}, got {} {}",
+                refused.status,
+                refused.text()
+            );
+            let reported = refused.message();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: {label} must state {expected:?}, got {reported:?}"
+            );
+        }
+        // Neither refusal wrote anything: no provider under the create's name, and the
+        // update's target keeps the map it held.
+        let read = call(
+            &router,
+            "GET",
+            &format!("{CAPACITY_PROVIDERS_URI}/{name}"),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(
+            read.status,
+            404,
+            "case {case:?}: the refused create must store no provider, got {} {}",
+            read.status,
+            read.text()
+        );
+        let held = call(
+            &router,
+            "GET",
+            &format!("{CAPACITY_PROVIDERS_URI}/{provider}"),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(
+            held.provider()["PropagateTags"].clone(),
+            propagate_tags(&stored_keys),
+            "case {case:?}: the refused update must leave the stored map {}, got {}",
+            propagate_tags(&stored_keys),
+            held.text()
+        );
+    }
+}
+
+/// One row: the `PropagateTags` a request states, and whether the service refuses it.
+struct PropagationRow {
+    case: &'static str,
+    propagation: Value,
+    refused: bool,
+}
+
+fn propagation_rows() -> Vec<PropagationRow> {
+    vec![
+        // The explicit mode WITH the tags it propagates is the configuration the member
+        // documents, and it is served.
+        PropagationRow {
+            case: "the explicit mode naming one tag",
+            propagation: json!({ "Mode": "Explicit", "ExplicitTags": { "Owner": TAG_VALUE } }),
+            refused: false,
+        },
+        PropagationRow {
+            case: "the explicit mode naming several tags",
+            propagation: json!({
+                "Mode": "Explicit",
+                "ExplicitTags": { "Owner": TAG_VALUE, "team": "payments" },
+            }),
+            refused: false,
+        },
+        // The explicit mode with NO tags propagates nothing, which is the request this rule
+        // refuses — in both of its spellings.
+        PropagationRow {
+            case: "the explicit mode with no ExplicitTags member at all",
+            propagation: json!({ "Mode": "Explicit" }),
+            refused: true,
+        },
+        PropagationRow {
+            case: "the explicit mode with an empty ExplicitTags map",
+            propagation: json!({ "Mode": "Explicit", "ExplicitTags": {} }),
+            refused: true,
+        },
+        // Every OTHER propagation configuration states what it does without naming tags, and
+        // none of them is refused: the rule is about the explicit mode alone.
+        PropagationRow {
+            case: "propagation disabled",
+            propagation: json!({ "Mode": "None" }),
+            refused: false,
+        },
+        PropagationRow {
+            case: "propagation disabled with an empty tag map beside it",
+            propagation: json!({ "Mode": "None", "ExplicitTags": {} }),
+            refused: false,
+        },
+        PropagationRow {
+            case: "a configuration stating no mode at all",
+            propagation: json!({ "ExplicitTags": { "Owner": TAG_VALUE } }),
+            refused: false,
+        },
+        PropagationRow {
+            case: "an empty propagation configuration",
+            propagation: json!({}),
+            refused: false,
+        },
+    ]
+}
+
+/// RULE: the `Explicit` tag-propagation mode propagates "the tags specified in
+/// `ExplicitTags`", so a request that asks for that mode and names no tags — the member left
+/// out, or a map carrying no entry — is refused `400 InvalidParameterValueException` in the one
+/// fixed sentence AWS words it with, and nothing is created or changed; every other propagation
+/// configuration is served.
+#[tokio::test]
+async fn the_explicit_mode_has_to_name_the_tags_it_propagates() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    // One provider holding a propagation inside the rule, which every refused update is
+    // measured against.
+    let target = "propagate-mode-target";
+    let stored = json!({ "Mode": "Explicit", "ExplicitTags": { "Owner": TAG_VALUE } });
+    let created = call(
+        &router,
+        "POST",
+        CAPACITY_PROVIDERS_URI,
+        &create_request_propagating(target, stored.clone()),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        202,
+        "setup: the create must be accepted, got {} {}",
+        created.status,
+        created.text()
+    );
+
+    for (index, row) in propagation_rows().into_iter().enumerate() {
+        let case = row.case;
+        let name = format!("propagate-mode-{index}");
+        let answered = call(
+            &router,
+            "POST",
+            CAPACITY_PROVIDERS_URI,
+            &create_request_propagating(&name, row.propagation.clone()),
+        )
+        .await;
+        let updated = call(
+            &router,
+            "PUT",
+            &format!("{CAPACITY_PROVIDERS_URI}/{target}"),
+            &json!({ "PropagateTags": row.propagation.clone() }),
+        )
+        .await;
+
+        match row.refused {
+            false => {
+                assert_eq!(
+                    (answered.status, updated.status),
+                    (202, 202),
+                    "case {case:?}: both calls must be served, got {} {} and {} {}",
+                    answered.status,
+                    answered.text(),
+                    updated.status,
+                    updated.text()
+                );
+                // Put the target back to the propagation every refused row is measured
+                // against.
+                let restored = call(
+                    &router,
+                    "PUT",
+                    &format!("{CAPACITY_PROVIDERS_URI}/{target}"),
+                    &json!({ "PropagateTags": stored.clone() }),
+                )
+                .await;
+                assert_eq!(
+                    restored.status,
+                    202,
+                    "case {case:?}: restoring the stored propagation must be accepted, got {} {}",
+                    restored.status,
+                    restored.text()
+                );
+            }
+            true => {
+                let expected = EXPLICIT_TAGS_REQUIRED;
+                for (label, refused) in [("the create", &answered), ("the update", &updated)] {
+                    assert_eq!(
+                        (refused.status, refused.error_code()),
+                        (400, INVALID_PARAMETER.to_string()),
+                        "case {case:?}: {label} must be refused 400 {INVALID_PARAMETER}, got {} {}",
+                        refused.status,
+                        refused.text()
+                    );
+                    let reported = refused.message();
+                    assert_eq!(
+                        reported, expected,
+                        "case {case:?}: {label} must state {expected:?}, got {reported:?}"
+                    );
+                }
+                // Nothing was created under the create's name, and the update's target keeps
+                // the propagation it held.
+                let read = call(
+                    &router,
+                    "GET",
+                    &format!("{CAPACITY_PROVIDERS_URI}/{name}"),
+                    &Value::Null,
+                )
+                .await;
+                assert_eq!(
+                    read.status,
+                    404,
+                    "case {case:?}: the refused create must store no provider, got {} {}",
+                    read.status,
+                    read.text()
+                );
+                let held = call(
+                    &router,
+                    "GET",
+                    &format!("{CAPACITY_PROVIDERS_URI}/{target}"),
+                    &Value::Null,
+                )
+                .await;
+                assert_eq!(
+                    held.provider()["PropagateTags"].clone(),
+                    stored,
+                    "case {case:?}: the refused update must leave the stored propagation \
+                     {stored}, got {}",
+                    held.text()
+                );
+            }
         }
     }
 }

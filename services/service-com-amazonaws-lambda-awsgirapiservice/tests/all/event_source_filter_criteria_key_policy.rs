@@ -12,7 +12,8 @@
 //! admits it — by either published spelling of the principal, through a wildcard over the KMS
 //! namespace, or under a condition this use satisfies — is accepted; a key that seals nothing,
 //! because the configuration carries no filter to encrypt or names no customer managed key at
-//! all, is never asked about.
+//! all, is never asked about. The EMPTY value the member's pattern admits names no key, so it
+//! is how a caller STOPS the encryption: the mapping then holds no key and keeps its criteria.
 //!
 //! Every row drives real HTTP requests through the production `MultiServiceRouter` with the key
 //! service mounted beside Lambda on ONE engine: each key and each key policy is written through
@@ -25,9 +26,9 @@
 //! (the default policy, a statement naming the Region-less principal, the regional one), HOW it
 //! names the action (the decrypt itself, a namespace wildcard, another action only), whether an
 //! explicit deny stands beside the allow, which CONDITION scopes the allow (the service the use
-//! arrives through, the account the mapping belongs to — each satisfied and each not), whether
-//! there is anything to seal at all, and whether the pair is stated by the create or by an
-//! update over what the mapping already holds.
+//! arrives through, the account the mapping belongs to, the ENCRYPTION CONTEXT Lambda presents
+//! for the use — each satisfied and each not), whether there is anything to seal at all, and
+//! whether the pair is stated by the create or by an update over what the mapping already holds.
 
 use std::sync::Arc;
 
@@ -44,6 +45,23 @@ use crate::event_source_mappings::{
 const REGION: &str = "us-east-1";
 /// See [`REGION`] (`engine::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT: &str = "000000000000";
+
+/// The function every row below creates its mapping on, and the ARN this account holds it
+/// under — which is the value Lambda presents for the encryption-context key below, because the
+/// criteria sealed under the key are that function's.
+const FUNCTION: &str = "esm-criteria-key-fn";
+
+/// The function ARN of [`FUNCTION`], as this emulator mints one for a mapping on the function's
+/// unpublished version (the unqualified ARN).
+fn function_arn() -> String {
+    format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{FUNCTION}")
+}
+
+/// The condition key a key policy scopes a use of the key by the ENCRYPTION CONTEXT the
+/// requester presents with, over the pair Lambda presents for a mapping's filter criteria: the
+/// ARN of the function whose criteria are sealed under the key. This is the form the key policy
+/// AWS documents for encrypting filter criteria is written in.
+const ENCRYPTION_CONTEXT_FUNCTION_ARN: &str = "kms:EncryptionContext:aws:lambda:FunctionArn";
 
 /// Another account's id, for the condition rows that scope an allow to an account this mapping
 /// does not belong to.
@@ -313,6 +331,38 @@ fn key_policy_cases() -> Vec<KeyPolicyCase> {
             )])),
             accepted: false,
         },
+        // The key policy AWS documents for this very use scopes the allow to the ENCRYPTION
+        // CONTEXT Lambda presents, whose one pair names the function whose criteria are sealed
+        // under the key.
+        KeyPolicyCase {
+            name: "the-allow-scoped-to-the-encryption-context-of-this-function",
+            policy: Some(key_policy(vec![service_statement(
+                "LetLambdaDecryptThisFunctionsCriteria",
+                "Allow",
+                &regionless_principal(),
+                &[DECRYPT_ACTION, "kms:GenerateDataKey"],
+                Some(json!({
+                    "StringEquals": { ENCRYPTION_CONTEXT_FUNCTION_ARN: function_arn() },
+                })),
+            )])),
+            accepted: true,
+        },
+        KeyPolicyCase {
+            name: "the-allow-scoped-to-the-encryption-context-of-another-function",
+            policy: Some(key_policy(vec![service_statement(
+                "LetLambdaDecryptAnotherFunctionsCriteria",
+                "Allow",
+                &regionless_principal(),
+                &[DECRYPT_ACTION, "kms:GenerateDataKey"],
+                Some(json!({
+                    "StringEquals": {
+                        ENCRYPTION_CONTEXT_FUNCTION_ARN:
+                            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:some-other-fn"),
+                    },
+                })),
+            )])),
+            accepted: false,
+        },
     ]
 }
 
@@ -320,7 +370,7 @@ fn key_policy_cases() -> Vec<KeyPolicyCase> {
 async fn a_create_is_held_to_what_the_filter_criteria_key_policy_admits() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_with_key_service(&engine);
-    let function = "esm-criteria-key-fn";
+    let function = FUNCTION;
     create_function(&router, function).await;
 
     for (index, case) in key_policy_cases().into_iter().enumerate() {
@@ -604,8 +654,32 @@ async fn an_update_is_held_to_the_key_and_criteria_in_force_after_it() {
             fetched.string("KMSKeyArn"),
             fetched.json().get("FilterCriteria").cloned()
         ),
-        (Some(granting), Some(criteria())),
+        (Some(granting.clone()), Some(criteria())),
         "case \"newly-sealed\": the accepted update must be what a later caller reads, got {}",
+        fetched.text()
+    );
+
+    // Row 3: `KMSKeyArn`'s own pattern admits the EMPTY value, which names no key, so an update
+    // stating it is what STOPS the encryption of the mapping's criteria: it is accepted, the
+    // mapping holds no key afterwards and keeps the criteria it had — and nothing is asked of
+    // any key policy, because nothing is sealed under a key any more.
+    await_mapping_state(&router, "unsealed", &plain_uuid, STATE_ENABLED).await;
+    let unsealed = update_mapping(&router, &plain_uuid, &json!({ "KMSKeyArn": "" })).await;
+    assert_eq!(
+        unsealed.status,
+        202,
+        "case \"unsealed\": an update stating the empty key must be accepted, got {} {}",
+        unsealed.status,
+        unsealed.text()
+    );
+    let fetched = get_mapping(&router, &plain_uuid).await;
+    assert_eq!(
+        (
+            fetched.json().get("KMSKeyArn").cloned(),
+            fetched.json().get("FilterCriteria").cloned()
+        ),
+        (None, Some(criteria())),
+        "case \"unsealed\": the mapping must hold no key and keep its criteria, got {}",
         fetched.text()
     );
 }

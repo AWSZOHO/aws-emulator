@@ -182,19 +182,21 @@ pub const INVALID_MARKER_MESSAGE: &str = "Invalid marker value from user.";
 /// `400 InvalidParameterValueException` with `message` exactly this.
 pub const INVALID_PAGINATION_KEY_MESSAGE: &str = "Invalid pagination key.";
 
-/// What `ListFunctions` refuses a `Marker` it did not issue with.
+/// What `ListFunctions` and `ListCodeSigningConfigs` refuse a `Marker` they did not issue
+/// with.
 ///
 /// The same CLASS of refusal as [`INVALID_MARKER_MESSAGE`] and
 /// [`INVALID_PAGINATION_KEY_MESSAGE`] — a value this listing never handed back names no place
-/// to continue from — worded as THIS listing words it, which is the one of the three that
+/// to continue from — worded as THESE listings word it, which is the one of the three that
 /// QUOTES the value: the token the request carried, exactly as it was sent, after the fixed
-/// text. Which sentence a listing words it with is recorded per operation rather than
-/// derived, and so is whether that sentence quotes the value.
+/// text. Which sentence a listing words it with is recorded per operation rather than derived,
+/// and so is whether that sentence quotes the value.
 ///
-/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
-/// `lambda.list-functions-unissued-marker-rejected`, where `ListFunctions` with a `Marker`
-/// this service never issued is answered `400 InvalidParameterValueException` with `message`
-/// exactly this.
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.list-functions-unissued-marker-rejected` and
+/// `lambda.code-signing-config-listing-unissued-marker-rejected`, where `ListFunctions` and
+/// `ListCodeSigningConfigs` with a `Marker` this service never issued are answered
+/// `400 InvalidParameterValueException` with `message` exactly this.
 #[must_use]
 pub fn invalid_marker_value_message(marker: &str) -> String {
     format!("Invalid marker value: {marker}")

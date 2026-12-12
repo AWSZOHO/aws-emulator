@@ -198,14 +198,24 @@ def lambda_handler(event, context):
     }
 "#;
 
-/// A durable handler that uses NO operation of the model beyond the decorator.
+/// A durable handler that uses NO operation of the model beyond the decorator, and reports
+/// what the event of a durable invocation hands it: the caller's own member, and whether the
+/// execution this run is OF arrived with it — its ARN and its current checkpoint token, which
+/// the handler needs to address the execution at all. The pair's VALUES are this run's own, so
+/// the row states that they are text rather than what they are; the invocation's own answer
+/// names the ARN, and the suite below compares the two.
 const PLAIN_HANDLER: &str = r#"
 from aws_durable_execution_sdk_python import durable_execution
 
 
 @durable_execution
 def lambda_handler(event, context):
-    return {"echoed": event}
+    return {
+        "echoed": {"from": event["from"]},
+        "execution_arn": event["DurableExecutionArn"],
+        "checkpoint_token_is_text": isinstance(event["CheckpointToken"], str)
+        and len(event["CheckpointToken"]) > 0,
+    }
 "#;
 
 /// One row: the handler, the event it is invoked with, and the result both the invocation and
@@ -217,6 +227,31 @@ struct Case {
     /// The result the handler returns, as a function of the invocation's own request id —
     /// the one row that reads the context cannot state it as a literal.
     expected: fn(&str, &str) -> Value,
+}
+
+/// What a row writes where the execution ARN of THIS run belongs, which no row can state: the
+/// ARN carries the execution id Lambda minted for it, so [`named_execution`] fills the value in
+/// from the ARN the invocation itself answered.
+const EXECUTION_ARN_OF_THIS_RUN: &str = "<the execution this invocation started>";
+
+/// `expected` with every [`EXECUTION_ARN_OF_THIS_RUN`] placeholder replaced by `arn`.
+fn named_execution(expected: Value, arn: &str) -> Value {
+    match expected {
+        Value::String(text) if text == EXECUTION_ARN_OF_THIS_RUN => Value::String(arn.to_string()),
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(member, value)| (member, named_execution(value, arn)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|value| named_execution(value, arn))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// RULE: a handler written against the durable-execution programming model imports and runs,
@@ -265,7 +300,13 @@ async fn a_durable_handler_written_against_the_sdk_runs_and_succeeds() {
             case: "a durable handler using no operation of the model",
             source: PLAIN_HANDLER,
             event: || json!({ "from": "the event" }),
-            expected: |_, _| json!({ "echoed": { "from": "the event" } }),
+            // The execution ARN is this run's own, so the row states the shape of the answer
+            // and the assertion below fills the ARN in from the invocation's own header.
+            expected: |_, _| json!({
+                "echoed": { "from": "the event" },
+                "execution_arn": EXECUTION_ARN_OF_THIS_RUN,
+                "checkpoint_token_is_text": true,
+            }),
         },
     ];
 
@@ -301,7 +342,15 @@ async fn a_durable_handler_written_against_the_sdk_runs_and_succeeds() {
             String::from_utf8_lossy(&invoked.body)
         );
         let request_id = invoked.header(REQUEST_ID_HEADER).unwrap_or_default();
-        let expected = (row.expected)(&request_id, &function);
+        let arn = invoked.header(ARN_HEADER).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: the invocation of a durable function must answer an execution ARN",
+                row.case
+            )
+        });
+        // The one value of a row's expectation that is this RUN's own: the execution the
+        // invocation started, which the event handed the handler and the answer names.
+        let expected = named_execution((row.expected)(&request_id, &function), &arn);
         assert_eq!(
             invoked.json(),
             expected,
@@ -312,12 +361,6 @@ async fn a_durable_handler_written_against_the_sdk_runs_and_succeeds() {
 
         // The execution the invocation started reports the same value, and the terminal
         // status a run that returned leaves it in.
-        let arn = invoked.header(ARN_HEADER).unwrap_or_else(|| {
-            panic!(
-                "case {:?}: the invocation of a durable function must answer an execution ARN",
-                row.case
-            )
-        });
         let read = get_execution(&router, &arn).await;
         assert_eq!(
             read.status,

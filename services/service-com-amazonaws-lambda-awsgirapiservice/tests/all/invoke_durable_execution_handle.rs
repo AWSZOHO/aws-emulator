@@ -539,17 +539,51 @@ async fn an_invocation_of_a_durable_function_answers_the_handle_of_the_execution
                 );
                 if row.ran_in_the_call {
                     // The handler echoes its event, so the result the read reports is the
-                    // value the run really produced.
+                    // value the run really produced — the payload the caller sent, plus the
+                    // durable execution the run is OF: its ARN and its current checkpoint
+                    // token, which the event of a durable invocation carries so the handler
+                    // can address the execution at all.
+                    let returned = body
+                        .get("Result")
+                        .and_then(Value::as_str)
+                        .map(|result| serde_json::from_str::<Value>(result).unwrap_or_default())
+                        .unwrap_or_default();
+                    let sent = serde_json::from_str::<Value>(payload_text)
+                        .expect("the row's payload is JSON");
+                    let Some(members) = sent.as_object() else {
+                        // A payload that is no JSON object carries no member position for the
+                        // pair, so the event is the payload exactly as it was sent.
+                        assert_eq!(
+                            returned, sent,
+                            "case {:?}: expected {read_case} to report the payload the run was \
+                             handed, got {body}",
+                            row.case
+                        );
+                        continue;
+                    };
+                    for (member, value) in members {
+                        assert_eq!(
+                            returned.get(member),
+                            Some(value),
+                            "case {:?}: expected {read_case} to report the run's answer \
+                             carrying the payload member {member}, got {body}",
+                            row.case
+                        );
+                    }
                     assert_eq!(
-                        body.get("Result")
+                        returned.get("DurableExecutionArn").and_then(Value::as_str),
+                        Some(arn.as_str()),
+                        "case {:?}: expected {read_case} to report the execution's own ARN in \
+                         the event the run echoed, got {body}",
+                        row.case
+                    );
+                    assert!(
+                        returned
+                            .get("CheckpointToken")
                             .and_then(Value::as_str)
-                            .map(|result| serde_json::from_str::<Value>(result).unwrap_or_default()),
-                        Some(
-                            serde_json::from_str::<Value>(payload_text)
-                                .expect("the row's payload is JSON")
-                        ),
-                        "case {:?}: expected {read_case} to report what the run returned, got \
-                         {body}",
+                            .is_some_and(|token| !token.is_empty()),
+                        "case {:?}: expected {read_case} to report a checkpoint token in the \
+                         event the run echoed, got {body}",
                         row.case
                     );
                 }
