@@ -50,6 +50,10 @@ pub mod subscription_identity;
 /// changes a subscription weighs the record's own status by, stated once.
 pub mod subscription_change_admission;
 
+/// What the `clientToken` of a call that CHANGES a subscription stands for, so a retry of
+/// that call is answered with what it answered rather than weighed a second time.
+pub mod mutation_idempotency;
+
 pub use resource_eligibility::{
     ineligible_resources, plan_tier_coverage_refusal, prerequisite_unmet_message,
     resources_incompatible_with_plan_tier_message, IneligibleResources, CLOUDFRONT_PLAN_FAMILY,
@@ -78,6 +82,11 @@ pub use subscription_identity::{
 pub use subscription_change_admission::{
     admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
     CHANGE_ADMITTING_STATUS,
+};
+
+pub use mutation_idempotency::{
+    AnsweredMutation, MutationReplay, MutationRequest, MutationTokens, RequestedMember,
+    MAX_REMEMBERED_MUTATIONS,
 };
 
 /// The region an unsigned request is served in. A signed request carries its own
@@ -646,6 +655,13 @@ pub struct ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
     /// `@idempotencyToken` replay returns the original subscription instead of creating a
     /// second one, and a different request carrying the same token is told apart from it.
     pub idempotency: HashMap<String, MintedToken>,
+    /// The `clientToken` of every call that CHANGED a subscription and has been answered,
+    /// held with the request it was given to and the answer it earned, so a retry of that
+    /// call is answered with that answer instead of being weighed against a record the
+    /// call has already moved ([`mutation_idempotency`]). Bounded in its own right
+    /// ([`MAX_REMEMBERED_MUTATIONS`]), because the answer a cancellation earned outlives
+    /// the subscription it ended.
+    pub mutation_tokens: MutationTokens,
     /// The next sequence number [`Self::next_subscription_sequence`] hands out. Never on
     /// the wire: it only guarantees that two subscriptions minted in the same instant
     /// still get different ARNs.
@@ -730,6 +746,42 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
             self.idempotency.remove(token);
         }
         Some(removed)
+    }
+
+    /// How a call that changes a subscription, carrying `client_token`, is answered out of
+    /// the answers this store already holds — or `None` when nothing is held for the token
+    /// and the call is the one that makes the change.
+    ///
+    /// `output` builds the asking operation's own output from the recorded answer and
+    /// `conflict` names its own `ConflictException` variant, so the rule — handle the
+    /// request only once, refuse a token given to a different request — is stated once for
+    /// every operation that carries the member rather than once per handler
+    /// ([`mutation_idempotency`]). Nothing is written on either path.
+    pub fn replayed_mutation<Output, Error>(
+        &self,
+        client_token: Option<&str>,
+        requested: &MutationRequest,
+        output: impl FnOnce(Subscription, String) -> Output,
+        conflict: impl FnOnce(ConflictException) -> Error,
+    ) -> Option<Result<Output, Error>> {
+        match self.mutation_tokens.replay(client_token, requested)? {
+            MutationReplay::Original(answered) => {
+                Some(Ok(output(answered.to_subscription(), answered.etag())))
+            }
+            MutationReplay::OtherRequest(refusal) => Some(Err(conflict(refusal))),
+        }
+    }
+
+    /// Remember that `requested` was answered with `answered`, under the `client_token` the
+    /// call carried — what makes a retry of it a retry ([`Self::replayed_mutation`]).
+    pub fn remember_mutation(
+        &mut self,
+        client_token: Option<String>,
+        requested: MutationRequest,
+        answered: SubscriptionRecord,
+    ) {
+        self.mutation_tokens
+            .remember(client_token, requested, answered);
     }
 
     /// Resolve `arn` for a mutating call and enforce the caller's `If-Match`

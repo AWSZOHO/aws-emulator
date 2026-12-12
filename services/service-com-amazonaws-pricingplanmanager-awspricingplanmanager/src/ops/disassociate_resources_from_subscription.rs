@@ -214,8 +214,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn,
             resource_arns,
             if_match,
-            client_token: _,
+            client_token,
         } = input;
+
+        // What the `@idempotencyToken` this call carries stands for: THIS request — the
+        // subscription it takes resources off, the version of it the request was weighed
+        // against, and the resources it names, as the SET the member is
+        // ([`crate::state::mutation_idempotency`]).
+        let requested = crate::state::MutationRequest::new(Self::NAME, &arn, &if_match)
+            .with_resource_set("resourceArns", &resource_arns);
 
         // The guard first, the clock inside it: taking the mutex can suspend this call, so
         // an instant read before it was held is one the call has already left behind. The
@@ -224,6 +231,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let now = crate::state::now();
         store.apply_due_changes(now);
+        // The token BEFORE the record's own preconditions: a retry of a request this
+        // service has already answered is "handled only once", so it is answered with that
+        // answer rather than weighed again — weighing it again could only refuse it, over
+        // the entity tag the first call moved, over the status that call left the record
+        // applying the change in, or over resources the record no longer covers. A token
+        // given to a different request of this operation is the modelled conflict. Neither
+        // path writes anything.
+        if let Some(answer) = store.replayed_mutation(
+            client_token.as_deref(),
+            &requested,
+            |subscription, e_tag| DisassociateResourcesFromSubscriptionOutput {
+                subscription,
+                e_tag,
+            },
+            DisassociateResourcesFromSubscriptionErrorModeled::ConflictException,
+        ) {
+            return answer.map_err(Into::into);
+        }
         // 404 for an ARN the store does not hold, 400 for a request weighed against a
         // version of the record that is no longer the current one: the same two classes
         // every mutator of a subscription answers a precondition failure with, so the
@@ -265,10 +290,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.begin_sync(now);
         }
 
-        Ok(DisassociateResourcesFromSubscriptionOutput {
-            subscription: record.to_subscription(),
-            e_tag: record.etag(),
-        })
+        // The answer this call produced, which is what its `clientToken` stands for from
+        // here on: a retry carrying that token is answered with THIS answer, so the
+        // resources leave the subscription once however many times the request arrives.
+        let answered = record.clone();
+        let output = DisassociateResourcesFromSubscriptionOutput {
+            subscription: answered.to_subscription(),
+            e_tag: answered.etag(),
+        };
+        store.remember_mutation(client_token, requested, answered);
+        Ok(output)
     }
 }
 

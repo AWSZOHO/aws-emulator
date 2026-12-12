@@ -186,8 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let CancelSubscriptionInput {
             arn,
             if_match,
-            client_token: _,
+            client_token,
         } = input;
+
+        // What the `@idempotencyToken` this call carries stands for: THIS request, which is
+        // the subscription it cancels and the version of it the request was weighed
+        // against — the operation takes no further member
+        // ([`crate::state::mutation_idempotency`]).
+        let requested = crate::state::MutationRequest::new(Self::NAME, &arn, &if_match);
 
         // The guard first, the clock inside it: taking the mutex can suspend this call, so
         // an instant read before it was held is one the call has already left behind. The
@@ -196,6 +202,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let now = crate::state::now();
         store.apply_due_changes(now);
+        // The token BEFORE the record's own preconditions: a retry of a request this
+        // service has already answered is "handled only once", so it is answered with that
+        // answer rather than weighed again — and a cancellation that deleted its
+        // subscription outright has no record left to weigh at all. A token given to a
+        // different request of this operation is the modelled conflict. Neither path writes
+        // anything.
+        if let Some(answer) = store.replayed_mutation(
+            client_token.as_deref(),
+            &requested,
+            |subscription, e_tag| CancelSubscriptionOutput { subscription, e_tag },
+            CancelSubscriptionErrorModeled::ConflictException,
+        ) {
+            return answer.map_err(Into::into);
+        }
         // 404 for an ARN the store does not hold, 400 for a request weighed against a
         // version of the record that is no longer the current one: the same two classes
         // every mutator of a subscription answers a precondition failure with, so the
@@ -253,10 +273,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if record.status == crate::state::Status::PendingApproval {
             let removed = record.clone();
             store.remove_subscription(&arn);
-            return Ok(CancelSubscriptionOutput {
+            let output = CancelSubscriptionOutput {
                 subscription: removed.to_subscription(),
                 e_tag: removed.etag(),
-            });
+            };
+            // The answer this call produced, which is what its `clientToken` stands for
+            // from here on. It is held apart from the record, so a retry of the call that
+            // deleted the subscription is still answered with the answer it earned.
+            store.remember_mutation(client_token, requested, removed);
+            return Ok(output);
         }
 
         // "For active subscriptions, the cancellation is scheduled to take effect at the
@@ -270,9 +295,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ));
         record.touch(now);
 
-        Ok(CancelSubscriptionOutput {
-            subscription: record.to_subscription(),
-            e_tag: record.etag(),
-        })
+        // The answer this call produced, which is what its `clientToken` stands for from
+        // here on: a retry carrying that token is answered with THIS answer, so one
+        // cancellation is scheduled however many times the request arrives.
+        let answered = record.clone();
+        let output = CancelSubscriptionOutput {
+            subscription: answered.to_subscription(),
+            e_tag: answered.etag(),
+        };
+        store.remember_mutation(client_token, requested, answered);
+        Ok(output)
     }
 }

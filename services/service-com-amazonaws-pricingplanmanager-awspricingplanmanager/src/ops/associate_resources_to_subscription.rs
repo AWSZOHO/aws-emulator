@@ -192,8 +192,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn,
             resource_arns,
             if_match,
-            client_token: _,
+            client_token,
         } = input;
+
+        // What the `@idempotencyToken` this call carries stands for: THIS request — the
+        // subscription it adds resources to, the version of it the request was weighed
+        // against, and the resources it names, as the SET the member is
+        // ([`crate::state::mutation_idempotency`]).
+        let requested = crate::state::MutationRequest::new(Self::NAME, &arn, &if_match)
+            .with_resource_set("resourceArns", &resource_arns);
 
         let region = crate::state::request_region(ctx);
 
@@ -208,6 +215,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // brought up to an instant read while it is held, so the record the gate is
             // about to weigh carries every change the clock had already made due.
             store.apply_due_changes(crate::state::now());
+            // The token BEFORE the record's own preconditions and before the gate below: a
+            // retry of a request this service has already answered is "handled only once",
+            // so it is answered with that answer rather than weighed again — weighing it
+            // again could only refuse it, over the entity tag the first call moved, over
+            // the status that call left the record applying the change in, or over the
+            // resources that call has already taken for this very subscription. A token
+            // given to a different request of this operation is the modelled conflict.
+            // Neither path writes anything.
+            if let Some(answer) = replayed(&store, client_token.as_deref(), &requested) {
+                return answer;
+            }
             let record = resolve(&mut store, &arn, &if_match)?;
 
             // The resources this request would add have to be the same kind of set
@@ -271,6 +289,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has since left behind.
         let applied_at = crate::state::now();
         store.apply_due_changes(applied_at);
+        // The token is resolved AGAIN, inside the guard this call writes under: the read
+        // above ran before the gate and this store was open to other calls throughout it,
+        // so a retry that overtook the call it retries would otherwise be weighed against a
+        // store that did not carry the first call's answer yet — and would be refused over
+        // the resources that call had just taken, or add them a second time. Every write
+        // happens under this guard, so resolving the token here is what makes one token one
+        // change, exactly as `CreateSubscription` makes one token one subscription.
+        if let Some(answer) = replayed(&store, client_token.as_deref(), &requested) {
+            return answer;
+        }
         // The record's OWN preconditions first, in the order this operation states its
         // refusals: the subscription the `arn` names, then the entity tag the caller holds.
         // The eTag moves on every write, so a record that still answers to the caller's
@@ -307,11 +335,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.resource_arns = covering;
         record.begin_sync(applied_at);
 
-        Ok(AssociateResourcesToSubscriptionOutput {
-            subscription: record.to_subscription(),
-            e_tag: record.etag(),
-        })
+        // The answer this call produced, which is what its `clientToken` stands for from
+        // here on: a retry carrying that token is answered with THIS answer, so the
+        // resources join the subscription once however many times the request arrives.
+        let answered = record.clone();
+        let output = AssociateResourcesToSubscriptionOutput {
+            subscription: answered.to_subscription(),
+            e_tag: answered.etag(),
+        };
+        store.remember_mutation(client_token, requested, answered);
+        Ok(output)
     }
+}
+
+/// The answer a call carrying a `clientToken` this store already holds an answer under
+/// earns, or `None` when the token is new to it and this call is the one that makes the
+/// change.
+///
+/// One function so the two places this operation resolves a token — before the eligibility
+/// gate, and inside the guard it writes under — answer it the same way.
+fn replayed(
+    store: &crate::state::ComAmazonawsPricingplanmanagerAwspricingplanmanagerState,
+    client_token: Option<&str>,
+    requested: &crate::state::MutationRequest,
+) -> Option<
+    Result<AssociateResourcesToSubscriptionOutput, AssociateResourcesToSubscriptionError>,
+> {
+    store
+        .replayed_mutation(
+            client_token,
+            requested,
+            |subscription, e_tag| AssociateResourcesToSubscriptionOutput {
+                subscription,
+                e_tag,
+            },
+            AssociateResourcesToSubscriptionErrorModeled::ConflictException,
+        )
+        .map(|answer| answer.map_err(Into::into))
 }
 
 /// The subscription `arn` names, for a caller holding `if_match`, or this operation's
