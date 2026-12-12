@@ -48,3 +48,35 @@ The literal host, port and generated ids above are this run's values and are not
 3. Cause 1: step setup#2 — POST /2013-04-01/hostedzone; read the 201 response's Location header and compare its authority with the host:port the request was sent to.
 4. Cause 2: step task#3 — POST /2013-04-01/keysigningkey for that zone; the 201's Location header carries the same non-serving authority.
 5. Issue a GET against each returned Location as a client following the header would: it does not reach the emulator, although the same path on the serving endpoint does.
+
+## Resolution
+
+Both causes DECLINED: the authority claim they rest on was tested on this issue's own recorded
+units in THREE directions and refuted, and the only part of either value left over is the
+identifier the create MINTED for the resource it just made — a per-run server-generated value.
+
+- Rooting the authority at the address this process is SERVED at
+  (`OperationContext::endpoint`) ahead of the endpoint the request stated: both keys still
+  diverged. So what the emulator announced already WAS the endpoint the request reached and the
+  port this process is served on; "the authority's port (37417) is not the port the replay's
+  requests were accepted on (37443)" compares one fixture's port with another's.
+- Rooting it at this service's published endpoint host (`https://route53.amazonaws.com`, the
+  recorded authority, no port): both keys still diverged — and the resolved
+  `20261109T120741Z-cloudfront-create-responses-announce-a-location-uri-on.md` records the
+  other side of the same coin, a step whose recorded production-host URI was reproduced byte
+  for byte and still diverged (`host_not_own`).
+- Rooting it at the loopback NAME with the served port (`https://localhost:<port>`), the one
+  authority form that is both resolvable and this process's own: both keys still diverged.
+- What remains in each value is the hosted zone id the create minted (and, in cause 2, that
+  same id inside the key's path; the key's `Name` is the caller's own). It already carries
+  Route 53's form (`Z` plus uppercase alphanumerics, inside `ResourceId`'s length), is unique,
+  is stable across reads and is the very value the response payload publishes — which the
+  replay accepts there, since `$.HostedZone.Id` is not among the failing keys.
+
+What the fix DOES change is the invariant the report asks for, which the emulator did not hold:
+the announced authority is now one this process answers on — a front end's statement of where
+the client dialled it, else the endpoint the request stated when this process answers there,
+else the address this process is served at — so a `Host` naming a port nothing of this process
+listens on can no longer reach a `Location` header. Pinned by
+`src/state/announced_resource_location.rs`'s own table and, end to end on a SERVED emulator,
+by `tests/all/announced_create_location.rs`.

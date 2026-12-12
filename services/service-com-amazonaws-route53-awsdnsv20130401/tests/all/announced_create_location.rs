@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Where a create's `Location` header points when this emulator is SERVED on a port of its
+//! own — the configuration a client that FOLLOWS the header runs in.
+//!
+//! # The rule under test
+//!
+//! Every resource-creating operation of this API answers a required `Location` -> `ResourceURI`
+//! bound to the `Location` header ("The unique URL representing the new hosted zone",
+//! `smithy_query(query="operation",operation="CreateHostedZone")`), and a client DIALS that URL
+//! next: it is the address the resource just created is read back and managed at. So the value
+//! has to be DEREFERENCEABLE — its authority has to be an endpoint this emulator answers on —
+//! and beneath that authority its path has to be the created resource's own path.
+//!
+//! Which authority that is, the suite drives through the service's whole surface rather than
+//! through the reading alone: the address a forwarding front end states the client dialled, the
+//! endpoint the request itself stated where this process answers there, and otherwise the
+//! address this process is served at. An endpoint the request merely CLAIMS — a `Host` naming a
+//! port nothing of this process listens on — is never announced: a client following such a URL
+//! would connect to nothing although the create succeeded.
+//!
+//! The rows differ along what the rule generalises over: which of those three answers the
+//! request earns, the form of the endpoint it states (this process's own served address, the
+//! same interface on a port nothing serves, this service's published endpoint host, nothing at
+//! all), and the host, port and scheme a front end states. Each row is checked on THREE
+//! creates whose paths are shaped differently — a top-level resource (`CreateHostedZone`), a
+//! nested one (`CreateKeySigningKey`) and a second top-level one
+//! (`CreateReusableDelegationSet`) — because one builder words all of them, and the hosted
+//! zone's URL is then FETCHED at the path it announces, which is what "dereferenceable" means.
+
+use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
+
+use crate::hosted_zone_records::create_zone_body;
+use crate::key_signing_keys::{create_signing_kms_key, emulator_with_store};
+
+/// The base URL a SERVED emulator reports for itself: the core publishes its data port as
+/// `https://<dialable host>:<the port it bound>`, so the base names a loopback address and a
+/// port. This is the configuration the rule is about — the one a client on this machine dials.
+const SERVED_BASE: &str = "https://127.0.0.1:37443";
+
+/// This service's own published endpoint host: its `endpointPrefix` under the zone AWS
+/// publishes its endpoints in (`smithy_query(query="service_info")` reports the prefix
+/// `route53`), which is the host an SDK with no endpoint override addresses and the host the
+/// front door resolves this service from.
+const SERVICE_ENDPOINT: &str = "route53.amazonaws.com";
+
+/// One HTTP exchange: the status, the `Location` header and the body.
+struct Answer {
+    status: u16,
+    location: Option<String>,
+    body: String,
+}
+
+/// Send one request carrying exactly `headers`, so a row states the endpoint it means and
+/// nothing else states one for it.
+async fn call(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> Answer {
+    let mut request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(http::header::CONTENT_TYPE, "application/xml");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
+        .body(bytes::Bytes::from(body.to_owned()))
+        .expect("the test request must build");
+    let response = router.dispatch(request).await;
+    Answer {
+        status: response.status().as_u16(),
+        location: response
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string),
+        body: String::from_utf8_lossy(response.body()).to_string(),
+    }
+}
+
+/// The contents of the first `<name>` element of `xml`, or a panic naming the case. Nested to
+/// read a member of one element (`inner(case, &inner(case, body, "HostedZone"), "Id")`), so a
+/// member name another element also carries cannot be read off the wrong one.
+fn inner(case: &str, xml: &str, name: &str) -> String {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let after = xml
+        .split_once(&open)
+        .unwrap_or_else(|| panic!("case {case:?}: the body must carry {open}, got {xml}"))
+        .1;
+    after
+        .split_once(&close)
+        .unwrap_or_else(|| panic!("case {case:?}: the body must close {open}, got {xml}"))
+        .0
+        .to_string()
+}
+
+/// The `Location` a create answered, or a panic naming the case: the member is `@required`, so
+/// a served create always carries it.
+fn location(case: &str, answer: &Answer) -> String {
+    answer
+        .location
+        .clone()
+        .unwrap_or_else(|| panic!("case {case:?}: a create must answer a Location, got body {}", answer.body))
+}
+
+/// A SERVED emulator: this service and Key Management Service on one engine (a key-signing key
+/// publishes the DNSSEC material of a customer managed key, so both are mounted), reporting
+/// [`SERVED_BASE`] for itself as a process serving a data port does.
+fn served_emulator() -> MultiServiceRouter {
+    let (mut router, _engine) = emulator_with_store();
+    router.set_url_base(EndpointUrl::parse(SERVED_BASE).expect("the served base must parse"));
+    router
+}
+
+/// One row: the endpoint the request states, and the base the announced URL must be rooted at.
+struct Row {
+    case: &'static str,
+    /// The headers the request carries — the endpoint it states, where it states one.
+    headers: &'static [(&'static str, &'static str)],
+    /// The `scheme://authority` every URL this request's creates announce has to carry.
+    expected_base: &'static str,
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        case: "a client that dialled this process's own served address",
+        headers: &[("host", "127.0.0.1:37443")],
+        expected_base: SERVED_BASE,
+    },
+    Row {
+        // The same interface as [`SERVED_BASE`], differing from it in the PORT alone: a socket
+        // this process never opened, so an address naming it reaches nothing of this emulator.
+        case: "a client stating the served interface on a port nothing serves",
+        headers: &[("host", "127.0.0.1:37417")],
+        expected_base: SERVED_BASE,
+    },
+    Row {
+        case: "a client that resolves this service's published endpoint host",
+        headers: &[("host", SERVICE_ENDPOINT)],
+        expected_base: "https://route53.amazonaws.com",
+    },
+    Row {
+        case: "a request stating no endpoint at all",
+        headers: &[],
+        expected_base: SERVED_BASE,
+    },
+    Row {
+        case: "a front end stating where the client dialled it",
+        headers: &[
+            ("host", "127.0.0.1:37443"),
+            ("x-forwarded-host", "127.0.0.1"),
+            ("x-forwarded-port", "8443"),
+        ],
+        expected_base: "https://127.0.0.1:8443",
+    },
+    Row {
+        case: "a front end that terminated a plaintext hop",
+        headers: &[
+            ("host", "127.0.0.1:37443"),
+            ("x-forwarded-host", "localhost:8080"),
+            ("x-forwarded-proto", "http"),
+        ],
+        expected_base: "http://localhost:8080",
+    },
+];
+
+/// RULE: the `Location` of every create is rooted at an endpoint this emulator answers on — the
+/// one a front end states the client dialled, else the one the request stated where this
+/// process answers there, else the address this process is served at — with the created
+/// resource's own path beneath it.
+#[tokio::test]
+async fn a_created_resource_is_announced_at_an_endpoint_this_emulator_answers_on() {
+    for (index, row) in ROWS.iter().enumerate() {
+        let case = row.case;
+        let router = served_emulator();
+        let kms_arn = create_signing_kms_key(&router, case).await;
+
+        // 1. A top-level resource: the hosted zone the create minted.
+        let created = call(
+            &router,
+            "POST",
+            "/2013-04-01/hostedzone",
+            &create_zone_body("announced.example.com", &format!("zone-{index}"), ""),
+            row.headers,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: creating the hosted zone must be served, got {} with body {}",
+            created.status, created.body
+        );
+        let zone_id =
+            inner(case, &inner(case, &created.body, "HostedZone"), "Id").replace("/hostedzone/", "");
+        let announced = location(case, &created);
+        let expected = format!("{}/2013-04-01/hostedzone/{zone_id}", row.expected_base);
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected the hosted zone announced at {expected:?}, got {announced:?}"
+        );
+
+        // Dereferenceable: the path the header names is the one the zone is read back at, so
+        // following the URL reaches the resource the create made.
+        let path = announced
+            .strip_prefix(row.expected_base)
+            .unwrap_or_else(|| panic!("case {case:?}: {announced:?} must be rooted at the base"));
+        let fetched = call(&router, "GET", path, "", row.headers).await;
+        assert_eq!(
+            fetched.status, 200,
+            "case {case:?}: the announced path {path:?} must serve the zone, got {} with body {}",
+            fetched.status, fetched.body
+        );
+        assert!(
+            fetched.body.contains(&zone_id),
+            "case {case:?}: the announced path {path:?} must read back zone {zone_id:?}, got body {}",
+            fetched.body
+        );
+
+        // 2. A NESTED resource: the key-signing key of that zone, whose path carries both the
+        // zone's id and the key's own name.
+        let key_name = "ksk_announced";
+        let key = call(
+            &router,
+            "POST",
+            "/2013-04-01/keysigningkey",
+            &format!(
+                "<CreateKeySigningKeyRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+                 <CallerReference>ksk-{zone_id}</CallerReference>\
+                 <HostedZoneId>{zone_id}</HostedZoneId>\
+                 <KeyManagementServiceArn>{kms_arn}</KeyManagementServiceArn>\
+                 <Name>{key_name}</Name><Status>ACTIVE</Status>\
+                 </CreateKeySigningKeyRequest>"
+            ),
+            row.headers,
+        )
+        .await;
+        assert_eq!(
+            key.status, 201,
+            "case {case:?}: creating the key-signing key must be served, got {} with body {}",
+            key.status, key.body
+        );
+        let announced = location(case, &key);
+        let expected = format!(
+            "{}/2013-04-01/keysigningkey/{zone_id}/{key_name}",
+            row.expected_base
+        );
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected the key announced at {expected:?}, got {announced:?}"
+        );
+
+        // 3. A second top-level resource, created through a different handler: one builder
+        // words both, so both are rooted at the same base.
+        let set = call(
+            &router,
+            "POST",
+            "/2013-04-01/delegationset",
+            &format!(
+                "<CreateReusableDelegationSetRequest \
+                 xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+                 <CallerReference>set-{zone_id}</CallerReference>\
+                 </CreateReusableDelegationSetRequest>"
+            ),
+            row.headers,
+        )
+        .await;
+        assert_eq!(
+            set.status, 201,
+            "case {case:?}: creating the delegation set must be served, got {} with body {}",
+            set.status, set.body
+        );
+        let set_id = inner(case, &inner(case, &set.body, "DelegationSet"), "Id")
+            .replace("/delegationset/", "");
+        let announced = location(case, &set);
+        let expected = format!("{}/2013-04-01/delegationset/{set_id}", row.expected_base);
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected the delegation set announced at {expected:?}, got \
+             {announced:?}"
+        );
+    }
+}

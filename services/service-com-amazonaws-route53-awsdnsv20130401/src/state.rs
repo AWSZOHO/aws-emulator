@@ -143,7 +143,12 @@ pub mod delegation_set_zone_names;
 /// the account's behalf, and the zone of the account that answers for such a name.
 pub mod service_record_publication;
 
+/// The absolute URL a create answers with in its `Location` header: the endpoint this
+/// emulator answers on, and the created resource's own path under it.
+pub mod announced_resource_location;
+
 pub use alias_target_planes::{alias_target_served_by, ServedPlanes};
+pub use announced_resource_location::resource_location;
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 
 use crate::ops::types::change_cidr_collection_types::{
@@ -4316,32 +4321,6 @@ fn named_entries_that_are_not_objects(
         .filter(|(_, definition)| !definition.is_object())
         .map(|(name, _)| name)
         .collect()
-}
-
-/// The endpoint host a `Location` URL falls back to when the request carried no
-/// `Host` header to build one from.
-const DEFAULT_ENDPOINT_HOST: &str = "route53.amazonaws.com";
-
-/// The absolute URL of a resource a create answers with, as its `Location`
-/// carries it.
-///
-/// Built from the endpoint the caller actually addressed, so the URL it gets
-/// back is one it can follow; `path` is the resource's path BELOW the API
-/// version prefix (`hostedzone/<id>`, `trafficpolicy/<id>/<version>`) — the
-/// same path the operation that reads the resource back is bound to. One
-/// helper, so two creates cannot word the same URL differently.
-pub fn resource_location(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    path: &str,
-) -> String {
-    let host = ctx
-        .parts()
-        .headers
-        .get(::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_ENDPOINT_HOST);
-    format!("https://{host}/2013-04-01/{path}")
 }
 
 /// The ARN of the CIDR collection `id`, as `CidrCollection$Arn` and
