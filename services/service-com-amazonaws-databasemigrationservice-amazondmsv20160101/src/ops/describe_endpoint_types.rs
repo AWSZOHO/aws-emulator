@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEndpointTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEndpointTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEndpointTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the endpoint types this service runs, from the catalog in
+//! [`crate::state::endpoint_types`] — one entry per engine and direction DMS migrates data
+//! in, narrowed by the documented `Filters` and paged with an opaque `Marker`. The notes
+//! below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -141,18 +136,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEndpointTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEndpointTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEndpointTypes"))
+        // The answer is the catalog of endpoint types this service runs, which is a fact
+        // about the service rather than about the account: it is the same for every account
+        // and every Region, so neither the store on `self.engine` nor the request metadata
+        // on `ctx` carries anything this report reads.
+        let _ = (ctx, &self.engine);
+
+        // "Valid filter names: engine-name | endpoint-type" (`Filters` doc): a name outside
+        // that pair narrows by nothing this report knows.
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, crate::state::ENDPOINT_TYPE_FILTERS)?;
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        let catalog = crate::state::endpoint_type_catalog();
+        // A `Filters` entry whose values match no entry narrows the report to nothing, and
+        // an empty list is the answer: this operation models no error at all, so there is no
+        // "not found" for a question asked about a catalog.
+        let matching: Vec<&crate::state::SupportedEndpointTypeRecord> = catalog
+            .iter()
+            .filter(|record| crate::state::matches_endpoint_type_filters(record, &filters))
+            .collect();
+
+        let (page, marker) =
+            crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
+                record.key.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeEndpointTypesOutput {
+            supported_endpoint_types: Some(
+                matching[page]
+                    .iter()
+                    .map(|record| record.to_shape())
+                    .collect(),
+            ),
+            marker,
+        })
     }
 }
+

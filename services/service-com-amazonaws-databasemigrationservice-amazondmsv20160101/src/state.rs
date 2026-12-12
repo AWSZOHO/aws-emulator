@@ -41,6 +41,11 @@ pub mod data_providers;
 /// endpoint already holds, which is what `ExactSettings` selects between.
 pub mod endpoint_settings;
 
+/// The endpoint types this service runs: the engines DMS migrates data from and to, the
+/// direction of each, whether ongoing changes can be captured there, and the release each
+/// engine's support arrived in — the catalog `DescribeEndpointTypes` reports.
+pub mod endpoint_types;
+
 /// The event notification subscriptions the account holds: the record
 /// `CreateEventSubscription` persists, `ModifyEventSubscription` changes,
 /// `DescribeEventSubscriptions` reports and `DeleteEventSubscription` takes off the account,
@@ -99,6 +104,11 @@ pub use data_providers::{
     data_provider_settings_with_defaults, DataProviderRecord, DATA_PROVIDER_ENGINES,
     DATA_PROVIDER_NOT_FOUND_MESSAGE, DATA_PROVIDER_RESOURCE_TYPE, MAX_DATA_PROVIDERS,
     NO_DATA_PROVIDER_MATCHES_MESSAGE,
+};
+pub use endpoint_types::{
+    endpoint_type_catalog, matches_endpoint_type_filters, EndpointEngine,
+    SupportedEndpointTypeRecord, ENDPOINT_ENGINES, ENDPOINT_TYPE_FILTERS, ENDPOINT_TYPE_SOURCE,
+    ENDPOINT_TYPE_TARGET,
 };
 pub use event_subscriptions::{
     category_outside_source_type, event_categories_of, event_category_groups,
