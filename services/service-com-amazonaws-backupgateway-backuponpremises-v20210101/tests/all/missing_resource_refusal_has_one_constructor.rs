@@ -3,8 +3,8 @@
 //! End-to-end tests for ONE rule: this service's missing-resource refusal is built in ONE
 //! place for every operation that can reach it — the modelled `ResourceNotFoundException`
 //! carrying the `ErrorCode` and the sentence the KIND of missing resource states, answered
-//! at the status this service overrides with where it states one and at the status the
-//! error shape declares otherwise.
+//! at the ONE status this service overrides with for every kind of resource it names
+//! (`MissingResource::status`, HTTP 400) and never at the 404 the error shape declares.
 //!
 //! The behaviour is not new: the branch used to be written out once per handler, and this
 //! suite is what holds the handlers to one answer now that the branch is constructed in one

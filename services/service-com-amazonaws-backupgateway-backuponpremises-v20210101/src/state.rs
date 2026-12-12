@@ -505,9 +505,9 @@ pub const MAPPINGS_NOT_CONFIGURED_MESSAGE: &str =
 ///
 /// NOT the status `AccessDeniedException`'s `@httpError` declares (403): AWS is recorded
 /// answering this precondition refusal 400, so the handler overrides the modelled status
-/// exactly as [`MissingResource::status_override`] does for a missing hypervisor — and the
-/// choice is stated here, beside this service's other refusal statuses, rather than in the
-/// handler.
+/// exactly as [`MissingResource::status`] does for a missing resource — one answer for the
+/// condition, whatever kind of resource it names — and the choice is stated here, beside
+/// this service's other refusal statuses, rather than in the handler.
 pub const MAPPINGS_NOT_CONFIGURED_STATUS: u16 = 400;
 
 /// `ValidationException$ErrorCode` for a request that only the backup gateway serving a
@@ -3787,7 +3787,8 @@ impl MissingResource {
     ///
     /// Every kind of resource this service names is answered 400: that is the status AWS
     /// is recorded giving these refusals, and it is one answer for the condition rather
-    /// than one per operation.
+    /// than one per operation or one per kind — this is the only place the status of such
+    /// a refusal is decided, and it takes no kind into account.
     pub fn status(self) -> u16 {
         400
     }
