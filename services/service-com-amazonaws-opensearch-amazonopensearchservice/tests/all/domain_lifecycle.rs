@@ -88,6 +88,23 @@ impl Emulator {
         Self { router, engine }
     }
 
+    /// The same emulator, SERVED at `base` — the base URL
+    /// [`smithy_server_runtime::OperationContext::endpoint`] reports, which is the address this
+    /// process answers its whole surface at.
+    ///
+    /// A router that is not served on a port reports a base no client resolves, so a suite that
+    /// is about the ADDRESS a control-plane answer publishes names the address a served emulator
+    /// answers at and reads what the service publishes under it. `base` has to be a bare
+    /// `https://host[:port]` ([`smithy_server_runtime::EndpointUrl::parse`]); no port is opened
+    /// by naming one.
+    pub(crate) fn served_at(base: &str) -> Self {
+        let mut emulator = Self::new();
+        let endpoint = smithy_server_runtime::EndpointUrl::parse(base)
+            .unwrap_or_else(|| panic!("{base:?} is not a base URL this emulator can be served at"));
+        emulator.router.set_url_base(endpoint);
+        emulator
+    }
+
     /// The same emulator with the Cognito user-pool service mounted on the SAME shared
     /// engine, so a suite can create the user pool a domain's Dashboards authentication
     /// names through that service's own `CreateUserPool` — the store this service

@@ -23,26 +23,30 @@
 //!
 //! # What a request addresses
 //!
-//! A domain's endpoint is a NAME, and a client on the machine this emulator runs on resolves
-//! every name this emulator announces in its own zone to the interface the core binds on, so
-//! it reaches this emulator carrying what it was told; three addressings resolve:
+//! A client sends to the value the control plane handed it and resolves nothing else, so the
+//! address that value carries has to be one this process answers on; the names this emulator
+//! ALSO answers the domain at are served beside it, for a client that resolves them. Four
+//! addressings resolve:
 //!
-//! * THE PUBLISHED NAME, which is what `DomainStatus$Endpoint` carries: the host this emulator
-//!   announces for that one domain (`crate::state::published_domain_host`), where the HOST
-//!   names the domain and the whole path of the request stays the client's. That is the form
-//!   the member has to have, because a client takes the value as the host name it is — it
-//!   resolves it, signs it, hands it to an OpenSearch client as one, and points a `CNAME` at
-//!   it to front the domain with a custom endpoint;
-//! * THE DOMAIN'S OWN LISTENER, the `host:port` this emulator SERVES that name at
-//!   ([`crate::state::domain_plane`]): a request opened there arrives on the domain's own
-//!   socket rather than at this front door ([`serve_published`]); the authority is resolved
-//!   HERE as well, so an in-process client handed that address reaches the domain too;
-//! * PREFIXED PATH-STYLE: the data plane is named by the reserved namespace segment
+//! * PREFIXED PATH-STYLE, which is what `DomainStatus$Endpoint` carries
+//!   ([`crate::state::published_domain_address`]): the endpoint THIS emulator answers its whole
+//!   surface at, then the reserved namespace segment
 //!   (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`) and
 //!   [`DATA_PLANE_SEGMENT`], then the domain's name or its endpoint host, then the request
 //!   path — `/_aws/es/{domain-or-host}/{path}`. That segment begins with `_`, which no
 //!   modelled path segment of any service does, so the prefix collides with no
-//!   control-plane route. It is what a caller inside this emulator uses;
+//!   control-plane route. It is the address a client of this emulator — and a caller inside it
+//!   — can route to, which is why it is the published one: a NAME minted for the domain
+//!   resolves to no port this process bound, so a client that did exactly what the member
+//!   documents would reach nothing;
+//! * THE DOMAIN'S OWN LISTENER, the `host:port` this emulator SERVES that domain at
+//!   ([`crate::state::domain_plane`]): a request opened there arrives on the domain's own
+//!   socket rather than at this front door ([`serve_published`]); the authority is resolved
+//!   HERE as well, so an in-process client handed that address reaches the domain too;
+//! * THE ANNOUNCED NAME, the host this emulator announces for that one domain in the zone it
+//!   may announce its own names in (`crate::state::published_domain_host`), where the HOST
+//!   names the domain and the whole path of the request stays the client's — answered for a
+//!   client that resolves such a name to the interface the core binds on;
 //! * HOST-STYLE, the addressing a client that resolves AWS's own hosts uses: the request's
 //!   host IS a host some domain of this store publishes — the public host AWS names its
 //!   endpoint (`crate::state::domain_endpoint`), the dual-stack host
