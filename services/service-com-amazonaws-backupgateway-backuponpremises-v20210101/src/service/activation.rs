@@ -28,6 +28,21 @@
 //! issued, and a key nothing issued is refused — which is the whole point of the
 //! handshake.
 //!
+//! Because this one seam answers a caller that presents no credential — AWS serves the
+//! handshake to an appliance that holds none, and asks for none — what it grants is kept
+//! deliberately narrow, and nothing here widens it:
+//!
+//! * it mints NO resource. A gateway is created only by `CreateGateway`, a modelled
+//!   operation the framework authenticates like every other, which REDEEMS the activation
+//!   this recorded; an activation on its own names nothing a read can report.
+//! * it is redeemable in ONE region, the one the handshake asked for, so a key does not
+//!   carry over to another region's endpoint.
+//! * what it writes is bounded: the registry holds at most
+//!   [`crate::state::MAX_PENDING_ACTIVATION_KEYS`] activations and drops the one pending
+//!   longest, and the region it keeps is refused past
+//!   [`crate::state::MAX_ARN_REGION_LENGTH`], so repeated handshakes cannot grow this
+//!   service's store.
+//!
 //! The key is answered as the response BODY for every form of the request, including the
 //! one written without `no_redirect`, which AWS answers with a redirect carrying the key in
 //! its location: that redirect form is deliberately NOT reproduced, because what AWS

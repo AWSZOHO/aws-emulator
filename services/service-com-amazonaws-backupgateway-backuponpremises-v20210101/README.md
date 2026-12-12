@@ -117,12 +117,21 @@ This emulator serves that handshake (`src/service/activation.rs`), because it st
 the appliance as much as for the service, and `CreateGateway` REDEEMS the key against the
 activations it issued. So the way to create a gateway is two requests:
 
-```sh
-# 1. the handshake: an unsigned GET of the endpoint root, answered with the key
-key=$(curl -sk "https://localhost:9297/?activationRegion=us-west-2&gatewayType=BACKUP_VM&no_redirect")
+An activation is issued for ONE region and is redeemable only against that region's
+endpoint, so BOTH requests have to name the same region: the handshake asks for the key in
+it, and the create is addressed to it. Hence the one variable both commands below read —
+change it and the recipe still holds together, rather than the create falling back on
+whatever region the caller's environment happens to configure:
 
-# 2. the create, which redeems that activation
-aws backup-gateway create-gateway --activation-key "$key" \
+```sh
+# the one region both requests name
+region=us-west-2
+
+# 1. the handshake: an unsigned GET of the endpoint root, answered with the key
+key=$(curl -sk "https://localhost:9297/?activationRegion=$region&gatewayType=BACKUP_VM&no_redirect")
+
+# 2. the create, which redeems that activation in the region it was issued for
+aws backup-gateway create-gateway --region "$region" --activation-key "$key" \
     --gateway-display-name my-gateway --gateway-type BACKUP_VM
 ```
 
