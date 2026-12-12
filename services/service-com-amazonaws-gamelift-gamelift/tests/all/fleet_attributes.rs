@@ -2290,7 +2290,7 @@ async fn the_event_log_records_the_life_cycle_of_a_managed_fleets_locations() {
 #[tokio::test]
 async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
     /// The locations the fleet below is created with, then the ones added to it: the two
-    /// calls are what put entries at two different instants in the log.
+    /// calls are what fill the log this test pages and bounds.
     const CREATED_WITH: [&str; 3] = ["custom-page-x", "custom-page-y", "custom-page-z"];
     /// See [`CREATED_WITH`].
     const ADDED: [&str; 2] = ["custom-page-a", "custom-page-b"];
@@ -2381,18 +2381,21 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
         "case {label:?}: a foreign pagination token must be refused, got HTTP {status} with {body}"
     );
 
-    // The time range bounds the set on the instant each event occurred. The bounds below are
-    // taken from the entries' own instants with room either side, so no case turns on how a
-    // timestamp rounds: the create's entries all share the instant it ran, and the add's
-    // share the later instant IT ran.
+    // The time range bounds the set on the instant each event occurred, as the service
+    // REPORTS that instant: "Format is a number expressed in Unix time as milliseconds",
+    // so calls that run within one millisecond of each other put their entries at the same
+    // reported instant. The rows below therefore bound at the log's own earliest and latest
+    // reported instants (an absent bound reaching back to the create and on to the
+    // present), with room either side where a row needs a range that misses the log
+    // entirely; the rows AFTER them split the log strictly, at an instant the clock owes.
     let times = event_times(&whole);
     let first = times.first().copied().unwrap_or_default();
     let last = times.last().copied().unwrap_or_default();
     assert!(
-        last > first,
-        "case {label:?}: the add ran after the create, so its entries are later: got {times:?}"
+        last >= first,
+        "case {label:?}: the log reads oldest first, so its instants do not decrease: got \
+         {times:?}"
     );
-    let midpoint = f64::midpoint(first, last);
     struct Bounds {
         label: &'static str,
         request: Value,
@@ -2406,13 +2409,13 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
         },
         Bounds {
             label: "no start time, so entries up to the end time",
-            request: json!({"EndTime": midpoint}),
-            expected: created_entries,
+            request: json!({"EndTime": last}),
+            expected: expected_count,
         },
         Bounds {
             label: "no end time, so entries from the start time on",
-            request: json!({"StartTime": midpoint}),
-            expected: ADDED.len(),
+            request: json!({"StartTime": first}),
+            expected: expected_count,
         },
         Bounds {
             label: "a range that ends before the log begins",
@@ -2440,6 +2443,57 @@ async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
             row.expected,
             "case {row_label:?}: expected {} entries for {request}, got {:?}",
             row.expected,
+            codes_and_messages(&entries)
+        );
+        assert_event_log_shape(row_label, &fleet_id, &entries);
+    }
+
+    // And the range SPLITS the log where its entries fall at different instants. Two calls
+    // can land in the same millisecond — the precision this service reports an instant at —
+    // so the instant the rows below split at is one the CLOCK owes rather than one two calls
+    // happened to differ by: deleting a location records the shutdown it starts, and then
+    // the deletion the clock completes a span later. Waiting for that entry waits for the
+    // CONDITION, not for a span.
+    gamelift
+        .ok(
+            "DeleteFleetLocations",
+            json!({"FleetId": &fleet_id, "Locations": [ADDED[0]]}),
+        )
+        .await;
+    let activated = wait_for_event(
+        &gamelift,
+        label,
+        &fleet_id,
+        "LOCATION_STATE_DELETED",
+        ADDED[0],
+    )
+    .await;
+    let boundary = event_times(&activated).last().copied().unwrap_or_default();
+    assert_eq!(
+        activated.last().map(|entry| entry["EventCode"].clone()),
+        Some(json!("LOCATION_STATE_DELETED")),
+        "case {label:?}: the entry the clock added is the log's latest, got {:?}",
+        codes_and_messages(&activated)
+    );
+    for (row_label, request, expected) in [
+        (
+            "entries up to the instant before the clock added the latest",
+            json!({"EndTime": boundary - 0.001}),
+            activated.len() - 1,
+        ),
+        (
+            "entries from the instant the clock added the latest on",
+            json!({"StartTime": boundary}),
+            1,
+        ),
+    ] {
+        let mut request = request;
+        request["FleetId"] = json!(&fleet_id);
+        let entries = read_fleet_events(&gamelift, request.clone()).await;
+        assert_eq!(
+            entries.len(),
+            expected,
+            "case {row_label:?}: expected {expected} entries for {request}, got {:?}",
             codes_and_messages(&entries)
         );
         assert_event_log_shape(row_label, &fleet_id, &entries);

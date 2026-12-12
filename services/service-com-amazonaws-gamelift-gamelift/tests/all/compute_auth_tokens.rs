@@ -104,12 +104,22 @@ fn fleet_arn(fleet_id: &str) -> String {
     gamelift_arn(&format!("fleet/{fleet_id}"))
 }
 
-/// An instant in Unix seconds — the awsJson wire form of a modelled `Timestamp`.
+/// An instant in Unix seconds, to the precision this service reports one at — the awsJson
+/// wire form of a modelled `Timestamp`.
+///
+/// Every `Timestamp` member of this service documents the same rendering — "Format is a
+/// number expressed in Unix time as milliseconds (for example `"1469498468.057"`)" — so an
+/// instant is reported to the MILLISECOND, and the sub-millisecond remainder of a clock
+/// reading a test takes beside it is not part of the value.
 fn unix_seconds(instant: SystemTime) -> f64 {
-    instant
+    let since_epoch = instant
         .duration_since(UNIX_EPOCH)
-        .expect("an instant after the Unix epoch")
-        .as_secs_f64()
+        .expect("an instant after the Unix epoch");
+    let millis = u64::try_from(since_epoch.as_millis()).unwrap_or_default();
+    #[allow(clippy::cast_precision_loss)]
+    {
+        millis as f64 / 1_000.0
+    }
 }
 
 /// A timestamp member of a response, in Unix seconds.

@@ -8,11 +8,16 @@
 //! `ConfigurationName` that resolves to no stored configuration is refused with the
 //! modelled `NotFoundException` and no ticket is stored.
 //!
-//! Forming the match itself is FlexMatch evaluating a matchmaker's rule set over the
-//! tickets submitted to it, which this emulator does not do: an accepted ticket is
-//! `QUEUED`, becomes `SEARCHING`, and ends in the modelled `TIMED_OUT` status at the
-//! configuration's `RequestTimeoutSeconds` with the reason it did — never in a `COMPLETED`
-//! status for a match nothing formed. See [`crate::state`]'s ticket progression.
+//! Forming the match itself is FlexMatch evaluating the matchmaker's rule set over the
+//! requests submitted to it: once the requests it is searching provide enough players to
+//! fill every team that rule set declares, the ticket leaves `SEARCHING` for the proposed
+//! match's progression, and one for which no match is formed within the configuration's
+//! `RequestTimeoutSeconds` ends in the modelled `TIMED_OUT` status with the reason it did.
+//! See [`crate::state::matchmaking`] for that progression.
+//!
+//! A `TicketId` names ONE matchmaking request, so a start that names an id a ticket already
+//! holds is answered with that stored ticket rather than starting a second request under
+//! its id.
 //!
 //! ## Shape of an operation
 //!
@@ -179,9 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{
-            MATCHMAKING_TICKET_STATUS_QUEUED, MAX_MATCHMAKING_TICKETS_PER_ACCOUNT, WORKFLOW_DELAY,
-        };
+        use crate::state::MAX_MATCHMAKING_TICKETS_PER_ACCOUNT;
 
         let invalid = |message: String| -> Self::Error {
             StartMatchmakingErrorModeled::InvalidRequestException(InvalidRequestException {
@@ -271,13 +274,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here, Amazon GameLift Servers will generate one in the form of a UUID."
         let ticket_id = match input.ticket_id.clone().filter(|id| !id.is_empty()) {
             Some(ticket_id) => {
-                // The id is what a caller tracks the request by, so a ticket already
-                // holding it is never replaced by this request.
+                // The id is what a caller tracks the request by, so it names ONE
+                // matchmaking request: a start that names an id a ticket already holds is
+                // a caller asking again about that request, and is answered with the
+                // stored ticket rather than starting a second request under its id.
                 if state.matchmaking_tickets.contains_key(&ticket_id) {
-                    return Err(invalid(format!(
-                        "A matchmaking ticket with id {ticket_id} already exists; a ticket id \
-                         identifies one matchmaking request."
-                    )));
+                    let Some(ticket) = state.matchmaking_ticket_view(&ticket_id) else {
+                        return Err(StartMatchmakingErrorModeled::InternalServiceException(
+                            InternalServiceException {
+                                message: Some(
+                                    "the stored matchmaking ticket could not be read".to_string(),
+                                ),
+                            },
+                        )
+                        .into());
+                    };
+                    return Ok(StartMatchmakingOutput {
+                        matchmaking_ticket: Some(ticket),
+                    });
                 }
                 ticket_id
             }
@@ -290,34 +304,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        let timeout = ::std::time::Duration::from_secs(
-            u64::try_from(request_timeout_seconds).unwrap_or_default(),
-        );
-        let record = crate::state::MatchmakingTicketRecord {
-            ticket_id: ticket_id.clone(),
-            configuration_name,
-            configuration_arn,
-            // "If successful, a matchmaking ticket is returned with status set to QUEUED."
-            status: MATCHMAKING_TICKET_STATUS_QUEUED.to_string(),
-            status_reason: None,
-            status_message: None,
-            start_time: now,
-            end_time: None,
-            players: input.players.clone(),
-            // "SEARCHING -- the matchmaking request is currently being processed": the
-            // ticket is picked up a span after it is accepted, so a caller reading it
-            // straight after this call still sees the QUEUED status.
-            searching_at: Some(now + WORKFLOW_DELAY),
-            // "The maximum duration, in seconds, that a matchmaking ticket can remain in
-            // process before timing out", counted from the instant the request was
-            // received.
-            timeout_at: now + timeout,
-        };
-        state.matchmaking_tickets.insert(ticket_id.clone(), record);
-
         // Report the STORED ticket, so this response and every later describe of the same
         // ticket can only agree.
-        let Some(stored) = state.matchmaking_tickets.get(&ticket_id) else {
+        state.insert_matchmaking_ticket(
+            crate::state::NewMatchmakingTicket {
+                ticket_id: ticket_id.clone(),
+                configuration_name,
+                configuration_arn,
+                players: &input.players,
+                request_timeout_seconds,
+                // "Uses FlexMatch to create a game match for a group of players": this
+                // request matches players into a NEW match rather than filling a session
+                // that is already being played.
+                backfill: false,
+                game_session_id: None,
+            },
+            now,
+        );
+        let Some(ticket) = state.matchmaking_ticket_view(&ticket_id) else {
             return Err(StartMatchmakingErrorModeled::InternalServiceException(
                 InternalServiceException {
                     message: Some("the new matchmaking ticket could not be read back".to_string()),
@@ -326,7 +330,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         Ok(StartMatchmakingOutput {
-            matchmaking_ticket: Some(stored.to_modelled()),
+            matchmaking_ticket: Some(ticket),
         })
     }
 }

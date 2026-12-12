@@ -2,10 +2,12 @@
 
 //! @op StopMatchmaking
 //!
-//! Cancels the matchmaking request a ticket id names: the stored ticket stops being
-//! processed, so it moves to the modelled `CANCELLED` status and carries the instant it
-//! stopped. A ticket id no stored ticket carries is refused, and so is a ticket the
-//! service has already finished with — there is no work left on it to stop.
+//! Cancels the matchmaking request a ticket id names: a stored ticket that is still being
+//! processed stops being processed, so it moves to the modelled `CANCELLED` status and
+//! carries the instant it stopped and the reason it was stopped. A ticket id no stored
+//! ticket carries is refused; a ticket the service has already finished with keeps the
+//! status it ended in and is still answered success, since the cancellation this operation
+//! performs has already happened and a caller may ask for it again.
 //!
 //! ## Shape of an operation
 //!
@@ -147,8 +149,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::MATCHMAKING_TICKET_STATUS_CANCELLED;
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(StopMatchmakingErrorModeled::InternalServiceException(
                 InternalServiceException {
@@ -158,19 +158,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let mut state = state.lock();
-        // A ticket's pick-up and its request timeout are each due at an instant whether or
-        // not anybody calls, so the clock is applied before this call decides what the
-        // ticket's status is: a request that had already timed out is one this call finds
-        // finished, not one it cancels.
+        // A ticket's pick-up, the match proposed for it and its request timeout are each
+        // due at an instant whether or not anybody calls, so the clock is applied before
+        // this call decides what the ticket's status is: a request that had already
+        // finished is one this call finds finished, not one it cancels.
         let now = ::std::time::SystemTime::now();
         state.tick(now);
 
-        // One lookup of the one stored record: the condition below is read off it and the
-        // cancellation is written to it.
-        let Some(ticket) = state.matchmaking_tickets.get_mut(&input.ticket_id) else {
-            // This refusal's message is the whole fixed sentence this error class is worded
-            // with: it states that the ticket the request specified does not exist, and
-            // names neither the id the request carried nor anything read off the store.
+        // "To stop matchmaking for a ticket, specify the ticket ID": a ticket id no stored
+        // ticket carries is the modelled `NotFoundException` ("the requested resource was
+        // not found[;] the resource was either not created yet or deleted"). This refusal's
+        // message is the whole fixed sentence this error class is worded with: it states
+        // that the ticket the request specified does not exist, and names neither the id
+        // the request carried nor anything read off the store.
+        if !state.matchmaking_tickets.contains_key(&input.ticket_id) {
             return Err(StopMatchmakingErrorModeled::NotFoundException(
                 NotFoundException {
                     message: Some(
@@ -179,39 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        };
-
-        // "Cancels a matchmaking ticket or match backfill ticket that is currently being
-        // processed": a request the service has already stopped processing has no work left
-        // to stop, and the status it ended in is what it keeps — "matchmaking requests that
-        // fail to successfully complete (statuses FAILED, CANCELLED, TIMED_OUT) can be
-        // resubmitted as new requests with new ticket IDs", which is what a caller does
-        // rather than cancelling a finished request.
-        if !ticket.is_in_process() {
-            return Err(StopMatchmakingErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(format!(
-                        "Matchmaking ticket {} is in {} status and cannot be cancelled.",
-                        ticket.ticket_id, ticket.status
-                    )),
-                },
-            )
-            .into());
         }
 
-        // "If successful, work on the ticket is stopped, and the ticket status is changed
-        // to CANCELLED" — so the ticket leaves the progression the clock drives (it is
-        // neither picked up nor timed out afterwards) and is stamped with the "time stamp
-        // indicating when the matchmaking request stopped being processed due to successful
-        // completion, timeout, or cancellation".
-        //
-        // `StatusReason` is the "code to explain the current status", which the service
-        // fills for a request that did not complete on its own; a request the CALLER
-        // stopped carries none, and no match was made for it, so it reports no game session
-        // connection information either.
-        ticket.status = MATCHMAKING_TICKET_STATUS_CANCELLED.to_string();
-        ticket.searching_at = None;
-        ticket.end_time = Some(now);
+        // "Cancels a matchmaking ticket or match backfill ticket that is currently being
+        // processed[; if] successful, work on the ticket is stopped, and the ticket status
+        // is changed to CANCELLED." A request the service has ALREADY stopped processing
+        // has no work left to stop and keeps the status it ended in — so the cancellation
+        // this operation performs is one it reports the same way however often it is asked
+        // for, which is what lets a caller retry it.
+        state.cancel_matchmaking_ticket(&input.ticket_id, now);
 
         // "If the operation is successful, the service sends back an empty JSON struct with
         // the HTTP 200 response (not an empty HTTP body)."

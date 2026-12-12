@@ -199,21 +199,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and each absent meaning that end is not bounded: no start time "returns entries
         // starting from when the fleet was created", no end time "returns entries […] up to
         // the present".
+        //
+        // A bound is read at the resolution this service states its instants in — "Format
+        // is a number expressed in Unix time as milliseconds" — so a range named by the
+        // instants of an earlier page covers exactly the entries that page reported.
         let bound = |at: Option<::aws_smithy_types::DateTime>,
                      member: &str|
          -> Result<Option<::std::time::SystemTime>, Self::Error> {
             match at {
                 None => Ok(None),
-                Some(at) => ::std::time::SystemTime::try_from(at).map(Some).map_err(|_| {
-                    DescribeFleetEventsErrorModeled::InvalidRequestException(
-                        InvalidRequestException {
-                            message: Some(format!(
-                                "{member} is not an instant this service can resolve."
-                            )),
-                        },
-                    )
-                    .into()
-                }),
+                Some(at) => ::std::time::SystemTime::try_from(at)
+                    .map(|at| Some(crate::state::requested_instant(at)))
+                    .map_err(|_| {
+                        DescribeFleetEventsErrorModeled::InvalidRequestException(
+                            InvalidRequestException {
+                                message: Some(format!(
+                                    "{member} is not an instant this service can resolve."
+                                )),
+                            },
+                        )
+                        .into()
+                    }),
             }
         };
         let start_time = bound(input.start_time, "StartTime")?;
@@ -221,12 +227,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If successful, a collection of event log entries matching the request are
         // returned", read off the stored log in the order the events occurred, so a walk
-        // over several pages reports each entry once and in the same order every time.
+        // over several pages reports each entry once and in the same order every time. The
+        // range is applied to the instant each entry is REPORTED at, which is the instant a
+        // caller reads off an earlier page and asks the next request for.
         let events: Vec<Event> = state
             .fleet_events_in_order(&fleet_id)
             .into_iter()
-            .filter(|entry| start_time.is_none_or(|start| entry.event_time >= start))
-            .filter(|entry| end_time.is_none_or(|end| entry.event_time <= end))
+            .filter(|entry| {
+                let at = crate::state::reported_instant(entry.event_time);
+                start_time.is_none_or(|start| at >= start) && end_time.is_none_or(|end| at <= end)
+            })
             .map(crate::state::FleetEventRecord::event)
             .collect();
 

@@ -5,9 +5,9 @@
 //! and carries the instant it stopped being processed — whatever form its id takes,
 //! whichever in-process status it was in, and whatever the request it carries.
 //!
-//! A ticket id no ticket carries is refused, a request the service has already finished
-//! with cannot be stopped, and a cancelled ticket is out of the clock's progression: it is
-//! neither picked up nor timed out afterwards.
+//! A ticket id no ticket carries is refused; a request the service has already finished
+//! with is answered success and left exactly as it was, and a cancelled ticket is out of
+//! the clock's progression: it is neither picked up nor timed out afterwards.
 //!
 //! The not-found refusal has its own section at the end of this suite: its message is the
 //! WHOLE fixed sentence that error class is worded with, so it names no part of the request.
@@ -317,14 +317,15 @@ async fn a_cancelled_request_is_neither_picked_up_nor_timed_out() {
     }
 }
 
-/// `StopMatchmaking` refuses a ticket id no ticket carries, and a request the service has
-/// already finished with: there is no work left on it to stop.
+/// `StopMatchmaking` refuses a ticket id no ticket carries, and answers a request the
+/// service has already finished with: the cancellation it performs has already happened, so
+/// asking for it again changes nothing and is reported the same way.
 ///
-/// The rows differ along why the request cannot be served: the ticket does not exist (in
+/// The rows differ along why there is no work left to stop: the ticket does not exist (in
 /// each form an absent id takes), or it exists in a terminal status — one the caller
 /// cancelled, and one that timed out on its own.
 #[tokio::test]
-async fn a_request_that_is_not_being_processed_is_refused() {
+async fn a_request_that_is_not_being_processed_is_answered_without_changing_it() {
     let gamelift = GameLift::new();
     let patient = matchmaker(&gamelift, "refusal-matchmaker", 43200).await;
     let impatient = matchmaker(&gamelift, "refusal-impatient-matchmaker", 1).await;
@@ -396,27 +397,25 @@ async fn a_request_that_is_not_being_processed_is_refused() {
         // created with is due, so the condition is waited for rather than a span timed.
         let before = wait_for_ticket_status(&gamelift, ticket_id, expected_status).await;
 
-        let (status, body) = gamelift
-            .call("StopMatchmaking", &json!({"TicketId": ticket_id}))
+        // "If the operation is successful, the service sends back an empty JSON struct":
+        // the request is already not being processed, which is what the caller asked for.
+        let stopped = gamelift
+            .ok("StopMatchmaking", json!({"TicketId": ticket_id}))
             .await;
         assert_eq!(
-            (status, error_code(&body).as_str()),
-            (400, "InvalidRequestException"),
-            "case {label:?}: a request that is not being processed must be refused, got \
-             {status} {body}"
-        );
-        assert!(
-            error_message(&body).contains(expected_status),
-            "case {label:?}: the refusal must state the status the ticket is in, got {body}"
+            stopped,
+            json!({}),
+            "case {label:?}: a stop of a request already finished with must answer an empty \
+             JSON struct, got {stopped}"
         );
 
-        // The refused stop changed nothing: the ticket keeps the status it ended in.
+        // And it changed nothing: the ticket keeps the status it ended in.
         let described = gamelift
             .ok("DescribeMatchmaking", json!({"TicketIds": [ticket_id]}))
             .await;
         assert_eq!(
             described["TicketList"][0], before,
-            "case {label:?}: a refused stop must leave the ticket as it was, got {described}"
+            "case {label:?}: that stop must leave the ticket as it was, got {described}"
         );
     }
 }
@@ -653,9 +652,9 @@ async fn an_unresolvable_ticket_id_is_refused_with_the_one_fixed_not_found_sente
 }
 
 /// The not-found sentence is the answer to a ticket id that RESOLVES to nothing, and to
-/// nothing else: a stored ticket is stopped, the same id then resolves to a ticket in a
-/// terminal status and is refused as such, and an id the modelled constraints reject never
-/// reaches the lookup at all.
+/// nothing else: a stored ticket is stopped, the same id then still resolves — to a ticket
+/// in a terminal status, which is served rather than answered with that sentence — and an id
+/// the modelled constraints reject never reaches the lookup at all.
 #[tokio::test]
 async fn the_not_found_sentence_is_answered_only_for_an_id_that_resolves_to_nothing() {
     let gamelift = GameLift::new();
@@ -672,21 +671,15 @@ async fn the_not_found_sentence_is_answered_only_for_an_id_that_resolves_to_noth
         "a stored ticket in process must be stopped, got {stopped}"
     );
 
-    // The id still resolves — to a ticket the service has finished with — so the refusal is
-    // about the ticket's status, NOT about a missing resource.
-    let (status, body) = gamelift
-        .call("StopMatchmaking", &json!({"TicketId": STORED_TICKET}))
+    // The id still resolves — to a ticket the service has finished with — so the request is
+    // served rather than answered as a missing resource.
+    let answered = gamelift
+        .ok("StopMatchmaking", json!({"TicketId": STORED_TICKET}))
         .await;
-    let code = error_code(&body);
-    let message = error_message(&body);
     assert_eq!(
-        (status, code.as_str()),
-        (400, "InvalidRequestException"),
-        "a ticket that is no longer being processed must be refused as such, got {status} {body}"
-    );
-    assert_ne!(
-        message, STOP_MATCHMAKING_TICKET_NOT_FOUND,
-        "a ticket that resolves must not be answered with the not-found sentence, got {body}"
+        answered,
+        json!({}),
+        "a ticket that resolves must be served, got {answered}"
     );
 
     // An id the modelled `MatchmakingIdStringModel` rejects is a constraint violation: one

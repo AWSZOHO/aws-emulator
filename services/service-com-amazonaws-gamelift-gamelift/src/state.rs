@@ -17,21 +17,24 @@ use sha2::{Digest, Sha256};
 
 pub mod fleet_events;
 pub mod managed_locations;
+pub mod matchmaking;
 pub mod session_search;
 pub mod upload_session;
 
 pub use fleet_events::*;
 pub use managed_locations::*;
+pub use matchmaking::*;
 
 use crate::ops::types::{
     Alias, AnywhereConfiguration, Build, CertificateConfiguration, Compute, DesiredPlayerSession,
-    FilterConfiguration, FleetAttributes, GameProperty, GameSession, GameSessionPlacement,
-    GameSessionQueue, GameSessionQueueDestination, GameSessionQueueLogConfiguration, IpPermission,
-    LocationModel, LocationState, LogDeliveryDestination, MatchmakingConfiguration,
-    MatchmakingRuleSet, MatchmakingTicket, PlacedPlayerSession, Player, PlayerGatewayConfiguration,
-    PlayerLatency, PlayerLatencyPolicy, PlayerSession, PriorityConfiguration,
-    PriorityConfigurationOverride, ResourceCreationLimitPolicy, RoutingStrategy,
-    RuntimeConfiguration, S3Location, Script, Tag, VpcPeeringAuthorization,
+    FilterConfiguration, FleetAttributes, GameProperty, GameSession, GameSessionConnectionInfo,
+    GameSessionPlacement, GameSessionQueue, GameSessionQueueDestination,
+    GameSessionQueueLogConfiguration, IpPermission, LocationModel, LocationState,
+    LogDeliveryDestination, MatchedPlayerSession, MatchmakingConfiguration, MatchmakingRuleSet,
+    MatchmakingTicket, PlacedPlayerSession, Player, PlayerGatewayConfiguration, PlayerLatency,
+    PlayerLatencyPolicy, PlayerSession, PriorityConfiguration, PriorityConfigurationOverride,
+    ResourceCreationLimitPolicy, RoutingStrategy, RuntimeConfiguration, S3Location, Script, Tag,
+    VpcPeeringAuthorization,
 };
 
 /// `ComputeType` values the model declares (`smithy_query shape=ComputeType`).
@@ -75,12 +78,25 @@ pub const GAME_SESSION_STATUS_ACTIVE: &str = "ACTIVE";
 /// (`smithy_query shape=PlayerSessionStatus`).
 pub const PLAYER_SESSION_STATUS_RESERVED: &str = "RESERVED";
 
+/// The `AcceptanceType` a player accepts a proposed match with: `AcceptMatch`'s own doc —
+/// "Player response to the proposed match." Both values come from the modelled enum
+/// (`smithy_query shape=AcceptanceType`), which `ACCEPTANCE_TYPE_VALUES` carries, so a
+/// response that is not this one is a rejection.
+pub const ACCEPTANCE_TYPE_ACCEPT: &str = "ACCEPT";
+
 /// The `FlexMatchMode` that forms matches without starting a game session: that member's
 /// own doc — "STANDALONE - FlexMatch forms matches and returns match information,
 /// including players and team assignments, in a MatchmakingSucceeded event." Both values
 /// come from the modelled enum (`smithy_query shape=FlexMatchMode`), which
 /// `FLEX_MATCH_MODE_VALUES` carries.
 pub const FLEX_MATCH_MODE_STANDALONE: &str = "STANDALONE";
+
+/// The `FlexMatchMode` that has FlexMatch place the match it forms in a game session:
+/// that member's own doc — "WITH_QUEUE - FlexMatch forms matches and uses the specified
+/// Amazon GameLift Servers queue to start a game session for the match." A configuration
+/// created without a `FlexMatchMode` carries this one, since its doc continues "this is
+/// the default setting".
+pub const FLEX_MATCH_MODE_WITH_QUEUE: &str = "WITH_QUEUE";
 
 /// The `BackfillMode` that has Amazon GameLift Servers create backfill requests itself
 /// (`smithy_query shape=BackfillMode`): that member's own doc — "Specify AUTOMATIC to have
@@ -122,6 +138,15 @@ pub const MATCHMAKING_TICKET_STATUS_COMPLETED: &str = "COMPLETED";
 /// `MatchmakingConfigurationStatus` a ticket that did not complete carries: "`FAILED` --
 /// The matchmaking request was not completed."
 pub const MATCHMAKING_TICKET_STATUS_FAILED: &str = "FAILED";
+/// `MatchmakingConfigurationStatus` a ticket of a proposed match carries while the players
+/// it was built from have still to accept it: "`REQUIRES_ACCEPTANCE` -- A match has been
+/// proposed and the players must accept the match. This status is used only with requests
+/// that use a matchmaking configuration with a player acceptance requirement."
+pub const MATCHMAKING_TICKET_STATUS_REQUIRES_ACCEPTANCE: &str = "REQUIRES_ACCEPTANCE";
+/// `MatchmakingConfigurationStatus` a ticket whose match is being placed carries:
+/// "`PLACING` -- The FlexMatch engine has matched players and is in the process of placing
+/// a new game session for the match."
+pub const MATCHMAKING_TICKET_STATUS_PLACING: &str = "PLACING";
 
 /// The statuses a matchmaking request has STOPPED being processed in, i.e. the ones from
 /// which it never moves again.
@@ -429,6 +454,12 @@ pub const MAX_GAME_SESSION_PLACEMENTS_PER_ACCOUNT: usize = 200;
 /// where the request is served.
 pub const MAX_TICKET_IDS_PER_REQUEST: usize = 10;
 
+/// How many players one `StartMatchBackfill` request may carry: that operation's own doc —
+/// "You can include up to 199 Players in a StartMatchBackfill request." The modelled
+/// `PlayerList` carries no length, so the documented maximum is enforced where the request
+/// is served.
+pub const MAX_PLAYERS_PER_BACKFILL_REQUEST: usize = 199;
+
 /// How many configuration names one `DescribeMatchmakingConfigurations` request may name.
 ///
 /// The model bounds `MatchmakingConfigurationNameList` neither above nor below, and each
@@ -564,12 +595,48 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
         .map_or_else(|| DEFAULT_REGION.to_string(), |scope| scope.region)
 }
 
-/// A modelled timestamp for a wall-clock instant.
+/// A modelled timestamp for a wall-clock instant, to the precision this service reports
+/// its timestamps in.
 ///
-/// `aws_smithy_types` owns the epoch handling: this is its own `From<SystemTime>`
-/// conversion, named here only so every record renders its instants the one way.
+/// Every `Timestamp` member of this service documents the same rendering — `CreationTime`,
+/// `StartTime`, `EndTime` and the rest read "Format is a number expressed in Unix time as
+/// milliseconds (for example `"1469498468.057"`)" — so an instant is reported to the
+/// MILLISECOND and no finer, whatever precision the host clock reads it at. Named here so
+/// every record renders its instants the one way.
 pub fn to_date_time(instant: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(instant)
+    ::aws_smithy_types::DateTime::from_millis(epoch_millis(instant))
+}
+
+/// A wall-clock instant as this service REPORTS it: truncated to the millisecond, the
+/// precision every `Timestamp` member documents (see [`to_date_time`]).
+///
+/// A request that bounds a set of records by an instant is comparing against the instants
+/// this service REPORTED for them, so the comparison is made on those rather than on the
+/// finer-grained clock reading each was taken at.
+pub fn reported_instant(instant: SystemTime) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(epoch_millis(instant)).unwrap_or_default())
+}
+
+/// An instant a REQUEST carries, read at the resolution this service states its instants
+/// in: the nearest millisecond.
+///
+/// A caller bounds a set with a value this service reported — "a number expressed in Unix
+/// time as milliseconds" — and the nearest double to such a number sits a few nanoseconds
+/// either side of it. Rounding reads the bound as the millisecond the caller named, so a
+/// range taken from the instants of an earlier read covers exactly the records that read
+/// reported.
+pub fn requested_instant(instant: SystemTime) -> SystemTime {
+    let since_epoch = instant.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let millis = (since_epoch.as_nanos() + 500_000) / 1_000_000;
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
+}
+
+/// How many whole milliseconds `instant` is past the Unix epoch.
+fn epoch_millis(instant: SystemTime) -> i64 {
+    instant
+        .duration_since(UNIX_EPOCH)
+        .map(|since_epoch| i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
 }
 
 /// Split a `<kind>IdOrArn` member into its id and its ARN, whichever of the two the
@@ -2426,20 +2493,20 @@ pub fn describe_matchmaking_ticket_lookup_failure_message(ticket_id: &str) -> St
     format!("Matchmaking ticket not found: {ticket_id}")
 }
 
-/// What `StopMatchmaking` answers when the `TicketId` it was asked to cancel work on is
-/// stored under no ticket — the message of the modelled `NotFoundException` ("the requested
-/// resource was not found. The resource was either not created yet or deleted").
+/// What `StopMatchmaking` and `AcceptMatch` answer when the `TicketId` they were asked to
+/// act on is stored under no ticket — the message of the modelled `NotFoundException` ("the
+/// requested resource was not found. The resource was either not created yet or deleted").
 ///
 /// The WHOLE sentence is this refusal's fixed text, trailing period included: the service
 /// states that the ticket the request specified does not exist, without naming it, so this
 /// message has no variable part at all — neither the id the request carried nor anything
-/// read off the store. Contrast
-/// [`describe_matchmaking_ticket_lookup_failure_message`], which names the one id among
-/// several that resolved to nothing.
+/// read off the store. The two operations that act on ONE ticket named by its id share it;
+/// contrast [`describe_matchmaking_ticket_lookup_failure_message`], which names the one id
+/// among several that resolved to nothing.
 pub const STOP_MATCHMAKING_TICKET_NOT_FOUND_MESSAGE: &str =
     "Specified matchmaking ticket does not exist.";
 
-/// A matchmaking request, as `StartMatchmaking` persisted it.
+/// A matchmaking request, as `StartMatchmaking` (or `StartMatchBackfill`) persisted it.
 #[derive(Debug, Clone)]
 pub struct MatchmakingTicketRecord {
     pub ticket_id: String,
@@ -2453,7 +2520,8 @@ pub struct MatchmakingTicketRecord {
     /// successful completion, timeout, or cancellation": set once the ticket is in a
     /// terminal status.
     pub end_time: Option<SystemTime>,
-    /// The players to find matches for, exactly as the request supplied them.
+    /// The players to find matches for, exactly as the request supplied them, plus the
+    /// team each was assigned to once a match was built from this ticket.
     pub players: Vec<Player>,
     /// When `QUEUED` becomes `SEARCHING`; `None` once FlexMatch has picked the ticket up.
     pub searching_at: Option<SystemTime>,
@@ -2461,6 +2529,38 @@ pub struct MatchmakingTicketRecord {
     /// `RequestTimeoutSeconds` — "the maximum duration, in seconds, that a matchmaking
     /// ticket can remain in process before timing out".
     pub timeout_at: SystemTime,
+    /// Whether this is a BACKFILL request: `StartMatchBackfill` "finds new players to fill
+    /// open slots in an existing game session", so such a request's players are already in
+    /// that session rather than waiting to be placed in one.
+    pub backfill: bool,
+    /// The game session this ticket's match runs in: the one a backfill request names, and
+    /// the one FlexMatch starts for a match it placed. The `GameSessionConnectionInfo` the
+    /// ticket reports is read from THAT session, so the ticket and the session can only
+    /// agree.
+    pub game_session_id: Option<String>,
+    /// The player slots reserved in that session for this ticket's players: "a successful
+    /// match automatically creates new player sessions for every player ID in the original
+    /// matchmaking request".
+    pub matched_player_sessions: Vec<MatchedPlayerSession>,
+    /// The proposed match this ticket is part of: every ticket FlexMatch built the same
+    /// match from carries the same id, which is what makes them advance together.
+    pub proposed_match_id: Option<String>,
+    /// When this ticket is next considered for a match, i.e. one span after FlexMatch
+    /// picked it up — so a caller reading it straight after the pick-up still sees the
+    /// `SEARCHING` status.
+    pub proposable_at: Option<SystemTime>,
+    /// The `PlayerIds` of this ticket that have accepted the proposed match: "when all
+    /// players have accepted, Amazon GameLift Servers advances the matchmaking tickets to
+    /// status PLACING".
+    pub accepted_players: Vec<String>,
+    /// Whether a player of this ticket rejected the proposed match, which drops it.
+    pub rejected: bool,
+    /// When the proposed match's players must have accepted by: `start_time` of the
+    /// proposal plus the configuration's `AcceptanceTimeoutSeconds` — "the length of time
+    /// (in seconds) to wait for players to accept a proposed match".
+    pub acceptance_deadline: Option<SystemTime>,
+    /// When the next step of placing this ticket's match is due.
+    pub placing_at: Option<SystemTime>,
 }
 
 impl MatchmakingTicketRecord {
@@ -2476,12 +2576,20 @@ impl MatchmakingTicketRecord {
         !MATCHMAKING_TICKET_TERMINAL_STATUSES.contains(&self.status.as_str())
     }
 
-    /// This ticket as the modelled `MatchmakingTicket`.
+    /// This ticket as the modelled `MatchmakingTicket`, with the connection information of
+    /// the game session its match runs in read from that session when this service holds
+    /// it — so the ticket and the session can only agree.
     ///
     /// `GameSessionConnectionInfo` is "connection information for a new game session[,]
-    /// once a match is made", and `EstimatedWaitTime` is reported only when "there is
-    /// enough recent data", so a ticket that has matched nothing reports neither.
-    pub fn to_modelled(&self) -> MatchmakingTicket {
+    /// once a match is made", so a ticket whose match has no game session reports none; a
+    /// backfill request names the session it fills up front, and that is the session the
+    /// ticket reports. `EstimatedWaitTime` is reported only when "there is enough recent
+    /// data", which this emulator keeps none of.
+    pub fn to_modelled(
+        &self,
+        session: Option<&GameSessionRecord>,
+        player_gateway_status: &str,
+    ) -> MatchmakingTicket {
         MatchmakingTicket {
             ticket_id: Some(self.ticket_id.clone()),
             configuration_name: Some(self.configuration_name.clone()),
@@ -2492,7 +2600,27 @@ impl MatchmakingTicketRecord {
             start_time: Some(to_date_time(self.start_time)),
             end_time: self.end_time.map(to_date_time),
             players: Some(self.players.clone()),
-            game_session_connection_info: None,
+            game_session_connection_info: self.game_session_id.as_ref().map(|game_session_arn| {
+                GameSessionConnectionInfo {
+                    game_session_arn: Some(game_session_arn.clone()),
+                    // "To connect to a Amazon GameLift Servers game server, an app needs
+                    // both the IP address and port number", which the session carries once
+                    // it is running.
+                    ip_address: session.and_then(|session| session.ip_address.clone()),
+                    dns_name: session.and_then(|session| session.dns_name.clone()),
+                    port: session.and_then(|session| session.port),
+                    // "A collection of player session IDs, one for each player ID that was
+                    // included in the original matchmaking request": there are none until
+                    // the match is made.
+                    matched_player_sessions: Some(self.matched_player_sessions.clone())
+                        .filter(|matched| !matched.is_empty()),
+                    // "The current status of player gateway for the game session": the
+                    // status of the fleet location hosting it, which is `DISABLED` for a
+                    // session no fleet of this service is hosting — "player gateway is not
+                    // available for this game session".
+                    player_gateway_status: Some(player_gateway_status.to_string()),
+                }
+            }),
             estimated_wait_time: None,
         }
     }
@@ -2667,7 +2795,11 @@ pub const RULE_SET_VERSION_EXTRACTION_FAILURE: &str =
 ///
 /// The reason names the element and the constraint it missed, in the form the service's
 /// own rule-set errors take (`<what is wrong>; location: <where>`).
-pub fn validate_rule_set_body(body: &str) -> Result<(), String> {
+///
+/// A body that IS a rule set answers the teams it declares — the one reading of a team
+/// definition in this crate, which [`matchmaking::rule_set_teams`] serves the matchmaker
+/// from, so what the create accepted and what the engine groups players by cannot drift.
+pub fn validate_rule_set_body(body: &str) -> Result<Vec<TeamDefinition>, String> {
     // The version is read out of the rule set document itself, so a body that is not a
     // readable document — unparseable, or parseable but not an object with elements to
     // read — fails that one extraction, and is refused with the text the service gives it
@@ -2703,6 +2835,7 @@ pub fn validate_rule_set_body(body: &str) -> Result<(), String> {
         return Err("teams must define at least one team; location: top level".to_string());
     }
     let mut names = HashSet::new();
+    let mut declared: Vec<TeamDefinition> = Vec::with_capacity(teams.len());
     for (index, team) in teams.iter().enumerate() {
         let Some(team) = team.as_object() else {
             return Err(format!("team must be an object; location: teams[{index}]"));
@@ -2746,6 +2879,17 @@ pub fn validate_rule_set_body(body: &str) -> Result<(), String> {
                 ));
             }
         }
+        declared.push(TeamDefinition {
+            name: name.to_string(),
+            // "A team must hold at least one player", so a team that declares no minimum
+            // needs one player for a match to be built.
+            min_players: team
+                .get("minPlayers")
+                .and_then(serde_json::Value::as_i64)
+                .and_then(|min_players| usize::try_from(min_players).ok())
+                .unwrap_or(1),
+            max_players: usize::try_from(max_players).unwrap_or_default(),
+        });
     }
 
     // The remaining elements the rule language lists are optional, but each is a LIST
@@ -2759,7 +2903,24 @@ pub fn validate_rule_set_body(body: &str) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(declared)
+}
+
+/// A game session a QUEUE is asked to start, as its requester settled it: what
+/// [`ComAmazonawsGameliftGameliftState::start_queued_game_session`] starts on the first
+/// destination that can host it.
+#[derive(Debug)]
+pub struct QueuedGameSession<'request> {
+    /// The `Name` of the queue whose destinations are walked.
+    pub queue_name: &'request str,
+    /// The session's `Name`, which only a caller-named session carries.
+    pub name: Option<String>,
+    /// How many players the session holds at once.
+    pub maximum_player_session_count: i32,
+    /// "A set of custom properties for a game session, formatted as key:value pairs."
+    pub game_properties: Vec<GameProperty>,
+    /// "A set of custom game session properties, formatted as a single string value."
+    pub game_session_data: Option<String>,
 }
 
 /// Per-service state for com-amazonaws-gamelift-gamelift. A handler reaches it through [`service_state`].
@@ -3020,26 +3181,37 @@ impl ComAmazonawsGameliftGameliftState {
     /// Move every matchmaking ticket the clock has carried forward.
     ///
     /// A ticket FlexMatch has picked up is `SEARCHING` ("the matchmaking request is
-    /// currently being processed"), and one for which no match is formed within the
-    /// configuration's `RequestTimeoutSeconds` is `TIMED_OUT` ("the matchmaking request
-    /// was not successful within the duration specified in the matchmaking
-    /// configuration").
+    /// currently being processed"), one the engine has built a match from leaves that
+    /// status for the proposed match's own progression (see
+    /// [`Self::advance_proposed_matches`] and [`Self::propose_matchmaking_matches`]), and
+    /// one for which no match is formed within the configuration's `RequestTimeoutSeconds`
+    /// is `TIMED_OUT` ("the matchmaking request was not successful within the duration
+    /// specified in the matchmaking configuration").
     ///
-    /// Forming a match is FlexMatch evaluating a rule set over the tickets of a
-    /// matchmaker, which this emulator does not do — so no ticket here completes, and a
-    /// ticket ends in the modelled `TIMED_OUT` status carrying the reason it did.
+    /// The request timeout is applied BEFORE a match is proposed or advanced, so a request
+    /// whose duration had already elapsed is one this tick finds timed out rather than one
+    /// it matches.
     fn tick_matchmaking_tickets(&mut self, now: SystemTime) {
         for ticket in self.matchmaking_tickets.values_mut() {
             if ticket.status == MATCHMAKING_TICKET_STATUS_QUEUED
                 && ticket.searching_at.is_some_and(|due| now >= due)
             {
+                let due = ticket.searching_at.unwrap_or(now);
                 ticket.status = MATCHMAKING_TICKET_STATUS_SEARCHING.to_string();
                 ticket.searching_at = None;
+                // "SEARCHING -- the matchmaking request is currently being processed": the
+                // engine considers the ticket for a match a span after it picked it up, so
+                // a caller reading it straight after the pick-up still sees that status.
+                ticket.proposable_at = Some(due + MATCH_WORKFLOW_DELAY);
             }
             let in_process = ticket.is_in_process();
             if in_process && now >= ticket.timeout_at {
                 ticket.status = MATCHMAKING_TICKET_STATUS_TIMED_OUT.to_string();
                 ticket.searching_at = None;
+                ticket.proposable_at = None;
+                ticket.proposed_match_id = None;
+                ticket.acceptance_deadline = None;
+                ticket.placing_at = None;
                 // The instant the request became due to time out, not the instant
                 // somebody happened to read it.
                 ticket.end_time = Some(ticket.timeout_at);
@@ -3051,6 +3223,9 @@ impl ComAmazonawsGameliftGameliftState {
                 );
             }
         }
+
+        self.advance_proposed_matches(now);
+        self.propose_matchmaking_matches(now);
     }
 
     /// Move every game session placement the clock has carried forward.
@@ -3127,19 +3302,45 @@ impl ComAmazonawsGameliftGameliftState {
     /// Start a game session for `placement_id` on the first destination of its queue that
     /// can host one, and return that session's id.
     ///
-    /// The queue's destinations are "a list of fleets and/or aliases that can be used to
-    /// fulfill game session placement requests in the queue[, in] the order of when to
-    /// place the game session", so they are walked in order; a destination that names no
-    /// stored fleet, a fleet that is not `ACTIVE`, or one whose server processes and
-    /// opened ports are all taken cannot host, exactly as `CreateGameSession` decides.
-    /// `None` means no destination could, which leaves the placement pending.
+    /// `None` means no destination could, which leaves the placement pending. The walk and
+    /// the settings the session is started with are [`Self::start_queued_game_session`]'s;
+    /// this reads them off the placement.
     fn start_placed_game_session(
         &mut self,
         placement_id: &str,
         now: SystemTime,
     ) -> Option<(String, String)> {
         let placement = self.game_session_placements.get(placement_id)?.clone();
-        let queue = self.game_session_queues.get(&placement.queue_name)?.clone();
+        self.start_queued_game_session(
+            QueuedGameSession {
+                queue_name: &placement.queue_name,
+                name: placement.game_session_name.clone(),
+                maximum_player_session_count: placement.maximum_player_session_count,
+                game_properties: placement.game_properties.clone(),
+                game_session_data: placement.game_session_data.clone(),
+            },
+            now,
+        )
+    }
+
+    /// Start `request`'s game session on the first destination of the queue it names that
+    /// can host one, and return that session's id and the Region it runs in.
+    ///
+    /// The queue's destinations are "a list of fleets and/or aliases that can be used to
+    /// fulfill game session placement requests in the queue[, in] the order of when to
+    /// place the game session", so they are walked in order; a destination that names no
+    /// stored fleet, a fleet that is not `ACTIVE`, or one whose server processes and
+    /// opened ports are all taken cannot host, exactly as `CreateGameSession` decides.
+    /// `None` means no destination could.
+    ///
+    /// This is the ONE reading of what a queue can host a session on, so a placement
+    /// request and a match FlexMatch formed are placed by the same rule.
+    pub(crate) fn start_queued_game_session(
+        &mut self,
+        request: QueuedGameSession<'_>,
+        now: SystemTime,
+    ) -> Option<(String, String)> {
+        let queue = self.game_session_queues.get(request.queue_name)?.clone();
         for destination in &queue.destinations {
             let reference = destination.destination_arn.as_deref().unwrap_or_default();
             // "In most situations, you can use an alias ID in place of a fleet ID": a
@@ -3179,7 +3380,7 @@ impl ComAmazonawsGameliftGameliftState {
                 gamelift_arn(&region, &format!("gamesession/{fleet_id}/{id_string}"));
             let record = GameSessionRecord {
                 game_session_id: game_session_id.clone(),
-                name: placement.game_session_name.clone(),
+                name: request.name,
                 fleet_id,
                 fleet_arn,
                 status: GAME_SESSION_STATUS_ACTIVATING.to_string(),
@@ -3187,10 +3388,10 @@ impl ComAmazonawsGameliftGameliftState {
                 creation_time: now,
                 termination_time: None,
                 current_player_session_count: 0,
-                maximum_player_session_count: placement.maximum_player_session_count,
-                game_properties: placement.game_properties.clone(),
-                game_session_data: placement.game_session_data.clone(),
-                // A placed session has no creator: the queue started it.
+                maximum_player_session_count: request.maximum_player_session_count,
+                game_properties: request.game_properties,
+                game_session_data: request.game_session_data,
+                // A session the queue started has no creator.
                 creator_id: None,
                 location,
                 player_session_creation_policy: PLAYER_SESSION_CREATION_POLICY_ACCEPT_ALL
@@ -3205,31 +3406,34 @@ impl ComAmazonawsGameliftGameliftState {
         None
     }
 
-    /// Mark `placement_id` fulfilled on the game session that is now running for it, and
-    /// reserve a player slot in that session for each player the request asked for.
-    fn fulfil_placement(&mut self, placement_id: &str, game_session_id: &str, now: SystemTime) {
-        let Some(placement) = self.game_session_placements.get(placement_id).cloned() else {
-            return;
-        };
+    /// Reserve a slot in `game_session_id` for each of `players`, and answer the player id
+    /// and player session id of each slot reserved, in order.
+    ///
+    /// "A successful match automatically creates new player sessions for every player ID in
+    /// the original matchmaking request", and a fulfilled placement "creates a player
+    /// session for each player ID in the request" — never more than the slots the session
+    /// was created with, and never past the service-wide ceiling of 200. This is the ONE
+    /// reading of that accounting, so the slots a placement reserves and the slots a match
+    /// reserves are counted the same way.
+    pub(crate) fn reserve_player_sessions(
+        &mut self,
+        game_session_id: &str,
+        players: &[(String, Option<String>)],
+        now: SystemTime,
+    ) -> Vec<(String, String)> {
         let Some(session) = self.game_sessions.get(game_session_id).cloned() else {
-            return;
+            return Vec::new();
         };
-        // "If the request included player session data, Amazon GameLift Servers creates a
-        // player session for each player ID in the request" — never more than the slots
-        // the session was created with, which `StartGameSessionPlacement` refuses up
-        // front.
         let open_slots = session
             .maximum_player_session_count
             .min(MAX_PLAYERS_PER_GAME_SESSION);
-        let mut placed: Vec<PlacedPlayerSession> = Vec::new();
         let mut reserved = session.current_player_session_count;
-        for desired in &placement.desired_player_sessions {
-            let Some(player_id) = desired.player_id.clone() else {
-                continue;
-            };
+        let mut slots: Vec<(String, String)> = Vec::with_capacity(players.len());
+        for (player_id, player_data) in players {
             if reserved >= open_slots {
                 break;
             }
+            // `PlayerSessionId` matches the modelled `^psess-\S+$`.
             let player_session_id =
                 format!("psess-{}", mint_uuid(&mut self.minted_ids, "player-session"));
             self.player_sessions.insert(
@@ -3240,24 +3444,49 @@ impl ComAmazonawsGameliftGameliftState {
                     game_session_id: session.game_session_id.clone(),
                     fleet_id: session.fleet_id.clone(),
                     fleet_arn: session.fleet_arn.clone(),
+                    // "A slot is reserved in the game session for the player."
                     status: PLAYER_SESSION_STATUS_RESERVED.to_string(),
                     creation_time: now,
                     termination_time: None,
                     ip_address: session.ip_address.clone(),
                     port: session.port,
                     dns_name: session.dns_name.clone(),
-                    player_data: desired.player_data.clone(),
+                    player_data: player_data.clone(),
                 },
             );
             reserved += 1;
-            placed.push(PlacedPlayerSession {
-                player_id: Some(player_id),
-                player_session_id: Some(player_session_id),
-            });
+            slots.push((player_id.clone(), player_session_id));
         }
         if let Some(session) = self.game_sessions.get_mut(game_session_id) {
             session.current_player_session_count = reserved;
         }
+        slots
+    }
+
+    /// Mark `placement_id` fulfilled on the game session that is now running for it, and
+    /// reserve a player slot in that session for each player the request asked for.
+    fn fulfil_placement(&mut self, placement_id: &str, game_session_id: &str, now: SystemTime) {
+        let Some(placement) = self.game_session_placements.get(placement_id).cloned() else {
+            return;
+        };
+        // "If the request included player session data, Amazon GameLift Servers creates a
+        // player session for each player ID in the request" — "you can request new player
+        // sessions for a group of players[;] include the DesiredPlayerSessions parameter".
+        let desired: Vec<(String, Option<String>)> = placement
+            .desired_player_sessions
+            .iter()
+            .filter_map(|desired| {
+                Some((desired.player_id.clone()?, desired.player_data.clone()))
+            })
+            .collect();
+        let placed: Vec<PlacedPlayerSession> = self
+            .reserve_player_sessions(game_session_id, &desired, now)
+            .into_iter()
+            .map(|(player_id, player_session_id)| PlacedPlayerSession {
+                player_id: Some(player_id),
+                player_session_id: Some(player_session_id),
+            })
+            .collect();
         if let Some(placement) = self.game_session_placements.get_mut(placement_id) {
             placement.status = PLACEMENT_STATUS_FULFILLED.to_string();
             placement.end_time = Some(now);

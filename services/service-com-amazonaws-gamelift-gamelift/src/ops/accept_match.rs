@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AcceptMatch
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AcceptMatch`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AcceptMatch::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Registers a player's response to the match proposed for a matchmaking ticket. "Calls to
+//! this action are only valid for tickets that are in [REQUIRES_ACCEPTANCE] status; calls
+//! for tickets not in this status result in an error", and only for players the ticket was
+//! started for.
+//!
+//! "When all players have accepted, Amazon GameLift Servers advances the matchmaking
+//! tickets to status PLACING"; a rejection drops the proposed match at once — the ticket
+//! whose player rejected it is `CANCELLED` and every other ticket of the match goes back to
+//! being searched for. Both are decided by [`crate::state::matchmaking`], which owns the
+//! progression of a proposed match.
 //!
 //! ## Shape of an operation
 //!
@@ -162,20 +164,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AcceptMatch` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AcceptMatchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AcceptMatch"))
+        use crate::state::{
+            ACCEPTANCE_TYPE_ACCEPT, MATCHMAKING_TICKET_STATUS_REQUIRES_ACCEPTANCE,
+        };
+
+        let invalid = |message: String| -> Self::Error {
+            AcceptMatchErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(message),
+            })
+            .into()
+        };
+
+        // "To register acceptance, specify the ticket ID, one or more players, and an
+        // acceptance response": a request that names no player registers no response, and
+        // is refused before any state is locked.
+        if input.player_ids.is_empty() {
+            return Err(invalid(
+                "PlayerIds must name one or more players delivering the response.".to_string(),
+            ));
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(AcceptMatchErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        // A proposed match's acceptance deadline is due at an instant whether or not
+        // anybody calls, so the clock is applied before this call decides what the ticket's
+        // status is: a proposal whose deadline had passed is one this call finds dropped.
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
+
+        let Some(ticket) = state.matchmaking_tickets.get(&input.ticket_id) else {
+            // The whole fixed sentence this error class is worded with: it states that the
+            // ticket the request specified does not exist, and names neither the id the
+            // request carried nor anything read off the store.
+            return Err(AcceptMatchErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::STOP_MATCHMAKING_TICKET_NOT_FOUND_MESSAGE.to_string()),
+            })
+            .into());
+        };
+
+        // "The ticket must be in status REQUIRES_ACCEPTANCE; otherwise this request will
+        // fail" — there is no proposed match for a ticket in any other status to respond
+        // to, which is the modelled `InvalidRequestException` ("one or more parameter values
+        // in the request are invalid"). The refusal states the ticket the request named and
+        // the status that ticket is actually in.
+        if ticket.status != MATCHMAKING_TICKET_STATUS_REQUIRES_ACCEPTANCE {
+            return Err(invalid(format!(
+                "Specified matchmaking ticket is not in status \
+                 {MATCHMAKING_TICKET_STATUS_REQUIRES_ACCEPTANCE} (ticket={},status={})",
+                ticket.ticket_id, ticket.status
+            )));
+        }
+
+        // "A unique identifier for a player delivering the response": the response is that
+        // player's, so it can only be delivered for a player the ticket was started for.
+        for player_id in &input.player_ids {
+            let known = ticket
+                .players
+                .iter()
+                .any(|player| player.player_id.as_deref() == Some(player_id.as_str()));
+            if !known {
+                return Err(invalid(format!(
+                    "Player {player_id} is not one of the players of matchmaking ticket {}.",
+                    ticket.ticket_id
+                )));
+            }
+        }
+
+        // "Player response to the proposed match", which the modelled `AcceptanceType`
+        // admits two of; the enum is refused before this handler runs, so anything that is
+        // not an acceptance is a rejection.
+        let accepted = input.acceptance_type == ACCEPTANCE_TYPE_ACCEPT;
+        state.register_match_acceptance(&input.ticket_id, &input.player_ids, accepted, now);
+
+        // `AcceptMatchOutput` has no members: the response is the empty struct.
+        Ok(AcceptMatchOutput {})
     }
 }

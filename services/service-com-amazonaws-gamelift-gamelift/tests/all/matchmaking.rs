@@ -738,7 +738,22 @@ async fn a_matchmaking_ticket_is_started_only_on_a_configuration_that_exists() {
             "case {label:?}: the ticket must name the matchmaker it was started on, got {ticket}"
         );
         assert_eq!(
-            ticket["Players"], *players,
+            ticket["Players"],
+            json!(players
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|player| {
+                    let mut echoed = player.clone();
+                    // "A collection of key:value pairs containing player information": a
+                    // request that supplied no attributes is echoed with the EMPTY map.
+                    if echoed["PlayerAttributes"].is_null() {
+                        echoed["PlayerAttributes"] = json!({});
+                    }
+                    echoed
+                })
+                .collect::<Vec<Value>>()),
             "case {label:?}: the ticket must report the players the request supplied, got {ticket}"
         );
         assert!(
@@ -758,9 +773,10 @@ async fn a_matchmaking_ticket_is_started_only_on_a_configuration_that_exists() {
         started.push((reported_id, ticket));
     }
 
-    // A ticket id a ticket already holds cannot be taken a second time.
-    let (status, code) = gamelift
-        .err(
+    // A ticket id a ticket already holds names THAT request: the start is answered with the
+    // stored ticket rather than starting a second request under its id.
+    let answered = gamelift
+        .ok(
             "StartMatchmaking",
             json!({
                 "TicketId": "ticket-one-player",
@@ -769,10 +785,23 @@ async fn a_matchmaking_ticket_is_started_only_on_a_configuration_that_exists() {
             }),
         )
         .await;
+    let stored = gamelift
+        .ok(
+            "DescribeMatchmaking",
+            json!({"TicketIds": ["ticket-one-player"]}),
+        )
+        .await;
+    for member in ["TicketId", "ConfigurationName", "ConfigurationArn", "Players"] {
+        assert_eq!(
+            answered["MatchmakingTicket"][member], stored["TicketList"][0][member],
+            "a start naming a ticket id that already resolves must answer the stored ticket, \
+             got {answered} for {member}"
+        );
+    }
     assert_eq!(
-        (status, code.as_str()),
-        (400, "InvalidRequestException"),
-        "a repeated ticket id must be refused, got {status} {code}"
+        answered["MatchmakingTicket"]["Players"][0]["PlayerId"],
+        json!("player-1"),
+        "the stored request's own players must be unchanged by the repeated start, got {answered}"
     );
 
     // One describe reports every ticket the request names, in that order.
@@ -831,6 +860,7 @@ async fn a_matchmaking_ticket_is_started_only_on_a_configuration_that_exists() {
 /// The clock carries a ticket forward: an accepted request is picked up and SEARCHING,
 /// and one for which no match is formed within the matchmaker's `RequestTimeoutSeconds`
 /// ends TIMED_OUT with the reason it did — never COMPLETED for a match nothing formed.
+/// (Which requests DO become a match is `matchmaking_match_formation`'s rule.)
 #[tokio::test]
 async fn a_ticket_is_searched_for_and_then_times_out() {
     let gamelift = GameLift::new();
@@ -878,17 +908,30 @@ async fn a_ticket_is_searched_for_and_then_times_out() {
         "a ticket still in process carries no EndTime, got {ticket}"
     );
 
-    // Past its matchmaker's request timeout, the other ticket has timed out: this
-    // emulator forms no matches, so a ticket ends in the modelled failure status with a
-    // status reason that says so.
-    std::thread::sleep(Duration::from_millis(1_100));
-    let described = gamelift
-        .ok(
-            "DescribeMatchmaking",
-            json!({"TicketIds": ["ticket-impatient"]}),
-        )
-        .await;
-    let ticket = described["TicketList"][0].clone();
+    // Past its matchmaker's request timeout, the other ticket has timed out: the request
+    // timeout is applied before any match is formed, so a request whose duration elapsed
+    // ends in the modelled failure status with a status reason that says so. That status is
+    // due at an INSTANT, so the condition is what this waits for rather than a span it
+    // times.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let ticket = loop {
+        let described = gamelift
+            .ok(
+                "DescribeMatchmaking",
+                json!({"TicketIds": ["ticket-impatient"]}),
+            )
+            .await;
+        let ticket = described["TicketList"][0].clone();
+        if ticket["Status"] == json!("TIMED_OUT") {
+            break ticket;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a ticket past its request timeout must be TIMED_OUT before the deadline, got \
+             {ticket}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
     assert_eq!(
         ticket["Status"],
         json!("TIMED_OUT"),

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartMatchBackfill
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartMatchBackfill`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartMatchBackfill::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Accepts a request to "find new players to fill open slots in [a] currently running game
+//! session" and persists the ticket it is tracked by, so this response and every later read
+//! of the ticket (`DescribeMatchmaking`) are served from the one stored record. "The
+//! backfill match process is essentially identical to the process of forming new matches",
+//! so the ticket moves through the same progression as a `StartMatchmaking` ticket (see
+//! [`crate::state::matchmaking`]) — differing in the game session the match fills, whose
+//! connection information the ticket reports.
+//!
+//! The matchmaker the request names must exist, and "the backfill request must specify the
+//! team membership for every player". "When using FlexMatch as a standalone matchmaking
+//! solution, [the game session] parameter is not needed" — so it is required of every other
+//! matchmaker, whose matches ARE placed in a game session; the identifier it carries is
+//! taken as the session being filled rather than resolved here.
 //!
 //! ## Shape of an operation
 //!
@@ -192,20 +197,192 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartMatchBackfill` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartMatchBackfillErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartMatchBackfill"))
+        use crate::state::{
+            FLEX_MATCH_MODE_STANDALONE, GAME_SESSION_ARN_NOT_VALID_MESSAGE,
+            MAX_MATCHMAKING_TICKETS_PER_ACCOUNT, MAX_PLAYERS_PER_BACKFILL_REQUEST,
+        };
+
+        let invalid = |message: String| -> Self::Error {
+            StartMatchBackfillErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(message),
+            })
+            .into()
+        };
+
+        // "To request a backfill match, specify [...] matchmaking data for all current
+        // players in the game session being backfilled", which "is used by the matchmaker to
+        // find new players and add them to the existing game": a request with no player to
+        // match on, a player that carries no id, or one id twice is refused BEFORE any state
+        // is locked and before anything is stored.
+        if input.players.is_empty() {
+            return Err(invalid(
+                "Players must include the players currently assigned to the game session."
+                    .to_string(),
+            ));
+        }
+        // "You can include up to 199 Players in a StartMatchBackfill request."
+        if input.players.len() > MAX_PLAYERS_PER_BACKFILL_REQUEST {
+            return Err(invalid(format!(
+                "Players names {} players; up to {MAX_PLAYERS_PER_BACKFILL_REQUEST} can be \
+                 included in a backfill request.",
+                input.players.len()
+            )));
+        }
+        let mut player_ids = ::std::collections::HashSet::new();
+        for (index, player) in input.players.iter().enumerate() {
+            let Some(player_id) = player.player_id.as_deref().filter(|id| !id.is_empty()) else {
+                return Err(invalid(format!(
+                    "Players[{index}] does not carry a PlayerId; players are identified by a \
+                     unique player ID."
+                )));
+            };
+            if !player_ids.insert(player_id.to_string()) {
+                return Err(invalid(format!(
+                    "Players names the player {player_id} more than once; players are identified \
+                     by a unique player ID."
+                )));
+            }
+            // "The backfill request must specify the team membership for every player."
+            if player.team.as_deref().filter(|team| !team.is_empty()).is_none() {
+                return Err(invalid(format!(
+                    "Players[{index}] does not carry a Team; a backfill request must specify the \
+                     team membership for every player."
+                )));
+            }
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(StartMatchBackfillErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
+
+        // "Backfill requests use the same matchmaker that was used to make the original
+        // match", so a `ConfigurationName` that resolves to no stored configuration is the
+        // resource `NotFoundException` describes ("the requested resource was not found[;]
+        // the resource was either not created yet or deleted"), and no ticket is persisted.
+        let configuration = state
+            .resolve_matchmaking_configuration_name(&input.configuration_name)
+            .and_then(|name| state.matchmaking_configurations.get(&name))
+            .map(|configuration| {
+                (
+                    configuration.name.clone(),
+                    configuration.configuration_arn.clone(),
+                    configuration.request_timeout_seconds,
+                    configuration.flex_match_mode.clone(),
+                )
+            });
+        let Some((
+            configuration_name,
+            configuration_arn,
+            request_timeout_seconds,
+            flex_match_mode,
+        )) = configuration
+        else {
+            return Err(StartMatchBackfillErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(format!(
+                        "Specified configuration name does not exist. configurationName={}",
+                        input.configuration_name
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "When using FlexMatch as a standalone matchmaking solution, this parameter is not
+        // needed": every other matchmaker places its match in a game session, so the
+        // session whose open slots are being filled is what the request must name — and a
+        // request that names none for such a matchmaker carries no usable value for it.
+        let standalone = flex_match_mode.as_deref() == Some(FLEX_MATCH_MODE_STANDALONE);
+        let game_session_arn = input
+            .game_session_arn
+            .clone()
+            .filter(|game_session_arn| !game_session_arn.is_empty());
+        let game_session_id = match (&game_session_arn, standalone) {
+            (None, false) => return Err(invalid(GAME_SESSION_ARN_NOT_VALID_MESSAGE.to_string())),
+            // The identifier the request supplied is the session the backfilled match runs
+            // in, and it is taken as given: the request only has to say WHICH session is
+            // being filled — "only game sessions created by FlexMatch are supported for
+            // match backfill" is decided when the match for it is built, not here, so a
+            // request is accepted and tracked by a ticket whatever this service is hosting
+            // at the time.
+            (Some(game_session_arn), _) => Some(game_session_arn.clone()),
+            (None, true) => None,
+        };
+
+        // "If no ticket ID is specified here, Amazon GameLift Servers will generate one in
+        // the form of a UUID." The id names ONE request, so a backfill that names an id a
+        // ticket already holds is answered with that stored ticket.
+        let ticket_id = match input.ticket_id.clone().filter(|id| !id.is_empty()) {
+            Some(ticket_id) => {
+                if state.matchmaking_tickets.contains_key(&ticket_id) {
+                    let Some(ticket) = state.matchmaking_ticket_view(&ticket_id) else {
+                        return Err(StartMatchBackfillErrorModeled::InternalServiceException(
+                            InternalServiceException {
+                                message: Some(
+                                    "the stored matchmaking ticket could not be read".to_string(),
+                                ),
+                            },
+                        )
+                        .into());
+                    };
+                    return Ok(StartMatchBackfillOutput {
+                        matchmaking_ticket: Some(ticket),
+                    });
+                }
+                ticket_id
+            }
+            None => crate::state::mint_uuid(&mut state.minted_ids, "matchmaking-ticket"),
+        };
+        if state.matchmaking_tickets.len() >= MAX_MATCHMAKING_TICKETS_PER_ACCOUNT {
+            return Err(invalid(format!(
+                "The account already has the maximum of {MAX_MATCHMAKING_TICKETS_PER_ACCOUNT} \
+                 matchmaking tickets."
+            )));
+        }
+
+        // "Each game session can have only one active backfill request at a time; a
+        // subsequent request automatically replaces the earlier request."
+        if let Some(game_session_id) = &game_session_id {
+            state.replace_active_backfill(game_session_id, now);
+        }
+
+        // Report the STORED ticket, so this response and every later describe of the same
+        // ticket can only agree. "If successful, a match backfill ticket is created and
+        // returned with status set to QUEUED."
+        state.insert_matchmaking_ticket(
+            crate::state::NewMatchmakingTicket {
+                ticket_id: ticket_id.clone(),
+                configuration_name,
+                configuration_arn,
+                players: &input.players,
+                request_timeout_seconds,
+                // "Finds new players to fill open slots in [a] currently running game
+                // session": this request fills the session it named.
+                backfill: true,
+                game_session_id,
+            },
+            now,
+        );
+        let Some(ticket) = state.matchmaking_ticket_view(&ticket_id) else {
+            return Err(StartMatchBackfillErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the new matchmaking ticket could not be read back".to_string()),
+                },
+            )
+            .into());
+        };
+        Ok(StartMatchBackfillOutput {
+            matchmaking_ticket: Some(ticket),
+        })
     }
 }
