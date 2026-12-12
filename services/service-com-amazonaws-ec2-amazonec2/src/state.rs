@@ -4091,7 +4091,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The record STAYS in the store, because an association in either delete state still has
     /// a state to report ([`IPAM_INTERNET_REGISTRY_ASSOCIATION_STATE_DELETE_COMPLETE`]) — so
     /// its caller-chosen bytes stay charged to the store's budget, which still holds them, the
-    /// same arrangement as [`Self::begin_ipam_policy_deletion`].
+    /// same arrangement as [`Self::begin_secondary_network_deletion`].
     pub fn begin_ipam_internet_registry_association_deletion(
         &mut self,
         association_id: &str,
@@ -4366,16 +4366,17 @@ pub const IPAM_POLICY_STATE_DELETE_IN_PROGRESS: &str = "delete-in-progress";
 
 /// A policy whose deletion is finished: that catalog's `delete-complete` member, which the
 /// clock owes every policy a delete has started on.
+///
+/// Reaching it is what takes the policy OUT of the store
+/// ([`ComAmazonawsEc2Amazonec2State::remove_ipam_policy`]): a policy whose deletion is
+/// finished is one no operation resolves any more, so the word names the end of the record
+/// rather than a state it keeps reporting.
 pub const IPAM_POLICY_STATE_DELETE_COMPLETE: &str = "delete-complete";
 
 /// The `StateMessage` a policy carries while its deletion is under way — "a message about the
 /// state of the IPAM policy" (`IpamPolicy$StateMessage`), in this crate's own words rather
 /// than a recording's.
 pub const IPAM_POLICY_DELETE_IN_PROGRESS_MESSAGE: &str = "The IPAM policy is being deleted.";
-
-/// The `StateMessage` a policy carries once its deletion is finished, written by the clock
-/// that owed it ([`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`]).
-pub const IPAM_POLICY_DELETE_COMPLETE_MESSAGE: &str = "The IPAM policy has been deleted.";
 
 /// `InvalidIpamPolicyId.Malformed` (HTTP 400): the request named something that is not an
 /// IPAM policy id at all, so there is nothing to look up. The code AWS answers, as the
@@ -4421,6 +4422,34 @@ pub fn invalid_ipam_policy_id_not_found<E>(id: &str) -> Scaffolded<E> {
         INVALID_IPAM_POLICY_ID_NOT_FOUND,
         &format!("{RESOURCE_TYPE_IPAM_POLICY} ID"),
         id,
+    )
+}
+
+/// How AWS names an IPAM policy in the refusal the DESCRIBE of the policies themselves
+/// answers: the resource in prose followed by `ID`, the way [`IPAM_POOL_DISPLAY_NAME`] names
+/// the pool beside it, rather than by the `ipam-policy` wire token the refusals of the
+/// operations that take an `IpamPolicyId` as a parameter spell.
+pub const IPAM_POLICY_DISPLAY_NAME: &str = "IPAM policy ID";
+
+/// Refuse an `IpamPolicyId` the DESCRIBE of the account's policies holds no policy for: HTTP
+/// 400 [`INVALID_IPAM_POLICY_ID_NOT_FOUND`], in that operation's own recorded sentence — `The
+/// IPAM policy ID (<id>) does not exist.`, the parenthesised form the IPAM family's own
+/// describes take ([`ipam_pool_does_not_exist`] is the pool's) — built from the id the REQUEST
+/// named.
+///
+/// NOT the sentence [`invalid_ipam_policy_id_not_found`] builds, which is what the operations
+/// that resolve an `IpamPolicyId` as a PARAMETER of some other action (the delete itself, the
+/// enablement, the read and the write of its allocation rules) answer: which sentence an
+/// operation words is a fact of THAT operation's own validator, so the two are separate
+/// writers and neither is reached from the other's handler.
+pub fn ipam_policy_does_not_exist<E>(id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_IPAM_POLICY_ID_NOT_FOUND,
+        400,
+        format!(
+            "The {IPAM_POLICY_DISPLAY_NAME} ({}) does not exist.",
+            echoed_resource_id(id)
+        ),
     )
 }
 
@@ -4488,9 +4517,13 @@ impl IpamPolicyRecord {
         self.view.state.as_deref().unwrap_or_default()
     }
 
-    /// Whether a deletion of this policy has already been asked for: it is either still
-    /// `delete-in-progress` or already `delete-complete`, and in neither state is there a
-    /// policy left to delete.
+    /// Whether a deletion of this policy has already been asked for: it is `delete-in-progress`
+    /// — the transient state a delete leaves it in — and there is no policy left to delete.
+    ///
+    /// A policy whose deletion the clock has FINISHED has left the store
+    /// ([`ComAmazonawsEc2Amazonec2State::remove_ipam_policy`]), so that state is one no stored
+    /// record carries; it is read here too, so the question is about the deletion rather than
+    /// about which half of it a record happens to be in.
     pub fn is_deleting(&self) -> bool {
         self.state() == IPAM_POLICY_STATE_DELETE_IN_PROGRESS
             || self.state() == IPAM_POLICY_STATE_DELETE_COMPLETE
@@ -4564,14 +4597,15 @@ impl ComAmazonawsEc2Amazonec2State {
     /// "Deletes an IPAM policy" is work AWS reports as under way: the `IpamPolicyState`
     /// catalog carries both `delete-in-progress` and `delete-complete`, so the policy is left
     /// in the TRANSIENT state with the clock owing it the terminal one
-    /// ([`PendingStateMove`], materialised by [`Self::materialize_due_transitions`]). The
+    /// ([`PendingStateMove`], applied by [`Self::materialize_due_transitions`]). The
     /// span is never zero, so a caller acting straight after this call still sees
     /// `delete-in-progress`.
     ///
-    /// The record STAYS in the store, because a policy in either delete state still has a
-    /// state to report ([`IPAM_POLICY_STATE_DELETE_COMPLETE`]) — so its caller-chosen bytes
-    /// stay charged to the store's budget, which still holds them, the same arrangement as
-    /// [`Self::begin_secondary_network_deletion`].
+    /// Reaching [`IPAM_POLICY_STATE_DELETE_COMPLETE`] REMOVES the record rather than parking
+    /// it in a state it keeps reporting ([`Self::remove_ipam_policy`]): a deleted policy is one
+    /// `DescribeIpamPolicies` answers [`INVALID_IPAM_POLICY_ID_NOT_FOUND`] for, so the row
+    /// cannot stay in the store for ever — the same arrangement, on the same clock, as
+    /// [`Self::begin_ipam_deletion`] and [`Self::begin_ipam_scope_deletion`].
     pub fn begin_ipam_policy_deletion(&mut self, policy_id: &str) -> Option<IpamPolicy> {
         if !self.ipam_policies.contains_key(policy_id) {
             return None;
@@ -4608,6 +4642,71 @@ impl ComAmazonawsEc2Amazonec2State {
         self.release_stored_bytes(released);
         self.add_stored_bytes(charged);
         Some(view)
+    }
+
+    /// Remove the IPAM policy `policy_id` names, giving the bytes it held back to the store's
+    /// budget.
+    ///
+    /// The clock-owed end of a deletion [`Self::begin_ipam_policy_deletion`] started: the
+    /// policy was GONE at the instant that call recorded for it, whether or not anybody called
+    /// again, so from then on every operation that resolves an `IpamPolicyId` answers this one
+    /// [`INVALID_IPAM_POLICY_ID_NOT_FOUND`] — the arrangement [`Self::remove_ipam`] has for an
+    /// IPAM and [`Self::remove_ipam_scope`] for a scope.
+    ///
+    /// The exact reverse of [`Self::insert_ipam_policy`]: the record's own bytes are refunded
+    /// on the terms they were taken on ([`ipam_policy_payload_bytes`]), and what the store
+    /// still holds NAMING the policy goes with it — its allocation-rule documents, the
+    /// account's enablement of it (both already let go of when the deletion started, so this
+    /// is what makes the removal sound whichever path reaches it) and the `ClientToken` that
+    /// minted it, which would otherwise replay into an id the store no longer holds.
+    fn remove_ipam_policy(&mut self, policy_id: &str) {
+        let Some(record) = self.ipam_policies.remove(policy_id) else {
+            return;
+        };
+        self.release_stored_bytes(ipam_policy_payload_bytes(&record.view));
+        self.drop_ipam_policy_documents(policy_id);
+        let enabled_target = self
+            .enabled_ipam_policy
+            .as_ref()
+            .filter(|held| held.ipam_policy_id == policy_id)
+            .map(|held| held.organization_target_id.clone());
+        if let Some(target) = enabled_target {
+            self.disable_ipam_policy(policy_id, target.as_deref());
+        }
+        self.release_client_tokens_naming(TokenHolder::IpamPolicy, policy_id);
+    }
+
+    /// Apply the removal the clock owes every IPAM policy whose deletion has finished, as of
+    /// `now`.
+    ///
+    /// Reached from [`Self::materialize_due_transitions`], so a reporting operation may call
+    /// it: the move was owed at its own instant whether or not anybody called, and a policy
+    /// whose terminal state is [`IPAM_POLICY_STATE_DELETE_COMPLETE`] has left the store
+    /// ([`Self::remove_ipam_policy`]) rather than reached a state it keeps reporting.
+    ///
+    /// The due policies are collected first, the way [`Self::materialize_due_ipam_deletions`]
+    /// collects its due IPAMs, because the removal of one reaches the rest of the store.
+    pub(crate) fn materialize_due_ipam_policy_moves(&mut self, now: Instant) {
+        let due: Vec<(String, String)> = self
+            .ipam_policies
+            .iter()
+            .filter_map(|(policy_id, record)| {
+                let state = record.pending.as_ref()?.due_by(now)?;
+                Some((policy_id.clone(), state.to_string()))
+            })
+            .collect();
+        for (policy_id, state) in due {
+            if state == IPAM_POLICY_STATE_DELETE_COMPLETE {
+                self.remove_ipam_policy(&policy_id);
+                continue;
+            }
+            // Every other move the clock owes a policy — the `create-complete` a create left
+            // it owing — is the state it now reports.
+            if let Some(record) = self.ipam_policies.get_mut(&policy_id) {
+                record.view.state = Some(state);
+                record.pending = None;
+            }
+        }
     }
 }
 

@@ -336,11 +336,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// A token left naming a record the store no longer holds would replay into a dangling
     /// id, so it goes with the record — the one place that rule lives for the IPAM family,
     /// which is why `holder` names the map rather than each caller walking it.
-    fn release_client_tokens_naming(&mut self, holder: TokenHolder, resource_id: &str) {
+    pub(super) fn release_client_tokens_naming(&mut self, holder: TokenHolder, resource_id: &str) {
         let tokens = match holder {
             TokenHolder::Ipam => &mut self.ipam_client_tokens,
             TokenHolder::IpamScope => &mut self.ipam_scope_client_tokens,
             TokenHolder::IpamPool => &mut self.ipam_pool_client_tokens,
+            TokenHolder::IpamPolicy => &mut self.ipam_policy_client_tokens,
         };
         let doomed: Vec<String> = tokens
             .iter()
@@ -452,11 +453,13 @@ impl ComAmazonawsEc2Amazonec2State {
 /// Which IPAM-family `ClientToken` map [`ComAmazonawsEc2Amazonec2State::release_client_tokens_naming`]
 /// is to drop entries from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokenHolder {
+pub(super) enum TokenHolder {
     /// [`ComAmazonawsEc2Amazonec2State::ipam_client_tokens`].
     Ipam,
     /// [`ComAmazonawsEc2Amazonec2State::ipam_scope_client_tokens`].
     IpamScope,
     /// [`ComAmazonawsEc2Amazonec2State::ipam_pool_client_tokens`].
     IpamPool,
+    /// [`ComAmazonawsEc2Amazonec2State::ipam_policy_client_tokens`].
+    IpamPolicy,
 }

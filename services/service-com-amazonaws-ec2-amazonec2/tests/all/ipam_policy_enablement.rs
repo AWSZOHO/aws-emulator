@@ -32,9 +32,9 @@ use std::time::Duration;
 
 use ec2::ops::types::{IPAM_POLICY_MANAGED_BY_VALUES, IpamPolicy, Tag};
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, IPAM_POLICY_ID_PREFIX,
-    IPAM_POLICY_MANAGED_BY_DELEGATED_ADMINISTRATOR, IPAM_POLICY_STATE_CREATE_COMPLETE,
-    MANAGED_BY_ACCOUNT, TRANSITION_DELAY,
+    ComAmazonawsEc2Amazonec2State as Ec2State, INVALID_IPAM_POLICY_ID_NOT_FOUND,
+    IPAM_POLICY_ID_PREFIX, IPAM_POLICY_MANAGED_BY_DELEGATED_ADMINISTRATOR,
+    IPAM_POLICY_STATE_CREATE_COMPLETE, MANAGED_BY_ACCOUNT,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -55,9 +55,50 @@ const IPAM_ID: &str = "ipam-0123456789abcdef0";
 /// of the hexadecimal range cannot collide with one a seeded policy was given.
 const UNKNOWN_POLICY_ID: &str = "ipam-policy-0ffffffffffffffff";
 
-/// Long enough past [`TRANSITION_DELAY`] that a move the clock owes is certainly due.
-fn past_the_transition() -> Duration {
-    TRANSITION_DELAY + Duration::from_millis(250)
+/// How long a poll waits for the removal the clock owes a deleted policy: far above the span
+/// the service gives that move, so a loaded host still reaches it, and nothing is asserted
+/// about how long it actually took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between two looks at the account's policies.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Look until the clock has taken the policy `policy_id` OUT of the store, or a generous
+/// deadline passes.
+///
+/// The condition is what this waits for rather than a span of time, so a host that takes
+/// longer than another still reaches it; the deadline is only there so a policy that NEVER
+/// leaves fails the test instead of hanging. A read is what MATERIALISES a move the clock
+/// already owed, so looking through one is also what carries the deletion to its end.
+async fn await_policy_removed(
+    case: &str,
+    router: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
+    policy_id: &str,
+) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let (status, body) = invoke(router, "DescribeIpamPolicies", &[]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeIpamPolicies, got {status} with \
+             body {body}"
+        );
+        let held = engine
+            .state::<Ec2State>()
+            .lock()
+            .ipam_policy(policy_id)
+            .map(|record| record.state().to_string());
+        if held.is_none() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the deleted policy {policy_id} to leave the store, it is \
+             still held in state {held:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// One call of `action` signed for the Region above.
@@ -656,14 +697,26 @@ async fn a_dry_run_answers_the_permission_question_and_writes_nothing() {
     }
 }
 
-/// A policy whose deletion has been asked for is on its way out: it can be enabled from
-/// neither delete state, and the enablement of one that WAS enabled goes with it, so the
-/// report answers that nothing is enabled.
+/// A policy whose deletion has been asked for is on its way out: it can be enabled neither
+/// while the deletion is under way — when it is refused for the state it is in — nor once the
+/// clock has finished it, when the id names no policy at all; and the enablement of one that
+/// WAS enabled goes with it, so the report answers that nothing is enabled.
+///
+/// Nothing here waits for a span of time: the end of the deletion falls due whether or not
+/// anybody calls, so the row that needs it looks for it in a loop.
 #[tokio::test]
 async fn a_policy_on_its_way_out_is_not_an_enabled_policy() {
-    for (case, wait) in [
-        ("while the deletion is still under way", false),
-        ("once the clock has finished the deletion", true),
+    for (case, wait, expected_code) in [
+        (
+            "while the deletion is still under way",
+            false,
+            "IncorrectState",
+        ),
+        (
+            "once the clock has finished the deletion",
+            true,
+            INVALID_IPAM_POLICY_ID_NOT_FOUND,
+        ),
     ] {
         let (router, engine) = super::ec2_query::emulator();
         let policy_id = seed_policy(&engine, IPAM_ID, REGION, &[]);
@@ -690,7 +743,7 @@ async fn a_policy_on_its_way_out_is_not_an_enabled_policy() {
              {body}"
         );
         if wait {
-            tokio::time::sleep(past_the_transition()).await;
+            await_policy_removed(case, &router, &engine, &policy_id).await;
         }
 
         let reported = get_enabled(&router, case).await;
@@ -709,7 +762,9 @@ async fn a_policy_on_its_way_out_is_not_an_enabled_policy() {
             "case {case:?}: the deletion must have taken the enablement with it"
         );
 
-        // And it can be enabled from neither delete state.
+        // And it can be enabled neither while the deletion is under way nor once it is
+        // finished: the first is refused for the state the policy is in, the second as an id
+        // that names no policy.
         let (status, body) = invoke(
             &router,
             "EnableIpamPolicy",
@@ -722,8 +777,8 @@ async fn a_policy_on_its_way_out_is_not_an_enabled_policy() {
         );
         assert_eq!(
             error_code(&body),
-            "IncorrectState",
-            "case {case:?}: expected IncorrectState, got body {body}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got body {body}"
         );
         assert_eq!(
             stored_enablement(&engine),

@@ -175,9 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let handle = state::require_service_state(&*self.engine)?;
         let mut store = handle.lock();
-        // The clock first: a policy whose `delete-complete` has fallen due is already there,
-        // so every question below is asked of the state the store is ACTUALLY in. That move
-        // was owed at this instant whether or not anybody called.
+        // The clock first: a policy whose `delete-complete` has fallen due has already LEFT
+        // the store, so every question below is asked of the state the store is ACTUALLY in.
+        // That removal was owed at this instant whether or not anybody called.
         store.materialize_due_transitions();
 
         // The policy the request names, resolved against the account's policies now that the

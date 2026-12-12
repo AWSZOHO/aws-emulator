@@ -242,9 +242,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let handle = state::require_service_state(&*self.engine)?;
         let mut store = handle.lock();
-        // The clock first: a policy whose `create-complete` or `delete-complete` has fallen
-        // due is already there, so every question below is asked of the state the store is
-        // ACTUALLY in.
+        // The clock first: a policy whose `create-complete` has fallen due is already there
+        // and one whose `delete-complete` has has already LEFT the store, so every question
+        // below is asked of the state the store is ACTUALLY in.
         store.materialize_due_transitions();
 
         // The policy the request names: an id this account holds no policy for is `.NotFound`,

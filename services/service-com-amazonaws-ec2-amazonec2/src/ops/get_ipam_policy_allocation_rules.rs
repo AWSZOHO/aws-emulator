@@ -247,9 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let handle = crate::state::require_service_state(&*self.engine)?;
         let mut store = handle.lock();
         // The clock-owed moves this read is allowed to apply — the same call every other read
-        // of this crate makes: a policy whose `create-complete` or `delete-complete` has
-        // fallen due is already in that state whether or not anybody called, so applying it
-        // here changes nothing a later caller would not have seen anyway.
+        // of this crate makes: a policy whose `create-complete` has fallen due is already in
+        // that state and one whose `delete-complete` has has already LEFT the store, whether
+        // or not anybody called, so applying them here changes nothing a later caller would
+        // not have seen anyway.
         store.materialize_due_transitions();
 
         // "The ID of the IPAM policy for which to get allocation rules" (`$IpamPolicyId`): an

@@ -2211,51 +2211,11 @@ impl ComAmazonawsEc2Amazonec2State {
             self.release_stored_bytes(released);
             self.add_stored_bytes(charged);
         }
-        // One IPAM policy a delete left transient: it reaches the terminal state that
-        // delete recorded for it at the instant it was owed, whether or not anybody called,
-        // and "a message about the state of the IPAM policy" (`IpamPolicy$StateMessage`)
-        // moves with the state rather than keeping the in-progress wording.
-        //
-        // The due policies are collected first, the way the BYOIP block above collects its
-        // due ranges, so each swap of the stored message can be charged against the store's
-        // byte budget exactly as the write that started the deletion charged it
-        // ([`Self::begin_ipam_policy_deletion`]) — the budget cannot drift by the length
-        // difference between the two messages.
-        let due_policies: Vec<String> = self
-            .ipam_policies
-            .iter()
-            .filter(|(_, record)| {
-                record
-                    .pending
-                    .as_ref()
-                    .is_some_and(|pending| pending.due_by(now).is_some())
-            })
-            .map(|(policy_id, _)| policy_id.clone())
-            .collect();
-        for policy_id in due_policies {
-            let Some(record) = self.ipam_policies.get_mut(&policy_id) else {
-                continue;
-            };
-            let Some(state) = record
-                .pending
-                .as_ref()
-                .and_then(|pending| pending.due_by(now))
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            let mut released = 0usize;
-            let mut charged = 0usize;
-            if state == IPAM_POLICY_STATE_DELETE_COMPLETE {
-                released = record.view.state_message.as_deref().map_or(0, str::len);
-                charged = IPAM_POLICY_DELETE_COMPLETE_MESSAGE.len();
-                record.view.state_message = Some(IPAM_POLICY_DELETE_COMPLETE_MESSAGE.to_string());
-            }
-            record.view.state = Some(state);
-            record.pending = None;
-            self.release_stored_bytes(released);
-            self.add_stored_bytes(charged);
-        }
+        // One IPAM policy a delete left transient: a policy whose `delete-complete` has fallen
+        // due has LEFT the store, and any other move the clock owed one is the state it now
+        // reports — both at the instant they were owed, whether or not anybody called
+        // ([`Self::materialize_due_ipam_policy_moves`]).
+        self.materialize_due_ipam_policy_moves(now);
         for record in self.ipam_routing_policy_registration_deltas.values_mut() {
             if let Some(state) = record
                 .pending

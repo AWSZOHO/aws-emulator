@@ -233,20 +233,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = handle.lock();
         // The clock-owed moves this read is allowed to apply — the same call `DescribeIpams`
         // makes: a policy answered as `create-in-progress` is `create-complete` once its due
-        // instant has passed, and one a delete started on is `delete-complete`, whether or not
+        // instant has passed, and one a delete started on has LEFT the store, whether or not
         // anybody called, so applying them here changes nothing a later caller would not have
         // seen anyway.
         store.materialize_due_transitions();
 
         // An id that names no policy of the account is an error, not an absent row — which is
-        // what lets a client tell a dangling reference from a policy it has no rights to see.
+        // what lets a client tell a dangling reference from a policy it has no rights to see,
+        // and what a client polling a deletion reads once the clock has taken the policy out
+        // of the store.
         let wanted: ::std::collections::BTreeSet<&str> =
             requested.iter().map(String::as_str).collect();
         if let Some(unknown) = wanted
             .iter()
             .find(|id| !store.ipam_policies.contains_key(**id))
         {
-            return Err(crate::state::invalid_ipam_policy_id_not_found(unknown));
+            // This operation's own sentence — `The IPAM policy ID (<id>) does not exist.`, the
+            // parenthesised form the IPAM family's describes take — rather than the quoted one
+            // the operations that take an `IpamPolicyId` as a parameter of some other action
+            // answer.
+            return Err(crate::state::ipam_policy_does_not_exist(unknown));
         }
 
         // Everything the account holds, narrowed to the ids named, with every filter then

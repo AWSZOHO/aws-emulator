@@ -2495,7 +2495,8 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// The record STAYS in the store, because a policy in either delete state still has a state
     /// to report — so its caller-chosen bytes stay charged to the store's budget, which still
-    /// holds them, exactly as [`Self::begin_ipam_policy_deletion`] keeps a deleted policy's.
+    /// holds them, exactly as [`Self::begin_secondary_network_deletion`] keeps a deleted
+    /// network's.
     pub fn begin_transit_gateway_metering_policy_deletion(
         &mut self,
         transit_gateway_metering_policy_id: &str,

@@ -2,8 +2,10 @@
 
 //! @op DeleteIpamPolicy
 //! IMPLEMENTED: deletes the IPAM policy the request names by moving it into the transient
-//! `delete-in-progress` state with the clock owing it `delete-complete`, and answers the
-//! policy as the store then holds it. This is the ONLY file to touch for this operation.
+//! `delete-in-progress` state with the clock owing it `delete-complete` — which is where the
+//! record LEAVES the store, so from that instant every operation that resolves the id refuses
+//! it as not found — and answers the policy as the store then holds it. This is the ONLY file
+//! to touch for this operation.
 //!
 //! The refusals, in the order the service answers them: something that is not an
 //! `IpamPolicyId` at all is `InvalidIpamPolicyId.Malformed`, before there is anything to look
@@ -170,9 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let handle = state::require_service_state(&*self.engine)?;
         let mut store = handle.lock();
-        // The clock first: a policy whose `delete-complete` has fallen due is already there,
-        // so every question below is asked of the state the store is ACTUALLY in. That move
-        // was owed at this instant whether or not anybody called.
+        // The clock first: a policy whose `delete-complete` has fallen due has already LEFT
+        // the store, so every question below is asked of the state the store is ACTUALLY in.
+        // That removal was owed at this instant whether or not anybody called.
         store.materialize_due_transitions();
 
         // The policy the request names, resolved against the account's policies now that the
