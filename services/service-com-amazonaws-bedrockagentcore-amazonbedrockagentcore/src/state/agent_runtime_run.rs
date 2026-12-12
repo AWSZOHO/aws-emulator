@@ -584,6 +584,12 @@ fn stopped_reason(stop: Stop) -> String {
         Stop::RuntimeExit { status } => {
             format!("the deployed agent exited with status {status} instead of answering")
         }
+        // The runtime the agent would have run in was never started. A deployed agent is run
+        // by this engine directly rather than through a program of an execution environment,
+        // so nothing of a run here reaches this end.
+        Stop::Entrypoint => {
+            "the runtime the deployed agent would have run in was never started".to_string()
+        }
     }
 }
 

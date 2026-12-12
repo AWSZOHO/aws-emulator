@@ -946,6 +946,12 @@ pub(super) fn stopped_on(stop: &python::Stop) -> &'static str {
         // Not a bound of this emulator's: the application took the language's own exit, which
         // ends the interpreter running it instead of answering.
         python::Stop::RuntimeExit { .. } => "the exit the application took instead of answering",
+        // The interpreter the application would have run in was never started: an application
+        // is run by this engine directly rather than through a program of an execution
+        // environment, so nothing of a run here reaches this end.
+        python::Stop::Entrypoint => {
+            "the start of the interpreter it would have run in, which never happened"
+        }
     }
 }
 

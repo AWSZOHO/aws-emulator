@@ -128,6 +128,11 @@ mod guest_file_system;
 /// The runtime the handler runs under, in the language the handler is written in.
 mod bootstrap;
 
+/// Starting that runtime THROUGH a program the deployment ships, for a function that names one
+/// in `AWS_LAMBDA_EXEC_WRAPPER`.
+mod exec_wrapper;
+pub use exec_wrapper::EXEC_WRAPPER_VARIABLE;
+
 /// The AWS SDK call seam a running handler reaches the rest of this emulator through.
 pub mod aws_api;
 pub use aws_api::{AwsAccess, BundledSdk};
@@ -1274,7 +1279,18 @@ pub async fn run_invocation(
         .as_ref()
         .and_then(|journal| journal.execution_timeout_left(SystemTime::now()))
     {
-        budget.wall_clock = left;
+        // ... held to the span THIS HOST may spend on one run all the same
+        // ([`HOST_WAIT_CEILING`]), plus the span an execution may sit suspended on a callback
+        // of itself ([`CALLBACK_SUSPENSION_CEILING`]). A durable execution's timeout is the
+        // caller's number and reaches a year, while the capacity a started run HOLDS — its
+        // share of the run envelope and its place in the mount-read pool — is this process's
+        // and is given back only when the run's own thread ends: a run allowed to spend a
+        // caller's span would hold that capacity for it, so a handful of such invocations
+        // would leave this emulator with none for anything else. So the execution's own
+        // timeout is what the EXECUTION is judged against ([`super::durable_run`], which ends
+        // one that outlived it as the `TIMED_OUT` it owes), and this is what the RUN may
+        // spend of the host before the host's own bound ends it ([`Stop::HostCeiling`]).
+        budget.wall_clock = left.min(HOST_WAIT_CEILING.saturating_add(CALLBACK_SUSPENSION_CEILING));
     }
     let started = SystemTime::now();
     // Whether this invocation is the run of a DURABLE EXECUTION, which is what decides the
@@ -1288,6 +1304,58 @@ pub async fn run_invocation(
     let lifecycle = Arc::new(AtomicU8::new(RUN_RUNNING));
     let thread_lifecycle = Arc::clone(&lifecycle);
     let environment = runtime_environment(&invocation, started, &metadata_session);
+    // The RUNTIME of this execution environment is started THROUGH the program the function
+    // named, for a function that names one ([`exec_wrapper`]): the environment the runtime —
+    // and so the handler — runs with is then the one THAT program started it with, and an
+    // invocation whose wrapper started no runtime at all ran nothing, so it is answered the
+    // platform's own document for that end rather than a result no handler produced.
+    //
+    // The program is the FUNCTION's own text, performed by a shell session that spends its
+    // bounds synchronously, so it is performed on a BLOCKING thread of the runtime rather than
+    // on the worker this invocation is being served on — and only for a function that names
+    // one at all, which is what decides whether anything is read for it.
+    let started_through = if environment.contains_key(exec_wrapper::EXEC_WRAPPER_VARIABLE) {
+        let runtime = invocation.runtime.clone();
+        let composed = environment.clone();
+        let zip_bytes = invocation.zip_bytes.clone();
+        let layer_zips = invocation.layer_zips.clone();
+        let named_for = request_id.clone();
+        ::tokio::task::spawn_blocking(move || {
+            exec_wrapper::start_the_runtime(
+                engine,
+                runtime.as_deref(),
+                &composed,
+                zip_bytes.as_deref(),
+                &layer_zips,
+                &named_for,
+            )
+        })
+        .await
+        .map_err(|error| {
+            Unrunnable::Internal(format!(
+                "the program this function's runtime is started through could not be \
+                 performed: {error}"
+            ))
+        })?
+    } else {
+        None
+    };
+    let environment = match started_through {
+        None => environment,
+        Some(exec_wrapper::Started::Runtime(startup)) => startup.environment,
+        Some(exec_wrapper::Started::Nothing(failure)) => {
+            // No execution environment of this function ever stood, so this invocation's log
+            // goes to the stream it composed itself ([`log_stream_of`]).
+            let log_stream = log_stream_name(&reported.executed_version, &request_id, started);
+            let invoked =
+                runtime_not_started(&failure, &reported, &request_id, started, &log_stream);
+            report_invocation(&invoked, &reported, started, &log_stream).await;
+            return Ok(invoked);
+        }
+        Some(exec_wrapper::Started::Unperformable(why)) => {
+            return Err(Unrunnable::Internal(why));
+        }
+    };
     let spawned = ::std::thread::Builder::new()
         .name("lambda-invocation".to_string())
         .stack_size(RUN_STACK_BYTES)
@@ -1429,12 +1497,34 @@ pub async fn run_invocation(
         started,
         &log_stream,
     );
+    // What the invocation is metered by, traced as and logged to, once it has run
+    // ([`report_invocation`]) — the same reporting an invocation that never reached a runtime
+    // gets, because each of them is an invocation this service answered.
+    report_invocation(&invoked, &reported, started, &log_stream).await;
+    Ok(invoked)
+}
+
+/// Report one invocation this service has answered: meter it, trace it, and deliver the log
+/// its run wrote.
+///
+/// None of it is part of the ANSWER — the caller is answered either way — and all of it is read
+/// off what the invocation came to, so every path that answers an invocation reports it the
+/// same way: a run of the handler, and an invocation whose execution environment never started
+/// a runtime to run one ([`exec_wrapper`]).
+///
+/// `log_stream` is the stream the environment that served it writes to ([`log_stream_of`]).
+async fn report_invocation(
+    invoked: &Invoked,
+    invocation: &Invocation,
+    started: SystemTime,
+    log_stream: &str,
+) {
     // What the invocation itself is metered by, once it has run: the time this run took and
     // the failure it came to, on the series Lambda publishes about its own invocations
     // (`super::metrics`). Published off the answer — a metric is not part of what the caller
     // is told — and for a run that HAPPENED alone: a request that ran nothing measured no
     // duration and came to no function error.
-    if let Some(metrics) = reported.metrics.as_ref() {
+    if let Some(metrics) = invocation.metrics.as_ref() {
         metrics.publish_outcome(invoked.duration, invoked.function_error.is_some());
     }
     // What X-Ray records for this invocation, where the invocation is one it records: the
@@ -1443,30 +1533,85 @@ pub async fn run_invocation(
     // the invocation: a submission that could not be made is traced where the delivery of a
     // run's log is, and the caller is answered either way.
     if let (Some(aws), Some(recorded)) = (
-        reported.aws.as_ref(),
-        reported
+        invocation.aws.as_ref(),
+        invocation
             .trace
             .as_ref()
             .and_then(|trace| trace.recorded.as_ref()),
     ) {
         let documents = trace_context::segment_documents(
             recorded,
-            &reported.function_name,
+            &invocation.function_name,
             started,
             started + invoked.duration,
             invoked.function_error.is_some(),
         );
-        report_segments(aws, &reported.region, documents).await;
+        report_segments(aws, &invocation.region, documents).await;
     }
     // The log an invocation wrote is not part of its answer: Lambda delivers it to the
     // function's own log group, which is where a client reads it ([`log_delivery`]). The
     // delivery is made as the function's execution role and before this invocation is
     // answered, so a client reading the group straight after the call finds the run's lines.
-    if let (Some(aws), Some(target)) = (reported.aws.as_ref(), reported.logs.as_ref()) {
-        log_delivery::deliver(aws, target, &reported.region, &log_stream, &invoked.log_events)
+    if let (Some(aws), Some(target)) = (invocation.aws.as_ref(), invocation.logs.as_ref()) {
+        log_delivery::deliver(aws, target, &invocation.region, log_stream, &invoked.log_events)
             .await;
     }
-    Ok(invoked)
+}
+
+/// What an invocation whose execution environment never started a RUNTIME is answered with:
+/// the platform's own document for that end, the `Unhandled` signal of a failed invocation, and
+/// the log of an environment that was initialized and got no further ([`exec_wrapper`]).
+///
+/// Nothing of the function ran, so nothing of a run is reported: the duration is the span the
+/// initialization really took before it gave up, no memory reading is stated, and the answer
+/// carries no value and no stack.
+fn runtime_not_started(
+    failure: &exec_wrapper::NotStarted,
+    invocation: &Invocation,
+    request_id: &str,
+    started: SystemTime,
+    log_stream: &str,
+) -> Invoked {
+    let elapsed = SystemTime::now()
+        .duration_since(started)
+        .unwrap_or_default();
+    let finished = Finished {
+        completion: Completion::Stopped(failure.stop),
+        log: String::new(),
+        log_records: Vec::new(),
+        init_records: Vec::new(),
+        // The environment of this invocation WAS being initialized — that is the phase the
+        // runtime is started in — so the log opens with that phase, as a cold start's does.
+        initialized: true,
+        init_duration: None,
+        restore_duration: None,
+        restore_failure: None,
+        log_stream: None,
+        elapsed,
+        unwaited: Duration::ZERO,
+        max_memory_bytes: None,
+    };
+    let payload = sandbox_error_document(&failure.message, stopped_class(failure.stop));
+    let log = run_log(
+        request_id,
+        invocation,
+        log_stream,
+        started,
+        json_log_records(invocation),
+        payload.len(),
+        &finished,
+    );
+    Invoked {
+        payload,
+        function_error: Some(FUNCTION_ERROR_UNHANDLED.to_string()),
+        log_events: log_delivery::events(&log.records, log.opened, started, elapsed),
+        log: log.text(),
+        duration: elapsed,
+        unwaited: Duration::ZERO,
+        chunks: Vec::new(),
+        stream_failure: None,
+        stopped: Some(failure.stop),
+    }
 }
 
 /// The MODULES one run of `engine` mounts: the entries of the deployment package `zip_bytes`
@@ -1851,6 +1996,10 @@ fn stopped_class(stop: Stop) -> &'static str {
         Stop::Deadline => SANDBOX_TIMEDOUT,
         Stop::Memory => RUNTIME_OUT_OF_MEMORY,
         Stop::Response => RESPONSE_SIZE_TOO_LARGE,
+        // The ENTRYPOINT of the environment could not be started at all, which the platform
+        // names as its own class rather than as a runtime that exited: there was no runtime
+        // ([`exec_wrapper`]).
+        Stop::Entrypoint => exec_wrapper::INVALID_ENTRYPOINT,
         Stop::Steps | Stop::HostCeiling | Stop::RuntimeExit { .. } => RUNTIME_EXIT_ERROR,
     }
 }

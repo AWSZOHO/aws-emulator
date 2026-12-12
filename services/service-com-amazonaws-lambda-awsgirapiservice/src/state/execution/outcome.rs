@@ -64,6 +64,16 @@ pub enum Stop {
         /// the handler asked to exit with, and zero for an exit that named none.
         status: i64,
     },
+    /// The ENTRYPOINT of the execution environment could not be STARTED at all, so no runtime
+    /// ever ran and no handler was called: the program the function named for its runtime to
+    /// be started through is not one the deployment holds
+    /// ([`super::exec_wrapper::start_the_runtime`]).
+    ///
+    /// The failure names the program that could not be executed, so the platform's document
+    /// for it is worded where that program is resolved ([`super::exec_wrapper::NotStarted`])
+    /// rather than from this reading alone; what this decides is the CLASS the answer and the
+    /// run's own report both state ([`super::stopped_class`]).
+    Entrypoint,
 }
 
 impl Stop {
@@ -90,6 +100,7 @@ impl Stop {
             Self::Response => "the response is larger than the invocation may return",
             Self::HostCeiling => "the invocation took more host time than one run may take",
             Self::RuntimeExit { .. } => "the runtime exited instead of answering the invocation",
+            Self::Entrypoint => "the execution environment's entrypoint could not be started",
         }
     }
 }

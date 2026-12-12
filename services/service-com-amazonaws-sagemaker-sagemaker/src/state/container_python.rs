@@ -510,6 +510,14 @@ fn read_outcome(completion: &python::Completion) -> ContainerOutcome {
                 python::Stop::RuntimeExit { .. } => {
                     "the exit the run took instead of reporting what the program came to"
                 }
+                // The interpreter the program would have run in was never started: a
+                // container's program is run by this engine directly rather than through a
+                // program of an execution environment, so nothing of a run here reaches this
+                // end.
+                python::Stop::Entrypoint => {
+                    "the start of the interpreter the program would have run in, which never \
+                     happened"
+                }
             }),
         },
     }

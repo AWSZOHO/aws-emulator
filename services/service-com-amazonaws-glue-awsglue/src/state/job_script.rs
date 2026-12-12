@@ -1364,6 +1364,13 @@ fn read_outcome(completion: &python::Completion) -> JobRunOutcome {
         python::Completion::Stopped(python::Stop::RuntimeExit { status }) => {
             JobRunOutcome::Failed(script_failure(SCRIPT_EXIT, &status.to_string()))
         }
+        // The interpreter the script would have run in was never started. A job script is run
+        // by this engine directly rather than through a program of an execution environment,
+        // so nothing of a run here reaches this end; it is reported as the SERVICE error it
+        // would be, because the script itself neither failed nor was terminated.
+        python::Completion::Stopped(python::Stop::Entrypoint) => JobRunOutcome::EndedInError(
+            "the interpreter this job script would have run in was never started".to_string(),
+        ),
         python::Completion::Internal(detail) => JobRunOutcome::EndedInError(detail.clone()),
     }
 }

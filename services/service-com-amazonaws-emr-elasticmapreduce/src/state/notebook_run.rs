@@ -765,6 +765,10 @@ fn notebook_bound_reason(stop: Stop) -> String {
         // Not a bound of the run: a cell took the language's own exit, which ends the
         // interpreter running the notebook instead of finishing its cells.
         Stop::RuntimeExit { .. } => "exited instead of running to its last cell",
+        // The interpreter the notebook would have run in was never started: a notebook is run
+        // by this engine directly rather than through a program of an execution environment,
+        // so nothing of a run here reaches this end.
+        Stop::Entrypoint => "never had an interpreter started for it",
     };
     format!("The notebook was stopped: it {bound}.")
 }

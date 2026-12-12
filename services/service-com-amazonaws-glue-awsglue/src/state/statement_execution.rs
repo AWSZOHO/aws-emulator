@@ -679,6 +679,12 @@ pub fn statement_bound_reached(stop: python::Stop) -> String {
         python::Stop::RuntimeExit { status } => format!(
             "The statement's code exited with status {status} instead of answering."
         ),
+        // The interpreter the cell would have run in was never started. A statement is run by
+        // this engine directly rather than through a program of an execution environment, so
+        // nothing of a run here reaches this end.
+        python::Stop::Entrypoint => {
+            "The interpreter the statement would have run in was never started.".to_string()
+        }
     }
 }
 

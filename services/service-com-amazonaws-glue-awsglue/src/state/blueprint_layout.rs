@@ -413,6 +413,27 @@ async fn perform_blueprint_layout(
     plan: &BlueprintLayoutPlan,
     access: Option<AwsAccess>,
 ) -> BlueprintLayoutOutcome {
+    // The interpreter this layout runs in, WAITED for and taken FIRST: the deployment is owed
+    // from the instant the run was recorded and nothing else will perform it, so one that finds
+    // every interpreter held waits for one rather than failing a run behind the bound. A wait
+    // that ran out means every interpreter is held by a layout this emulator has given up on,
+    // which is what the run then carries.
+    //
+    // It is taken BEFORE the archive is read, so the bound covers the BYTES this deployment
+    // holds as well as the interpreter it runs in: the read below buffers the archive and
+    // inflates its entries, and a deployment still waiting for a permit holds none of that —
+    // which is what keeps what the handed-off deployments of this process hold together bounded
+    // by [`MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS`] rather than by how many runs the store will
+    // record.
+    let permits = ::std::sync::Arc::clone(&BLUEPRINT_LAYOUT_PERMITS);
+    let waited =
+        ::tokio::time::timeout(BLUEPRINT_LAYOUT_INTERPRETER_WAIT, permits.acquire_owned()).await;
+    let Ok(Ok(permit)) = waited else {
+        return BlueprintLayoutOutcome::Failed(format!(
+            "This emulator was already running the {MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS} \
+             blueprint layouts it runs at a time, so the layout of this run was not performed."
+        ));
+    };
     // The ARCHIVE is not read as the run's role: a blueprint's archive is fetched by the
     // REGISTRATION — "specifies a path in Amazon S3 where the blueprint is copied when you
     // call CreateBlueprint/UpdateBlueprint to register the blueprint in Glue"
@@ -435,20 +456,6 @@ async fn perform_blueprint_layout(
     let generator = match layout_generator(&archive) {
         Ok(generator) => generator,
         Err(reason) => return BlueprintLayoutOutcome::Failed(reason),
-    };
-    // The interpreter this layout runs in, WAITED for: the deployment is owed from the instant
-    // the run was recorded and nothing else will perform it, so one that finds every
-    // interpreter held waits for one rather than failing a run behind the bound. A wait that
-    // ran out means every interpreter is held by a layout this emulator has given up on, which
-    // is what the run then carries.
-    let permits = ::std::sync::Arc::clone(&BLUEPRINT_LAYOUT_PERMITS);
-    let waited =
-        ::tokio::time::timeout(BLUEPRINT_LAYOUT_INTERPRETER_WAIT, permits.acquire_owned()).await;
-    let Ok(Ok(permit)) = waited else {
-        return BlueprintLayoutOutcome::Failed(format!(
-            "This emulator was already running the {MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS} \
-             blueprint layouts it runs at a time, so the layout of this run was not performed."
-        ));
     };
     run_layout(plan, region, &generator, modules, access, permit).await
 }
@@ -809,6 +816,12 @@ fn blueprint_layout_bound_reached(stop: python::Stop) -> String {
         // running it rather than passing a bound of this emulator's.
         python::Stop::RuntimeExit { .. } => {
             "the exit its own script took instead of answering"
+        }
+        // The engine never started at all: a layout is run by this engine directly rather
+        // than through a program of an execution environment, so nothing of a run here
+        // reaches this end.
+        python::Stop::Entrypoint => {
+            "the start of the interpreter it would have run in, which never happened"
         }
     };
     format!("The blueprint's layout was stopped at {bound}, so the workflow was not deployed.")

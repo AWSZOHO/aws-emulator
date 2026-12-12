@@ -1328,6 +1328,12 @@ fn read_outcome(completion: &python::Completion) -> ExecutedWorkload {
         python::Completion::Stopped(python::Stop::RuntimeExit { .. }) => {
             ExecutedWorkload::of(WorkloadOutcome::Failed(job_run_workload_unanswered()))
         }
+        // Nor this: the interpreter the application would have run in was never started, which
+        // a run driven by this engine directly cannot reach — so this emulator has no outcome
+        // for such a run either.
+        python::Completion::Stopped(python::Stop::Entrypoint) => {
+            ExecutedWorkload::of(WorkloadOutcome::Failed(job_run_workload_unanswered()))
+        }
         python::Completion::Internal(detail) => ExecutedWorkload::of(WorkloadOutcome::Failed(
             job_run_application_failed("InternalError", detail),
         )),

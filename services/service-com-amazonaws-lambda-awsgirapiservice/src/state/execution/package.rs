@@ -195,6 +195,40 @@ fn source_modules(
     entries_within(zip_bytes, &|path| named_by(path, suffixes), Form::Text, budget)
 }
 
+/// Every entry of `zip_bytes` whose bytes are TEXT, whatever its path: every file of the
+/// archive this emulator can present as text, keyed by its own path inside it.
+///
+/// It is the read of a deployment for a caller that needs the FILES of the execution
+/// environment rather than the modules an engine imports — the PROGRAM a layer ships that the
+/// initialization of the environment starts ([`super::exec_wrapper`]) among them — so no
+/// suffix narrows it. Read out of `budget` like every other read of an invocation's mounts.
+pub fn text_entries_within(
+    zip_bytes: Option<&[u8]>,
+    budget: &mut ReadBudget,
+) -> Result<Vec<PackageModule>, PackageFault> {
+    entries_within(zip_bytes, &|_path| true, Form::Text, budget)
+}
+
+/// Whether `zip_bytes` holds an ENTRY at `path`, whatever its bytes are.
+///
+/// Read from the archive's own directory: nothing is inflated and no entry's bytes are held, so
+/// it answers only the question it is asked — whether the deployment HAS a file there. It is
+/// what tells a program the environment does not hold from one it holds and this emulator
+/// cannot read as text ([`super::exec_wrapper`]), which are two different answers to a caller.
+pub fn holds_entry(zip_bytes: Option<&[u8]>, path: &str) -> bool {
+    let Some(zip_bytes) = zip_bytes else {
+        return false;
+    };
+    let Ok(archive) = ::zip::ZipArchive::new(::std::io::Cursor::new(zip_bytes)) else {
+        return false;
+    };
+    let held = archive
+        .file_names()
+        .filter_map(|name| name.ok())
+        .any(|name| normalized_path(name.as_ref()) == path);
+    held
+}
+
 /// Every entry of `zip_bytes` whose path ends in NONE of `suffixes` and whose bytes are
 /// text: the package's own data, read under the same bounds.
 fn data_entries(

@@ -136,6 +136,20 @@ fn interpreter_path(major: u8, minor: u8) -> String {
     format!("{LANGUAGE_INSTALLATION}/python{major}.{minor}")
 }
 
+/// The PROGRAM a managed `python3.x` runtime's environment starts its runtime with: the
+/// interpreter of the release the function's `runtime` identifier names, at the path that
+/// installation keeps it at ([`interpreter_path`]) — and `None` for an identifier that names
+/// no release of this language, whose environment has no interpreter of this installation.
+///
+/// It is the first word of the command such an environment's initialization starts, which is
+/// what a wrapper the function names is handed as its operands
+/// ([`super::exec_wrapper::start_the_runtime`]).
+#[must_use]
+pub(super) fn interpreter_program(runtime: &str) -> Option<String> {
+    let (major, minor) = named_by(runtime)?;
+    Some(interpreter_path(major, minor))
+}
+
 /// The release `runtime` names: the major and minor version of the interpreter a function
 /// configured with that identifier runs on, or `None` for an identifier that names no release
 /// of this language at all ([`LANGUAGE_MAJOR`]).

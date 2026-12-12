@@ -293,6 +293,12 @@ fn stopped_reason(stop: Stop) -> String {
         Stop::RuntimeExit { status } => {
             format!("The program exited with status {status}.")
         }
+        // The interpreter the program would have run in was never started. A session's program
+        // is run by this engine directly rather than through a program of an execution
+        // environment, so nothing of a run here reaches this end.
+        Stop::Entrypoint => {
+            "The interpreter the program would have run in was never started.".to_string()
+        }
     }
 }
 
