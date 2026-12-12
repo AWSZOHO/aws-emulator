@@ -701,7 +701,7 @@ async fn the_not_found_sentence_is_answered_only_for_an_id_that_resolves_to_noth
         let message = error_message(&body);
         assert_eq!(
             (status, code.as_str()),
-            (400, "ValidationException"),
+            (400, "InvalidRequestException"),
             "case {label:?}: a malformed ticket id must be refused as a constraint \
              violation, got {status} {body}"
         );

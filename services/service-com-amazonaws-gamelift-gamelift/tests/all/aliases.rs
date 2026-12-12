@@ -243,7 +243,7 @@ async fn alias_names_are_bounded_by_the_model_and_need_not_be_unique() {
         .await;
     assert_eq!(
         (status, code.as_str()),
-        (400, "ValidationException"),
+        (400, "InvalidRequestException"),
         "a name one past the modelled maximum must be refused, got {status} {code}"
     );
 
@@ -324,7 +324,7 @@ async fn a_routing_strategy_that_is_neither_documented_form_is_refused() {
         Case {
             label: "a type outside the modelled enum",
             routing_strategy: json!({"Type": "GRADUAL", "FleetId": "fleet-gradual"}),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
     ];
 

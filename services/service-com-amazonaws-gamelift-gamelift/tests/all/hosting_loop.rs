@@ -1666,7 +1666,7 @@ async fn a_tls_enabled_fleet_reports_the_amazongamelift_dns_name() {
 /// valid") or that runs backwards (`ToPort`: "This value must be equal to or greater
 /// than FromPort"). Each published bound is tested, and one past it — where a value
 /// outside the modelled `PortNumber` range (1-60000) is refused one step earlier, by
-/// the boundary walk, as `ValidationException`.
+/// the boundary walk, in the same modelled `InvalidRequestException`.
 #[tokio::test]
 async fn create_fleet_validates_inbound_port_ranges_against_the_documented_bounds() {
     struct Case {
@@ -1715,12 +1715,12 @@ async fn create_fleet_validates_inbound_port_ranges_against_the_documented_bound
         Case {
             label: "one above the modelled PortNumber maximum",
             range: (59_000, 60_001),
-            expected: Some("ValidationException"),
+            expected: Some("InvalidRequestException"),
         },
         Case {
             label: "one below the modelled PortNumber minimum",
             range: (0, 2000),
-            expected: Some("ValidationException"),
+            expected: Some("InvalidRequestException"),
         },
     ];
 

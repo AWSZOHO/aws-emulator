@@ -401,7 +401,7 @@ async fn a_tag_set_that_is_not_a_key_value_map_is_refused_and_stores_nothing() {
         TagCase {
             label: "one tag past the modelled maximum",
             tags: tag_list(MAX_TAGS + 1),
-            expected: Some("ValidationException"),
+            expected: Some("InvalidRequestException"),
         },
     ];
 
@@ -446,7 +446,7 @@ async fn a_tag_set_that_is_not_a_key_value_map_is_refused_and_stores_nothing() {
 }
 
 /// A member outside its modelled constraint is refused by the boundary walk as
-/// `ValidationException`, and stores nothing: each published bound of `Name`
+/// `InvalidRequestException`, and stores nothing: each published bound of `Name`
 /// (`MatchmakingIdStringModel`, length 0..128, pattern `^[a-zA-Z0-9-\.]*$`) and `RuleSetBody`
 /// (`RuleSetBody`, length 1..65535) is accepted, and one past it refused.
 #[tokio::test]
@@ -503,7 +503,7 @@ async fn a_member_past_its_modelled_bound_is_refused_and_stores_nothing() {
             .await;
         assert_eq!(
             (status, code.as_str()),
-            (400, "ValidationException"),
+            (400, "InvalidRequestException"),
             "case {label:?}: a member past its modelled bound must be refused by the boundary \
              walk, got {status} {code}"
         );

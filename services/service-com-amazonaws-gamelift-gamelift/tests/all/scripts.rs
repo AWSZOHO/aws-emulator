@@ -468,12 +468,12 @@ async fn a_create_outside_the_documented_contract_is_refused() {
         Case {
             label: "a Node.js version outside the modelled pattern",
             request: json!({"Name": "node-latest", "ZipFile": zip.clone(), "NodeJsVersion": "latest"}),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
         Case {
             label: "a name one past the modelled maximum length",
             request: json!({"Name": "n".repeat(MAX_NAME_LENGTH + 1), "ZipFile": zip.clone()}),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
         Case {
             label: "a zip file one byte past the modelled maximum size",
@@ -481,7 +481,7 @@ async fn a_create_outside_the_documented_contract_is_refused() {
                 "Name": "too-large",
                 "ZipFile": zip_file_member(&zip_bytes(MAX_ZIP_BYTES + 1)),
             }),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
         Case {
             label: "a tag set that assigns one key twice",

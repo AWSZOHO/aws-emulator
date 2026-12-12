@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The WORDING of three refusals, over the wire: the `Message` member a client logs,
+//! The WORDING of four refusals, over the wire: the `Message` member a client logs,
 //! matches on and shows an operator.
 //!
 //! A refusal's message is the service's own text for that error class: its fixed part is
@@ -18,8 +18,13 @@
 //!
 //! The harness (`GameLift`, `error_code`, `error_message`, …) is the one `hosting_loop`
 //! drives the production dispatch path with.
+//!
+//! The fourth suite is the refusal every operation shares: a value outside a constraint
+//! the MODEL declares. Its class is wider than one operation's own rule, so its table
+//! spans the constraint classes, the shapes that carry them, the member paths and the
+//! number of violations one request can break.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::hosting_loop::{error_code, error_message, GameLift};
 
@@ -348,4 +353,234 @@ async fn describing_an_unstored_placement_reports_the_reservation_and_account() 
         json!(stored_id),
         "the stored placement must survive the refused reads, got {described}"
     );
+}
+
+/// The wire error code every operation of this service refuses a value outside a modelled
+/// constraint with: the client error the model lists as a common error of all of them
+/// (`smithy_query(query="service_info")`: `common_errors: [InternalServiceException,
+/// InvalidRequestException]`). No model of this service declares a `ValidationException`,
+/// so no client of these calls could match one.
+const CONSTRAINT_REFUSAL: &str = "InvalidRequestException";
+
+/// A `FleetIdOrArn` the model's pattern admits
+/// (`^[a-z]*fleet-[a-zA-Z0-9\-]+$|^arn:.*:[a-z]*fleet\/[a-z]*fleet-[a-zA-Z0-9\-]+$`), so a
+/// request carrying it is refused for the OTHER member under test and nothing else.
+const ADMITTED_FLEET_ID: &str = "fleet-11111111-2222-3333-4444-555555555555";
+
+/// A `GameServerGroupNameOrArn` the model's pattern admits, there for the same reason.
+const ADMITTED_GROUP_NAME: &str = "emulator-game-server-group";
+
+/// A `GameServerId` the model admits: three characters or more, all from its pattern.
+const ADMITTED_GAME_SERVER_ID: &str = "game-server-1";
+
+/// The clause a constraint refusal of this service states for one member and one
+/// requirement: the member path as the wire spells it and the requirement it broke, with no
+/// value — the report is the same whatever the caller submitted.
+fn clause(member: &str, requirement: &str) -> String {
+    format!("Value at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// The whole report over `clauses`: AWS's constraint envelope, whose count is how many
+/// clauses there are and whose separator is `; `.
+fn report(clauses: &[String]) -> String {
+    match clauses.len() {
+        1 => format!("1 validation error detected: {}", clauses[0]),
+        n => format!("{n} validation errors detected: {}", clauses.join("; ")),
+    }
+}
+
+/// A request outside a constraint the MODEL declares is refused 400 `InvalidRequestException`
+/// whose `Message` is AWS's constraint report: one clause per constraint the request broke,
+/// every one of them in that single response.
+///
+/// The rows differ along what the rule generalises over: the constraint class (a `@pattern`,
+/// a `@length` floor, a `@length` ceiling, a `@range` floor, an enumerated value set, a
+/// required member left out), the shape that carries it (a string, an integer, a nested
+/// list), the member path (top level and dotted), the number of violations in one request
+/// (one, two on one member, two on different members), and the operation — including
+/// operations that are still scaffolded, since a constraint belongs to the input shape rather
+/// than to a handler.
+#[tokio::test]
+async fn a_request_outside_a_modelled_constraint_reports_every_clause_in_the_modelled_shape() {
+    let gamelift = GameLift::new();
+    // (case, operation, request, the clauses the report must state, in order)
+    let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            "a group name outside its pattern",
+            "ClaimGameServer",
+            json!({"GameServerGroupName": "not a group name"}),
+            vec![clause(
+                "gameServerGroupName",
+                "Member must satisfy regular expression pattern: \
+                 ^([a-zA-Z0-9-\\.]+|arn:.*:gameservergroup\\/[a-zA-Z0-9-\\.]+)$",
+            )],
+        ),
+        (
+            "a required member the request left out",
+            "ClaimGameServer",
+            json!({}),
+            vec![clause("gameServerGroupName", "Member must not be null")],
+        ),
+        (
+            "a game server id under its length floor",
+            "DeregisterGameServer",
+            json!({"GameServerGroupName": ADMITTED_GROUP_NAME, "GameServerId": "ab"}),
+            vec![clause(
+                "gameServerId",
+                "Member must have length greater than or equal to 3",
+            )],
+        ),
+        (
+            "a placement id over its length ceiling",
+            "DescribeGameSessionPlacement",
+            json!({"PlacementId": "p".repeat(49)}),
+            vec![clause(
+                "placementId",
+                "Member must have length less than or equal to 48",
+            )],
+        ),
+        (
+            "a page size under its range floor",
+            "DescribeInstances",
+            json!({"FleetId": ADMITTED_FLEET_ID, "Limit": 0}),
+            vec![clause(
+                "limit",
+                "Member must have value greater than or equal to 1",
+            )],
+        ),
+        (
+            "an instance id breaking its length floor AND its pattern",
+            "RegisterGameServer",
+            json!({
+                "GameServerGroupName": ADMITTED_GROUP_NAME,
+                "GameServerId": ADMITTED_GAME_SERVER_ID,
+                "InstanceId": "i-1",
+            }),
+            vec![
+                clause(
+                    "instanceId",
+                    "Member must have length greater than or equal to 19",
+                ),
+                clause(
+                    "instanceId",
+                    "Member must satisfy regular expression pattern: ^i-[0-9a-zA-Z]{17}$",
+                ),
+            ],
+        ),
+        (
+            "two members of one request, each outside its own constraint",
+            "DescribeInstances",
+            json!({"FleetId": ADMITTED_FLEET_ID, "Limit": 0, "NextToken": ""}),
+            vec![
+                clause(
+                    "limit",
+                    "Member must have value greater than or equal to 1",
+                ),
+                clause(
+                    "nextToken",
+                    "Member must have length greater than or equal to 1",
+                ),
+            ],
+        ),
+        (
+            "an empty nested list, named by its dotted member path",
+            "UpdateRuntimeConfiguration",
+            json!({
+                "FleetId": ADMITTED_FLEET_ID,
+                "RuntimeConfiguration": {"ServerProcesses": []},
+            }),
+            vec![clause(
+                "runtimeConfiguration.serverProcesses",
+                "Member must have length greater than or equal to 1",
+            )],
+        ),
+        (
+            "a status outside its enumerated value set",
+            "UpdateGameServer",
+            json!({
+                "GameServerGroupName": ADMITTED_GROUP_NAME,
+                "GameServerId": ADMITTED_GAME_SERVER_ID,
+                "UtilizationStatus": "BUSY",
+            }),
+            vec![clause(
+                "utilizationStatus",
+                "Member must satisfy enum value set: [AVAILABLE, UTILIZED]",
+            )],
+        ),
+    ];
+
+    for (case, operation, request, clauses) in rows {
+        let (status, parsed) = gamelift.call(operation, &request).await;
+        let code = error_code(&parsed);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, CONSTRAINT_REFUSAL),
+            "case {case:?}: expected 400 {CONSTRAINT_REFUSAL}, got {status} {code} with body \
+             {parsed}"
+        );
+        // The modelled member is `Message`; the framework's generic envelope carries the
+        // lowercase `message` instead, which no SDK deserializing this shape reads.
+        assert!(
+            parsed.get("message").is_none(),
+            "case {case:?}: the refusal must carry its text in the modelled Message member, \
+             got {parsed}"
+        );
+        let message = parsed
+            .get("Message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let expected = report(&clauses);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected Message {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// The control over that rule: a request every constraint of its input shape ADMITS is not
+/// refused for one — it reaches the operation, which answers for itself.
+///
+/// The rows differ along what answers: an operation that is still scaffolded, one that is
+/// implemented and reads a resource no caller created, and a value ON a published bound.
+#[tokio::test]
+async fn a_request_the_model_admits_reaches_the_operation() {
+    let gamelift = GameLift::new();
+    // (case, operation, a request every constraint of the input shape admits)
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "a scaffolded operation",
+            "ClaimGameServer",
+            json!({
+                "GameServerGroupName": ADMITTED_GROUP_NAME,
+                "GameServerId": ADMITTED_GAME_SERVER_ID,
+            }),
+        ),
+        (
+            "an implemented operation reading a resource that does not exist",
+            "DescribeGameSessionPlacement",
+            json!({"PlacementId": "p".repeat(48)}),
+        ),
+        (
+            "a page size on the floor its range publishes",
+            "DescribeInstances",
+            json!({"FleetId": ADMITTED_FLEET_ID, "Limit": 1}),
+        ),
+    ];
+
+    for (case, operation, request) in rows {
+        let (status, parsed) = gamelift.call(operation, &request).await;
+        let code = error_code(&parsed);
+        assert_ne!(
+            code.as_str(),
+            CONSTRAINT_REFUSAL,
+            "case {case:?}: a request the model admits is answered by the operation, got \
+             {status} {code} with body {parsed}"
+        );
+        let message = error_message(&parsed);
+        assert!(
+            !message.contains("validation error"),
+            "case {case:?}: a request the model admits must not be refused for a constraint, \
+             got {status} with body {parsed}"
+        );
+    }
 }

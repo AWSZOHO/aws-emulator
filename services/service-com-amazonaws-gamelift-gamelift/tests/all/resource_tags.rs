@@ -810,7 +810,7 @@ async fn the_tag_count_a_resource_holds_is_bounded_by_the_modelled_tag_list() {
         .await;
     assert_eq!(
         (status, code.as_str()),
-        (400, "ValidationException"),
+        (400, "InvalidRequestException"),
         "a Tags list past the modelled maximum must be refused by the boundary walk, got {status} {code}"
     );
 }

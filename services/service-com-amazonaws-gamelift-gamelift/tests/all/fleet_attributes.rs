@@ -935,7 +935,7 @@ async fn a_location_the_fleet_does_not_have_is_refused_rather_than_narrowing_the
                 let got = error_code(&body);
                 assert_eq!(
                     (status, got.as_str()),
-                    (400, "ValidationException"),
+                    (400, "InvalidRequestException"),
                     "case {label:?}: a list outside the published constraints must be refused \
                      by the request walk, got HTTP {status} with body {body}"
                 );

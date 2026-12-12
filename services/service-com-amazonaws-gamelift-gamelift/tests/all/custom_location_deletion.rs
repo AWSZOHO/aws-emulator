@@ -86,7 +86,7 @@ enum Expected {
 
 /// The wire error code the request walk refuses a value its modelled constraints reject
 /// with, as `locations.rs` already pins it for `CreateLocation$LocationName`.
-const CONSTRAINT_REFUSAL: &str = "ValidationException";
+const CONSTRAINT_REFUSAL: &str = "InvalidRequestException";
 
 /// A delete names its custom location by either form the modelled member accepts, and only
 /// a resolved identifier removes anything: an identifier outside the member's published

@@ -460,37 +460,37 @@ async fn a_create_takes_only_a_location_name_the_model_accepts() {
             label: "the prefix alone: one character below the lowest published length bound, \
                     and nothing for the pattern's + to match",
             name: Some("custom-".to_string()),
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
         Case {
             label: "one character past the highest published length bound",
             name: Some(name_of_length(longest + 1)),
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
         Case {
             label: "an underscore, which the pattern's character class excludes",
             name: Some("custom-rack_7".to_string()),
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
         Case {
             label: "a space, which the pattern's character class excludes",
             name: Some("custom-rack 7".to_string()),
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
         Case {
             label: "no custom- prefix at all",
             name: Some("my-own-location".to_string()),
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
         Case {
             label: "the prefix in the wrong case",
             name: Some("Custom-rack-7".to_string()),
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
         Case {
             label: "no LocationName at all, which the model makes required",
             name: None,
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
     ];
 
@@ -616,7 +616,7 @@ async fn a_create_whose_tags_are_not_a_key_value_map_is_refused_and_stores_nothi
         Case {
             label: "one tag past the published maximum",
             tags: tag_list(MAX_TAGS + 1),
-            refused_with: Some("ValidationException"),
+            refused_with: Some("InvalidRequestException"),
         },
     ];
 

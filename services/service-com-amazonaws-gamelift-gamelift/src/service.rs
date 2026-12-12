@@ -20,12 +20,15 @@
 //!   request's resolved route key against this service's signing name. Edit it
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
-//! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
-//! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//! - `override_operation` — EDITED HERE. The routing key and the handler stay the
+//!   generated table's; every modelled operation is served through
+//!   [`modelled_refusal`]'s wrapper, which states a request refused for breaking a
+//!   modelled constraint in this service's OWN `InvalidRequestException`. See "Why
+//!   this file validates input" below.
+//! - `override_refusal` — EDITED HERE. A refusal the framework still renders itself
+//!   (one with no modelled operation to read the request against) is worded from the
+//!   same violations through the same [`modelled_refusal::refused_for`], so the two
+//!   refusal paths cannot disagree.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -39,9 +42,22 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## Why this file validates input
+//!
+//! `com.amazonaws.gamelift#InvalidRequestException` (`@error("client")`,
+//! `@httpError(400)`) is a COMMON error of every operation of this service, so a 400 a
+//! caller gets for a value outside a rule the model declares is answered in THAT shape
+//! — whose text member the model spells `Message`, which is what puts `$.Message` in
+//! the body. The framework's pre-dispatch envelope cannot answer in a modelled shape,
+//! and the only seam over it ([`Service::override_refusal`]) chooses an error code and a
+//! sentence rather than a body. [`modelled_refusal`] closes that gap and owns the WORDS
+//! of every such refusal; its header states the rule in full.
+
+mod modelled_refusal;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -52,6 +68,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// Every modelled operation the generated table holds, as a
+    /// [`modelled_refusal`] wrapper keyed by the routing key the protocol resolves — the
+    /// key the generated table itself uses. The wrappers hold no engine and no operation
+    /// instance: a request none of them refuses is served by the generated table's own
+    /// instance, so there is no second copy of any operation and no second store.
+    refusals: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -61,6 +83,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            refusals: modelled_refusal::constraint_refusals::<Eng>(),
         }
     }
 }
@@ -87,26 +110,38 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol
+        // resolves, and the operation it names is the one served — wrapped so a request
+        // refused for a modelled constraint is stated in this service's OWN
+        // `InvalidRequestException`, whose `Message` member is what puts `$.Message` in
+        // the body, instead of the framework's generic envelope. A request that passes
+        // is delegated to the generated operation in the routing table, which stays the
+        // only thing that serves it.
+        //
+        // A request that names no modelled operation has nothing to validate: the
+        // routing failure is the answer it gets.
+        //
+        // The key is read with the codec of the protocol THIS REQUEST is served in —
+        // this model declares two (`awsJson1_1` and `rpcv2Cbor`), which name the
+        // operation in different places — so the wrapper is reached for a request in
+        // either of them, exactly as the router's own lookup resolves it.
+        let key = self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok()?;
+        self.refusals.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The FALLBACK path. A refusal of a request that named a modelled operation is
+        // answered by [`modelled_refusal`]'s wrapper above, in the modelled shape; what
+        // still arrives here is a refusal with no modelled operation to read the request
+        // against. It is worded from the same violations through the same helper, so the
+        // two paths cannot state one request two ways — the code and the report travel
+        // together, as a client branches on the code.
+        modelled_refusal::refused_for(refusal)
     }
 
     fn override_routing_error(

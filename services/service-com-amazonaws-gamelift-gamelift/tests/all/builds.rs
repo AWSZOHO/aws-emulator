@@ -613,7 +613,7 @@ async fn a_create_outside_the_documented_contract_is_refused() {
         Case {
             label: "an operating system outside the modelled enum",
             request: json!({"Name": "plan-9", "OperatingSystem": "PLAN_9"}),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
         Case {
             label: "a server SDK version outside the modelled pattern",
@@ -622,7 +622,7 @@ async fn a_create_outside_the_documented_contract_is_refused() {
                 "OperatingSystem": OPERATING_SYSTEMS[4],
                 "ServerSdkVersion": "latest",
             }),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
         Case {
             label: "a name one past the modelled maximum length",
@@ -630,7 +630,7 @@ async fn a_create_outside_the_documented_contract_is_refused() {
                 "Name": "n".repeat(MAX_NAME_LENGTH + 1),
                 "OperatingSystem": OPERATING_SYSTEMS[4],
             }),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
         Case {
             label: "a version one past the modelled maximum length",
@@ -639,7 +639,7 @@ async fn a_create_outside_the_documented_contract_is_refused() {
                 "Version": "v".repeat(MAX_NAME_LENGTH + 1),
                 "OperatingSystem": OPERATING_SYSTEMS[4],
             }),
-            code: "ValidationException",
+            code: "InvalidRequestException",
         },
         Case {
             label: "a tag set that assigns one key twice",
