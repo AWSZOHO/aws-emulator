@@ -21,7 +21,12 @@
 //! `UpdateChannel` applies — under the same ceiling `CreateChannel` and
 //! `UpdateChannel` enforce where a caller's destinations are stored
 //! (`state::MAX_CHANNEL_DESTINATIONS`), refused with this operation's modelled
-//! `BadRequestException` (400) before anything is written.
+//! `BadRequestException` (400) before anything is written. The destinations the
+//! request would LEAVE on the channel carry one per-encoder settings entry per
+//! pipeline of the class it names (`state::channel_destination_settings_error`,
+//! the rule every write of that list is checked against), so a standard channel
+//! whose destination names one URL — nowhere for its second pipeline to send —
+//! is refused with that same modelled 400 and nothing of the change is applied.
 //!
 //! Re-provisioning a channel's pipelines changes the channel's configuration, so
 //! it is accepted only once the channel has STOPPED (`ChannelRecord::has_stopped`,
@@ -262,6 +267,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The destinations this change WOULD leave on the channel, against the
+        // class it names: each destination's per-encoder `Settings` is a
+        // per-pipeline list — "one destination for each redundant encoder" — so
+        // it carries exactly one entry per pipeline of that class, which is the
+        // whole point of a class change travelling with `Destinations`. The same
+        // rule `CreateChannel` and `UpdateChannel` write the same list under,
+        // refused the same way BEFORE anything is written, so a channel whose
+        // destinations cannot feed the class's pipelines keeps the class, the
+        // state and the destinations it had.
+        if let Some(message) = crate::state::channel_destination_settings_error(
+            &input.channel_class,
+            input.destinations.as_deref().unwrap_or(&channel.destinations),
+        ) {
+            return Err(bad_request(&message));
+        }
+
         // The pipelines the new class gives the channel are what a stored pause
         // action's `PipelineId` resolves against, so the schedule is resolved
         // against the class this request would leave: an action the channel
@@ -339,7 +360,8 @@ fn unprocessable(problems: Vec<ValidationError>) -> UpdateChannelClassError {
 
 /// A request this operation cannot serve, as its modelled `BadRequestException`
 /// (400) — the refusal for a request carrying more destinations than this
-/// emulator stores on one channel.
+/// emulator stores on one channel, and for one whose destinations cannot feed
+/// the pipelines the class it names has.
 fn bad_request(message: &str) -> UpdateChannelClassError {
     UpdateChannelClassErrorModeled::BadRequestException(BadRequestException {
         message: Some(message.to_string()),

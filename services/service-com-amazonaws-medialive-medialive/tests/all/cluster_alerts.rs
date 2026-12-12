@@ -36,7 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
-    self, ClusterAlertRecord, MAX_LIST_PAGE_SIZE,
+    self, ClusterAlertRecord, MAX_LIST_PAGE_SIZE, UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -719,15 +719,28 @@ async fn an_unknown_cluster_is_not_found() {
 ///
 /// The rows span the three members a request can get wrong: a `StateFilter`
 /// outside the documented SET | CLEARED | ALL set (including one that differs
-/// only in case), a `MaxResults` outside the published page-size range at either
-/// end, and a `NextToken` that is not a position in the log.
+/// only in case), refused with the service's fixed sentence for an undocumented
+/// filter, a `MaxResults` outside the published page-size range at either end,
+/// and a `NextToken` that is not a position in the log.
 #[tokio::test]
 async fn list_cluster_alerts_refuses_a_request_it_cannot_read() {
     // (case, the query the request carried, the text its message must name)
     let table: [(&str, &str, &str); 8] = [
-        ("an unknown state", "?stateFilter=OPEN", "OPEN"),
-        ("a lowercase state", "?stateFilter=set", "set"),
-        ("two states at once", "?stateFilter=SET,CLEARED", "SET,CLEARED"),
+        (
+            "an unknown state",
+            "?stateFilter=OPEN",
+            UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
+        ),
+        (
+            "a lowercase state",
+            "?stateFilter=set",
+            UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
+        ),
+        (
+            "two states at once",
+            "?stateFilter=SET,CLEARED",
+            UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
+        ),
         (
             "a zero page size",
             "?maxResults=0",

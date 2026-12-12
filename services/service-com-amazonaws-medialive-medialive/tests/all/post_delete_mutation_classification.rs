@@ -190,21 +190,37 @@ async fn a_channel_mutation_after_the_delete_is_not_found_rather_than_a_conflict
 ///
 /// The rows are the live refusals of the same operations the table above sends
 /// at a tombstone: a start of a channel that is already running, a delete of one
-/// that is running, and a stop of one that is idle.
+/// that is running, a stop of one that is not created yet, and a pipeline
+/// restart of an idle one.
 #[tokio::test]
 async fn the_same_mutation_on_a_live_channel_is_still_a_conflict() {
-    // (case, method, uri suffix, whether the channel must be running first)
-    let table: [(&str, &str, &str, bool); 4] = [
-        ("start a RUNNING channel", "POST", "/start", true),
-        ("delete a RUNNING channel", "DELETE", "", true),
-        ("stop an IDLE channel", "POST", "/stop", false),
-        ("restart the pipelines of an IDLE channel", "POST", "/restartChannelPipelines", false),
+    // (case, method, uri suffix, the state the live channel is in when the
+    //  refused request arrives)
+    let table: [(&str, &str, &str, &str); 4] = [
+        ("start a RUNNING channel", "POST", "/start", "RUNNING"),
+        ("delete a RUNNING channel", "DELETE", "", "RUNNING"),
+        // A stop of a channel that has already STOPPED asks for the state that
+        // channel is already in, so it is accepted rather than refused
+        // (`crate::channel_stop_is_idempotent`); the live conflict a stop
+        // reports is on a channel that is not created yet, which is running no
+        // pipelines a stop could take down.
+        ("stop a CREATING channel", "POST", "/stop", "CREATING"),
+        (
+            "restart the pipelines of an IDLE channel",
+            "POST",
+            "/restartChannelPipelines",
+            "IDLE",
+        ),
     ];
 
-    for (case, method, suffix, running) in table {
+    for (case, method, suffix, state) in table {
         let router = medialive();
-        let id = idle_channel(&router, case).await;
-        if running {
+        let id = if state == "CREATING" {
+            creating_channel(&router, case).await
+        } else {
+            idle_channel(&router, case).await
+        };
+        if state == "RUNNING" {
             let (status, started) =
                 call(&router, "POST", &format!("/prod/channels/{id}/start"), None).await;
             assert_eq!(
@@ -430,9 +446,8 @@ async fn a_deleted_input_security_group_is_still_mutable() {
     }
 }
 
-/// One channel, created and settled into `IDLE` — the state from which this
-/// service accepts a delete.
-async fn idle_channel(router: &MultiServiceRouter, case: &str) -> String {
+/// One channel, created and left in the transient `CREATING` the create started.
+async fn creating_channel(router: &MultiServiceRouter, case: &str) -> String {
     let (status, created) = call(
         router,
         "POST",
@@ -455,6 +470,13 @@ async fn idle_channel(router: &MultiServiceRouter, case: &str) -> String {
         !id.is_empty(),
         "case {case:?}: expected the create to report an id, got {created}"
     );
+    id
+}
+
+/// One channel, created and settled into `IDLE` — the state from which this
+/// service accepts a delete.
+async fn idle_channel(router: &MultiServiceRouter, case: &str) -> String {
+    let id = creating_channel(router, case).await;
     wait_for_the_clock();
     id
 }

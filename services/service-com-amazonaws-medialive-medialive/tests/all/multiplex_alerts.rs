@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
     multiplex_alert_state, multiplex_alert_type, MAX_LIST_PAGE_SIZE,
     MULTIPLEX_ALERT_STATE_FILTERS, MULTIPLEX_ALERT_STATE_FILTER_ALL,
+    UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -916,7 +917,8 @@ async fn a_request_the_listing_cannot_serve_is_refused() {
         );
     }
     // And a value outside that catalog — including the right word in the wrong
-    // case — is a bad request naming the member and the values it accepts.
+    // case — is a bad request carrying the service's fixed sentence for an
+    // undocumented filter.
     for state_filter in ["set", "Cleared", "ANY", "SET,CLEARED", ""] {
         let (status, body) = list(&router, &multiplex_id, &format!("?stateFilter={state_filter}")).await;
         assert_eq!(
@@ -930,13 +932,10 @@ async fn a_request_the_listing_cannot_serve_is_refused() {
             "case {state_filter:?}: expected BadRequestException, got {body}"
         );
         let message = error_message(&body);
-        assert!(
-            message.contains("stateFilter")
-                && MULTIPLEX_ALERT_STATE_FILTERS
-                    .iter()
-                    .all(|value| message.contains(value)),
-            "case {state_filter:?}: expected the refusal to name the member and the values it \
-             accepts, got {message:?}"
+        assert_eq!(
+            message, UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
+            "case {state_filter:?}: expected the service's fixed sentence for an undocumented \
+             filter, got {message:?}"
         );
     }
 

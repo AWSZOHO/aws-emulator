@@ -25,7 +25,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
     ALERT_STATE_FILTERS, CHANNEL_ALERT_FILTERS, CLUSTER_ALERT_FILTERS,
-    MULTIPLEX_ALERT_STATE_FILTERS,
+    MULTIPLEX_ALERT_STATE_FILTERS, UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -171,8 +171,8 @@ const UNDOCUMENTED: [&str; 9] = [
 /// Rule: the accepted `StateFilter` set is the SERVICE's, so every alert listing
 /// reads its filter by the same rule — each documented value and an absent
 /// member are served, and any other value is refused with the modelled 400
-/// carrying the one sentence that names the member, the accepted set and the
-/// offending value.
+/// carrying the one FIXED sentence this service words that refusal with, which
+/// names neither the rejected value nor the accepted set.
 ///
 /// The rows span the OPERATION — all three alert listings, over three unrelated
 /// resources, stores and owner ids — and, within each, the filter asked for:
@@ -197,13 +197,10 @@ async fn one_state_filter_membership_rule_for_every_alert_listing() {
         );
     }
 
-    // The sentence every alert listing refuses an undocumented filter with, up
-    // to the offending value it ends in: the member, the rule and the accepted
-    // set, which is the documented vocabulary and not one listing's own.
-    let sentence = format!(
-        "stateFilter must be one of {}, got",
-        ALERT_STATE_FILTERS.join(", ")
-    );
+    // The sentence every alert listing refuses an undocumented filter with:
+    // FIXED text, which is why one rule can serve all three — neither the
+    // rejected value nor the accepted set appears in it.
+    let sentence = UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE.to_string();
 
     // Per listing: the refusal it answered for each value of [`UNDOCUMENTED`],
     // in that order.
@@ -253,14 +250,14 @@ async fn one_state_filter_membership_rule_for_every_alert_listing() {
                 "case {case:?}: expected the modelled client error, got {body}"
             );
             let message = error_message(&body);
-            assert!(
-                message.starts_with(&sentence),
+            assert_eq!(
+                message, sentence,
                 "case {case:?}: expected the refusal to carry the shared sentence \
                  {sentence:?}, got {message:?}"
             );
             assert!(
-                message[sentence.len()..].contains(asked_for),
-                "case {case:?}: expected the refusal to end in the value the request carried, \
+                !message.contains(asked_for) || asked_for.is_empty(),
+                "case {case:?}: expected the refusal to echo none of the rejected value, \
                  got {message:?}"
             );
             assert!(

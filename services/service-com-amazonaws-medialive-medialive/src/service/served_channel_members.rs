@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `maintenanceWindow` and `maintenanceStatus` members a recorded MediaLive channel
-//! body carries, on the channel-returning shapes whose model snapshot does not declare
+//! The members a recorded MediaLive channel body carries — `maintenanceWindow`,
+//! `maintenanceStatus` and the input specification's `sliceMode` — on the
+//! channel-returning shapes whose model snapshot does not declare
 //! them.
 //!
 //! # The gap this closes
@@ -20,7 +21,23 @@
 //! "The currently selected maintenance day" and `MaintenanceStartTime` "The currently
 //! selected maintenance start time. Time is in UTC" — so it is composed out of the two
 //! members of the sub-structure the body being answered carries, and reports the window that
-//! channel's own record selected rather than anything of this module's own.
+//! channel's own record selected rather than anything of this module's own. It is ONE TOKEN
+//! of the form `<DAY>_<HHMM>`: the day name, an underscore, and that start time's 24-hour
+//! clock reading with no separator in it, which is the form the recorded wire carries and
+//! the form a scheduler parsing the member reads (`TUESDAY_0700` for a Tuesday 07:00
+//! window).
+//!
+//! # The input specification's slice mode
+//!
+//! A channel body's `inputSpecification` carries, beside the three members the model
+//! declares on `InputSpecification` (Codec, MaximumBitrate, Resolution), a `sliceMode`
+//! member: part of how the channel's input is described, which a recorded `CreateChannel`'s
+//! `$.channel`, a recorded `DescribeChannel` and a recorded `DeleteChannel` each carry as
+//! [`MULTI_SLICE`]. No other form of it is grounded in the model or in a recording — the
+//! member is declared by no shape of this snapshot at all — so that is the value every
+//! channel whose body reports an input specification reports, for the same reason the
+//! scheduling member below holds no deadline. A channel whose record holds NO input
+//! specification has no such object in its body, and none is invented to carry the member.
 //!
 //! The scheduling member is declared by exactly one shape of this model snapshot:
 //! `smithy_query(query="operation",operation="RestartChannelPipelines")` reports
@@ -114,11 +131,30 @@ const MAINTENANCE_STATUS: &str = "maintenanceStatus";
 /// The flat member the wire carries beside it for the window itself.
 const MAINTENANCE_WINDOW: &str = "maintenanceWindow";
 
-/// The two members of the sub-structure that window is selected by: the day
-/// (`MaintenanceDay`, "The currently selected maintenance day") and the hour it starts at
-/// (`MaintenanceStartTime`, "The currently selected maintenance start time. Time is in
-/// UTC").
-const WINDOW_MEMBERS: [&str; 2] = ["maintenanceDay", "maintenanceStartTime"];
+/// The member of the sub-structure that names the DAY the window falls on
+/// (`MaintenanceDay`, "The currently selected maintenance day").
+const MAINTENANCE_DAY: &str = "maintenanceDay";
+
+/// The member that names the time it STARTS at (`MaintenanceStartTime`, "The currently
+/// selected maintenance start time. Time is in UTC").
+const MAINTENANCE_START_TIME: &str = "maintenanceStartTime";
+
+/// What separates the day from the start time in the one token the flat member carries.
+const WINDOW_SEPARATOR: char = '_';
+
+/// What separates the hours from the minutes in a maintenance start time, and what the
+/// token carries that reading WITHOUT.
+const TIME_SEPARATOR: char = ':';
+
+/// The modelled member a channel body describes its input through (`InputSpecification`,
+/// jsonName `inputSpecification`), which is the object the member below goes on.
+const INPUT_SPECIFICATION: &str = "inputSpecification";
+
+/// The member the wire carries on that object beside the three the model declares.
+const SLICE_MODE: &str = "sliceMode";
+
+/// The slice mode a recorded channel's input specification reports.
+pub const MULTI_SLICE: &str = "MULTI_SLICE";
 
 /// What a channel with no pipeline-VM restart scheduled reports as its maintenance status:
 /// the member is on the wire, and holds no deadline.
@@ -133,23 +169,48 @@ fn is_a_channel(channel: &RawValue) -> bool {
 }
 
 /// The window the channel's own maintenance settings select, as the flat member reports it:
-/// the day the window falls on and the time it starts at, in that order, read out of the
-/// two members of the sub-structure that SELECT the window — or `None` for settings that
-/// select neither, which name no window to report.
+/// the ONE token `<DAY>_<HHMM>` built out of the two members of the sub-structure that
+/// SELECT the window — the day it falls on, and that start time's clock reading with its
+/// separator dropped — or `None` for settings that select no day, which name no window to
+/// report.
+///
+/// Settings that select a day and no start time name the day alone: the token's time half
+/// is that start time, so there is nothing to render it from, and no hour is invented for
+/// it.
 fn selected_window(maintenance: &RawValue) -> Option<String> {
     let settings: RawObject = ::serde_json::from_str(maintenance.get()).ok()?;
-    let selected: Vec<String> = WINDOW_MEMBERS
-        .iter()
-        .filter_map(|member| settings.get(*member))
-        .filter_map(|value| ::serde_json::from_str::<String>(value.get()).ok())
-        .filter(|value| !value.is_empty())
-        .collect();
-    (!selected.is_empty()).then(|| selected.join(" "))
+    let selected = |member: &str| -> Option<String> {
+        settings
+            .get(member)
+            .and_then(|value| ::serde_json::from_str::<String>(value.get()).ok())
+            .filter(|value| !value.is_empty())
+    };
+    let day = selected(MAINTENANCE_DAY)?;
+    let Some(start) = selected(MAINTENANCE_START_TIME) else {
+        return Some(day);
+    };
+    let reading: String = start.chars().filter(|unit| *unit != TIME_SEPARATOR).collect();
+    Some(format!("{day}{WINDOW_SEPARATOR}{reading}"))
+}
+
+/// The input specification `specification` as this service sends it — its slice mode on the
+/// wire — or `None` when this rule owns nothing about it: a value that is not an object, or
+/// one already carrying the member.
+fn served_input_specification(specification: &RawValue) -> Option<Vec<u8>> {
+    let mut object: RawObject = ::serde_json::from_str(specification.get()).ok()?;
+    if object.contains_key(SLICE_MODE) {
+        return None;
+    }
+    // The member's own bytes, rendered before the object that borrows them is built.
+    let mode = ::serde_json::to_string(MULTI_SLICE).ok()?;
+    object.insert(SLICE_MODE.to_string(), raw_value(mode.as_bytes())?);
+    ::serde_json::to_vec(&object).ok()
 }
 
 /// The channel object `channel` as this service sends it — its maintenance window and
-/// status on the wire — or `None` when this rule owns nothing about it: a value that is not
-/// a channel, or one already carrying either member.
+/// status, and its input specification's slice mode, on the wire — or `None` when this rule
+/// owns nothing about it: a value that is not a channel, or one already carrying either
+/// maintenance member.
 fn served_channel(channel: &RawValue) -> Option<Vec<u8>> {
     if !is_a_channel(channel) {
         return None;
@@ -162,9 +223,18 @@ fn served_channel(channel: &RawValue) -> Option<Vec<u8>> {
     let reported = ::serde_json::to_string(NO_DEADLINE).ok()?;
     let window = selected_window(object.get(MAINTENANCE).copied()?)
         .and_then(|window| ::serde_json::to_string(&window).ok());
+    // The input specification is OPTIONAL on every channel-returning shape, so a channel
+    // whose record holds none has no object here to report a slice mode on.
+    let specification = object
+        .get(INPUT_SPECIFICATION)
+        .copied()
+        .and_then(served_input_specification);
     object.insert(MAINTENANCE_STATUS.to_string(), raw_value(reported.as_bytes())?);
     if let Some(window) = window.as_deref() {
         object.insert(MAINTENANCE_WINDOW.to_string(), raw_value(window.as_bytes())?);
+    }
+    if let Some(specification) = specification.as_deref() {
+        object.insert(INPUT_SPECIFICATION.to_string(), raw_value(specification)?);
     }
     ::serde_json::to_vec(&object).ok()
 }
@@ -213,30 +283,36 @@ mod tests {
         format!(r#"{{"id":"1000000","maintenance":{maintenance},"pipelinesRunningCount":0}}"#)
     }
 
-    /// RULE: the window member is on the wire holding the day and start time the channel's
-    /// own settings select, and the scheduling member holding no deadline, whatever those
-    /// settings say — this emulator schedules no pipeline-VM restart for any channel, so
-    /// none has a deadline to report — and the modelled sub-structure is left exactly as
-    /// the renderer wrote it. The rows differ along what those settings carry, including a
-    /// scheduled date and a deadline, which the sub-structure reports and these members do
-    /// not, and settings that select no window at all.
+    /// RULE: the window member is on the wire holding ONE TOKEN of the day and start time
+    /// the channel's own settings select (`<DAY>_<HHMM>`), and the scheduling member holding
+    /// no deadline, whatever those settings say — this emulator schedules no pipeline-VM
+    /// restart for any channel, so none has a deadline to report — and the modelled
+    /// sub-structure is left exactly as the renderer wrote it. The rows differ along what
+    /// those settings carry: each half of the clock, a scheduled date and a deadline (which
+    /// the sub-structure reports and these members do not), a day with no start time, and
+    /// settings that select no window at all.
     #[test]
     fn the_members_are_on_the_wire_reporting_the_channels_own_window() {
         for (case, maintenance, window) in [
             (
                 "a window and nothing scheduled",
                 r#"{"maintenanceDay":"THURSDAY","maintenanceStartTime":"02:00"}"#,
-                Some("THURSDAY 02:00"),
+                Some("THURSDAY_0200"),
             ),
             (
                 "maintenance scheduled",
                 r#"{"maintenanceDay":"FRIDAY","maintenanceStartTime":"15:00","maintenanceScheduledDate":"2031-02-03"}"#,
-                Some("FRIDAY 15:00"),
+                Some("FRIDAY_1500"),
             ),
             (
                 "a deadline the sub-structure reports",
                 r#"{"maintenanceDay":"SUNDAY","maintenanceStartTime":"00:00","maintenanceDeadline":"2031-02-10T00:00:00Z"}"#,
-                Some("SUNDAY 00:00"),
+                Some("SUNDAY_0000"),
+            ),
+            (
+                "the last hour of the day",
+                r#"{"maintenanceDay":"MONDAY","maintenanceStartTime":"23:00"}"#,
+                Some("MONDAY_2300"),
             ),
             (
                 "a day and no start time",
@@ -274,8 +350,9 @@ mod tests {
         }
     }
 
-    /// RULE: both members go ON the channel, wherever the body carries it — at the root for
-    /// the channel-description responses, and under the `channel` member for the create.
+    /// RULE: every member this rule writes goes ON the channel, wherever the body carries
+    /// it — at the root for the channel-description responses, and under the `channel`
+    /// member for the create.
     #[test]
     fn the_members_are_reported_on_the_channel_the_body_carries() {
         let maintenance = r#"{"maintenanceDay":"TUESDAY","maintenanceStartTime":"21:00"}"#;
@@ -293,7 +370,7 @@ mod tests {
             );
             assert_eq!(
                 document[MAINTENANCE_WINDOW].as_str(),
-                Some("TUESDAY 21:00"),
+                Some("TUESDAY_2100"),
                 "case {operation:?}: expected the window at the root, got {document}"
             );
         }
@@ -311,7 +388,7 @@ mod tests {
             );
             assert_eq!(
                 document[CHANNEL_MEMBER][MAINTENANCE_WINDOW].as_str(),
-                Some("TUESDAY 21:00"),
+                Some("TUESDAY_2100"),
                 "case {operation:?}: expected the window on the channel, got {document}"
             );
             assert!(
@@ -319,6 +396,74 @@ mod tests {
                 "case {operation:?}: the members belong to the channel, not beside it, got \
                  {document}"
             );
+        }
+    }
+
+    /// RULE: a channel body's input specification carries `sliceMode` beside the three
+    /// members the model declares on it, as the recorded wire carries it, and every modelled
+    /// member of that specification is written back exactly as the renderer wrote it. A
+    /// channel body that reports NO input specification gains none.
+    ///
+    /// The rows differ along what the specification the renderer wrote carries: all three
+    /// modelled members, a subset of them, none of them, and a specification that already
+    /// names its own slice mode.
+    #[test]
+    fn the_input_specifications_slice_mode_is_on_the_wire() {
+        for (case, specification, expected) in [
+            (
+                "every modelled member",
+                Some(
+                    r#"{"codec":"AVC","maximumBitrate":"MAX_20_MBPS","resolution":"HD"}"#,
+                ),
+                Some(MULTI_SLICE),
+            ),
+            (
+                "the codec alone",
+                Some(r#"{"codec":"HEVC"}"#),
+                Some(MULTI_SLICE),
+            ),
+            ("a specification naming nothing", Some("{}"), Some(MULTI_SLICE)),
+            (
+                "a specification that already names its slice mode",
+                Some(r#"{"codec":"AVC","sliceMode":"SINGLE_SLICE"}"#),
+                Some("SINGLE_SLICE"),
+            ),
+            ("no input specification at all", None, None),
+        ] {
+            let maintenance = r#"{"maintenanceDay":"TUESDAY","maintenanceStartTime":"07:00"}"#;
+            let body = match specification {
+                Some(specification) => format!(
+                    r#"{{"maintenance":{maintenance},"inputSpecification":{specification}}}"#
+                ),
+                None => format!(r#"{{"maintenance":{maintenance}}}"#),
+            };
+            let rewritten = served_success_body("DescribeChannel", body.as_bytes())
+                .unwrap_or_else(|| panic!("case {case:?}: expected a rewritten body"));
+            let document: Value =
+                ::serde_json::from_slice(&rewritten).expect("the rewritten body is JSON");
+            assert_eq!(
+                document[INPUT_SPECIFICATION][SLICE_MODE].as_str(),
+                expected,
+                "case {case:?}: expected the slice mode {expected:?}, got {document}"
+            );
+            let written: Value = specification
+                .map(|specification| {
+                    ::serde_json::from_str(specification).expect("the row's specification is JSON")
+                })
+                .unwrap_or(Value::Null);
+            for (member, value) in written.as_object().into_iter().flatten() {
+                assert_eq!(
+                    &document[INPUT_SPECIFICATION][member], value,
+                    "case {case:?}: expected {member} written back as {value}, got {document}"
+                );
+            }
+            if specification.is_none() {
+                assert!(
+                    document.get(INPUT_SPECIFICATION).is_none(),
+                    "case {case:?}: a body reporting no input specification must gain none, \
+                     got {document}"
+                );
+            }
         }
     }
 

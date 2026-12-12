@@ -170,17 +170,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value outside that documented set — which names no set of alerts — is
         // refused by the service's shared membership rule
         // ([`crate::state::alert_state_filter`]), the one every alert listing of
-        // this service reads its filter through, and whose sentence this
-        // operation answers as its own modelled client error — quoting the
-        // offending value, as this operation's messages quote the value a
-        // request carried (its `NextToken` refusal below does too). A request
-        // carrying no filter asks for the unfiltered listing, which is every
-        // alert.
+        // this service reads its filter through, and whose fixed sentence this
+        // operation answers as its own modelled client error. A request carrying
+        // no filter asks for the unfiltered listing, which is every alert.
         let state_filter = crate::state::alert_state_filter(input.state_filter.as_deref())
-            .map_err(|filter| {
-                bad_request(crate::state::undocumented_alert_state_filter_message(
-                    &format!("{filter:?}"),
-                ))
+            .map_err(|_| {
+                bad_request(crate::state::UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE.to_string())
             })?;
 
         // `NextToken` is the `Id` of the alert the next page starts at, which is

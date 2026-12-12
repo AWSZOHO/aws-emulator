@@ -263,20 +263,22 @@ async fn every_running_resource_is_stopped_and_reported_in_the_state_it_reached(
 /// Rule: a resource `BatchStop` cannot stop is reported in `Failed` with the
 /// error code the single-resource stop of that resource answers with — an id the
 /// account does not hold and one whose delete it has accepted are both
-/// `NotFoundException`, and a channel that still exists whose state is not the
-/// `RUNNING` a stop acts from is `ConflictException` — and the resource is left
-/// exactly as it was.
+/// `NotFoundException`, and a channel that still exists whose state is neither
+/// the `RUNNING` a stop acts from nor the stopped `IDLE` it asks for is
+/// `ConflictException` — and the resource is left exactly as it was.
 ///
 /// The rows span the states this service can put a channel in other than
-/// `RUNNING`, both request members, and the two shapes an entry takes: with the
-/// resource's ARN when the resource exists and without one when no resource has
-/// that id. A multiplex has one refusal only, because a multiplex that is not
-/// running is a no-op rather than a conflict (asserted by the suite below).
+/// `RUNNING` and the stopped `IDLE` (a channel already stopped is reported as
+/// accepted, which the suite below asserts), both request members, and the two
+/// shapes an entry takes: with the resource's ARN when the resource exists and
+/// without one when no resource has that id. A multiplex has one refusal only,
+/// because a multiplex that is not running is a no-op rather than a conflict
+/// (asserted by the suite below).
 #[tokio::test]
 async fn every_resource_a_stop_cannot_touch_is_reported_as_its_own_failure() {
     // (case, request member, setup, expected code, state the resource keeps,
     //  the text the message must contain)
-    let table: [RefusalRow; 6] = [
+    let table: [RefusalRow; 5] = [
         (
             "unknown channel",
             "channelIds",
@@ -292,14 +294,6 @@ async fn every_resource_a_stop_cannot_touch_is_reported_as_its_own_failure() {
             "ConflictException",
             Some("CREATING"),
             "Channel {id} is in state CREATING and can only be stopped from RUNNING",
-        ),
-        (
-            "idle channel",
-            "channelIds",
-            "idle channel",
-            "ConflictException",
-            Some("IDLE"),
-            "Channel {id} is in state IDLE and can only be stopped from RUNNING",
         ),
         (
             "channel already stopping",
@@ -539,7 +533,9 @@ async fn a_multiplex_that_is_not_running_is_reported_unchanged() {
 
 /// Rule: the resources named in one `BatchStop` are attempted independently, so
 /// the call answers 200 and reports every accepted stop in `Successful` and
-/// every refused one in `Failed`, however the request mixes them.
+/// every refused one in `Failed`, however the request mixes them. A channel that
+/// has already stopped is one of the accepted ones: the stop asks for the state
+/// it is in, so it is reported as it stands.
 ///
 /// The rows differ along how many resources are named, how many of them are
 /// running and how many ids name nothing at all — the row naming nothing follows
@@ -585,16 +581,26 @@ async fn one_call_reports_the_accepted_and_the_refused_side_by_side() {
             .iter()
             .map(|entry| entry["id"].as_str().unwrap_or_default())
             .collect();
-        let expected_accepted: Vec<&str> = running_ids.iter().map(String::as_str).collect();
+        // Every channel the stop could act on OR had already reached: the
+        // running ones move into STOPPING, the stopped ones are reported where
+        // they stand, in the order the request named them.
+        let mut expected_accepted: Vec<&str> = running_ids.iter().map(String::as_str).collect();
+        expected_accepted.extend(idle_ids.iter().map(String::as_str));
         assert_eq!(
             accepted, expected_accepted,
-            "case {case:?}: expected every running channel accepted once, got {successful:?}"
+            "case {case:?}: expected every channel a stop acts on or has reached accepted once, \
+             got {successful:?}"
         );
         for entry in &successful {
+            let state = if idle_ids.iter().any(|id| entry["id"] == json!(id)) {
+                "IDLE"
+            } else {
+                "STOPPING"
+            };
             assert_eq!(
                 entry["state"],
-                json!("STOPPING"),
-                "case {case:?}: expected an accepted stop to report STOPPING, got {entry:?}"
+                json!(state),
+                "case {case:?}: expected the accepted stop to report {state}, got {entry:?}"
             );
         }
 
@@ -602,27 +608,21 @@ async fn one_call_reports_the_accepted_and_the_refused_side_by_side() {
             .iter()
             .map(|entry| entry["id"].as_str().unwrap_or_default())
             .collect();
-        let mut expected_refused: Vec<&str> = idle_ids.iter().map(String::as_str).collect();
-        expected_refused.extend(unknown_ids.iter().map(String::as_str));
+        let expected_refused: Vec<&str> = unknown_ids.iter().map(String::as_str).collect();
         assert_eq!(
             refused, expected_refused,
-            "case {case:?}: expected every channel a stop cannot touch refused once, got {failed:?}"
+            "case {case:?}: expected every id naming no channel refused once, got {failed:?}"
         );
         for entry in &failed {
-            let code = if idle_ids.iter().any(|id| entry["id"] == json!(id)) {
-                "ConflictException"
-            } else {
-                "NotFoundException"
-            };
             assert_eq!(
                 entry["code"],
-                json!(code),
-                "case {case:?}: expected code {code}, got {entry:?}"
+                json!("NotFoundException"),
+                "case {case:?}: expected code NotFoundException, got {entry:?}"
             );
         }
 
         // Nothing but the running channels moved: each of them is STOPPING and
-        // every refused one is still exactly where it was.
+        // every channel that had already stopped is still exactly where it was.
         for id in &running_ids {
             let (status, described) = describe(&router, id).await;
             assert_eq!(
@@ -645,7 +645,7 @@ async fn one_call_reports_the_accepted_and_the_refused_side_by_side() {
             assert_eq!(
                 described["state"],
                 json!("IDLE"),
-                "case {case:?}: expected the refused channel {id} to stay IDLE, got {:?}",
+                "case {case:?}: expected the already-stopped channel {id} to stay IDLE, got {:?}",
                 described["state"]
             );
         }

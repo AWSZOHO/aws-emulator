@@ -57,7 +57,7 @@ pub const ALERT_STATE_FILTERS: [&str; 3] = [
 /// every alert, which is why it is served rather than refused.
 ///
 /// The caller turns the refused value into the message
-/// [`undocumented_alert_state_filter_message`] states and answers it as the
+/// [`UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE`] states and answers it as the
 /// modelled client error its own operation declares, exactly as the operations
 /// wrapping [`super::list_page_size`] answer that rule's refusal.
 pub fn alert_state_filter(filter: Option<&str>) -> Result<Option<&str>, &str> {
@@ -68,19 +68,13 @@ pub fn alert_state_filter(filter: Option<&str>) -> Result<Option<&str>, &str> {
 }
 
 /// What to tell a caller whose `StateFilter` is outside [`ALERT_STATE_FILTERS`]:
-/// the member, the values it accepts — read off that one set, so the sentence
-/// cannot name a set the listings do not refuse against — and `offending`, the
-/// value the request carried as the listing answering it writes that value into
-/// its message.
+/// FIXED text, the sentence the service refuses an undocumented filter with —
+/// neither the rejected value nor the documented set appears in it, because
+/// neither changes what has to be true of the member.
 ///
 /// ONE copy of this sentence for all three alert listings, beside the one
 /// membership rule [`alert_state_filter`] states.
-pub fn undocumented_alert_state_filter_message(offending: &str) -> String {
-    format!(
-        "stateFilter must be one of {}, got {offending}",
-        ALERT_STATE_FILTERS.join(", ")
-    )
-}
+pub const UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE: &str = "Invalid desired alert state";
 
 /// "The state of the alert", out of the instant it was cleared at: `SET` while
 /// it is actively happening, `CLEARED` once it is not. Derived, never stored, so

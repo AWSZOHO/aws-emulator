@@ -9,8 +9,8 @@
 //! member ("Choose one day of the week for maintenance", "Choose the hour that maintenance
 //! will start"), with the service selecting, per channel, whichever of the two the request
 //! left out. The flat member the recorded wire carries beside that sub-structure is read out
-//! of it, so it moves with the channel's stored settings and is NOT one value every channel
-//! shares.
+//! of it as ONE `<DAY>_<HHMM>` token, so it moves with the channel's stored settings and is
+//! NOT one value every channel shares.
 //!
 //! `crate::channel_maintenance_and_egress` pins which members a channel body carries and
 //! that the window a request CHOOSES is the one it reports. This suite pins the other half:
@@ -67,12 +67,13 @@ fn flat_window(body: &Value) -> String {
 }
 
 /// The window the body's own modelled sub-structure selects, as the flat member reports it:
-/// the day it falls on and the time it starts at.
+/// ONE token of the day it falls on, an underscore, and the 24-hour clock reading of the
+/// time it starts at.
 fn window_of_the_stored_settings(body: &Value) -> String {
     let settings = &body["maintenance"];
     let day = settings["maintenanceDay"].as_str().unwrap_or_default();
     let start = settings["maintenanceStartTime"].as_str().unwrap_or_default();
-    format!("{day} {start}")
+    format!("{day}_{}", start.replace(':', ""))
 }
 
 /// The flat member reports the window THIS body's maintenance settings select, and those
@@ -154,7 +155,7 @@ type AccountRow = (
 
 /// The window the write below moves one channel to: a day and a whole hour no row of the
 /// account table chooses, so a channel reporting it is a channel the write reached.
-const MOVED: &str = "SATURDAY 11:00";
+const MOVED: &str = "SATURDAY_1100";
 
 /// Rule: the window is the CHANNEL's own state, so a write that moves one channel's window
 /// moves only that channel's — every other channel of the same account keeps reporting the
@@ -338,7 +339,7 @@ async fn a_window_a_caller_moves_is_the_window_every_read_reports() {
         let id = created["id"].as_str().unwrap_or_default().to_string();
         assert_eq!(
             flat_window(&created),
-            "MONDAY 02:00",
+            "MONDAY_0200",
             "case {case:?}: CreateChannel: expected the window the request chose, got {:?}",
             created["maintenanceWindow"]
         );
@@ -363,9 +364,9 @@ async fn a_window_a_caller_moves_is_the_window_every_read_reports() {
 
         // What the patch named moved; what it left out kept the window the create chose.
         let expected = format!(
-            "{} {}",
+            "{}_{}",
             moved_day.unwrap_or("MONDAY"),
-            moved_start.unwrap_or("02:00")
+            moved_start.unwrap_or("02:00").replace(':', "")
         );
         assert_eq!(
             flat_window(&channel),

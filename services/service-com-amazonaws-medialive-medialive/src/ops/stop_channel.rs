@@ -2,6 +2,14 @@
 
 //! @op StopChannel
 //!
+//! Stops one channel: "Stops a running channel". A channel that is RUNNING moves
+//! into the modelled `STOPPING` state and owes the stopped `IDLE` the clock then
+//! makes due; a channel that has ALREADY stopped is in the state the call asks
+//! for, so the stop is accepted as a no-op and the channel is reported as it
+//! stands — stopping a stopped channel is not a conflict, which is what makes an
+//! "ensure stopped" pre-step and a retried teardown safe. Either way the
+//! response is the channel's own projection, read back out of the store.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -200,11 +208,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // Only a running channel can be stopped; anything else (still creating,
-        // still starting, already stopping, idle) is a conflict. A channel whose
-        // delete has been accepted never reaches here: the guard above answers it
-        // as not found, so the conflict belongs to a channel that still exists.
-        if channel.state != crate::state::channel_state::RUNNING {
+        // A stop is IDEMPOTENT: a channel that has already stopped is in the
+        // state the stop asks for, so the call is ACCEPTED and the channel is
+        // reported exactly as it stands, with nothing written for it. A running
+        // channel is the one the stop acts on. Every other state (still
+        // creating, still starting, already stopping, recovering) is a channel a
+        // stop can neither act on nor already have reached, which is a conflict.
+        // A channel whose delete has been accepted never reaches here: the guard
+        // above answers it as not found, so the conflict belongs to a channel
+        // that still exists.
+        if channel.state == crate::state::channel_state::RUNNING {
+            crate::state::begin_stop(channel, now);
+        } else if !channel.is_idle() {
             return Err(StopChannelErrorModeled::ConflictException(ConflictException {
                 message: Some(crate::state::channel_not_running_message(
                     &channel.id,
@@ -213,7 +228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        crate::state::begin_stop(channel, now);
 
         let channel = state
             .channel_description(&input.channel_id)

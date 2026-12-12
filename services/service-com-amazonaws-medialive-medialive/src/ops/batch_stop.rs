@@ -8,10 +8,12 @@
 //! Each named channel and multiplex is attempted on its own under the rule its
 //! single-resource stop follows, so one refusal never hides another resource's
 //! accepted stop: the call answers 200 with the accepted ones in `Successful`
-//! and the refused ones in `Failed`. A channel stops from `RUNNING` only, so a
-//! channel in any other state is refused exactly as `StopChannel` refuses it,
-//! while a multiplex that is not running is left alone and reported as it
-//! stands — "If the multiplex isn't running, this action has no effect". An
+//! and the refused ones in `Failed`. A channel stops from `RUNNING`, and a
+//! channel that has already stopped is in the state the stop asks for, so it is
+//! reported as accepted with nothing written for it, exactly as `StopChannel`
+//! accepts it; a channel in any other state is refused exactly as `StopChannel`
+//! refuses it, while a multiplex that is not running is left alone and reported
+//! as it stands — "If the multiplex isn't running, this action has no effect". An
 //! accepted stop puts the resource in the `STOPPING` state its own state enum
 //! models, which the clock then settles into the stopped `IDLE`.
 //!
@@ -220,11 +222,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// One channel's stop, under exactly `StopChannel`'s rule: an id whose delete
-/// has been accepted names no channel to stop and is reported NOT FOUND, and a
-/// channel that still exists stops from `RUNNING` only — every other state
-/// (still creating, still starting, already stopping, idle) is a conflict —
-/// while an accepted stop puts it in `STOPPING`, owing the stopped `IDLE` the
-/// clock then makes due.
+/// has been accepted names no channel to stop and is reported NOT FOUND; a
+/// running channel moves into `STOPPING`, owing the stopped `IDLE` the clock
+/// then makes due; a channel that has already stopped is in the state the stop
+/// asks for, so it is reported as accepted with nothing written for it; and
+/// every other state (still creating, still starting, already stopping,
+/// recovering) is a conflict.
 fn stop_channel(
     state: &mut State,
     id: &str,
@@ -240,7 +243,9 @@ fn stop_channel(
             return Ok(refused(id, dead.arn, failure_code::NOT_FOUND, dead.message));
         }
     };
-    if channel.state != crate::state::channel_state::RUNNING {
+    if channel.state == crate::state::channel_state::RUNNING {
+        crate::state::begin_stop(channel, now);
+    } else if !channel.is_idle() {
         return Ok(refused(
             id,
             Some(channel.arn.clone()),
@@ -248,7 +253,6 @@ fn stop_channel(
             crate::state::channel_not_running_message(id, &channel.state),
         ));
     }
-    crate::state::begin_stop(channel, now);
 
     // Read the result back out of the store, so the entry reports what was
     // written rather than what this handler meant to write. A description that

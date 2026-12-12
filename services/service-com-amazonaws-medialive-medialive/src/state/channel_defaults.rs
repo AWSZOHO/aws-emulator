@@ -25,9 +25,10 @@
 //! * the COLLECTION members of the configuration shapes a channel projection
 //!   carries. A collection the request supplied nothing for is stored EMPTY
 //!   rather than unset, so a client that iterates
-//!   `encoderSettings.captionDescriptions` or
-//!   `inputAttachments[i].logicalInterfaceNames` walks a collection with no
-//!   entries instead of a null one.
+//!   `encoderSettings.captionDescriptions`,
+//!   `inputAttachments[i].logicalInterfaceNames` or
+//!   `inputAttachments[i].inputSettings.captionSelectors` walks a collection
+//!   with no entries instead of a null one.
 //!
 //! The collections are named member by member rather than filled in shape by
 //! shape: which of a shape's collections a channel projection carries is a fact
@@ -38,7 +39,9 @@
 //! are completed.
 
 use super::ChannelRecord;
-use crate::ops::types::{EncoderSettings, InputAttachment, Output, OutputDestination, OutputGroup};
+use crate::ops::types::{
+    EncoderSettings, InputAttachment, InputSettings, Output, OutputDestination, OutputGroup,
+};
 
 /// The log level a channel whose request chose none is stored with: it writes no
 /// log, which is the level `LogLevel` declares for writing none.
@@ -73,8 +76,30 @@ pub fn apply_channel_configuration_defaults(channel: &mut ChannelRecord) {
 /// `InputAttachment$LogicalInterfaceNames` — "Optional assignment of an input to
 /// a logical interface on the Node": an attachment that assigns none is attached
 /// to no logical interface, which is an empty assignment rather than no member.
+///
+/// The attachment's own `InputSettings` carries collections of the same kind, so
+/// they are completed here too ([`complete_input_settings`]) — an attachment is
+/// stored with its settings as complete as the channel around it.
 fn complete_input_attachment(attachment: &mut InputAttachment) {
     empty_rather_than_unset(&mut attachment.logical_interface_names);
+    if let Some(settings) = attachment.input_settings.as_mut() {
+        complete_input_settings(settings);
+    }
+}
+
+/// The collections of one attachment's `InputSettings`: `AudioSelectors` ("Used
+/// to select the audio stream to decode for inputs that have multiple
+/// available") and `CaptionSelectors` ("Used to select the caption input to use
+/// for inputs that have multiple available") — settings that select none of
+/// either kind of stream select an empty list of them.
+///
+/// The settings' other members are single values rather than collections
+/// (`DeblockFilter`, `FilterStrength`, `NetworkInputSettings`, `VideoSelector`,
+/// …), so nothing of this rule applies to them: a setting a request left out is
+/// one the service has no value for, and it stays absent.
+fn complete_input_settings(settings: &mut InputSettings) {
+    empty_rather_than_unset(&mut settings.audio_selectors);
+    empty_rather_than_unset(&mut settings.caption_selectors);
 }
 
 /// The collections of `OutputDestination` a channel projection carries:

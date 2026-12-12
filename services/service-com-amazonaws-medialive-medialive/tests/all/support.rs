@@ -29,6 +29,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_medialive_medialive::service::served_channel_members::MULTI_SLICE as SERVED_SLICE_MODE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use aws_smithy_types::date_time::Format;
@@ -718,7 +719,8 @@ async fn resolved_channel_attachments(router: &MultiServiceRouter, body: Value) 
 }
 
 /// The channel-configuration member as the service STORES it: the submitted
-/// value with the collections the service completes filled in.
+/// value with the collections the service completes filled in, and with the
+/// members the recorded wire carries that the model does not declare.
 ///
 /// A channel's configuration is stored as the service COMPLETES it, not as one
 /// request spelled it: a collection member of the configuration that the
@@ -729,8 +731,8 @@ async fn resolved_channel_attachments(router: &MultiServiceRouter, body: Value) 
 /// stored one against it states that expectation through here, so its
 /// comparison stays EXACT instead of each suite restating the completion.
 ///
-/// A member that carries no such collection (a name, a log level, a
-/// specification) comes back exactly as it was submitted.
+/// A member that carries no such collection and no unmodelled member (a name, a
+/// log level) comes back exactly as it was submitted.
 pub fn stored_channel_member(member: &str, submitted: &Value) -> Value {
     let mut value = submitted.clone();
     match member {
@@ -750,6 +752,20 @@ pub fn stored_channel_member(member: &str, submitted: &Value) -> Value {
         "inputAttachments" => {
             for attachment in collection(&mut value) {
                 completed(attachment, &["logicalInterfaceNames"]);
+                if let Some(settings) = attachment.get_mut("inputSettings") {
+                    completed(settings, &["audioSelectors", "captionSelectors"]);
+                }
+            }
+        }
+        // The input specification a channel body reports carries the
+        // `sliceMode` member the recorded wire carries beside the three the
+        // model declares on it (`crate::channel_body_wire_members` is the suite
+        // about that member).
+        "inputSpecification" => {
+            if let Some(object) = value.as_object_mut() {
+                object
+                    .entry("sliceMode".to_string())
+                    .or_insert_with(|| json!(SERVED_SLICE_MODE));
             }
         }
         "encoderSettings" => {

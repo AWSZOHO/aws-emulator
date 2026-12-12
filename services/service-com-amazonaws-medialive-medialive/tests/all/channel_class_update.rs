@@ -94,6 +94,18 @@ fn baseline_body(class: Option<&str>) -> Value {
     body
 }
 
+/// The destinations a class change to `class` carries: the baseline destination with one
+/// per-encoder settings entry per pipeline of THAT class (`OutputDestination$Settings`:
+/// "one destination for each redundant encoder"), which is the list the class the request
+/// names requires.
+fn destinations_for(class: &str) -> Value {
+    let settings = match class {
+        "SINGLE_PIPELINE" => json!([{ "url": "rtmp://a" }]),
+        _ => json!([{ "url": "rtmp://a" }, { "url": "rtmp://b" }]),
+    };
+    json!([{ "id": "baseline-destination", "settings": settings }])
+}
+
 /// Replace one member of the channel document a row compares against; a `Null`
 /// means the member is ABSENT afterwards.
 fn apply(expected: &mut Value, member: &str, value: &Value) {
@@ -143,7 +155,8 @@ fn assert_egress_endpoints(
 }
 
 /// Rule: `UpdateChannelClass` stores the class its request names on the stored
-/// channel and changes nothing else about it, which re-provisions the channel's
+/// channel, with the destinations that request carries, and changes nothing else
+/// about it, which re-provisions the channel's
 /// encoding pipelines — the `ChannelClass` doc: "A standard channel has two
 /// encoding pipelines and a single pipeline channel only has one" — so the
 /// channel afterwards runs, and reports, the number of pipelines its NEW class
@@ -172,16 +185,25 @@ async fn a_class_update_re_provisions_the_pipelines_the_new_class_gives_the_chan
         let (_, before) = describe(&router, &id).await;
         let endpoints_before = egress_endpoints(&before);
 
-        // The class is the ONE member this operation writes, so everything else
-        // the channel reported must read back unchanged — except its
-        // `EgressEndpoints`, which carry one entry per pipeline, so
-        // re-provisioning the pipelines re-provisions them too. Those are
-        // asserted on their own, against the new class's pipeline count.
+        // The class is the ONE member this operation writes besides the
+        // destinations the request carries, so everything else the channel
+        // reported must read back unchanged — except its `EgressEndpoints`,
+        // which carry one entry per pipeline, so re-provisioning the pipelines
+        // re-provisions them too. Those are asserted on their own, against the
+        // new class's pipeline count.
         let mut expected = before.clone();
         apply(&mut expected, "channelClass", &json!(requested));
         apply(&mut expected, "egressEndpoints", &Value::Null);
+        // A class change carries the destinations the new class needs: one
+        // per-encoder settings entry per pipeline of it.
+        let named = destinations_for(requested);
+        apply(
+            &mut expected,
+            "destinations",
+            &crate::support::stored_channel_member("destinations", &named),
+        );
 
-        let (status, response) = update_class(&router, &id, requested, None).await;
+        let (status, response) = update_class(&router, &id, requested, Some(named)).await;
         assert_eq!(
             status, 200,
             "case {case:?}: UpdateChannelClass: expected 200, got {status}: {response}"
@@ -308,31 +330,35 @@ async fn a_class_outside_the_enum_is_refused_and_writes_nothing() {
 /// class needs (`OutputDestination$Settings`: "one destination for each
 /// redundant encoder").
 ///
-/// The rows differ along what the request names: nothing, one entry, two entries
-/// where the channel had one, an entry carrying one per-encoder setting and one
-/// carrying two, the empty list, and a list AT the ceiling this emulator stores
-/// (`MAX_CHANNEL_DESTINATIONS`).
+/// The rows differ along what the request names: nothing (restating the class
+/// the channel has, since the destinations it keeps have to feed the class it
+/// ends in), one entry, two entries where the channel had one, an entry carrying
+/// one per-encoder setting and one carrying two, the empty list, and a list AT
+/// the ceiling this emulator stores (`MAX_CHANNEL_DESTINATIONS`).
 #[tokio::test]
 async fn a_class_update_replaces_the_destinations_only_when_the_request_names_them() {
     let at_the_ceiling: Vec<Value> = (0..MAX_CHANNEL_DESTINATIONS)
         .map(|index| json!({ "id": format!("destination-{index}") }))
         .collect();
 
-    // (case, the destinations the request names, the destinations the channel
-    //  must report afterwards)
-    let table: [(&str, Option<Value>, Value); 6] = [
+    // (case, the class the request names, the destinations it names, the
+    //  destinations the channel must report afterwards)
+    let table: [(&str, &str, Option<Value>, Value); 6] = [
         (
             "no destinations named",
+            "SINGLE_PIPELINE",
             None,
             json!([{ "id": "baseline-destination", "settings": [{ "url": "rtmp://a" }] }]),
         ),
         (
             "one destination replaced by one",
+            "STANDARD",
             Some(json!([{ "id": "replacement" }])),
             json!([{ "id": "replacement" }]),
         ),
         (
             "one destination replaced by two",
+            "STANDARD",
             Some(json!([{ "id": "a" }, { "id": "b" }])),
             json!([{ "id": "a" }, { "id": "b" }]),
         ),
@@ -340,6 +366,7 @@ async fn a_class_update_replaces_the_destinations_only_when_the_request_names_th
             // One per-encoder destination setting per pipeline of the class the
             // request moves the channel to.
             "two per-encoder settings on one destination",
+            "STANDARD",
             Some(json!([{
                 "id": "redundant",
                 "settings": [{ "url": "rtmp://a" }, { "url": "rtmp://b" }],
@@ -353,21 +380,23 @@ async fn a_class_update_replaces_the_destinations_only_when_the_request_names_th
             // A list the request names is replaced by what it names, so an empty
             // list leaves the channel with no destination at all.
             "an empty destination list",
+            "STANDARD",
             Some(json!([])),
             json!([]),
         ),
         (
             "a list at the ceiling",
+            "STANDARD",
             Some(Value::Array(at_the_ceiling.clone())),
             Value::Array(at_the_ceiling),
         ),
     ];
 
-    for (case, named, expected_destinations) in table {
+    for (case, class, named, expected_destinations) in table {
         let router = medialive();
         let id = idle_channel(&router, case, baseline_body(Some("SINGLE_PIPELINE"))).await;
 
-        let (status, response) = update_class(&router, &id, "STANDARD", named).await;
+        let (status, response) = update_class(&router, &id, class, named).await;
         assert_eq!(
             status, 200,
             "case {case:?}: UpdateChannelClass: expected 200, got {status}: {response}"
@@ -395,7 +424,7 @@ async fn a_class_update_replaces_the_destinations_only_when_the_request_names_th
         );
         assert_eq!(
             after["channelClass"],
-            json!("STANDARD"),
+            json!(class),
             "case {case:?}: expected the class to be stored beside the destinations, got {:?}",
             after["channelClass"]
         );

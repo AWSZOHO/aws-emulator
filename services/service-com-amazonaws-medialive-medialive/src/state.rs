@@ -476,8 +476,8 @@ pub(crate) use event_bridge_rule_templates::event_bridge_rule_template_output;
 pub mod alerts;
 
 pub use alerts::{
-    alert_admitted_by, alert_state, alert_state_filter, alert_state_of,
-    undocumented_alert_state_filter_message, ALERT_STATE_FILTERS, ALERT_STATE_FILTER_ALL,
+    alert_admitted_by, alert_state, alert_state_filter, alert_state_of, ALERT_STATE_FILTERS,
+    ALERT_STATE_FILTER_ALL, UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
 };
 
 /// The input device slice: the record `ClaimDevice` registers, the device-id
@@ -3821,7 +3821,8 @@ pub const CHANNEL_NOT_STOPPED_MESSAGE: &str =
 
 /// The message a channel stop refused on the channel's state carries: the
 /// channel the request named, the state it is in, and the state a stop acts from
-/// — a channel runs before it can be stopped, so every other state is refused.
+/// — a channel runs before it can be stopped, so every state but that one and
+/// the stopped `IDLE` a stop asks for is refused.
 ///
 /// ONE helper, for the same reason as [`busy_input_message`]: `StopChannel` and
 /// `BatchStop` refuse the same channel, so they cannot word the refusal two

@@ -27,7 +27,7 @@ use serde_json::Value;
 use serde_json::json;
 use service_com_amazonaws_medialive_medialive::state::{
     channel_alert_state, not_found_message, service_state_in, CHANNEL_ALERT_FILTERS,
-    MAX_CHANNEL_ALERTS, MAX_LIST_PAGE_SIZE,
+    MAX_CHANNEL_ALERTS, MAX_LIST_PAGE_SIZE, UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -589,10 +589,11 @@ async fn a_state_filter_outside_the_documented_values_is_refused() {
             "case {case:?}: expected BadRequestException, got {body}"
         );
         let message = error_message(&body);
-        assert!(
-            message.contains("stateFilter") && message.contains(case),
-            "case {case:?}: expected the refusal to name the member and the value it \
-             carried, got {message:?}"
+        assert_eq!(
+            message,
+            UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE,
+            "case {case:?}: expected the service's fixed sentence for an undocumented \
+             filter, got {message:?}"
         );
     }
 
@@ -807,12 +808,15 @@ async fn a_channel_with_no_observed_alert_reports_an_empty_list() {
 
 /// Rule: `ChannelId` is "The unique ID of the channel", so an id that names no
 /// channel of this account is the operation's modelled 404 `NotFoundException`,
-/// worded the way every other not-found refusal of this service is.
+/// worded the way every other not-found refusal of this service is. A channel
+/// that EXISTS and holds no alert is the other half of the rule, and answers the
+/// empty list — `a_channel_with_no_observed_alert_reports_an_empty_list` above
+/// pins it for every state a channel reaches.
 ///
 /// The rows are ids OF THE SHAPE this service mints — decimal digits — that no
-/// channel of this account carries; an id outside that grammar is a malformed
-/// request rather than an absent channel, which `request_validation_refusals`
-/// pins.
+/// channel of this account carries, against the request members the listing
+/// reads; an id outside that grammar is a malformed request rather than an
+/// absent channel, which `request_validation_refusals` pins.
 #[tokio::test]
 async fn an_id_that_names_no_channel_is_a_not_found() {
     let (router, engine) = medialive_with_engine();
@@ -848,6 +852,16 @@ async fn an_id_that_names_no_channel_is_a_not_found() {
             );
         }
     }
+
+    // The channel that DOES hold an alert still reports it, so the refusals
+    // above are about those ids alone.
+    let (status, body) = list(&router, &channel_id, &[]).await;
+    assert_eq!(status, 200, "expected ListAlerts to answer 200, got {status}: {body}");
+    assert_eq!(
+        reported(&body).len(),
+        1,
+        "expected the channel's own log to still report its alert, got {body}"
+    );
 }
 
 /// Rule: listing alerts is a REPORT — it changes nothing a later caller sees, so

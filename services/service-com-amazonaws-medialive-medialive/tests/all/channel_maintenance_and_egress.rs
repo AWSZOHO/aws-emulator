@@ -459,18 +459,17 @@ fn assert_maintenance_status(case: &str, read: &str, body: &Value) {
 }
 
 /// The flat `maintenanceWindow` member one channel-shaped body reports beside that
-/// sub-structure: the window the channel's own settings select, as the day it falls on and
-/// the time it starts at.
+/// sub-structure: ONE token of the day the window falls on, an underscore, and the
+/// 24-hour clock reading of the time it starts at.
 pub(crate) fn reported_window(body: &Value) -> Value {
     let window = maintenance(body);
     let day = window["maintenanceDay"].as_str().unwrap_or_default();
     let start = window["maintenanceStartTime"].as_str().unwrap_or_default();
-    json!(format!("{day} {start}"))
+    json!(format!("{day}_{}", start.replace(':', "")))
 }
 
 /// The flat `maintenanceWindow` member one channel-shaped body reports beside that
-/// sub-structure: the window the channel's own settings select, as the day it falls on and
-/// the time it starts at.
+/// sub-structure: ONE token of the window the channel's own settings select.
 fn assert_maintenance_window(case: &str, read: &str, body: &Value) {
     assert_eq!(
         body["maintenanceWindow"],

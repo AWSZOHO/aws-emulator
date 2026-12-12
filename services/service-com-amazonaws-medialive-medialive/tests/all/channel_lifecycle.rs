@@ -524,7 +524,9 @@ async fn list_channels_pages_every_persisted_channel_exactly_once() {
 
 /// Rule: an operation on a channel id that does not exist answers
 /// `NotFoundException` (404), and one on a channel whose state does not allow it
-/// answers `ConflictException` (409).
+/// answers `ConflictException` (409). A stop of a channel that has ALREADY
+/// stopped is not such a state: it asks for the state the channel is in, so it
+/// is accepted — `crate::channel_stop_is_idempotent` is the suite about that.
 ///
 /// The table spans every channel operation that takes a `ChannelId` and, for the
 /// conflict half, every state this slice can put a channel in.
@@ -554,10 +556,9 @@ async fn channel_operations_refuse_unknown_ids_and_wrong_states() {
     }
 
     // (case, state to reach, method, uri suffix)
-    let conflicts: [(&str, &str, &str, &str); 5] = [
+    let conflicts: [(&str, &str, &str, &str); 4] = [
         ("start while CREATING", "CREATING", "POST", "/start"),
         ("stop while CREATING", "CREATING", "POST", "/stop"),
-        ("stop while IDLE", "IDLE", "POST", "/stop"),
         ("start while RUNNING", "RUNNING", "POST", "/start"),
         ("delete while RUNNING", "RUNNING", "DELETE", ""),
     ];

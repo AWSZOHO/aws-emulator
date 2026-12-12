@@ -176,10 +176,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::alert_state_filter`]), whose sentence this operation
         // answers as its own modelled client error.
         let state_filter = crate::state::alert_state_filter(input.state_filter.as_deref())
-            .map_err(|filter| {
-                bad_request(&crate::state::undocumented_alert_state_filter_message(
-                    filter,
-                ))
+            .map_err(|_| {
+                bad_request(crate::state::UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE)
             })?;
 
         // The token is how many of this cluster's admitted alerts the previous

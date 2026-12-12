@@ -12,6 +12,7 @@
 //! ingests media and so nothing observes an alert condition: a channel whose log
 //! no `ChannelRecord::raise_alert` has written lists no alerts, which is the
 //! store's answer and not a fixed one.
+
 //!
 //! An alert's `PipelineId` is "The ID of the pipeline this alert is associated
 //! with", and the pipelines a channel has are the ones its `ChannelClass` gives
@@ -187,11 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answers as its own modelled client error. An ABSENT filter narrows
         // nothing, so it asks for them all.
         let state_filter = crate::state::alert_state_filter(input.state_filter.as_deref())
-            .map_err(|filter| {
-                bad_request(&crate::state::undocumented_alert_state_filter_message(
-                    filter,
-                ))
-            })?;
+            .map_err(|_| bad_request(crate::state::UNDOCUMENTED_ALERT_STATE_FILTER_MESSAGE))?;
 
         // The page size this listing cuts at is the service's shared page-size
         // rule ([`crate::state::list_page_size`]), whose refusal this operation
