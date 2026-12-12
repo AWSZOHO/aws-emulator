@@ -13,18 +13,20 @@
 //! That is two halves, and both are this module's:
 //!
 //! * WHAT the URL is. A published address is one a client FETCHES, so the URL leads back
-//!   to THIS emulator ([`application_integration_url`]): the address the request reached
-//!   this process at, over the scheme that address is dialled over
-//!   (`service_common::data_plane_addressing::announced_emulator_base`, the tree's one
-//!   reading of the address this emulator announces of its own), followed by the PATH WAF
-//!   publishes the integration under — the account's own integration id
-//!   ([`captcha_integration_id`]) as the single path segment, with the trailing `/` a
-//!   client appends an entry point to ([`integration_path`]). The path shape is AWS's, so
-//!   a client that splits the integration id off the address it was handed, or appends an
-//!   entry point to it, reads what it reads on AWS; the AUTHORITY is this emulator's,
-//!   because a name AWS resolves (`<id>.<region>.captcha-sdk.awswaf.com`) resolves nowhere
-//!   near this process and nothing here answers on it, so publishing it would hand a
-//!   client an address its loader cannot reach.
+//!   to THIS emulator ([`application_integration_url`]) — and it leads back to it under a
+//!   NAME of the form WAF publishes, because the authority is what tells a client WHICH
+//!   integration it is loading: the account's own integration id
+//!   ([`captcha_integration_id`]) as the leftmost label, the Region the call was answered
+//!   in, the [`CAPTCHA_SDK_LABEL`] label, and then the zone this emulator may announce a
+//!   name of its own in (`service_common::data_plane_addressing::announced_zone_of_authority`)
+//!   where AWS's own [`CAPTCHA_SDK_ZONE`] stands, carrying the port this emulator answers
+//!   on. The PATH is WAF's own — the same integration id as the single path segment, with
+//!   the trailing `/` a client appends an entry point to ([`integration_path`]). So a
+//!   client that splits the integration id or the Region off the authority it was handed,
+//!   pins a host allow-list or a script element on it, or appends an entry point to the
+//!   path, reads what it reads on AWS, and what it resolves and dials is this process: the
+//!   zone AWS serves (`awswaf.com`) is the one part that cannot be published here, because
+//!   a name in it resolves nowhere near this process and nothing here answers on it.
 //! * WHERE it is answered. The route that serves the integration claims the PATH this
 //!   module composes ([`addressed_integration`], [`crate::service::captcha_integration`])
 //!   at whatever authority a request reached this process at — so following the published
@@ -49,16 +51,36 @@
 
 use super::*;
 
-/// The domain WAF serves the CAPTCHA and challenge JavaScript integration under on AWS:
-/// the fixed suffix of every integration host AWS publishes
+/// The label WAF serves the CAPTCHA and challenge JavaScript integration under, ahead of the
+/// zone its names live in: the middle of every integration host AWS publishes
 /// (`https://<id>.<region>.captcha-sdk.awswaf.com/<id>/`).
 ///
-/// Not an address this emulator publishes — nothing here resolves or answers on that name,
-/// so [`application_integration_url`] publishes the address this process is reached at
-/// instead. What it IS is the NAME of the integration, and so the name the account's own
-/// integration id is derived from ([`captcha_integration_id`]), which is what keeps that id
-/// a property of the account rather than of any one request.
-const CAPTCHA_SDK_DOMAIN: &str = "captcha-sdk.awswaf.com";
+/// The one part of the published authority that is neither the integration's own id nor the
+/// Region nor the zone the name sits in, so it is the fixed text
+/// [`application_integration_url`] writes between them.
+pub const CAPTCHA_SDK_LABEL: &str = "captcha-sdk";
+
+/// The DNS zone AWS publishes those names IN: the one part of the published authority this
+/// emulator CANNOT write, because nothing here resolves or answers on a name under it, so a
+/// client handed one would fail to load the integration the answer says is there.
+///
+/// What stands in its place is the zone this emulator may announce a name of its own in
+/// (`service_common::data_plane_addressing::announced_zone_of_authority`) — exactly as the
+/// published name of a load balancer of this emulator carries that zone where Elastic Load
+/// Balancing's own `amazonaws.com` stands.
+pub const CAPTCHA_SDK_ZONE: &str = "awswaf.com";
+
+/// The domain AWS serves the CAPTCHA and challenge JavaScript integration under
+/// (`captcha-sdk.awswaf.com`), composed from the two parts above so the label the published
+/// authority carries and the name the integration is known BY cannot drift apart.
+///
+/// Not an address this emulator publishes whole — see [`CAPTCHA_SDK_ZONE`]. What it IS is the
+/// NAME of the integration, and so the name the account's own integration id is derived from
+/// ([`captcha_integration_id`]), which is what keeps that id a property of the account rather
+/// than of any one request.
+fn captcha_sdk_domain() -> String {
+    format!("{CAPTCHA_SDK_LABEL}.{CAPTCHA_SDK_ZONE}")
+}
 
 /// How many lowercase hex characters the integration id in
 /// [`application_integration_url`] carries.
@@ -101,45 +123,90 @@ pub fn captcha_integration_id() -> String {
     use ::sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
-    hasher.update(CAPTCHA_SDK_DOMAIN.as_bytes());
+    hasher.update(captcha_sdk_domain().as_bytes());
     hasher.update(::engine::emulator_account_id().as_bytes());
     let digest = hasher.finalize();
     ::hex::encode(&digest[..CAPTCHA_INTEGRATION_ID_BYTES])
 }
 
 /// The `ApplicationIntegrationURL` this account's clients load the JavaScript integration
-/// from, for the request `parts` on a process served at `served_base`
-/// ([`::smithy_server_runtime::OperationContext::endpoint`]).
+/// from, for a call answered in `region` on the request `parts` of a process served at
+/// `served_base` ([`::smithy_server_runtime::OperationContext::endpoint`]).
 ///
 /// WAF hosts the integration per ACCOUNT and answers its URL whatever keys the account holds
-/// — a client reads the URL from a listing BEFORE it mints its first key — so the URL is the
-/// account's own on every call, and only the address this emulator was reached at moves it.
+/// — a client reads the URL from a listing BEFORE it mints its first key — so the integration
+/// the URL names is the account's own on every call, and what the call moves is only WHERE
+/// that integration is reached.
 ///
-/// A URL an operation hands a caller to FETCH LATER has to lead back to this emulator, so
-/// the authority is the one this process answers on: the emulator's own endpoint the request
-/// addressed, else the address this process is served at, over the scheme that address is
-/// dialled over — the tree's one reading of the address this emulator announces of its own
-/// (`service_common::data_plane_addressing::announced_emulator_base`), which is also what
-/// keeps a request that reached this process through a front end published on the address
-/// that front end states the client dialled. The authority AWS publishes the integration at
-/// (`<id>.<region>.captcha-sdk.awswaf.com`, see [`CAPTCHA_SDK_DOMAIN`]) is not published
-/// here: nothing in this emulator resolves or answers on that name, and a client that
-/// followed it would fail to load the integration the answer says is there.
+/// The published form is WAF's, label for label — `<id>.<region>.<captcha-sdk>.<zone>` with
+/// `/<id>/` as the path — because the authority is what identifies the integration to the
+/// client that reads it: a script element, a host allow-list entry or a CSP entry is keyed on
+/// that name, and a client recovers the integration id and the Region from it. What varies is
+/// the ZONE the name sits in and the port it carries, and only those: a URL an operation hands
+/// a caller to FETCH LATER has to lead back to this emulator, so the name is announced in the
+/// zone this emulator may announce a name of its own in and on the port this process answers
+/// on — the emulator's own endpoint the request addressed, else the address this process is
+/// served at, over the scheme that address is dialled over
+/// (`service_common::data_plane_addressing`, the tree's one reading of the address this
+/// emulator announces of its own, which is also what keeps a request that reached this process
+/// through a front end published on the address that front end states the client dialled).
+/// AWS's own [`CAPTCHA_SDK_ZONE`] is never published here: nothing in this emulator resolves
+/// or answers on a name under it, and a client that followed one would fail to load the
+/// integration the answer says is there.
+///
+/// Every part of the authority a call supplies is written as ONE DNS label
+/// (`service_common::data_plane_addressing::dns_label`), so no value a request carries can
+/// move the port or the path of the address this service publishes.
 ///
 /// The PATH is AWS's own and the one this service SERVES the integration at
 /// ([`integration_path`], [`addressed_integration`], [`integration_asset`],
 /// [`crate::service::captcha_integration`]): the account's integration id as the single path
-/// segment with its trailing `/`. So a client that splits the id off the address, appends one
-/// of the documented entry points to it, or fetches the URL as published, reads and loads
-/// what it would on AWS.
+/// segment with its trailing `/`, claimed at whatever authority a fetch arrives at. So a
+/// client that resolves the published name, that splits the id or the Region off it, that
+/// appends one of the documented entry points, or that fetches the same path at this
+/// emulator's own endpoint, reads and loads what it would on AWS.
 pub fn application_integration_url(
     parts: &::http::request::Parts,
     served_base: &str,
+    region: &str,
 ) -> String {
+    use ::service_common::data_plane_addressing as addressing;
+
+    let base = addressing::announced_emulator_base(parts, served_base);
+    let announced = addressing::url_authority(&base);
+    let scheme = base
+        .split_once("://")
+        .map_or(addressing::ANNOUNCED_SCHEME, |(scheme, _authority)| scheme);
+    let host = integration_host(
+        &captcha_integration_id(),
+        region,
+        &addressing::announced_zone_of_authority(announced),
+    );
+    // The port this emulator answers on, where the address it announces names one: the
+    // integration is served at this process's front door, so a client dials the published
+    // name on the port that door is open at. An address naming no port is dialled at the
+    // scheme's own, so none is written.
+    let authority = match addressing::addressed_port(Some(announced)) {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    format!("{scheme}://{authority}{}", integration_path())
+}
+
+/// The HOST an integration of `integration_id` answered in `region` is published under, in
+/// the zone this emulator announces its own names in (`zone`): the id as the leftmost label,
+/// the Region, [`CAPTCHA_SDK_LABEL`], and the zone — the form AWS publishes with its own
+/// [`CAPTCHA_SDK_ZONE`] standing where `zone` does.
+///
+/// The id and the Region are written as DNS labels, so what a call supplies cannot make the
+/// published name address an authority the caller chose.
+fn integration_host(integration_id: &str, region: &str, zone: &str) -> String {
+    use ::service_common::data_plane_addressing::dns_label;
+
     format!(
-        "{}{}",
-        ::service_common::data_plane_addressing::announced_emulator_base(parts, served_base),
-        integration_path()
+        "{}.{}.{CAPTCHA_SDK_LABEL}.{zone}",
+        dns_label(integration_id),
+        dns_label(region)
     )
 }
 

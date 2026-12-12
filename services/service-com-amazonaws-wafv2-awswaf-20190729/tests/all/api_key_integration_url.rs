@@ -13,9 +13,9 @@
 //! WHERE that URL is answered, and that the integration is served at the path it
 //! names, is the sibling suite `crate::captcha_integration_endpoint`'s subject; this
 //! one asserts the published FORM through that suite's own reading of it, so the two
-//! cannot disagree: the address this emulator is served at, carrying the account's
-//! TWELVE-character lowercase hex integration id as the single path segment with its
-//! trailing slash.
+//! cannot disagree: the account's TWELVE-character lowercase hex integration id as the
+//! leftmost label of a `captcha-sdk` authority in the zone this emulator answers on,
+//! and the same id as the single path segment with its trailing slash.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes (and so both
 //! endpoint regions), a scope with no keys, with one and with several, and every way
@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{SCOPE_CLOUDFRONT, SCOPE_REGIONAL};
 
 use crate::captcha_integration_endpoint::asserted_published_form;
-use crate::web_acl_lifecycle::Waf;
+use crate::web_acl_lifecycle::{Waf, CLOUDFRONT_ENDPOINT_REGION, TEST_REGION};
 
 /// How many lowercase hex characters the integration id WAF publishes the CAPTCHA
 /// integration under carries: the recorded `ApplicationIntegrationURL` carries a
@@ -69,10 +69,10 @@ fn integration_url(page: &Value, case: &str) -> String {
 }
 
 /// The integration id a URL of the published form carries, asserting that form through
-/// the sibling suite's reading of it for a call answered by an emulator served at
-/// [`SERVED_BASE`].
-fn asserted_integration_id(url: &str, case: &str) -> String {
-    let id = asserted_published_form(url, SERVED_BASE, case);
+/// the sibling suite's reading of it for a call answered in `region` by an emulator served
+/// at [`SERVED_BASE`].
+fn asserted_integration_id(url: &str, region: &str, case: &str) -> String {
+    let id = asserted_published_form(url, SERVED_BASE, region, case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -80,6 +80,17 @@ fn asserted_integration_id(url: &str, case: &str) -> String {
          wide, got {id:?} in {url:?}"
     );
     id
+}
+
+/// The Region endpoint a conforming client makes a call of `scope` at, which is the
+/// Region the published authority then carries: "API and SDKs - For all calls, use the
+/// Region endpoint us-east-1" for the CLOUDFRONT scope (`Scope`'s own doc), and the
+/// harness's own Region for every other.
+fn endpoint_region(scope: &str) -> &'static str {
+    match scope {
+        SCOPE_CLOUDFRONT => CLOUDFRONT_ENDPOINT_REGION,
+        _ => TEST_REGION,
+    }
 }
 
 /// Mint `count` keys in `scope`, each over its own domain.
@@ -111,7 +122,7 @@ async fn every_listing_reports_the_integration_url() {
                 "case {case:?}: the listing must report the scope's keys, got {page}"
             );
             let url = integration_url(&page, &case);
-            let id = asserted_integration_id(&url, &case);
+            let id = asserted_integration_id(&url, endpoint_region(scope), &case);
 
             // The URL is the account's, not the listing's: the same value on every
             // call, and the same integration id on the listing of the other scope,
@@ -128,7 +139,7 @@ async fn every_listing_reports_the_integration_url() {
                 SCOPE_REGIONAL
             };
             let other_url = integration_url(&list(&waf, other, None, None).await, &case);
-            let other_id = asserted_integration_id(&other_url, &case);
+            let other_id = asserted_integration_id(&other_url, endpoint_region(other), &case);
             assert_eq!(
                 other_id, id,
                 "case {case:?}: the integration id is the account's, so both scopes \
@@ -161,7 +172,7 @@ async fn every_page_of_a_listing_reports_the_integration_url() {
                 expected,
                 "case {case:?}: every page must carry the account's integration URL"
             );
-            asserted_integration_id(&expected, &case);
+            asserted_integration_id(&expected, endpoint_region(scope), &case);
             pages += 1;
             assert!(
                 pages <= 5,

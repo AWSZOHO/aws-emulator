@@ -15,6 +15,49 @@ Issue-Commit: 41df4881c0a4e097230af937c309337e1be563cd
 
 # wafv2 synthesized CAPTCHA-integration values and managed-product catalog still diverge: APIKey payload, ApplicationIntegrationURL authority, catalog order (3 causes)
 
+## Resolution
+
+Cause 2 is FIXED. Causes 1 and 3 are DECLINED, each because the behaviour the cause asks for
+is already what the code does and what is left of the difference is not this service's to
+produce.
+
+**Cause 2 — `ApplicationIntegrationURL` (FIXED).** The published URL now carries WAF's own
+authority form again, and still leads back to this emulator: the account's integration id as
+the leftmost DNS label, the Region the call was answered in, the `captcha-sdk` label, and then
+the zone this emulator may announce a name of its own in (the loopback zone a resolver answers
+with the interface its listeners are bound on, or the name an operator serves it under) with
+the port it answers on — where AWS's own `awswaf.com` stands in the recording. The same id is
+the single path segment, and the route that serves the integration claims that path at
+whatever authority a fetch arrives at, so a client that resolves the published name loads
+`jsapi.js` and `challenge.js` from the URL exactly as published. One builder
+(`src/state/captcha_integration.rs::application_integration_url`) feeds both operations that
+report the member, `ListAPIKeys` and `GetWebACL`.
+
+**Cause 1 — the minted `APIKey` (DECLINED: a per-run generated secret).** The key is already
+rendered from the key's own record, not drawn at random: `src/state/api_keys.rs` seals a
+document carrying the scope, the token-domain set, the version and the mint instant, and
+`GetDecryptedAPIKey` recovers those from the VALUE (`decrypt_api_key`) rather than from a
+record beside it. What is left of the divergence is the literal bytes and the rendered width of
+a generated secret the recorded step itself does not assert (`<shaped-not-asserted>`). The
+member keeps its modelled form (`@length(1..2048)`, `@pattern(\S)`) and every invariant it has:
+the same bytes on every read, unique per key, decryptable back to the record it was minted
+over. Same ground as the accepted resolution of
+20261122T142826Z-wafv2-createapikey-mints-an-api-key-whose-rendered.md on this replay key.
+
+**Cause 3 — the managed-product catalogue (DECLINED: the catalogue's order is already the
+published one; its missing membership is third-party data no source here states).**
+`managed_products()` already serves the Marketplace sellers' listings first and the AWS Managed
+Rules rule sets after, which is exactly why elements 0..8 agree and why the AWS block lands
+where the recording's tenth Marketplace listing is. The gap is MEMBERSHIP: the recording's tail
+is a snapshot of seller inventory — vendor-assigned product ids, Marketplace listing codes and
+seller-authored titles and summaries — that no rule of this service produces. This issue's own
+evidence states no `ProductDescription` for either of the two entries it cites, and the
+catalogue's rule is that a product is catalogued once a source states both the identity it is
+published under and the texts the descriptor carries, so those two stay absent rather than
+being published with listing prose nobody wrote. Same ground as the accepted resolution of
+20261205T082844Z-wafv2-describeallmanagedproducts-catalog-omits-the-marketplace-vendor-managed.md
+on this replay key; adding a seller's offering remains a data change in that one list.
+
 > _Note: this issue was identified against the code base at commit `41df4881c0a4e097230af937c309337e1be563cd`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

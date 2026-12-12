@@ -10,15 +10,17 @@
 //! an address a client LOADS the integration from — a script element in a page, a build step
 //! that fetches it, a host allow-list entry something then loads from.
 //!
-//! The RULE asserted here: such a URL is published on an address THIS emulator answers on —
-//! the emulator's own endpoint the call reached, over the scheme that address is dialled over
-//! — carrying the PATH WAF publishes the integration under, `/<integration id>/`: the
-//! account's integration id as the single path segment with its trailing `/`, which is what a
-//! client splits the id off and appends an entry point to. The authority AWS publishes the
-//! integration at (`<id>.<region>.captcha-sdk.awswaf.com`) is NOT published here, because
-//! nothing in this emulator resolves or answers on that name. And the integration is SERVED
-//! at the path that URL names: a client that follows the URL exactly as published loads the
-//! integration script, so does one that fetches the same path at another address this
+//! The RULE asserted here: such a URL is published in the FORM WAF publishes it in, label for
+//! label — `<integration id>.<region>.captcha-sdk.<zone>` as the authority and `/<integration
+//! id>/` as the path, the id repeated in the leftmost label and the single path segment — with
+//! the ZONE and the PORT, and only those, being this emulator's own: the zone it may announce
+//! a name of its own in (the loopback zone a resolver answers with the interface its listeners
+//! are bound on, where it is served at an address literal; the served name itself where an
+//! operator serves it under a name) and the port the call was answered on, over the scheme
+//! that address is dialled over. AWS's own `awswaf.com` zone is NOT published here, because
+//! nothing in this emulator resolves or answers on a name under it. And the integration is
+//! SERVED at the path that URL names: a client that follows the URL exactly as published loads
+//! the integration script, so does one that fetches the same path at another address this
 //! emulator answers on, and so does one that appends either entry point WAF's client
 //! application integration documents. Both halves are asserted on every row, because an
 //! address that answers nothing publishes no integration however well-formed the URL is.
@@ -41,9 +43,19 @@ use crate::web_acl_lifecycle::visibility;
 /// the service's own constant.
 const INTEGRATION_ID_LENGTH: usize = 12;
 
-/// The domain AWS publishes every CAPTCHA integration host under — a name nothing in this
-/// emulator resolves or answers on, so no address this emulator publishes may carry it.
-const CAPTCHA_SDK_DOMAIN: &str = "captcha-sdk.awswaf.com";
+/// The label WAF serves every CAPTCHA integration under, which the published authority carries
+/// between the Region and the zone the name sits in — spelled out here independently of the
+/// service's own constant.
+const CAPTCHA_SDK_LABEL: &str = "captcha-sdk";
+
+/// The DNS zone AWS publishes those names in — a zone nothing in this emulator resolves or
+/// answers on, so no address this emulator publishes may carry it.
+const CAPTCHA_SDK_ZONE: &str = "awswaf.com";
+
+/// The zone a resolver answers with the loopback interface (RFC 6761), which is where a name
+/// of this emulator's own sits when it is served at an address literal rather than under a
+/// name of its own.
+const LOOPBACK_ZONE: &str = "localhost";
 
 /// The Region most calls of this suite are signed for.
 const TEST_REGION: &str = "us-west-2";
@@ -197,23 +209,74 @@ async fn published_url(
         .to_string()
 }
 
-/// The integration id `url` carries, asserting the whole published form for a call answered at
-/// `expected_base` (`scheme://host[:port]`, no path): that base exactly, followed by the
-/// account's integration id as the single path segment with its trailing `/` — and no part of
-/// the value under a name this emulator does not answer on.
+/// The scheme, the authority and the path of `url`, as a published address carries them.
+fn url_parts(url: &str, case: &str) -> (String, String, String) {
+    let (scheme, rest) = url.split_once("://").unwrap_or_else(|| {
+        panic!("case {case:?}: a published URL carries a scheme, got {url:?}")
+    });
+    match rest.find('/') {
+        Some(start) => (
+            scheme.to_string(),
+            rest[..start].to_string(),
+            rest[start..].to_string(),
+        ),
+        None => (scheme.to_string(), rest.to_string(), String::new()),
+    }
+}
+
+/// The host an authority names, without its `:port` and without an IPv6 literal's brackets.
+fn host_of(authority: &str) -> String {
+    let host = match authority.find(']') {
+        Some(end) => &authority[..=end],
+        None => authority.split(':').next().unwrap_or(authority),
+    };
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
+/// The port an authority names, where it names one.
+fn port_of(authority: &str) -> Option<&str> {
+    let after_host = match authority.find(']') {
+        Some(end) => &authority[end + 1..],
+        None => authority,
+    };
+    after_host.rsplit_once(':').map(|(_host, port)| port)
+}
+
+/// The DNS zone this emulator may announce a name of its own in, read off the address it
+/// answers on: that host's own name, and [`LOOPBACK_ZONE`] for an address LITERAL, which names
+/// no zone of its own and names the interface that zone resolves to.
+pub(crate) fn announced_zone_of(authority: &str) -> String {
+    let host = host_of(authority);
+    match host.parse::<std::net::IpAddr>().is_ok() {
+        true => LOOPBACK_ZONE.to_string(),
+        false => host,
+    }
+}
+
+/// The integration id `url` carries, asserting the whole published form for a call answered in
+/// `region` by an emulator served at `expected_base` (`scheme://host[:port]`, no path): the
+/// authority WAF publishes an integration under — the account's integration id as the leftmost
+/// label, the Region, the [`CAPTCHA_SDK_LABEL`] label and the zone this emulator announces its
+/// own names in, on the port it answers on, over the scheme that address is dialled over — and
+/// the path WAF publishes it under, the SAME id as the single path segment with its trailing
+/// `/`. No part of the value may sit in AWS's own [`CAPTCHA_SDK_ZONE`], which nothing here
+/// answers on.
 ///
 /// Shared with the sibling suites that read the same member, so one reading of the published
 /// form covers every operation that reports it.
-pub(crate) fn asserted_published_form(url: &str, expected_base: &str, case: &str) -> String {
-    let path = url.strip_prefix(expected_base).unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: the URL must be published on the address this emulator answers \
-             on, {expected_base:?}, got {url:?}"
-        )
-    });
+pub(crate) fn asserted_published_form(
+    url: &str,
+    expected_base: &str,
+    region: &str,
+    case: &str,
+) -> String {
+    let (scheme, authority, path) = url_parts(url, case);
+    let (expected_scheme, served_authority, _) = url_parts(expected_base, case);
     assert!(
-        !url.contains(CAPTCHA_SDK_DOMAIN),
-        "case {case:?}: nothing resolves or answers on {CAPTCHA_SDK_DOMAIN} here, so no \
+        !url.contains(CAPTCHA_SDK_ZONE),
+        "case {case:?}: nothing resolves or answers on {CAPTCHA_SDK_ZONE} here, so no \
          published address may carry it, got {url:?}"
     );
     let id = path
@@ -230,6 +293,20 @@ pub(crate) fn asserted_published_form(url: &str, expected_base: &str, case: &str
             && id.chars().all(|digit| matches!(digit, '0'..='9' | 'a'..='f')),
         "case {case:?}: the path segment must be the {INTEGRATION_ID_LENGTH}-character \
          lowercase hex integration id, got {id:?} in {url:?}"
+    );
+    let name = format!(
+        "{id}.{region}.{CAPTCHA_SDK_LABEL}.{}",
+        announced_zone_of(&served_authority)
+    );
+    let expected_authority = match port_of(&served_authority) {
+        Some(port) => format!("{name}:{port}"),
+        None => name,
+    };
+    assert_eq!(
+        (scheme.as_str(), authority.as_str()),
+        (expected_scheme.as_str(), expected_authority.as_str()),
+        "case {case:?}: the URL must be published as the integration, the Region and the zone \
+         this emulator answers on, {expected_scheme}://{expected_authority}, got {url:?}"
     );
     id.to_string()
 }
@@ -299,11 +376,12 @@ type AddressRow = (
     &'static str,
 );
 
-/// RULE: the integration URL an answer publishes is composed on an address this emulator
-/// answers on — the emulator's own endpoint the call reached, over the scheme that address is
-/// dialled over — carrying the account's integration id as the single path segment, and the
-/// integration is served at that path, both at the published address and at the emulator's
-/// own.
+/// RULE: the integration URL an answer publishes carries WAF's own published form — the
+/// account's integration id as the leftmost label and as the single path segment, the Region
+/// the call was answered in, and the `captcha-sdk` label — in the zone this emulator announces
+/// its own names in and on the address it answers on, over the scheme that address is dialled
+/// over; and the integration is served at that path, both under the published name and at the
+/// emulator's own address.
 #[tokio::test]
 async fn the_published_integration_url_is_served_at_the_path_it_names() {
     let rows: &[AddressRow] = &[
@@ -375,20 +453,119 @@ async fn the_published_integration_url_is_served_at_the_path_it_names() {
     for (case, base, region, host, forwarded, expected_base) in rows {
         let emulator = Emulator::served_at(base);
         let url = published_url(&emulator, region, host, forwarded).await;
-        let id = asserted_published_form(&url, expected_base, case);
+        let id = asserted_published_form(&url, expected_base, region, case);
         asserted_integration_is_served(&emulator, &url, case).await;
         asserted_integration_is_served_at(&emulator, authority_of(base), &url, case).await;
 
         // The integration is the ACCOUNT's, so the same id whatever address it is published
-        // on: what the address the call arrived at changes is where the integration is
-        // reached, not which integration it is, and the Region the call was signed for
-        // changes neither.
+        // on and whatever Region the call was signed for: what those change is where the
+        // integration is reached and which Region's endpoint answered, not which integration
+        // the value names.
         let again = published_url(&emulator, TEST_REGION, "wafv2.example.com", &[]).await;
-        let also = asserted_published_form(&again, base, case);
+        let also = asserted_published_form(&again, base, TEST_REGION, case);
         assert_eq!(
             also, id,
             "case {case:?}: the integration id is the account's, got {also:?} against {id:?}"
         );
+    }
+}
+
+/// RULE: the published AUTHORITY names the integration, label for label, as WAF publishes it
+/// — the account's integration id as the leftmost label (the same id the path carries), then
+/// the Region the call was answered in, then the `captcha-sdk` label WAF serves every
+/// integration under — and it sits in the zone THIS emulator answers on, on the port it
+/// answers at, never in AWS's own zone.
+///
+/// Read by decomposing the authority rather than by composing the expected one, so the form is
+/// asserted twice over independently of [`asserted_published_form`]. The rows span what the
+/// composition generalises over: the Region the call was signed for (three, one of them in
+/// another partition), and the address the emulator answers on — an address literal, which
+/// names no zone of its own, a host an operator serves it under, with and without a port, and
+/// no served port at all.
+#[tokio::test]
+async fn the_published_authority_names_the_integration_the_region_and_a_zone_we_answer_on() {
+    // (case, the base the emulator is served at, the Region the call is signed for, the zone
+    // the published name must sit in, the port it must carry)
+    let rows: &[(&str, &str, &str, &str, Option<&str>)] = &[
+        (
+            "an emulator served on a loopback address",
+            SERVED_BASE,
+            TEST_REGION,
+            LOOPBACK_ZONE,
+            Some("38081"),
+        ),
+        (
+            "a call answered in another Region",
+            SERVED_BASE,
+            "eu-central-1",
+            LOOPBACK_ZONE,
+            Some("38081"),
+        ),
+        (
+            "a call answered in a Region of another partition",
+            SERVED_BASE,
+            "cn-north-1",
+            LOOPBACK_ZONE,
+            Some("38081"),
+        ),
+        (
+            "an emulator served under a name of its own",
+            "https://waf-front-door.internal:8443",
+            TEST_REGION,
+            "waf-front-door.internal",
+            Some("8443"),
+        ),
+        (
+            "an emulator served under a name of its own on no port",
+            "https://waf-front-door.internal",
+            TEST_REGION,
+            "waf-front-door.internal",
+            None,
+        ),
+        (
+            "an emulator served on no port at all",
+            ::smithy_server_runtime::UNSERVED_URL_BASE,
+            TEST_REGION,
+            "emulator.invalid",
+            None,
+        ),
+    ];
+    for (case, base, region, zone, port) in rows {
+        let emulator = Emulator::served_at(base);
+        let url = published_url(&emulator, region, "wafv2.example.com", &[]).await;
+        let (_scheme, authority, path) = url_parts(&url, case);
+        let published_id = path
+            .trim_start_matches('/')
+            .trim_end_matches('/')
+            .to_string();
+        let name = host_of(&authority);
+        let labels: Vec<&str> = name.split('.').collect();
+        assert!(
+            labels.len() > 3,
+            "case {case:?}: the authority must carry the integration, the Region, the \
+             {CAPTCHA_SDK_LABEL} label and a zone, got {name:?} in {url:?}"
+        );
+        assert_eq!(
+            (labels[0], labels[1], labels[2], labels[3..].join(".").as_str()),
+            (published_id.as_str(), *region, CAPTCHA_SDK_LABEL, *zone),
+            "case {case:?}: expected the integration id, the Region, {CAPTCHA_SDK_LABEL:?} and \
+             the zone {zone:?}, got {name:?} in {url:?}"
+        );
+        assert_eq!(
+            port_of(&authority),
+            *port,
+            "case {case:?}: the published name must carry the port this emulator answers on, \
+             got {authority:?}"
+        );
+        assert!(
+            !url.contains(CAPTCHA_SDK_ZONE),
+            "case {case:?}: no published address may sit in AWS's own {CAPTCHA_SDK_ZONE} zone, \
+             got {url:?}"
+        );
+
+        // The name identifies the integration AND leads to it: a client whose resolver points
+        // the published name at this emulator loads the integration from the URL as published.
+        asserted_integration_is_served(&emulator, &url, case).await;
     }
 }
 
@@ -402,7 +579,7 @@ async fn the_published_integration_url_is_served_at_the_path_it_names() {
 async fn the_integration_serves_the_entry_points_a_page_loads_it_by() {
     let emulator = Emulator::served_at(SERVED_BASE);
     let url = published_url(&emulator, TEST_REGION, "wafv2.example.com", &[]).await;
-    let id = asserted_published_form(&url, SERVED_BASE, "the URL");
+    let id = asserted_published_form(&url, SERVED_BASE, TEST_REGION, "the URL");
     let elsewhere = format!(
         "https://{SERVED_AUTHORITY}/{}/jsapi.js",
         "0".repeat(INTEGRATION_ID_LENGTH)
@@ -470,7 +647,7 @@ async fn the_integration_serves_the_entry_points_a_page_loads_it_by() {
     );
     let after = published_url(&emulator, TEST_REGION, "wafv2.example.com", &[]).await;
     assert_eq!(
-        asserted_published_form(&after, SERVED_BASE, "after a write"),
+        asserted_published_form(&after, SERVED_BASE, TEST_REGION, "after a write"),
         id,
         "case \"after a write\": the account's integration must be unchanged, got {after:?}"
     );
@@ -520,7 +697,7 @@ async fn a_web_acl_read_publishes_the_same_served_integration() {
     let url = read["ApplicationIntegrationURL"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the read must report an URL, got {read}"));
-    asserted_published_form(url, SERVED_BASE, case);
+    asserted_published_form(url, SERVED_BASE, TEST_REGION, case);
     asserted_integration_is_served(&emulator, url, case).await;
 
     let listed = published_url(&emulator, TEST_REGION, host, &[]).await;
