@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListHypervisors
-//! Lists the hypervisors persisted in [`crate::state`], ordered by their ARNs, one
-//! `MaxResults`-sized page at a time. @readonly: it writes nothing — each record's
-//! `State` is READ off the activation instant the import stored
+//! Lists the hypervisors of the region the request was addressed to, persisted in
+//! [`crate::state`], ordered by their ARNs, one `MaxResults`-sized page at a time — a
+//! record of any other region is no part of this listing. @readonly: it writes nothing —
+//! each record's `State` is READ off the activation instant the import stored
 //! ([`crate::state::StoredHypervisor::state_as_of`]), so listing never moves a
 //! hypervisor's state. This is the ONLY file to touch for this operation.
 //!
