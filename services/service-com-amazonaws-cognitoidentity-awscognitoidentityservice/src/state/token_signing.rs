@@ -76,8 +76,13 @@ fn held_keys() -> MutexGuard<'static, BTreeMap<String, SigningKey>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What the `kid` of every key signing for `region` starts with: the Region itself, which is
-/// what a relying party reads a vended token's signing Region out of the header by.
+/// What the `kid` of every key signing for `region` starts with: the Region itself, followed
+/// by the separator the key id is composed on — the `<region>-<key id>` form a relying party
+/// reads a vended token's signing Region out of the header by.
+///
+/// A name a reader SPLITS can only be split unambiguously while the key id after the
+/// separator does not itself contain one, so the key id this is composed with is written in
+/// an alphabet that carries no `-` ([`SigningKey::with_hex_kid_prefix`]).
 #[must_use]
 pub fn kid_prefix(region: &str) -> String {
     format!("{region}-")
@@ -94,7 +99,8 @@ fn signing_key(region: &str) -> Option<SigningKey> {
     if held.len() >= MAX_TOKEN_SIGNING_REGIONS {
         return None;
     }
-    let key = SigningKey::generate(TOKEN_SIGNING_ALGORITHM)?.with_kid_prefix(&kid_prefix(region));
+    let key =
+        SigningKey::generate(TOKEN_SIGNING_ALGORITHM)?.with_hex_kid_prefix(&kid_prefix(region));
     held.insert(region.to_string(), key.clone());
     Some(key)
 }
@@ -256,5 +262,41 @@ mod tests {
             named[0], named[1],
             "case \"two Regions\": each Region names its own key, got {named:?}"
         );
+    }
+
+    /// RULE: the `kid` of a vended token is the signing Region followed by ONE key id, so a
+    /// relying party reads that Region back out of the name by splitting it at the separator
+    /// the issuer composed it with — which means the key id itself carries no separator.
+    ///
+    /// The rows differ along what the rule generalises over: the Region whose key signs,
+    /// including Regions whose own names carry different numbers of the separator.
+    #[test]
+    fn a_vended_tokens_kid_names_its_region_and_one_key_id() {
+        for region in ["us-east-1", "eu-west-3", "ap-southeast-4", "me-central-1"] {
+            let token = signed_token(region, &::serde_json::json!({"sub": "probe"}))
+                .unwrap_or_else(|| panic!("case {region:?}: nothing was signed"));
+            let header = ::service_common::jwt::read(&token)
+                .unwrap_or_else(|defect| panic!("case {region:?}: it does not read: {defect}"))
+                .header;
+            let kid = header
+                .get("kid")
+                .and_then(::serde_json::Value::as_str)
+                .unwrap_or_default();
+            let key_id = kid.strip_prefix(&kid_prefix(region)).unwrap_or_else(|| {
+                panic!("case {region:?}: expected a kid naming the Region, got {kid:?}")
+            });
+            assert!(
+                !key_id.is_empty() && !key_id.contains('-'),
+                "case {region:?}: expected one key id after the separator, got {key_id:?}"
+            );
+            // So the Region reads back out of the name: everything before the LAST separator.
+            let read_back = kid.rsplit_once('-').map(|(region, _)| region);
+            assert_eq!(
+                read_back,
+                Some(region),
+                "case {region:?}: expected the Region to read back out of {kid:?}, got \
+                 {read_back:?}"
+            );
+        }
     }
 }

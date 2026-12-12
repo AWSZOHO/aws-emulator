@@ -80,8 +80,13 @@ fn held_keys() -> MutexGuard<'static, BTreeMap<String, SigningKey>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What the `kid` of every key signing for `region` starts with: the Region itself, which is
-/// what a relying party reads the signing Region of a token of this plane out of the header by.
+/// What the `kid` of every key signing for `region` starts with: the Region itself, followed by
+/// the separator the key id is composed on — what a relying party reads the signing Region of a
+/// token of this plane out of the header by.
+///
+/// A name a reader SPLITS can only be split unambiguously while the key id after the separator
+/// does not itself contain one, so the key id this is composed with is written in an alphabet
+/// that carries no `-` ([`SigningKey::with_hex_kid_prefix`]).
 #[must_use]
 pub fn identity_token_kid_prefix(region: &str) -> String {
     format!("{region}-")
@@ -99,7 +104,7 @@ fn signing_key(region: &str) -> Option<SigningKey> {
         return None;
     }
     let key = SigningKey::generate(IDENTITY_TOKEN_SIGNING_ALGORITHM)?
-        .with_kid_prefix(&identity_token_kid_prefix(region));
+        .with_hex_kid_prefix(&identity_token_kid_prefix(region));
     held.insert(region.to_string(), key.clone());
     Some(key)
 }
@@ -202,6 +207,13 @@ mod tests {
                 kid.is_some_and(|kid| kid.starts_with(&identity_token_kid_prefix(region))),
                 "case {case:?}: expected a kid naming {region}, got {:?}",
                 read.header
+            );
+            // And the composed name splits at the one separator the prefix put there, so the
+            // Region reads back out of it.
+            assert_eq!(
+                kid.and_then(|kid| kid.rsplit_once('-')).map(|(named, _)| named),
+                Some(region),
+                "case {case:?}: expected {region} to read back out of {kid:?}"
             );
             let verified = ::service_common::jwt::verify(&token, &identity_token_key_set())
                 .unwrap_or_else(|defect| panic!("case {case:?}: it does not verify: {defect}"));

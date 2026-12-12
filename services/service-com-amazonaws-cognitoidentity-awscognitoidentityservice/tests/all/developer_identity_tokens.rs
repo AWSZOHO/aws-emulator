@@ -431,7 +431,9 @@ async fn a_developer_login_resolves_one_identity_and_mints_a_token_per_call() {
         );
 
         // Asked again for the SAME developer user identifier, the service answers the
-        // same identity and a fresh token.
+        // same identity and a token stating the same claims about it. A token IS that
+        // statement, so while the validity window it states has not moved the re-issue is
+        // the very same token, and it differs exactly when the window does.
         let again = emulator
             .ok(
                 OPERATION,
@@ -448,14 +450,18 @@ async fn a_developer_login_resolves_one_identity_and_mints_a_token_per_call() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: a Token is answered: {again}"))
             .to_string();
-        assert_ne!(
-            second_token, token,
-            "case {case:?}: each call mints its own token, got {second_token:?} twice"
+        let (_, second_claims) = jws_header_and_claims(case, &second_token);
+        let same_window = (&second_claims["iat"], &second_claims["exp"])
+            == (&claims["iat"], &claims["exp"]);
+        assert_eq!(
+            second_token == token,
+            same_window,
+            "case {case:?}: a re-issue is the same token exactly while it states the same \
+             window, got window {:?} then {:?} for {token:?} then {second_token:?}",
+            (&claims["iat"], &claims["exp"]),
+            (&second_claims["iat"], &second_claims["exp"])
         );
-        assert!(
-            minted_tokens.insert(second_token),
-            "case {case:?}: a re-issued token must still be distinct"
-        );
+        minted_tokens.insert(second_token);
         assert_eq!(
             identity_count(&emulator, &pool_id).await,
             1,

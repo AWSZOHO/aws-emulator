@@ -327,21 +327,26 @@ async fn a_token_is_minted_from_the_stored_identity_it_names() {
             );
         }
 
-        // Asked again, the same identity gets a FRESH token with the same claims about it.
+        // Asked again, the same identity gets a token stating the same claims about it. A
+        // token IS that statement, so while the validity window it states has not moved the
+        // re-issue is the very same token, and it differs exactly when the window does.
         let again = emulator.ok(OPERATION, &token_request(&identity_id, &logins)).await;
         let second = again["Token"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: a Token is answered: {again}"))
             .to_string();
-        assert_ne!(
-            second, token,
-            "case {case:?}: each call mints its own token, got {second:?} twice"
-        );
-        assert!(
-            minted_tokens.insert(second.clone()),
-            "case {case:?}: a re-issued token must still be distinct"
-        );
         let (_, second_claims) = jws_header_and_claims(case, &second);
+        let same_window = (&second_claims["iat"], &second_claims["exp"])
+            == (&claims["iat"], &claims["exp"]);
+        assert_eq!(
+            second == token,
+            same_window,
+            "case {case:?}: a re-issue is the same token exactly while it states the same \
+             window, got window {:?} then {:?} for {token:?} then {second:?}",
+            (&claims["iat"], &claims["exp"]),
+            (&second_claims["iat"], &second_claims["exp"])
+        );
+        minted_tokens.insert(second.clone());
         assert_eq!(
             (&second_claims["aud"], &second_claims["sub"]),
             (&claims["aud"], &claims["sub"]),

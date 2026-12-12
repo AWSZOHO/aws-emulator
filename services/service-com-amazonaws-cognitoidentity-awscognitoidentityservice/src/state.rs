@@ -3604,11 +3604,20 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 /// `issued_at` until `expiration` and authenticated by `authenticated_by` (the provider
 /// names the issuing call presented).
 ///
-/// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity
-/// token carries: the service's own `iss`, the identity pool as the audience, the
-/// identity as the subject, the validity window, the `amr` authentication-methods
-/// reference ([`authentication_methods`]) and a `jti` that makes every issued token
-/// distinct, so two calls in the same second never produce one token.
+/// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
+/// carries and NOTHING ELSE: the service's own `iss`, the identity pool as the audience, the
+/// identity as the subject, the `amr` authentication-methods reference
+/// ([`authentication_methods`]) and the validity window (`iat`, `exp`).
+///
+/// A vended token is the issuer's signed STATEMENT about the identity it was minted for, so
+/// what it states is exactly what the issuer asserts: a registered claim this issuer does not
+/// assert is not written into it, because every consumer reads the claim set — a trust policy
+/// condition over the published claims, a verifier that checks `iss`/`aud`/`exp`, a client
+/// that keys a cache on what the token says. In particular no per-CALL identifier (RFC 7519
+/// §4.1.7's `jti`) is added: two issuances for one identity inside one second state the same
+/// claims about it and are therefore the same statement, and the next second's are different
+/// ones because the window moved — the token is distinguished by what it asserts, never by a
+/// discriminator minted beside it.
 ///
 /// `None` when the claim set could not be SIGNED ([`token_signing::signed_token`]), so a
 /// token is either signed or not issued at all and the caller answers its own server error
@@ -3631,7 +3640,6 @@ pub fn open_id_token(
         "amr": amr,
         "iat": unix_seconds(issued_at),
         "exp": unix_seconds(expiration),
-        "jti": guid(),
     });
     // Amazon Cognito Identity signs the tokens it vends with a key pair whose public half it
     // publishes, and this service does the same ([`token_signing`]): the signed token is this

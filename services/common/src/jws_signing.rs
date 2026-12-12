@@ -211,6 +211,30 @@ impl SigningKey {
         self
     }
 
+    /// The same key, named by `prefix` followed by its own RFC 7638 thumbprint in LOWERCASE
+    /// HEX rather than base64url.
+    ///
+    /// For an issuer whose `kid` COMPOSES a key id with something else under a separator —
+    /// `<region>-<key id>`, the form a relying party reads the signing Region of a vended
+    /// token out of — the composed name is one a reader SPLITS, and it can only be split
+    /// unambiguously while the key id itself cannot contain the separator. base64url's
+    /// alphabet (RFC 4648 §5) includes `-` and `_`, so a thumbprint written in it carries the
+    /// separator about half the time and the same composition then names a Region that is not
+    /// the one that signed. Hex carries neither character, so every name this composes splits
+    /// at the one separator the issuer put there.
+    ///
+    /// It is the SAME thumbprint either way — only its rendering changes — so the name is
+    /// still derived from the key and two keys cannot come to share one.
+    #[must_use]
+    pub fn with_hex_kid_prefix(mut self, prefix: &str) -> Self {
+        if let Some(thumbprint) = crate::jwt::decode_base64url(&self.kid) {
+            self.kid = format!("{prefix}{}", ::hex::encode(thumbprint));
+        } else {
+            self.kid = format!("{prefix}{}", self.kid);
+        }
+        self
+    }
+
     /// This key's PUBLIC half as the entry a key set publishes: the parameters its family
     /// requires, with the `alg`, the `kid` and the `use` a verifier reads beside them
     /// (RFC 7517 §4). No private parameter is in it.
@@ -427,6 +451,61 @@ mod tests {
                 SigningKey::generate(algorithm).is_none(),
                 "case {algorithm:?}: no key may be generated for an algorithm outside the set"
             );
+        }
+    }
+
+    /// RULE: a key named through [`SigningKey::with_hex_kid_prefix`] carries the prefix
+    /// followed by its own thumbprint in lowercase hex and NOTHING outside that alphabet — so
+    /// a `kid` that composes a key id with something else under a separator splits at that one
+    /// separator — and it is still the name the key set publishes and a token signed with it
+    /// verifies under.
+    ///
+    /// The rows differ along what the rule generalises over: the algorithm the key signs under
+    /// (so every key family this module generates is covered) and the prefix the name is
+    /// composed with (one carrying the separator, and none at all).
+    #[test]
+    fn a_hex_named_key_composes_a_name_that_splits_at_its_own_separator() {
+        for algorithm in SIGNABLE_ALGORITHMS {
+            for prefix in ["us-east-1-", ""] {
+                let case = format!("{algorithm} named {prefix:?}");
+                let key = SigningKey::generate(algorithm)
+                    .unwrap_or_else(|| panic!("case {case}: no key was generated"));
+                let thumbprint = key.kid().to_string();
+                let named = key.with_hex_kid_prefix(prefix);
+                let key_id = named.kid().strip_prefix(prefix).unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: expected the name to start with the prefix, got {:?}",
+                        named.kid()
+                    )
+                });
+                assert_eq!(
+                    key_id,
+                    ::hex::encode(
+                        crate::jwt::decode_base64url(&thumbprint)
+                            .unwrap_or_else(|| panic!("case {case}: the thumbprint is base64url"))
+                    ),
+                    "case {case}: expected the key's own thumbprint in hex, got {key_id:?}"
+                );
+                assert!(
+                    key_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                    "case {case}: a key id composed under a separator carries only lowercase \
+                     hex, got {key_id:?}"
+                );
+                // And the name is still the one a verifier finds the key by.
+                let token = named
+                    .signed_compact_jws(&::serde_json::json!({ "sub": "probe" }))
+                    .unwrap_or_else(|| panic!("case {case}: nothing was signed"));
+                let verified = crate::jwt::verify(&token, &key_set([&named]))
+                    .unwrap_or_else(|defect| panic!("case {case}: it does not verify: {defect}"));
+                assert_eq!(
+                    verified.header.get("kid").and_then(::serde_json::Value::as_str),
+                    Some(named.kid()),
+                    "case {case}: expected the token to name the key, got {:?}",
+                    verified.header
+                );
+            }
         }
     }
 }

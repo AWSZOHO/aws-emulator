@@ -194,6 +194,18 @@ async fn every_vended_tokens_header_names_the_signing_key_of_its_pools_region() 
                 kid.starts_with(&expected_prefix) && kid.len() > expected_prefix.len(),
                 "case {case:?}: expected a kid naming the key of {region}, got {kid:?}"
             );
+            // And the composed name is one a relying party can SPLIT: the key id after the
+            // separator carries no second one, so the Region reads back out of the kid.
+            let key_id = kid.strip_prefix(&expected_prefix).unwrap_or_default();
+            assert!(
+                !key_id.contains('-'),
+                "case {case:?}: expected one key id after the separator, got {key_id:?}"
+            );
+            assert_eq!(
+                kid.rsplit_once('-').map(|(named, _)| named),
+                Some(region),
+                "case {case:?}: expected {region} to read back out of {kid:?}"
+            );
 
             // And the check itself: the signature verifies against the key the header names
             // in the key set this issuer publishes, over the token's own encoded header and
