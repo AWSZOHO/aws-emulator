@@ -1210,6 +1210,149 @@ pub fn token_replay<Resource>(
     Ok(TokenReplay::FirstCall(resource))
 }
 
+/// The parsed SCOPE of one piece of Cedar text this service replaces, seen as
+/// the elements a replacement may not change.
+///
+/// Implemented by the scope of each kind of text a Cedar-text updater replaces —
+/// [`crate::state::cedar::StaticScope`] for a static policy's text,
+/// [`crate::state::cedar::TemplateScope`] for a policy template's — which is
+/// what lets [`immutable_scope_changes`] decide the immutability rule both of
+/// them state ONCE: the two kinds differ only in what a scope position can
+/// reference, in the member that carries the text, and in the noun the refusal
+/// names the record with.
+pub trait ReplaceableScope {
+    /// Everything ONE scope position references, compared as a whole:
+    /// [`crate::state::cedar::ScopeReference`] for a static policy and
+    /// [`crate::state::cedar::TemplateScopeReference`] for a template, whose
+    /// positions can also hold a placeholder.
+    ///
+    /// It is the WHOLE reference because the entity type an `is T` constraint
+    /// restricts a position to is part of the principal (or the resource) the
+    /// text references and not a detail below it: a replacement that keeps the
+    /// form and changes the type changes that element, and is refused like any
+    /// other change to it.
+    type Reference: PartialEq;
+
+    /// The JSON pointer of the member that carries the replacement text, which
+    /// every entry of the refusal names.
+    const STATEMENT_PATH: &'static str;
+
+    /// The noun the refusal calls the record it is refusing a change to.
+    const NOUN: &'static str;
+
+    /// The scope's effect — `Permit` or `Forbid`.
+    fn effect(&self) -> &str;
+
+    /// What the scope's principal position references.
+    fn principal(&self) -> &Self::Reference;
+
+    /// Same rule as [`Self::principal`], for the resource position.
+    fn resource(&self) -> &Self::Reference;
+}
+
+impl ReplaceableScope for crate::state::cedar::StaticScope {
+    type Reference = crate::state::cedar::ScopeReference;
+
+    const STATEMENT_PATH: &'static str = paths::STATIC_STATEMENT;
+
+    /// `UpdatePolicy`'s own noun: "You can't change these elements of a static
+    /// policy: ... Changing the effect of a static policy from permit or forbid.
+    /// The principal referenced by a static policy. The resource referenced by a
+    /// static policy."
+    const NOUN: &'static str = "policy";
+
+    fn effect(&self) -> &str {
+        &self.effect
+    }
+
+    fn principal(&self) -> &Self::Reference {
+        &self.principal
+    }
+
+    fn resource(&self) -> &Self::Reference {
+        &self.resource
+    }
+}
+
+impl ReplaceableScope for crate::state::cedar::TemplateScope {
+    type Reference = crate::state::cedar::TemplateScopeReference;
+
+    const STATEMENT_PATH: &'static str = paths::TEMPLATE_STATEMENT;
+
+    /// `UpdatePolicyTemplateInput$statement`'s own noun: "You can't change the
+    /// following elements: The effect (permit or forbid) of the policy template.
+    /// The principal referenced by the policy template. The resource referenced
+    /// by the policy template."
+    const NOUN: &'static str = "policy template";
+
+    fn effect(&self) -> &str {
+        &self.effect
+    }
+
+    fn principal(&self) -> &Self::Reference {
+        &self.principal
+    }
+
+    fn resource(&self) -> &Self::Reference {
+        &self.resource
+    }
+}
+
+/// The scope-immutability DECISION every writer of this crate that REPLACES
+/// Cedar text reaches: which of the elements an existing record's scope may not
+/// change the replacement would change — the effect, the principal and the
+/// resource, in that order — each answered as its OWN [`InvalidInput`] naming
+/// the member that carries the change, so a client reading `fieldList` is told
+/// about every element it changed rather than only the first.
+///
+/// It is decided HERE once, and each updater lifts the outcome into its own
+/// modelled error enum — the same describe-once/lift-per-operation split
+/// [`name_already_taken`] and [`token_replay`] make — so WHICH elements are
+/// immutable, in WHICH order they are reported, and that each one is its own
+/// entry, cannot drift from one updater to the next.
+///
+/// What each updater supplies is its own [`ReplaceableScope`]: the kind of text
+/// it replaces, the member that carries it and the noun it calls the record.
+/// What the rule compares is the scope the Cedar parser reports for each text,
+/// so an element the stored text does not name is unchanged only by a
+/// replacement that does not name it either; the elements both operations do
+/// allow to change — the action the text references and its condition clauses —
+/// are deliberately not compared. An EMPTY answer is a replacement that changes
+/// nothing immutable, which is a replacement to apply.
+///
+/// Deciding reads the two scopes and changes nothing a later caller sees.
+pub fn immutable_scope_changes<Scope: ReplaceableScope>(
+    stored: &Scope,
+    replacement: &Scope,
+) -> Vec<InvalidInput> {
+    let noun = Scope::NOUN;
+    let mut changes = Vec::new();
+    if stored.effect() != replacement.effect() {
+        changes.push(InvalidInput::new(
+            Scope::STATEMENT_PATH,
+            format!("You can't change the effect of an existing {noun}."),
+        ));
+    }
+    // The scope's two POSITIONS, in the order their elements are reported: the
+    // comparison is the same one for both, and only the word an entry names the
+    // position with differs.
+    for (position, stored_reference, replacement_reference) in [
+        ("principal", stored.principal(), replacement.principal()),
+        ("resource", stored.resource(), replacement.resource()),
+    ] {
+        if stored_reference != replacement_reference {
+            changes.push(InvalidInput::new(
+                Scope::STATEMENT_PATH,
+                format!(
+                    "You can't change the {position} referenced in the scope of an existing \
+                     {noun}."
+                ),
+            ));
+        }
+    }
+    changes
+}
+
 /// The modelled `ServiceQuotaExceededException` for a write refused because a
 /// quota on the CONTENTS OF ONE POLICY STORE is exhausted: `message` states which
 /// bound was reached, `resourceId` is `policy_store_id` and `resourceType` is the
@@ -1713,7 +1856,9 @@ pub fn audit(
 
 /// What [`token_replay`] decides for a ledger record whose resource is no longer
 /// in state, driven through every create of this crate that carries an
-/// `@idempotencyToken`.
+/// `@idempotencyToken`, and what [`immutable_scope_changes`] decides for a
+/// replacement of a record's Cedar text, driven through both writers that
+/// replace one.
 ///
 /// Every request goes over the wire through the same router the emulator binary
 /// serves, over ONE shared engine, so a resource is only visible here if the
@@ -2122,6 +2267,331 @@ mod tests {
                     held, 0,
                     "case {case:?}: expected the refused create to leave the other store empty, \
                      got {listed}"
+                );
+            }
+        }
+    }
+
+    /// The sentence the scope-immutability refusal carries for each immutable
+    /// element, with `{noun}` standing for the record the change was refused on.
+    /// Written out here so the wording, and not just the shape, is pinned from
+    /// outside the decision.
+    const SENTENCES: &[(&str, &str)] = &[
+        ("effect", "You can't change the effect of an existing {noun}."),
+        (
+            "principal",
+            "You can't change the principal referenced in the scope of an existing {noun}.",
+        ),
+        (
+            "resource",
+            "You can't change the resource referenced in the scope of an existing {noun}.",
+        ),
+    ];
+
+    /// One Cedar scope, as the elements a row varies: the effect, the entity
+    /// type each position is restricted to, and the action the text references —
+    /// which is one of the elements both operations ALLOW to change.
+    #[derive(Clone, Copy)]
+    struct Scope {
+        effect: &'static str,
+        principal_type: &'static str,
+        resource_type: &'static str,
+        action: &'static str,
+    }
+
+    /// That scope as Cedar text. Both positions keep a placeholder, so one text
+    /// is a policy TEMPLATE; `bound` binds the placeholders to concrete entities,
+    /// which is the same text as a STATIC policy.
+    fn statement(scope: &Scope, bound: bool) -> String {
+        let (principal_parent, resource_parent) = if bound {
+            ("PhotoApp::Group::\"eng\"", "PhotoApp::Album::\"trip\"")
+        } else {
+            ("?principal", "?resource")
+        };
+        format!(
+            "{}(principal is {} in {principal_parent}, \
+             action == PhotoApp::Action::\"{}\", \
+             resource is {} in {resource_parent});",
+            scope.effect, scope.principal_type, scope.action, scope.resource_type
+        )
+    }
+
+    /// The `(path, message)` pairs a refusal's `fieldList` carries, in the order
+    /// the response carries them.
+    fn field_list(body: &Value) -> Vec<(String, String)> {
+        body.get("fieldList")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|field| {
+                (
+                    field["path"].as_str().unwrap_or_default().to_string(),
+                    field["message"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// What `fieldList` must carry for `changed`, for an operation that names
+    /// `path` and calls the record a `noun`.
+    fn expected_field_list(changed: &[&str], path: &str, noun: &str) -> Vec<(String, String)> {
+        changed
+            .iter()
+            .map(|element| {
+                let (_, sentence) = SENTENCES
+                    .iter()
+                    .find(|(named, _)| named == element)
+                    .expect("every element a row names has a sentence");
+                (path.to_string(), sentence.replace("{noun}", noun))
+            })
+            .collect()
+    }
+
+    /// One row of the immutability table: the stored scope, the replacement, and
+    /// the immutable elements that replacement changes — in the order the
+    /// refusal must report them.
+    struct ImmutableRow {
+        case: &'static str,
+        stored: Scope,
+        replacement: Scope,
+        changed: &'static [&'static str],
+    }
+
+    /// RULE: a replacement of a record's Cedar text may not change the effect,
+    /// the principal or the resource its scope references, and every element it
+    /// does change is reported as its own `ValidationException` `fieldList`
+    /// entry — in that order, naming the member that carried the replacement and
+    /// the record the change was refused on — whichever of this service's
+    /// Cedar-text writers replaced the text.
+    ///
+    /// Both writers are driven through the ONE decision
+    /// ([`super::immutable_scope_changes`]): every row is a scope written once
+    /// and submitted as a static policy's text to `UpdatePolicy` and as a policy
+    /// template's text to `UpdatePolicyTemplate`. The rows differ in WHICH
+    /// elements the replacement changes and in HOW MANY, from none (a change
+    /// both operations allow) through each element on its own to all three at
+    /// once, so the element set, the report order and the one-entry-per-element
+    /// shape are pinned for both writers at once.
+    #[tokio::test]
+    async fn one_scope_immutability_decision_answers_both_cedar_text_writers() {
+        const STORED: Scope = Scope {
+            effect: "permit",
+            principal_type: "PhotoApp::User",
+            resource_type: "PhotoApp::Photo",
+            action: "viewPhoto",
+        };
+        let rows = [
+            ImmutableRow {
+                case: "only the action changes, which both operations allow",
+                stored: STORED,
+                replacement: Scope {
+                    action: "sharePhoto",
+                    ..STORED
+                },
+                changed: &[],
+            },
+            ImmutableRow {
+                case: "the effect changes",
+                stored: STORED,
+                replacement: Scope {
+                    effect: "forbid",
+                    ..STORED
+                },
+                changed: &["effect"],
+            },
+            ImmutableRow {
+                case: "the principal's entity type changes",
+                stored: STORED,
+                replacement: Scope {
+                    principal_type: "PhotoApp::Admin",
+                    ..STORED
+                },
+                changed: &["principal"],
+            },
+            ImmutableRow {
+                case: "the resource's entity type changes",
+                stored: STORED,
+                replacement: Scope {
+                    resource_type: "PhotoApp::Album",
+                    ..STORED
+                },
+                changed: &["resource"],
+            },
+            ImmutableRow {
+                case: "both positions change, the effect kept",
+                stored: STORED,
+                replacement: Scope {
+                    principal_type: "PhotoApp::Admin",
+                    resource_type: "PhotoApp::Album",
+                    ..STORED
+                },
+                changed: &["principal", "resource"],
+            },
+            ImmutableRow {
+                case: "the effect and the resource change, the principal kept",
+                stored: STORED,
+                replacement: Scope {
+                    effect: "forbid",
+                    resource_type: "PhotoApp::Album",
+                    ..STORED
+                },
+                changed: &["effect", "resource"],
+            },
+            ImmutableRow {
+                case: "every immutable element changes at once, with the action",
+                stored: STORED,
+                replacement: Scope {
+                    effect: "forbid",
+                    principal_type: "PhotoApp::Admin",
+                    resource_type: "PhotoApp::Album",
+                    action: "sharePhoto",
+                },
+                changed: &["effect", "principal", "resource"],
+            },
+        ];
+
+        let router = router();
+        let store_id = policy_store(&router).await;
+
+        for (index, row) in rows.iter().enumerate() {
+            let case = row.case;
+
+            // The static-policy writer.
+            let stored = statement(&row.stored, true);
+            let replacement = statement(&row.replacement, true);
+            let created = ok(
+                &router,
+                "CreatePolicy",
+                &json!({
+                    "policyStoreId": store_id,
+                    "name": format!("immutable-{index}"),
+                    "definition": { "static": { "statement": stored } },
+                }),
+            )
+            .await;
+            let policy_id = minted_id(&created, "policyId");
+            let (status, body) = call(
+                &router,
+                "UpdatePolicy",
+                &json!({
+                    "policyStoreId": store_id,
+                    "policyId": policy_id,
+                    "definition": { "static": { "statement": replacement } },
+                }),
+            )
+            .await;
+            let fetched = ok(
+                &router,
+                "GetPolicy",
+                &json!({ "policyStoreId": store_id, "policyId": policy_id }),
+            )
+            .await;
+            let reported = fetched["definition"]["static"]["statement"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if row.changed.is_empty() {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: UpdatePolicy must apply a change the operation allows, \
+                     got {status} {body}"
+                );
+                assert_eq!(
+                    reported, replacement,
+                    "case {case:?}: GetPolicy must report the replacement, got {fetched}"
+                );
+            } else {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: UpdatePolicy must refuse a changed {changed:?}, \
+                     got {status} {body}",
+                    changed = row.changed
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ValidationException",
+                    "case {case:?}: expected a ValidationException, got {body}"
+                );
+                assert_eq!(
+                    field_list(&body),
+                    expected_field_list(row.changed, super::paths::STATIC_STATEMENT, "policy"),
+                    "case {case:?}: UpdatePolicy must report one entry per changed element, \
+                     in order, got {body}"
+                );
+                assert_eq!(
+                    reported, stored,
+                    "case {case:?}: a refused UpdatePolicy must leave the text alone, \
+                     got {fetched}"
+                );
+            }
+
+            // The policy-template writer, over the SAME row.
+            let stored = statement(&row.stored, false);
+            let replacement = statement(&row.replacement, false);
+            let created = ok(
+                &router,
+                "CreatePolicyTemplate",
+                &json!({ "policyStoreId": store_id, "statement": stored }),
+            )
+            .await;
+            let template_id = minted_id(&created, "policyTemplateId");
+            let (status, body) = call(
+                &router,
+                "UpdatePolicyTemplate",
+                &json!({
+                    "policyStoreId": store_id,
+                    "policyTemplateId": template_id,
+                    "statement": replacement,
+                }),
+            )
+            .await;
+            let fetched = ok(
+                &router,
+                "GetPolicyTemplate",
+                &json!({ "policyStoreId": store_id, "policyTemplateId": template_id }),
+            )
+            .await;
+            let reported = fetched["statement"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            if row.changed.is_empty() {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: UpdatePolicyTemplate must apply a change the operation \
+                     allows, got {status} {body}"
+                );
+                assert_eq!(
+                    reported, replacement,
+                    "case {case:?}: GetPolicyTemplate must report the replacement, got {fetched}"
+                );
+            } else {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: UpdatePolicyTemplate must refuse a changed {changed:?}, \
+                     got {status} {body}",
+                    changed = row.changed
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ValidationException",
+                    "case {case:?}: expected a ValidationException, got {body}"
+                );
+                assert_eq!(
+                    field_list(&body),
+                    expected_field_list(
+                        row.changed,
+                        super::paths::TEMPLATE_STATEMENT,
+                        "policy template"
+                    ),
+                    "case {case:?}: UpdatePolicyTemplate must report one entry per changed \
+                     element, in order, got {body}"
+                );
+                assert_eq!(
+                    reported, stored,
+                    "case {case:?}: a refused UpdatePolicyTemplate must leave the text alone, \
+                     got {fetched}"
                 );
             }
         }

@@ -255,7 +255,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  cannot be checked against it: {e}"
             ))
         })?;
-        let immutable = immutable_changes(&stored, &replacement);
+        // The elements `statement`'s own documentation makes unchangeable:
+        // "You can't change the following elements: The effect (permit or
+        // forbid) of the policy template. The principal referenced by the
+        // policy template. The resource referenced by the policy template."
+        // Decided — which elements, in which order, one `fieldList` entry each —
+        // in the one place every writer of this service that replaces Cedar text
+        // decides it ([`crate::ops::immutable_scope_changes`]), which this
+        // update lifts into its own modelled error. The elements the operation
+        // does allow to change — "The action referenced by the policy template.
+        // Any conditional clauses" — are not compared, so a position holding a
+        // placeholder compares equal to the same placeholder and a position
+        // naming an entity only to the same entity.
+        let immutable = crate::ops::immutable_scope_changes(&stored, &replacement);
         if !immutable.is_empty() {
             return Err(refuse(immutable));
         }
@@ -367,51 +379,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Which elements the replacement would change that a policy template may not
-/// change — one entry per element, each naming `statement`, the member that
-/// carries the change, so a client reading `fieldList` is told about every one.
-///
-/// The list is `UpdatePolicyTemplateInput$statement`'s own: "You can't change
-/// the following elements: The effect (permit or forbid) of the policy template.
-/// The principal referenced by the policy template. The resource referenced by
-/// the policy template." What is compared is the SCOPE Cedar reports for each
-/// template ([`crate::state::cedar::template_scope`]), so a position holding a
-/// placeholder compares equal to the same placeholder and a position naming an
-/// entity only compares equal to the same entity — and the two cases are
-/// distinct references, whatever entity the statement names. The elements the
-/// operation does allow to change — "The action referenced by the policy
-/// template. Any conditional clauses" — are deliberately not compared.
-///
-/// A scope position is compared as the WHOLE reference Cedar reports for it
-/// ([`crate::state::cedar::TemplateScopeReference`]): the entity type an `is T`
-/// constraint restricts the position to is part of the principal (or the
-/// resource) the template references, so a replacement that keeps the form and
-/// changes the type changes that element and is refused like any other change
-/// to it.
-fn immutable_changes(
-    stored: &crate::state::cedar::TemplateScope,
-    replacement: &crate::state::cedar::TemplateScope,
-) -> Vec<crate::ops::InvalidInput> {
-    let mut changes = Vec::new();
-    if stored.effect != replacement.effect {
-        changes.push(crate::ops::InvalidInput::new(
-            crate::ops::paths::TEMPLATE_STATEMENT,
-            "You can't change the effect of an existing policy template.",
-        ));
-    }
-    if stored.principal != replacement.principal {
-        changes.push(crate::ops::InvalidInput::new(
-            crate::ops::paths::TEMPLATE_STATEMENT,
-            "You can't change the principal referenced in the scope of an existing policy \
-             template.",
-        ));
-    }
-    if stored.resource != replacement.resource {
-        changes.push(crate::ops::InvalidInput::new(
-            crate::ops::paths::TEMPLATE_STATEMENT,
-            "You can't change the resource referenced in the scope of an existing policy \
-             template.",
-        ));
-    }
-    changes
-}

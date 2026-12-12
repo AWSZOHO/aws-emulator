@@ -324,10 +324,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // can't change these elements of a static policy: ... Changing
                 // the effect of a static policy from permit or forbid. The
                 // principal referenced by a static policy. The resource
-                // referenced by a static policy." Each one that the replacement
-                // would change is reported as its own `fieldList` entry, naming
-                // the member that carries the change.
-                let immutable = immutable_changes(&stored_scope, &scope);
+                // referenced by a static policy." Decided — which elements,
+                // in which order, one `fieldList` entry each — in the one place
+                // every writer of this service that replaces Cedar text decides
+                // it ([`crate::ops::immutable_scope_changes`]), which this
+                // update lifts into its own modelled error.
+                let immutable = crate::ops::immutable_scope_changes(&stored_scope, &scope);
                 if !immutable.is_empty() {
                     return Err(refuse(immutable));
                 }
@@ -459,45 +461,3 @@ const TEMPLATE_LINKED_IS_NOT_UPDATABLE: &str =
     "You can't change the content of a template-linked policy; update the policy template \
      it is linked to instead.";
 
-/// Which elements the replacement would change that an existing policy may not
-/// change — one entry per element, each naming the member that carries the
-/// change, so a client reading `fieldList` is told about every one of them.
-///
-/// The list is the operation's own: "You can't change these elements of a static
-/// policy: Changing a policy from a static policy to a template-linked policy.
-/// Changing the effect of a static policy from permit or forbid. The principal
-/// referenced by a static policy. The resource referenced by a static policy."
-/// An element the stored policy does not name is unchanged only by a replacement
-/// that does not name it either, which is what comparing the parsed scopes says.
-///
-/// A scope position is compared as the WHOLE reference Cedar reports for it
-/// ([`crate::state::cedar::ScopeReference`]): the entity type an `is T`
-/// constraint restricts the position to is part of the principal (or the
-/// resource) the policy references, so a replacement that keeps the form and
-/// changes the type changes that element and is refused like any other change to
-/// it.
-fn immutable_changes(
-    stored: &crate::state::cedar::StaticScope,
-    replacement: &crate::state::cedar::StaticScope,
-) -> Vec<crate::ops::InvalidInput> {
-    let mut changes = Vec::new();
-    if stored.effect != replacement.effect {
-        changes.push(crate::ops::InvalidInput::new(
-            crate::ops::paths::STATIC_STATEMENT,
-            "You can't change the effect of an existing policy.",
-        ));
-    }
-    if stored.principal != replacement.principal {
-        changes.push(crate::ops::InvalidInput::new(
-            crate::ops::paths::STATIC_STATEMENT,
-            "You can't change the principal referenced in the scope of an existing policy.",
-        ));
-    }
-    if stored.resource != replacement.resource {
-        changes.push(crate::ops::InvalidInput::new(
-            crate::ops::paths::STATIC_STATEMENT,
-            "You can't change the resource referenced in the scope of an existing policy.",
-        ));
-    }
-    changes
-}
