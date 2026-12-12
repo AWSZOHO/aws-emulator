@@ -228,14 +228,20 @@ impl TopicAttributeRefusal {
 /// the service names it, and the value and the bounds only where that sentence carries
 /// them — rather than a diagnostic a caller wraps.
 ///
-/// `member` is the input member the write arrived in ([`AttributeMember`]), which is what
-/// frames a condition SNS states as a SENTENCE OF ITS OWN: such a sentence names no
-/// attribute, so a write carried in an `Attributes` MAP is told which member of the request
-/// holds the value at fault, while one that was given the attribute BY NAME needs no such
-/// frame — the name being the whole input. Recorded evidence: a `TracingConfig` of `Sampled`
-/// answers `400 InvalidParameter` with `Invalid parameter: Attributes Reason: Invalid tracing
-/// config value: Sampled` through `CreateTopic`, and with `Invalid parameter: Invalid tracing
-/// config value: Sampled` through `SetTopicAttributes`.
+/// `member` is the input member the write arrived in ([`AttributeMember`]), which frames a
+/// condition SNS states as a SENTENCE OF ITS OWN ([`value_refusal`] says what that decides and
+/// what it does not): a write carried in an `Attributes` MAP is told which member of the
+/// request holds the value at fault, while one that was given the attribute BY NAME needs no
+/// such frame — the name being the whole input. Recorded evidence: a `TracingConfig` of
+/// `Sampled` answers `400 InvalidParameter` with `Invalid parameter: Attributes Reason: Invalid
+/// tracing config value: Sampled` through `CreateTopic`, and with `Invalid parameter: Invalid
+/// tracing config value: Sampled` through `SetTopicAttributes`; a `MaximumMessageSize` outside
+/// its range and a `DisplayName` past its bound are framed the same way through `CreateTopic`.
+///
+/// Two refusals take no frame from here, and neither is about the value: an attribute name this
+/// topic's KIND defines nothing for ([`kind_refusal`]) names the member that carried the NAME,
+/// and a value SNS reports as a role it could not use states the attribute and the value it was
+/// given ([`feedback_role_refusal`], shared with the platform-application write path).
 pub fn topic_attribute_refusal(
     name: &str,
     value: &str,
@@ -286,10 +292,17 @@ pub fn topic_attribute_change_refusal(
 /// The sentence a value outside the attribute's own documented domain is refused with,
 /// or `None` when the attribute accepts it.
 ///
-/// A sentence that NAMES the attribute states which input is at fault itself and stands as
-/// SNS words it, whichever call carried the write; one SNS states as a sentence of its own
-/// names none, so it is framed by the member the value arrived in
-/// ([`AttributeMember::whole_sentence_refusal`], and see [`topic_attribute_refusal`]).
+/// A sentence SNS states as ONE OF ITS OWN is reported under the member the write arrived in
+/// ([`AttributeMember::whole_sentence_refusal`], and see [`topic_attribute_refusal`]): a write
+/// carried in the `Attributes` MAP is told which member of the request holds the value at
+/// fault, while one that was given the attribute BY NAME needs no such frame — the name being
+/// the whole input. Whether that sentence NAMES the attribute does not decide it: the frame
+/// says where the value came from, which the sentence says either way. Recorded evidence: a
+/// `MaximumMessageSize` outside its range — whose sentence names the attribute — and a
+/// `DisplayName` past its bound — whose sentence IS the attribute's name, SNS wording no reason
+/// clause for it at all — are both answered `400 InvalidParameter` through `CreateTopic` framed
+/// `Invalid parameter: Attributes Reason: …`, where the first reached through
+/// `SetTopicAttributes` carries no frame.
 fn value_refusal(
     name: &str,
     value: &str,
@@ -330,8 +343,12 @@ fn value_refusal(
         MAXIMUM_MESSAGE_SIZE_ATTRIBUTE => {
             maximum_message_size_refusal(name, value, subject, member)
         }
+        // A display name past the bound is refused with the attribute's own name and nothing
+        // else: SNS states no reason clause for it, so the whole sentence it words is that name
+        // — and it is framed by the member the write arrived in exactly as every other sentence
+        // of this stage is.
         DISPLAY_NAME_ATTRIBUTE => (value.chars().count() > MAX_DISPLAY_NAME_CHARS)
-            .then(|| format!("Invalid parameter: {name}")),
+            .then(|| member.whole_sentence_refusal(name)),
         TRACING_CONFIG_ATTRIBUTE => (!TRACING_CONFIG_VALUES.contains(&value)).then(|| {
             member.whole_sentence_refusal(&format!("Invalid tracing config value: {value}"))
         }),

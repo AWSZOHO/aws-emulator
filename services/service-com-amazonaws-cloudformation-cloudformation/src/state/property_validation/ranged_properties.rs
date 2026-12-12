@@ -196,6 +196,22 @@ pub const IVSCHAT_ROOM_MIN_MESSAGE_RATE_PER_SECOND: i64 = 1;
 /// See [`IVSCHAT_ROOM_MIN_MESSAGE_LENGTH`].
 pub const IVSCHAT_ROOM_MAX_MESSAGE_RATE_PER_SECOND: i64 = 100;
 
+/// The bounds the `AWS::SNS::Topic` schema admits its `MaximumMessageSize` in.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for `MaximumMessageSize`, which the type's registry schema carries as
+/// its `minimum`/`maximum`, and which is the window Amazon SNS itself publishes for the
+/// attribute the property is carried onto ("Valid values: 1024 to 1048576 bytes", the
+/// `MaximumMessageSize` row of `SetTopicAttributesInput$AttributeName`, which that service holds
+/// itself to in
+/// `::service_com_amazonaws_sns_amazonsimplenotificationservice::state::MIN_MAXIMUM_MESSAGE_SIZE`
+/// and its `MAX_MAXIMUM_MESSAGE_SIZE`). The attribute travels to SNS as TEXT, so the bound is
+/// one only the type's SCHEMA states as a range: a declaration outside it is refused here, and
+/// no topic is created for the stack at all.
+pub const SNS_TOPIC_MIN_MAXIMUM_MESSAGE_SIZE: i64 = 1_024;
+/// See [`SNS_TOPIC_MIN_MAXIMUM_MESSAGE_SIZE`].
+pub const SNS_TOPIC_MAX_MAXIMUM_MESSAGE_SIZE: i64 = 1_048_576;
+
 /// The bounds the `AWS::S3Tables::Table` schema admits a `Compaction`'s `TargetFileSizeMB` in.
 ///
 /// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
@@ -359,6 +375,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["ShardCount"],
         minimum: Some(KINESIS_STREAM_MIN_SHARD_COUNT),
         maximum: None,
+    },
+    // The largest message an `AWS::SNS::Topic` publishes, which the topic's own schema bounds
+    // at both ends.
+    RangedProperty {
+        resource_type: crate::state::template::SNS_TOPIC,
+        property: &["MaximumMessageSize"],
+        minimum: Some(SNS_TOPIC_MIN_MAXIMUM_MESSAGE_SIZE),
+        maximum: Some(SNS_TOPIC_MAX_MAXIMUM_MESSAGE_SIZE),
     },
     // The file size an `AWS::S3Tables::Table`'s `Compaction` compacts the table towards,
     // nested one level down inside that structured property.
