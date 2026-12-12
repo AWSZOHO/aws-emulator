@@ -1461,6 +1461,11 @@ pub fn invalid_member_message(member: &str, value: &str) -> String {
 /// com-amazonaws-signer-wallabyservice.json")`), so an entry is two hex digests
 /// end to end — 128 characters for a pair of SHA-256 digests — and anything
 /// shorter identifies no certificate.
+///
+/// Inside the length the ROUTE's published contract declares for an entry
+/// ([`REVOCATION_CERTIFICATE_HASH_MIN_LENGTH`]), which is refused ahead of this
+/// band because a published constraint preempts every rule a handler takes: an
+/// entry outside that `@length` never reaches this band at either endpoint.
 pub const CERTIFICATE_HASH_MIN_LENGTH: usize = 128;
 
 /// The most characters a `certificateHashes` entry carries: a pair of SHA-512
@@ -2303,17 +2308,149 @@ pub fn stated_value(value: &str) -> String {
 /// Smithy member name the value arrived on, put through the framework's own path
 /// builder, so every member held to the class is named one way.
 pub fn platform_id_pattern_refusal(member: &str, value: &str) -> Option<String> {
+    let violation = platform_id_pattern_violation(member, value)?;
+    ::aws_smithy_schema_server::envelope(&[violation])
+}
+
+/// The violation a `platformId` outside the published character class earns, or
+/// `None` when it falls inside it — the clause of [`platform_id_pattern_refusal`]
+/// before it is put in an envelope, so one request's violations of SEVERAL
+/// published constraints are stated in the ONE envelope the boundary walk would
+/// have stated them in ([`omitted_published_constraint_refusal`]).
+fn platform_id_pattern_violation(
+    member: &str,
+    value: &str,
+) -> Option<::aws_smithy_schema_server::Violation> {
     if satisfies_platform_id_pattern(value) {
         return None;
     }
-    ::aws_smithy_schema_server::envelope(&[::aws_smithy_schema_server::Violation {
+    Some(::aws_smithy_schema_server::Violation {
         path: ::aws_smithy_schema_server::constraints::path::member(member),
         kind: ::aws_smithy_schema_server::ViolationKind::Pattern(
             REVOCATION_PLATFORM_ID_PATTERN.to_string(),
         ),
         value: Some(stated_value(value)),
         sensitive: false,
-    }])
+    })
+}
+
+/// The fewest characters a `certificateHashes` ENTRY carries under the published
+/// contract of `GET /revocations`, and the most.
+///
+/// Source: the `@length` the model of the signer DATA PLANE — which publishes the
+/// contract of that route — declares on the ELEMENT of its `CertificateHashes`
+/// (`smithy_query(query="closure",operation="GetRevocationStatus",\
+/// model_path="services/service-com-amazonaws-signerdata-signerdataplane/\
+/// smithy-model/com-amazonaws-signerdata-signerdataplane.json")` reads
+/// `member: {target: "CertificateHash", length: {min: 1, max: 2048}}`). This
+/// service serves that route while its own copy of the list targets a bare
+/// `String`, so the published bounds are stated here — once, because a refusal
+/// quotes the bound a value had to satisfy and
+/// [`certificate_hash_length_violations`] judges against the same ones.
+///
+/// Distinct from [`CERTIFICATE_HASH_MIN_LENGTH`] and
+/// [`CERTIFICATE_HASH_MAX_LENGTH`], which are the band an entry that IDENTIFIES a
+/// certificate falls in: this is the published constraint on the member, refused
+/// before any handler of the route runs, while that is this service's own rule
+/// about what an entry has to be, taken inside the handler.
+pub const REVOCATION_CERTIFICATE_HASH_MIN_LENGTH: i64 = 1;
+
+/// The most characters a `certificateHashes` ENTRY carries under that same
+/// published contract (see [`REVOCATION_CERTIFICATE_HASH_MIN_LENGTH`]).
+pub const REVOCATION_CERTIFICATE_HASH_MAX_LENGTH: i64 = 2048;
+
+/// The violations the entries of one `certificateHashes` earn against the length
+/// the route's published contract declares for an ENTRY, in the order the list
+/// carries them — empty when every entry falls inside it.
+///
+/// One violation per offending ENTRY, each at that element's own position, which
+/// is where the boundary walk reports a constraint declared on a list's element
+/// and how it numbers one: the member, the element's 1-based position, then the
+/// step into the collection (`<member>.<n>.member`), built through the framework's
+/// own path builder rather than spelled here. A `@length` on a string counts
+/// CHARACTERS, as that walk counts it, so a multi-byte entry is judged by the
+/// characters the caller sent; the floor is judged before the ceiling, which is
+/// the order the trait itself judges them in.
+///
+/// Bounded like the walk: at most [`::service_common::validation::MAX_VIOLATIONS`]
+/// clauses are collected however many entries a request carries, the walk over the
+/// entries stops once that many have been found, and each entry is quoted through
+/// the one ceiling this crate states for a request value a clause carries
+/// ([`stated_value`]) — so the refusal is never larger than the request that
+/// earned it and no request can size a response by itself.
+fn certificate_hash_length_violations(
+    member: &str,
+    hashes: &[String],
+) -> Vec<::aws_smithy_schema_server::Violation> {
+    hashes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, hash)| {
+            let characters = i64::try_from(hash.chars().count()).unwrap_or(i64::MAX);
+            let kind = if characters < REVOCATION_CERTIFICATE_HASH_MIN_LENGTH {
+                ::aws_smithy_schema_server::ViolationKind::MinLength(
+                    REVOCATION_CERTIFICATE_HASH_MIN_LENGTH,
+                )
+            } else if characters > REVOCATION_CERTIFICATE_HASH_MAX_LENGTH {
+                ::aws_smithy_schema_server::ViolationKind::MaxLength(
+                    REVOCATION_CERTIFICATE_HASH_MAX_LENGTH,
+                )
+            } else {
+                return None;
+            };
+            Some(::aws_smithy_schema_server::Violation {
+                path: ::aws_smithy_schema_server::constraints::path::join(&[
+                    ::aws_smithy_schema_server::constraints::path::member(member),
+                    ::aws_smithy_schema_server::constraints::path::element(index + 1),
+                ]),
+                kind,
+                value: Some(stated_value(hash)),
+                sensitive: false,
+            })
+        })
+        .take(::service_common::validation::MAX_VIOLATIONS)
+        .collect()
+}
+
+/// How a `GET /revocations` request is refused for the published constraints of
+/// that route this service's own copy of the model OMITS, or `None` when it
+/// satisfies them: the character class of `platformId`
+/// ([`REVOCATION_PLATFORM_ID_PATTERN`]) and the length of a `certificateHashes`
+/// ENTRY ([`REVOCATION_CERTIFICATE_HASH_MIN_LENGTH`]).
+///
+/// A constraint the ROUTE's published contract declares is refused by the
+/// framework's boundary walk before any handler of the route runs, so it preempts
+/// every rule a handler takes. The endpoint whose own copy of the model carries
+/// the constraint has that walk take it; this endpoint's copy carries neither of
+/// these two, so both are taken HERE, at that same point — before anything the
+/// handler decides — and one request is refused for the same member at either
+/// endpoint of the route.
+///
+/// Stated as ONE refusal: that walk reports every violation of a request in a
+/// single envelope, in the order the model declares the members (`platformId`
+/// ahead of `certificateHashes`), so a request that breaks both reads the same at
+/// either endpoint rather than naming only the first. The clauses and the envelope
+/// are the framework's own ([`::aws_smithy_schema_server::Violation::message`],
+/// [`::aws_smithy_schema_server::envelope`]) and the clause count is held to the
+/// ceiling that walk collects under, so a constraint this service has to check
+/// itself is worded exactly like one the model carries.
+pub fn omitted_published_constraint_refusal(
+    platform_id_member: &str,
+    platform_id: &str,
+    certificate_hashes_member: &str,
+    certificate_hashes: &[String],
+) -> Option<String> {
+    let mut violations = Vec::new();
+    violations.extend(platform_id_pattern_violation(
+        platform_id_member,
+        platform_id,
+    ));
+    violations.extend(certificate_hash_length_violations(
+        certificate_hashes_member,
+        certificate_hashes,
+    ));
+    violations.truncate(::service_common::validation::MAX_VIOLATIONS);
+    ::aws_smithy_schema_server::envelope(&violations)
 }
 
 /// Which `overrides.signingConfiguration` member an override refusal is about.

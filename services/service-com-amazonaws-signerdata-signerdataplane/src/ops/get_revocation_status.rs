@@ -21,11 +21,11 @@
 //! revoked. Each of them is judged here exactly as the control plane's endpoint judges
 //! it, and in the same order, so one request is answered one way at either endpoint of
 //! the route. Ahead of every one of them sit the constraints the route's published
-//! contract declares — this model's `@pattern` on `platformId` and `@length` on the two
-//! ARNs, plus the required query parameters — which the framework's boundary walk
-//! refuses before this handler runs: the control plane's endpoint takes the ones its own
-//! copy of the model omits at that same point, so they preempt the rules below at either
-//! endpoint.
+//! contract declares — this model's `@pattern` on `platformId`, `@length` on the two
+//! ARNs and `@length` on a `certificateHashes` ENTRY, plus the required query
+//! parameters — which the framework's boundary walk refuses before this handler runs:
+//! the control plane's endpoint takes the ones its own copy of the model omits at that
+//! same point, so they preempt the rules below at either endpoint.
 //!
 //! ## Shape of an operation
 //!
@@ -257,9 +257,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // required query parameters — is refused by the boundary walk before this
         // handler runs at all, so it preempts each of the rules below (see the note
         // above the records this read reports). The control plane's endpoint takes them
-        // at that same point — the published constraint its own copy of the model omits
-        // is taken at the top of its handler, where the boundary walk would have taken
-        // it — so a request that violates one of them beside a value a rule below judges
+        // at that same point — the TWO published constraints its own copy of the model
+        // omits, the `platformId` class and the length of an entry, are taken at the top
+        // of its handler, where the boundary walk would have taken them — so a request
+        // that violates one of them beside a value a rule below judges
         // is refused for the constraint at either endpoint, and one that miswrites two
         // values the rules below judge is refused for the first of them at either
         // endpoint.
@@ -354,7 +355,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused for asking.
         //
         // Every modelled constraint (the `platformId` pattern, the 20..2048 ARN
-        // lengths, the required query parameters) has already been refused with a 400
+        // lengths, the 1..2048 length of a `certificateHashes` entry, the required
+        // query parameters) has already been refused with a 400
         // before this handler runs, so reaching here means the input satisfies them,
         // and the rules above mean the `platformId` names a platform Signer publishes
         // and each identifier addresses a resource of the kind its member names.

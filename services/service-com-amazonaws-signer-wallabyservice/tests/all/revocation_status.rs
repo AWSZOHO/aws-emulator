@@ -1273,7 +1273,11 @@ async fn a_certificate_hash_that_identifies_no_certificate_is_refused() {
             hex_of_length(HASH_MAX_LENGTH * 4),
             true,
         ),
-        ("no characters at all", String::new(), true),
+        // An entry carrying no characters is NOT a row of this band: the length the
+        // route's published contract declares for an entry (1..2048) is refused
+        // before this band is reached at all, so such an entry earns that
+        // constraint's clause instead
+        // ([`a_certificate_hash_outside_the_published_entry_length_is_refused_for_that_constraint`]).
         // In-band lengths whose characters are not all hexadecimal — and the two
         // rows that ARE hexadecimal in the other case, which is admitted.
         ("a letter outside the hex alphabet", "g".repeat(192), true),
@@ -1334,6 +1338,333 @@ async fn a_certificate_hash_that_identifies_no_certificate_is_refused() {
         )
         .await;
         let Some(expected) = refusal else {
+            let reported = revoked_entities(&answer, case);
+            assert!(
+                reported.is_empty(),
+                "case {case:?}: nothing named is revoked, got {reported:?}"
+            );
+            continue;
+        };
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.code(),
+            "ValidationException",
+            "case {case:?}: expected the modelled code, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answer.message()
+        );
+    }
+}
+
+/// The length the route's published contract declares for ONE `certificateHashes`
+/// ENTRY, written out here rather than imported so the bytes a client reads are
+/// pinned independently of the service's own constants: the member of
+/// `CertificateHashes` targets `CertificateHash`, `@length(min: 1, max: 2048)`, in
+/// the model that publishes this route's contract
+/// (`smithy_query(query="closure",operation="GetRevocationStatus",
+/// model_path="services/service-com-amazonaws-signerdata-signerdataplane/\
+/// smithy-model/com-amazonaws-signerdata-signerdataplane.json")`).
+const PUBLISHED_ENTRY_MIN_LENGTH: usize = 1;
+
+/// The other end of that published length (see [`PUBLISHED_ENTRY_MIN_LENGTH`]).
+const PUBLISHED_ENTRY_MAX_LENGTH: usize = 2048;
+
+/// The requirement an entry shorter than the published floor failed, as the
+/// boundary validator states one.
+fn shorter_than_the_published_floor() -> String {
+    format!("Member must have length greater than or equal to {PUBLISHED_ENTRY_MIN_LENGTH}")
+}
+
+/// The requirement an entry longer than the published ceiling failed.
+fn longer_than_the_published_ceiling() -> String {
+    format!("Member must have length less than or equal to {PUBLISHED_ENTRY_MAX_LENGTH}")
+}
+
+/// The clause a published constraint on the ENTRY at `position` earns: the entry
+/// as the request carried it, the element's own path — the member, the 1-based
+/// position and the step into the collection — and the requirement it failed.
+fn entry_clause(position: usize, entry: &str, requirement: &str) -> String {
+    format!(
+        "Value '{entry}' at 'certificateHashes.{position}.member' failed to satisfy \
+         constraint: {requirement}"
+    )
+}
+
+/// The clause a `platformId` outside the published character class earns.
+fn platform_id_clause(value: &str) -> String {
+    format!(
+        "Value '{value}' at 'platformId' failed to satisfy constraint: Member must satisfy \
+         regular expression pattern: ^[a-zA-Z0-9_-]+$"
+    )
+}
+
+/// The envelope a refusal states its constraint clauses in.
+fn constraint_envelope(clauses: &[String]) -> String {
+    match clauses {
+        [only] => format!("1 validation error detected: {only}"),
+        several => format!(
+            "{} validation errors detected: {}",
+            several.len(),
+            several.join("; ")
+        ),
+    }
+}
+
+/// RULE: a constraint the ROUTE's published contract declares on a member is
+/// refused before any handler of that route runs — so it preempts every rule the
+/// handler takes — and the endpoint whose own copy of the model omits such a
+/// constraint takes it at that same point, in the clause and the envelope the
+/// boundary validator states: the value as sent, the member path (an element of a
+/// list at its own 1-based position) and the requirement it failed. The length the
+/// contract declares for a `certificateHashes` ENTRY is one of those constraints,
+/// and this service's copy of the list targets a bare `String`.
+///
+/// The rows span what the rule generalises over: the LENGTH of the entry (each
+/// published bound, one character inside it and one past it, and far past it),
+/// whether the characters are single- or multi-byte (the length counts
+/// CHARACTERS), WHERE in a batch the offending entry sits, HOW MANY entries offend
+/// at once, and which OTHER rule of the handler the constraint preempts — the
+/// timestamp (the first the handler takes), the identifier band and the batch cap
+/// (the last), the ARN shapes in between — beside the other published constraint
+/// this service's model omits, which is stated in the same envelope.
+#[tokio::test]
+async fn an_entry_outside_the_published_length_is_refused_for_that_constraint() {
+    let router = emulator();
+    let seeded = seed(&router, REGION, "Entry_Length_Profile", job_signing_platform(0)).await;
+    let well_formed = certificate_hash("child", "root");
+
+    let empty = String::new();
+    let shortest = hex_of_length(PUBLISHED_ENTRY_MIN_LENGTH);
+    let on_the_ceiling = hex_of_length(PUBLISHED_ENTRY_MAX_LENGTH);
+    let one_past_the_ceiling = hex_of_length(PUBLISHED_ENTRY_MAX_LENGTH + 1);
+    let far_past_the_ceiling = hex_of_length(3_000);
+    // The same two lengths in characters that take two bytes each, so a row that
+    // is inside the published length in CHARACTERS and past it in bytes is
+    // admitted, and one past it in characters is not. Non-ASCII goes onto the query
+    // string percent-encoded, as a client sends it, while a clause quotes the
+    // characters the request carried.
+    let wide_on_the_ceiling = "é".repeat(PUBLISHED_ENTRY_MAX_LENGTH);
+    let wide_on_the_ceiling_sent = "%C3%A9".repeat(PUBLISHED_ENTRY_MAX_LENGTH);
+    let wide_past_the_ceiling = "é".repeat(PUBLISHED_ENTRY_MAX_LENGTH + 1);
+    let wide_past_the_ceiling_sent = "%C3%A9".repeat(PUBLISHED_ENTRY_MAX_LENGTH + 1);
+
+    let present = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the present is after the epoch")
+            .as_secs(),
+    )
+    .expect("the present in seconds fits in i64");
+    let unpublished_class = "Not.A.Platform".to_string();
+    let not_an_arn = "a".repeat(68);
+
+    /// One row: the case, the timestamp, the `platformId`, the `jobArn`, the
+    /// entries the request carries, and the whole `message` the answer states —
+    /// `None` for a request the read answers.
+    type Row<'r> = (
+        String,
+        i64,
+        &'r String,
+        &'r String,
+        Vec<String>,
+        Option<String>,
+    );
+    let mut rows: Vec<Row<'_>> = vec![
+        (
+            "an entry with no characters at all".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![empty.clone()],
+            Some(constraint_envelope(&[entry_clause(
+                1,
+                &empty,
+                &shorter_than_the_published_floor(),
+            )])),
+        ),
+        (
+            "an entry exactly on the published floor".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![shortest.clone()],
+            // Inside the published length, so the handler's own rule about what an
+            // entry identifies is the one that decides it.
+            Some(hash_refusal(&shortest)),
+        ),
+        (
+            "an entry exactly on the published ceiling".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![on_the_ceiling.clone()],
+            Some(hash_refusal(&on_the_ceiling)),
+        ),
+        (
+            "an entry one character past the published ceiling".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![one_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[entry_clause(
+                1,
+                &one_past_the_ceiling,
+                &longer_than_the_published_ceiling(),
+            )])),
+        ),
+        (
+            "an entry far past the published ceiling".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[entry_clause(
+                1,
+                &far_past_the_ceiling,
+                &longer_than_the_published_ceiling(),
+            )])),
+        ),
+        (
+            "an entry of two-byte characters on the published ceiling".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![wide_on_the_ceiling_sent.clone()],
+            Some(hash_refusal(&wide_on_the_ceiling)),
+        ),
+        (
+            "an entry of two-byte characters past the published ceiling".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![wide_past_the_ceiling_sent.clone()],
+            Some(constraint_envelope(&[entry_clause(
+                1,
+                &wide_past_the_ceiling,
+                &longer_than_the_published_ceiling(),
+            )])),
+        ),
+        (
+            "a well-formed entry".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![well_formed.clone()],
+            None,
+        ),
+    ];
+
+    // The offending entry is found wherever in a batch it sits, reported at its own
+    // position.
+    for position in 0..3 {
+        let mut entries = vec![well_formed.clone(); 3];
+        entries[position] = far_past_the_ceiling.clone();
+        rows.push((
+            format!("a batch of 3 whose entry {position} is past the published ceiling"),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            entries,
+            Some(constraint_envelope(&[entry_clause(
+                position + 1,
+                &far_past_the_ceiling,
+                &longer_than_the_published_ceiling(),
+            )])),
+        ));
+    }
+    rows.extend([
+        (
+            "two entries outside the published length".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![empty.clone(), far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[
+                entry_clause(1, &empty, &shorter_than_the_published_floor()),
+                entry_clause(2, &far_past_the_ceiling, &longer_than_the_published_ceiling()),
+            ])),
+        ),
+        (
+            // The handler's first rule, which the published constraint preempts.
+            "an over-long entry beside a signatureTimestamp the present has not reached"
+                .to_string(),
+            present + 3_600,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[entry_clause(
+                1,
+                &far_past_the_ceiling,
+                &longer_than_the_published_ceiling(),
+            )])),
+        ),
+        (
+            // And the rule taken between them.
+            "an over-long entry beside a jobArn that is no Signer ARN".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &not_an_arn,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[entry_clause(
+                1,
+                &far_past_the_ceiling,
+                &longer_than_the_published_ceiling(),
+            )])),
+        ),
+        (
+            // The handler's last rule about the list itself: the batch cap.
+            "an over-long entry in a batch past the cap on entries".to_string(),
+            present - 60,
+            &seeded.platform_id,
+            &seeded.job_arn,
+            {
+                let mut entries = vec![well_formed.clone(); HASH_COUNT_CAP + 1];
+                entries[0] = far_past_the_ceiling.clone();
+                entries
+            },
+            Some(constraint_envelope(&[entry_clause(
+                1,
+                &far_past_the_ceiling,
+                &longer_than_the_published_ceiling(),
+            )])),
+        ),
+        (
+            // The other published constraint this service's own copy of the model
+            // omits: both are stated in the one envelope the boundary walk would
+            // have stated them in, in the order the model declares the members.
+            "an over-long entry beside a platformId outside the published class".to_string(),
+            present - 60,
+            &unpublished_class,
+            &seeded.job_arn,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[
+                platform_id_clause(&unpublished_class),
+                entry_clause(1, &far_past_the_ceiling, &longer_than_the_published_ceiling()),
+            ])),
+        ),
+    ]);
+
+    for (case, epoch_secs, platform_id, job_arn, entries, expected) in &rows {
+        let answer = get_revocation_status(
+            &router,
+            REGION,
+            DateTime::from_secs(*epoch_secs),
+            platform_id.as_str(),
+            &seeded.profile_version_arn,
+            job_arn.as_str(),
+            entries,
+        )
+        .await;
+        let Some(expected) = expected else {
             let reported = revoked_entities(&answer, case);
             assert!(
                 reported.is_empty(),

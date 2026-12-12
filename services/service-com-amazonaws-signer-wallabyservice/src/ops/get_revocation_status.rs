@@ -39,14 +39,16 @@
 //! that was null.
 //!
 //! A `platformId` outside the character class the route's published contract
-//! declares for it is refused for that constraint
-//! ([`crate::state::platform_id_pattern_refusal`]) before anything else this
-//! handler decides: a constraint the contract declares is refused by the
+//! declares for it, and a `certificateHashes` entry outside the length that
+//! contract declares for an ENTRY, are refused for those constraints
+//! ([`crate::state::omitted_published_constraint_refusal`]) before anything else
+//! this handler decides: a constraint the contract declares is refused by the
 //! framework's boundary walk before any handler of the route runs, and this
-//! service's own copy of the operation omits the trait, so the check is taken at
-//! that same point here — ahead of the rules below and ahead of the IAM
-//! decision, so the catalog only ever decides about ids that are platform ids
-//! and either endpoint of the route refuses one request for the same member.
+//! service's own copy of the operation declares neither of them, so both checks
+//! are taken at that same point here — ahead of the rules below and ahead of the
+//! IAM decision, so the catalog only ever decides about ids that are platform ids,
+//! the identifier band below only ever decides about entries the route takes, and
+//! either endpoint of the route refuses one request for the same member.
 //!
 //! Every other value this read cannot act on is refused for the VALUE it
 //! carried, named by the member that carried it
@@ -211,16 +213,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // published contract declares on a member is refused by the framework's
         // boundary walk, which runs before any handler of that route — so it
         // preempts every rule a handler takes, this operation's own rules and its
-        // IAM decision alike. The character class of `platformId` is such a
-        // constraint (`@pattern` on the data plane's copy of this operation,
-        // [`crate::state::REVOCATION_PLATFORM_ID_PATTERN`]) and this service's own
-        // copy of the model omits the trait, so the check the framework would have
-        // taken is taken here, at the same point in the order: a value outside the
-        // class is not a platform id at all, it names no platform, and one request
-        // is refused for the same member at either endpoint of the route.
-        if let Some(message) =
-            crate::state::platform_id_pattern_refusal(PLATFORM_ID_QUERY, &input.platform_id)
-        {
+        // IAM decision alike. Two of this route's constraints are ones this
+        // service's own copy of the operation declares NEITHER of — the character
+        // class of `platformId` (`@pattern` on the data plane's copy,
+        // [`crate::state::REVOCATION_PLATFORM_ID_PATTERN`]) and the length of a
+        // `certificateHashes` ENTRY (`@length` on the element of that copy's list,
+        // [`crate::state::REVOCATION_CERTIFICATE_HASH_MIN_LENGTH`]) — so the checks
+        // the framework would have taken are taken here, at the same point in the
+        // order and in the one envelope that walk would have stated them in: a
+        // value outside the class is not a platform id at all and names no
+        // platform, an entry outside that length is not an entry this route takes,
+        // and one request is refused for the same member at either endpoint of the
+        // route.
+        if let Some(message) = crate::state::omitted_published_constraint_refusal(
+            PLATFORM_ID_QUERY,
+            &input.platform_id,
+            CERTIFICATE_HASHES_QUERY,
+            &input.certificate_hashes,
+        ) {
             return Err(validation(message));
         }
 
@@ -255,9 +265,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `signatureTimestamp`, `platformId`, the two ARNs, then
         // `certificateHashes` — so a request that miswrites two of them is
         // refused for the first one the model declares. Ahead of all of them sit
-        // the constraints the route's published contract declares, taken at the
-        // top of this handler because the framework's boundary walk takes them
-        // before any handler runs.
+        // the constraints the route's published contract declares — the
+        // `platformId` character class, the length of a `certificateHashes` ENTRY,
+        // the two ARN lengths and the required query parameters — the ones this
+        // service's own copy of the model carries refused by the framework's
+        // boundary walk before this handler runs, and the two it omits taken at the
+        // top of this handler, where that walk would have taken them.
         //
         // `signatureTimestamp` names when the artifact WAS signed, so an instant
         // the service's present time has not reached names no signature that can
@@ -324,7 +337,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // `certificateHashes` last, as the model declares the member last. An
+        // `certificateHashes` last, as the model declares the member last, and
+        // only over entries the published length already admitted (above). An
         // entry IDENTIFIES a certificate — the subject certificate's TBS hash
         // followed by its parent CA's — so an entry that is not two hex digests
         // end to end identifies none, and the rule is applied to EVERY entry: a

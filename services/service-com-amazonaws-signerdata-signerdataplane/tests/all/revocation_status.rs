@@ -2441,6 +2441,237 @@ async fn the_platform_rule_takes_its_place_in_the_order_the_model_declares_the_m
     }
 }
 
+/// The length this model declares for ONE `certificateHashes` ENTRY — `CertificateHashes`'s
+/// member targets `CertificateHash`, `@length(min: 1, max: 2048)`
+/// (`smithy_query(query="closure", operation="GetRevocationStatus")`) — written out here so
+/// the bytes a client reads are pinned independently of the model.
+const ENTRY_MIN_LENGTH: usize = 1;
+
+/// The other end of that length (see [`ENTRY_MIN_LENGTH`]).
+const ENTRY_MAX_LENGTH: usize = 2048;
+
+/// The clause the published length on the ENTRY at `position` earns — the entry as the
+/// request carried it, the element's own path (the member, the element's 1-based position,
+/// then the step into the collection) and the requirement it failed.
+fn entry_length_clause(position: usize, entry: &str, requirement: &str) -> String {
+    format!(
+        "Value '{entry}' at 'certificateHashes.{position}.member' failed to satisfy \
+         constraint: {requirement}"
+    )
+}
+
+/// The envelope a refusal states its constraint clauses in.
+fn constraint_envelope(clauses: &[String]) -> String {
+    match clauses {
+        [only] => format!("1 validation error detected: {only}"),
+        several => format!(
+            "{} validation errors detected: {}",
+            several.len(),
+            several.join("; ")
+        ),
+    }
+}
+
+/// RULE: a constraint the ROUTE's published contract declares on a member is refused before
+/// any handler of the route runs, so it preempts every rule a handler takes — and both
+/// endpoints of the one route answer one request alike: the endpoint whose own copy of the
+/// model carries the constraint has the boundary walk take it, and the endpoint whose copy
+/// omits it takes it at that same point, in the same clause and envelope. The `@length(1,
+/// 2048)` this model declares on a `certificateHashes` ENTRY is such a constraint, and the
+/// control plane's copy of that list targets a bare `String`.
+///
+/// The rows span what the rule generalises over: the LENGTH of the entry (each published
+/// bound, one character inside it, one past it and far past it), WHERE in a batch the
+/// offending entry sits, HOW MANY entries offend at once, and which other rule of the route
+/// the constraint preempts — the `signatureTimestamp` rule, first in the model's member
+/// order, the identifier band, last, and the other published constraint the control plane's
+/// model omits, which is stated in the same envelope.
+#[tokio::test]
+async fn the_published_entry_length_is_refused_alike_at_both_endpoints() {
+    let emulator = Emulator::new();
+    let profile = profile_version_arn("entry-length");
+    let job = job_arn("entry-length");
+    let well_formed = certificate_hash("entry-length");
+
+    let empty = String::new();
+    let shortest = "a".repeat(ENTRY_MIN_LENGTH);
+    let on_the_ceiling = "a".repeat(ENTRY_MAX_LENGTH);
+    let one_past_the_ceiling = "a".repeat(ENTRY_MAX_LENGTH + 1);
+    let far_past_the_ceiling = "a".repeat(3_000);
+    let unpublished_class = "Not.A.Platform";
+
+    let too_short = format!("Member must have length greater than or equal to {ENTRY_MIN_LENGTH}");
+    let too_long = format!("Member must have length less than or equal to {ENTRY_MAX_LENGTH}");
+    // The identifier band this route holds an entry inside the published length to, taken by
+    // the handler at either endpoint.
+    let band_refusal = |entry: &str| {
+        format!("Certificate hash {entry} must be hexadecimal and between 128 and 256 bits long")
+    };
+
+    let present = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the present is after the epoch")
+        .as_secs();
+    let future = UNIX_EPOCH + Duration::from_secs(present + 3_600);
+
+    // (case, the signatureTimestamp, the platformId, the entries, the whole `message` of the
+    // refusal — or None for a request the route admits)
+    type Row<'r> = (
+        String,
+        SystemTime,
+        &'r str,
+        Vec<String>,
+        Option<String>,
+    );
+    let mut rows: Vec<Row<'_>> = vec![
+        (
+            "an entry with no characters at all".to_string(),
+            base_instant(),
+            PLATFORM,
+            vec![empty.clone()],
+            Some(constraint_envelope(&[entry_length_clause(
+                1, &empty, &too_short,
+            )])),
+        ),
+        (
+            "an entry exactly on the published floor".to_string(),
+            base_instant(),
+            PLATFORM,
+            vec![shortest.clone()],
+            // Inside the published length, so the route's own rule about what an entry
+            // identifies is the one that decides it — at either endpoint.
+            Some(band_refusal(&shortest)),
+        ),
+        (
+            "an entry exactly on the published ceiling".to_string(),
+            base_instant(),
+            PLATFORM,
+            vec![on_the_ceiling.clone()],
+            Some(band_refusal(&on_the_ceiling)),
+        ),
+        (
+            "an entry one character past the published ceiling".to_string(),
+            base_instant(),
+            PLATFORM,
+            vec![one_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[entry_length_clause(
+                1,
+                &one_past_the_ceiling,
+                &too_long,
+            )])),
+        ),
+        (
+            "an entry far past the published ceiling".to_string(),
+            base_instant(),
+            PLATFORM,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[entry_length_clause(
+                1,
+                &far_past_the_ceiling,
+                &too_long,
+            )])),
+        ),
+        (
+            "two entries outside the published length".to_string(),
+            base_instant(),
+            PLATFORM,
+            vec![empty.clone(), far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[
+                entry_length_clause(1, &empty, &too_short),
+                entry_length_clause(2, &far_past_the_ceiling, &too_long),
+            ])),
+        ),
+        (
+            "an over-long entry beside a signatureTimestamp the present has not reached"
+                .to_string(),
+            future,
+            PLATFORM,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[entry_length_clause(
+                1,
+                &far_past_the_ceiling,
+                &too_long,
+            )])),
+        ),
+        (
+            "an over-long entry beside a platformId outside the published class".to_string(),
+            base_instant(),
+            unpublished_class,
+            vec![far_past_the_ceiling.clone()],
+            Some(constraint_envelope(&[
+                format!(
+                    "Value '{unpublished_class}' at 'platformId' failed to satisfy constraint: \
+                     Member must satisfy regular expression pattern: ^[a-zA-Z0-9_-]+$"
+                ),
+                entry_length_clause(1, &far_past_the_ceiling, &too_long),
+            ])),
+        ),
+        (
+            "a well-formed entry".to_string(),
+            base_instant(),
+            PLATFORM,
+            vec![well_formed.clone()],
+            None,
+        ),
+    ];
+    // The offending entry is found wherever in a batch it sits, reported at its own position.
+    for position in 0..3 {
+        let mut entries = vec![well_formed.clone(); 3];
+        entries[position] = far_past_the_ceiling.clone();
+        rows.push((
+            format!("a batch of 3 whose entry {position} is past the published ceiling"),
+            base_instant(),
+            PLATFORM,
+            entries,
+            Some(constraint_envelope(&[entry_length_clause(
+                position + 1,
+                &far_past_the_ceiling,
+                &too_long,
+            )])),
+        ));
+    }
+
+    for (case, at, platform, entries, expected) in &rows {
+        let request = params(*at, platform, &profile, &job, entries);
+        let (status, body) = emulator.get(&request).await;
+        let (other_status, other_body) = emulator.get_at_control_plane(&request).await;
+
+        let Some(expected) = expected else {
+            assert_eq!(
+                revoked_entities(status, &body, case),
+                Vec::<String>::new(),
+                "case {case:?}: a request inside the published contract is answered, got {body}"
+            );
+            assert_eq!(
+                revoked_entities(other_status, &other_body, case),
+                Vec::<String>::new(),
+                "case {case:?}: both endpoints must answer one request alike, got \
+                 {other_status} with {other_body}"
+            );
+            continue;
+        };
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        let (code, message) = error_of(&body, case);
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            ("ValidationException", expected.as_str()),
+            "case {case:?}: expected the modelled code and {expected:?}, got {body}"
+        );
+
+        let (other_code, other_message) = error_of(&other_body, case);
+        assert_eq!(
+            (other_status, other_code.as_str(), other_message.as_str()),
+            (status, code.as_str(), message.as_str()),
+            "case {case:?}: both endpoints of the route must refuse one request alike, got \
+             {other_status} with {other_body}"
+        );
+    }
+}
+
 /// A certificate authority and the leaves it issues, as `rcgen` builds them — real
 /// X.509 material, built by something other than the code under test, so a certificate
 /// identifier the emulator resolves cannot be one this suite handed it.
