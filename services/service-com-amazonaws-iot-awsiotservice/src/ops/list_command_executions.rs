@@ -259,6 +259,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
 
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
+
+        // The store this lists holds the devices' JOB executions beside their command
+        // ones, and the materialisation below moves those too — a `TIMED_OUT` that is a
+        // terminal FAILURE of a job execution, so the job's retry and abort criteria
+        // fall due on it exactly as they do on a failure a device reports. They are
+        // settled here, before the execution store is taken (and with this service's own
+        // released), so the stores are taken in the documented order
+        // ([`crate::state::settle_due_job_timeouts`]) and this listing leaves no
+        // settlement for whichever call happens to come next.
+        crate::state::settle_due_job_timeouts(&*self.engine, now);
+
         let mut store = executions.lock();
 
         // A timer the command start or the device armed moves an execution to
