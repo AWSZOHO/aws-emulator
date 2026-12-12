@@ -6,16 +6,23 @@
 //!
 //! The rule under test: `UserContextData.IpAddress` is the threat-protection
 //! context a request carries about the user's device — "the source IP address of
-//! your user's device" (`UserContextDataType` in this service's model) — so a
-//! sign-in whose address lies inside the member's modelled bound (`StringType`,
-//! `@length` 0..131072) is SERVED, and the access token it hands back resolves
-//! the signing user through `GetUser`. Only a value past that maximum is refused,
-//! as the validation error naming the member and its limit; the refused value
-//! itself is not echoed, because `UserContextDataType` is `@sensitive`.
+//! your user's device" (`UserContextDataType` in this service's model) — and only
+//! an app client CONFIGURED to propagate it may send one: "when `true`, your
+//! application can include additional `UserContextData` in authentication
+//! requests… If you don't include this parameter, you can't send the source IP
+//! address to Amazon Cognito threat protection features"
+//! (`EnablePropagateAdditionalUserContextData`). So a sign-in through such a
+//! client carrying an address inside the member's modelled bound (`StringType`,
+//! `@length` 0..131072) is SERVED, and the access token it hands back resolves the
+//! signing user through `GetUser`; the same request through an app client that does
+//! not propagate it is refused with `InvalidParameterException`. A value past that
+//! maximum is refused as the validation error naming the member and its limit; no
+//! refusal echoes the value itself, because `UserContextDataType` is `@sensitive`.
 //!
 //! The rows differ along the length and form of the address: the empty string
-//! (the modelled minimum), an ordinary IPv4 address, an IPv6 address, a value at
-//! the modelled maximum, and one character past it.
+//! (the modelled minimum, which sends no address at all), an ordinary IPv4
+//! address, an IPv6 address, a value at the modelled maximum, and one character
+//! past it — each crossed with whether the app client propagates the address.
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
@@ -23,6 +30,10 @@ use smithy_server_runtime::MultiServiceRouter;
 use std::sync::Arc;
 
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
+
+// The `SECRET_HASH` a confidential app client requires of a request, read through the one
+// definition of that tag this test target holds.
+use super::confidential_client_sign_in::secret_hash;
 
 /// A request's SigV4 credential scope is what routes an administrative call to
 /// this service. The signature is never checked here: the suite turns request
@@ -45,6 +56,11 @@ const IP_ADDRESS_MAX_LENGTH: usize = 131_072;
 /// `@httpError` the error shape declares: the error class travels in the body's
 /// `__type`.
 const CLIENT_REFUSAL_STATUS: u16 = 400;
+
+/// The message a request carrying a source address its app client does not
+/// propagate is refused with — spelled out here rather than read off the crate, so
+/// the suite holds the service to the sentence Amazon Cognito answers.
+const NOT_PROPAGATED_MESSAGE: &str = "Cannot use IP Address passed into UserContextData";
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -111,10 +127,14 @@ fn error_message(payload: &Value) -> &str {
         .unwrap_or("<no message>")
 }
 
-/// A pool with one app client allowing the password sign-in, and one confirmed
-/// user holding [`GOOD_PASSWORD`].
+/// A pool with two app clients allowing the password sign-in — one that
+/// propagates additional user context data (which "you can only activate … in an
+/// app client that has a client secret", so it holds one) and one that does not —
+/// and one confirmed user holding [`GOOD_PASSWORD`].
 struct Fixture {
     client_id: String,
+    propagating_client_id: String,
+    propagating_client_secret: String,
 }
 
 async fn fixture(router: &MultiServiceRouter, name: &str) -> Fixture {
@@ -123,13 +143,26 @@ async fn fixture(router: &MultiServiceRouter, name: &str) -> Fixture {
         .as_str()
         .unwrap_or_else(|| panic!("a minted pool id: {created}"))
         .to_string();
+    let flows = json!(["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]);
     let client = ok(
         router,
         "CreateUserPoolClient",
         &json!({
             "UserPoolId": user_pool_id,
             "ClientName": "context-data-client",
-            "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+            "ExplicitAuthFlows": flows,
+        }),
+    )
+    .await;
+    let propagating = ok(
+        router,
+        "CreateUserPoolClient",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "ClientName": "context-data-propagating-client",
+            "ExplicitAuthFlows": flows,
+            "GenerateSecret": true,
+            "EnablePropagateAdditionalUserContextData": true,
         }),
     )
     .await;
@@ -155,19 +188,38 @@ async fn fixture(router: &MultiServiceRouter, name: &str) -> Fixture {
             .as_str()
             .unwrap_or_else(|| panic!("a minted client id: {client}"))
             .to_string(),
+        propagating_client_id: propagating["UserPoolClient"]["ClientId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a minted client id: {propagating}"))
+            .to_string(),
+        propagating_client_secret: propagating["UserPoolClient"]["ClientSecret"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a generated client secret: {propagating}"))
+            .to_string(),
     }
 }
 
-/// An `InitiateAuth` password sign-in of [`USERNAME`], carrying `address` in
-/// `UserContextData` when one is given.
-fn sign_in_request(client_id: &str, address: Option<&str>) -> Value {
+/// An `InitiateAuth` password sign-in of [`USERNAME`] through `client_id`,
+/// carrying `address` in `UserContextData` when one is given and the
+/// `SECRET_HASH` of `client_secret` when the app client holds one.
+fn sign_in_request(
+    client_id: &str,
+    client_secret: Option<&str>,
+    address: Option<&str>,
+) -> Value {
+    let mut parameters = Map::new();
+    parameters.insert("USERNAME".to_string(), json!(USERNAME));
+    parameters.insert("PASSWORD".to_string(), json!(GOOD_PASSWORD));
+    if let Some(secret) = client_secret {
+        parameters.insert(
+            "SECRET_HASH".to_string(),
+            json!(secret_hash(secret, USERNAME, client_id)),
+        );
+    }
     let mut body = Map::new();
     body.insert("ClientId".to_string(), json!(client_id));
     body.insert("AuthFlow".to_string(), json!("USER_PASSWORD_AUTH"));
-    body.insert(
-        "AuthParameters".to_string(),
-        json!({ "USERNAME": USERNAME, "PASSWORD": GOOD_PASSWORD }),
-    );
+    body.insert("AuthParameters".to_string(), Value::Object(parameters));
     if let Some(address) = address {
         body.insert(
             "UserContextData".to_string(),
@@ -178,17 +230,15 @@ fn sign_in_request(client_id: &str, address: Option<&str>) -> Value {
 }
 
 #[tokio::test]
-async fn a_sign_in_carrying_a_source_address_inside_its_bound_issues_tokens() {
+async fn a_propagating_client_signs_in_carrying_a_source_address_inside_its_bound() {
     let router = router();
     let fixture = fixture(&router, "context-data-pool").await;
+    let secret = fixture.propagating_client_secret.as_str();
     let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
 
     for (case, address) in [
         ("no user context data at all", None),
-        (
-            "the empty string, the modelled length minimum",
-            Some(""),
-        ),
+        ("the empty string, the modelled length minimum", Some("")),
         ("an ordinary IPv4 address", Some("192.0.2.44")),
         ("an IPv6 address", Some("2001:db8::1")),
         (
@@ -196,24 +246,23 @@ async fn a_sign_in_carrying_a_source_address_inside_its_bound_issues_tokens() {
             Some(at_maximum.as_str()),
         ),
     ] {
-        let (status, payload) =
-            call(&router, "InitiateAuth", &sign_in_request(&fixture.client_id, address)).await;
+        let (status, payload) = call(
+            &router,
+            "InitiateAuth",
+            &sign_in_request(&fixture.propagating_client_id, Some(secret), address),
+        )
+        .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: a sign-in carrying a source address inside its bound is served, \
-             got {status} with {payload}"
+            "case {case:?}: a sign-in through a propagating client carrying a source address \
+             inside its bound is served, got {status} with {payload}"
         );
         let access_token = payload["AuthenticationResult"]["AccessToken"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: the served sign-in issues tokens: {payload}"));
 
         // The token the sign-in handed back resolves the user it signed in.
-        let read = ok(
-            &router,
-            "GetUser",
-            &json!({ "AccessToken": access_token }),
-        )
-        .await;
+        let read = ok(&router, "GetUser", &json!({ "AccessToken": access_token })).await;
         assert_eq!(
             read["Username"],
             json!(USERNAME),
@@ -223,17 +272,81 @@ async fn a_sign_in_carrying_a_source_address_inside_its_bound_issues_tokens() {
 }
 
 #[tokio::test]
+async fn a_client_that_does_not_propagate_may_not_send_a_source_address() {
+    let router = router();
+    let fixture = fixture(&router, "context-data-plain-pool").await;
+    let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
+
+    // Sending NO address, and sending the empty string the member's `@length`
+    // admits, sends no source address at all: both are served.
+    for (case, address) in [
+        ("no user context data at all", None),
+        ("the empty string, the modelled length minimum", Some("")),
+    ] {
+        let (status, payload) = call(
+            &router,
+            "InitiateAuth",
+            &sign_in_request(&fixture.client_id, None, address),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a request that sends no source address is served whatever its app \
+             client is configured for, got {status} with {payload}"
+        );
+    }
+
+    // Every address it DOES send is refused, whatever its form or length.
+    for (case, address) in [
+        ("an ordinary IPv4 address", "192.0.2.44"),
+        ("an IPv6 address", "2001:db8::1"),
+        (
+            "a value at the modelled length maximum 131072",
+            at_maximum.as_str(),
+        ),
+    ] {
+        let (status, payload) = call(
+            &router,
+            "InitiateAuth",
+            &sign_in_request(&fixture.client_id, None, Some(address)),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (
+                CLIENT_REFUSAL_STATUS,
+                "InvalidParameterException",
+                NOT_PROPAGATED_MESSAGE
+            ),
+            "case {case:?}: an app client that does not propagate the source address may not \
+             send one, got {status} with {payload}"
+        );
+        assert!(
+            !error_message(&payload).contains(address),
+            "case {case:?}: the refusal echoes no sensitive value, got a message of {} \
+             characters",
+            error_message(&payload).chars().count()
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_source_address_past_its_maximum_is_refused_as_the_members_length_error() {
     let router = router();
     let fixture = fixture(&router, "context-data-bound-pool").await;
-    // One character past the modelled maximum: the only `IpAddress` a sign-in is
-    // refused for.
+    // One character past the modelled maximum, sent by the app client that is
+    // allowed to send an address at all: the member's own bound is what refuses
+    // it.
     let past_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH + 1);
 
     let (status, payload) = call(
         &router,
         "InitiateAuth",
-        &sign_in_request(&fixture.client_id, Some(past_maximum.as_str())),
+        &sign_in_request(
+            &fixture.propagating_client_id,
+            Some(fixture.propagating_client_secret.as_str()),
+            Some(past_maximum.as_str()),
+        ),
     )
     .await;
     assert_eq!(

@@ -262,10 +262,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // emits a per-operation struct for it, and this is the name that shape
         // carries in this crate.
         type EnvironmentDescription = CreateEnvironmentOutput;
+        let plane_authority = store.plane_authority().to_string();
         let environments = page
             .iter()
             .map(|environment| {
-                crate::state::environment_description!(EnvironmentDescription, environment)
+                crate::state::environment_description!(
+                    EnvironmentDescription,
+                    environment,
+                    &plane_authority
+                )
             })
             .collect();
 

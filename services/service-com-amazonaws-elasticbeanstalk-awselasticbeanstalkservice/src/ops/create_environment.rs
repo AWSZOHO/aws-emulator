@@ -737,7 +737,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
 
         let output = crate::state::environment_description!(
             CreateEnvironmentOutput,
-            &environment
+            &environment,
+            store.plane_authority()
         );
         let environment_id = environment.environment_id.clone();
         // The launch has STARTED here; the event for its completion is recorded

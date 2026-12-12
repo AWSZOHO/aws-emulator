@@ -738,11 +738,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 results.push(MetricDataResult {
                     id: Some(answer.id.clone()),
                     // "The human-readable label associated with the data"
-                    // (`MetricDataResult$Label`): a label is a property of the DATA a result
-                    // reports, so a result that reports a REFUSAL instead of data carries none —
-                    // nothing was served to label, and what the result says is read off
-                    // `StatusCode` and `Messages` instead ([`STATUS_FORBIDDEN`]).
-                    label: (status != STATUS_FORBIDDEN).then_some(series.label),
+                    // (`MetricDataResult$Label`): the label the query resolves —
+                    // the caller's own, the one the value carries, or the query's
+                    // `Id` for an expression ([`reported_series`]) — reported
+                    // whatever STATUS the result carries, because the label names
+                    // the query this result answers and a result that reports a
+                    // failure of that query still answers it. What went wrong is
+                    // read off `StatusCode` and `Messages` beside it.
+                    label: Some(series.label),
                     timestamps: Some(timestamps),
                     values: Some(values),
                     status_code: Some(status),

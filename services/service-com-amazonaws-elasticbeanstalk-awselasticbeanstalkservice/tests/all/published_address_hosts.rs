@@ -5,17 +5,14 @@
 //! RULE: every value this service publishes for a client to reach an environment —
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment")
 //! and the `EndpointURL` beside it ("the URL to the LoadBalancer", "the IP address
-//! of the instance") — is the NAME or the ADDRESS of the resource it names, as
-//! Amazon Web Services publishes it: the name the environment holds for the CNAME,
-//! in Elastic Beanstalk's own zone, and the host of the load balancer in front of
-//! the environment or the address of its instance for the `EndpointURL`. Never an
-//! address of this emulator's own with a port and a path on it, which no DNS name
-//! and no address literal can carry.
+//! of the instance") — is an address THIS EMULATOR answers for: the `host:port` the
+//! environment plane is served on, then the plane path naming what the member is
+//! about — the Region and the prefix whose name the environment holds for the
+//! `CNAME`, the environment's own `EnvironmentId` for the `EndpointURL`. Never a
+//! name in a zone Amazon Web Services serves, which a client here resolves nowhere.
 //!
-//! So every published value is RESOLVED to this emulator and stated exactly as the
-//! API reported it, and has to be answered for the environment that published it:
-//! WHERE the traffic is answered is the listener's question, not the published
-//! value's.
+//! So every published value is DIALLED exactly as the API reported it, and has to
+//! be answered for the environment that published it.
 //!
 //! `published_environment_name.rs` holds the published CNAME to its FORM — the
 //! prefix it names in its Region, over the prefix lengths and cases
@@ -34,7 +31,7 @@
 
 use crate::application_version_processing::zip_of;
 use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
-use crate::lifecycle::{assert_published_address, TEST_REGION};
+use crate::lifecycle::{assert_published_address, published_authority, TEST_REGION};
 use crate::published_environment_name::{dialled, ok_in};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -56,14 +53,10 @@ const LAUNCH_DOCUMENT: &[u8] = b"<!doctype html><title>launched</title><p>the la
 /// The zone a CNAME prefix forms its fully qualified DNS NAME in, as Elastic
 /// Beanstalk publishes it (`CheckDNSAvailability$FullyQualifiedCNAME`, "the fully
 /// qualified CNAME to reserve when CreateEnvironment is called with the provided
-/// prefix") — spelled out here rather than read off the crate, so the expectation
-/// holds the service to the published form.
+/// prefix") — spelled out here rather than read off the crate, because what this
+/// suite holds is that no published value sits in it: a client here resolves no
+/// such name.
 const PUBLISHED_CNAME_ZONE: &str = "elasticbeanstalk.com";
-
-/// The DNS label the load-balancing service's own names carry, as AWS publishes a
-/// load balancer's host (`<load balancer>.<region>.elb.<domain>`) — which is what
-/// a load-balanced environment's `EndpointURL` sits under.
-const LOAD_BALANCER_SEGMENT: &str = "elb";
 
 /// The status line this emulator answers a client at an address it serves for an
 /// environment running no application: the status a proxy answers for a request
@@ -120,32 +113,45 @@ fn rows() -> Vec<AddressRow> {
     ]
 }
 
-/// Hold one published value to this rule: the NAME or the ADDRESS of what it names,
-/// and nothing else.
+/// Hold one published value to this rule: an address this emulator answers for,
+/// addressing what the member it was published as is ABOUT, and nothing else.
 ///
-/// What is asserted is the value itself: the shared assertion spells out that it is
-/// a resolvable name or address of this service's, and this adds what the rule
-/// requires of each member — the CNAME sits in Elastic Beanstalk's own zone, and the
-/// `EndpointURL` is the load balancer's host under the load-balancing service's
-/// label or the address literal of an instance. Which environment each member
-/// addresses is `published_host_identities.rs`'s subject, not this one's.
+/// The shared assertion spells out that it is an address of this emulator's own
+/// plane; this adds what the rule requires of each member — the `CNAME` addresses
+/// the NAME a CNAME prefix carries, which whichever environment holds that prefix
+/// answers, and the `EndpointURL` addresses ONE environment, which no swap of the
+/// names moves — and that neither sits in a zone Amazon Web Services serves. Which
+/// environment each member addresses is `published_host_identities.rs`'s subject,
+/// not this one's.
 fn published_value(case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
-    let in_the_cname_zone = value.ends_with(&format!(".{PUBLISHED_CNAME_ZONE}"));
-    let of_the_load_balancing_service = value
-        .split('.')
-        .any(|label| label == LOAD_BALANCER_SEGMENT);
-    let an_address_literal = value.parse::<std::net::IpAddr>().is_ok();
+    assert!(
+        !value
+            .to_ascii_lowercase()
+            .contains(&format!(".{PUBLISHED_CNAME_ZONE}")),
+        "case {case:?}: the published {member} leads back to this emulator, so it names no host \
+         in {PUBLISHED_CNAME_ZONE}, got {value:?}"
+    );
+    let authority = published_authority(case, member, value);
+    let addressed = eb::state::addressed_environment_path(&value[authority.len()..]);
+    let addresses_a_name = matches!(
+        addressed,
+        Some((eb::state::AddressedEnvironment::Name { .. }, _))
+    );
+    let addresses_one_environment = matches!(
+        addressed,
+        Some((eb::state::AddressedEnvironment::OwnAddress { .. }, _))
+    );
     match member {
         "CNAME" => assert!(
-            in_the_cname_zone,
-            "case {case:?}: the published {member} is a name in Elastic Beanstalk's own zone, \
-             got {value:?}"
+            addresses_a_name,
+            "case {case:?}: the published {member} addresses the name a CNAME prefix carries, got \
+             {value:?}"
         ),
         _ => assert!(
-            of_the_load_balancing_service || an_address_literal,
-            "case {case:?}: the published {member} is the host of this environment's load \
-             balancer or the address of its instance, got {value:?}"
+            addresses_one_environment,
+            "case {case:?}: the published {member} addresses this environment itself, got \
+             {value:?}"
         ),
     }
 }
@@ -188,11 +194,11 @@ async fn given_bundle(emulator: &Emulator, case: &str, version_label: &str) {
     .await;
 }
 
-/// RULE: every value an environment publishes for a client to reach it is the name
-/// or the address of what it names — the name the environment holds in Elastic
-/// Beanstalk's own zone, the host of its load balancer or the address of its
-/// instance, with no port and no path — and this emulator answers a client that
-/// resolves it here and states it.
+/// RULE: every value an environment publishes for a client to reach it is an
+/// address this emulator answers for — the socket the environment plane is served
+/// on, then the plane path of the name the environment holds or of the environment
+/// itself — and a client dialling it exactly as published is served that
+/// environment.
 #[tokio::test]
 async fn every_published_value_is_an_address_this_emulator_answers_for() {
     let emulator = Emulator::with_object_storage();
@@ -277,16 +283,18 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             "case {case:?}: the launched environment holds that prefix, got body {}",
             checked.body
         );
-        let reported_name = format!(
-            "{}.{}.{}.{PUBLISHED_CNAME_ZONE}",
-            service_common::data_plane_addressing::dns_label(&prefix),
-            eb::state::published_name_label(&environment_id),
-            row.region
+        let published_for_prefix = format!(
+            "{}{}",
+            published_authority(case, "CNAME", &cname),
+            eb::state::environment_plane_path(
+                row.region,
+                &service_common::data_plane_addressing::dns_label(&prefix)
+            )
         );
         assert_eq!(
-            cname, reported_name,
-            "case {case:?}: the value a client resolves is the name that prefix forms in Elastic \
-             Beanstalk's zone, under this environment's own label"
+            cname, published_for_prefix,
+            "case {case:?}: the value a client dials is this emulator's own address for that \
+             prefix in this Region"
         );
 
         // A later read publishes values the rule holds for too: the rule is about

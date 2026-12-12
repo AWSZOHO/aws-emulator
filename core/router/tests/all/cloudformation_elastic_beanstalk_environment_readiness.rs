@@ -288,29 +288,23 @@ async fn a_stack_is_complete_only_once_its_environment_is_ready() {
              {environments}"
         );
 
-        // And it really holds its name: the published value is the DNS NAME the
-        // prefix the environment took forms in Elastic Beanstalk's own zone — that
-        // prefix as its FIRST label, under a label of the environment's own, then
-        // the Region and that zone — carrying no port and no path, and that prefix
-        // is taken for as long as the environment carries it. The prefix is the one
-        // the stack declared, or the environment's own name for a stack that
-        // declared none.
+        // And it really holds its name: the published value is the ADDRESS this
+        // emulator answers the traffic of the name the prefix the environment took
+        // forms at — the `host:port` the environment plane is served on, then the
+        // plane path naming the Region and that prefix — and that prefix is taken
+        // for as long as the environment carries it. The prefix is the one the
+        // stack declared, or the environment's own name for a stack that declared
+        // none.
         let cname = element(&environments, "CNAME");
         let prefix = row.cname_prefix.unwrap_or(environment.as_str());
-        // The prefix as the published name carries it: one label, lower-cased the
+        // The prefix as the published address carries it: one label, lower-cased the
         // way DNS compares a label (every prefix these rows declare is already a
         // label, so nothing else of it is folded here).
         let label = prefix.to_ascii_lowercase();
         assert!(
-            !cname.contains(':') && !cname.contains('/'),
-            "case {case:?}: the published CNAME is a DNS name, so it carries no port and no \
-             path, got {cname:?}"
-        );
-        assert_eq!(
-            cname.split('.').next(),
-            Some(label.as_str()),
-            "case {case:?}: the published CNAME carries the prefix the stack's environment took \
-             as its first label, got {cname:?}"
+            cname.ends_with(&eb::state::environment_plane_path(region, &label)),
+            "case {case:?}: the published CNAME is this emulator's own address for the prefix \
+             the stack's environment took, got {cname:?}"
         );
         assert_eq!(
             eb::state::environment_address_parts(&cname),

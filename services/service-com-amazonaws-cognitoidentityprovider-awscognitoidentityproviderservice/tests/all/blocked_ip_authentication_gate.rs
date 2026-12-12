@@ -13,9 +13,12 @@
 //! mode, the configuration level the ranges are stored at, and whether the
 //! request's address reaches threat protection at all, which for an
 //! app-client-facing call means an app client that propagates additional user
-//! context data. An address a request sends is CONTEXT and never a forbidden
-//! member: an app client that does not propagate it has its request served, the
-//! address simply reaching no evaluation.
+//! context data. An app client that does NOT propagate it may not send one: "if
+//! you don't include this parameter, you can't send the source IP address to
+//! Amazon Cognito threat protection features"
+//! (`EnablePropagateAdditionalUserContextData`), so a request carrying one under
+//! such a client is refused with `InvalidParameterException` rather than served
+//! with the address ignored.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! actual value.
@@ -475,6 +478,25 @@ enum Expected {
     Served,
     /// The pool prevented the attempt ([`BLOCKED_MESSAGE`]).
     Blocked,
+    /// The request carried a source address its app client is not configured to
+    /// propagate, which the service does not accept
+    /// ([`NOT_PROPAGATED_MESSAGE`]).
+    NotPropagated,
+}
+
+/// The message a request carrying a source address its app client does not
+/// propagate is refused with — spelled out here rather than read off the crate,
+/// so the suite holds the service to the sentence Amazon Cognito answers.
+const NOT_PROPAGATED_MESSAGE: &str = "Cannot use IP Address passed into UserContextData";
+
+/// Hold the answer `status`/`payload` to being that refusal.
+fn assert_not_propagated(case: &str, status: u16, payload: &Value) {
+    assert_eq!(
+        (status, error_code(payload), error_message(payload)),
+        (400, "InvalidParameterException", NOT_PROPAGATED_MESSAGE),
+        "case {case:?}: a source address an app client does not propagate is refused, got \
+         {status} with {payload}"
+    );
 }
 
 /// One propagation row: the app client the request is carried by, that client's
@@ -530,14 +552,14 @@ async fn an_app_client_facing_request_presents_its_address_only_when_the_client_
             client_id: &fixture.client_id,
             client_secret: None,
             address: Some("203.0.113.77"),
-            expected: Expected::Served,
+            expected: Expected::NotPropagated,
         },
         PropagationCase {
             case: "an app client that does not propagate it, sending a permitted address",
             client_id: &fixture.client_id,
             client_secret: None,
             address: Some("198.51.100.7"),
-            expected: Expected::Served,
+            expected: Expected::NotPropagated,
         },
         PropagationCase {
             case: "an app client that does not propagate it, sending none",
@@ -579,6 +601,7 @@ async fn an_app_client_facing_request_presents_its_address_only_when_the_client_
         match expected {
             Expected::Served => assert_block(case, false, status, &payload),
             Expected::Blocked => assert_block(case, true, status, &payload),
+            Expected::NotPropagated => assert_not_propagated(case, status, &payload),
         }
     }
 }
@@ -890,8 +913,8 @@ fn user_context_request(
 async fn a_source_address_inside_its_bound_changes_no_answer_an_operation_gives() {
     let router = router();
     // The address is threat-protection CONTEXT, so on a pool that carries no
-    // add-ons at all nothing evaluates it and what is under test is only that
-    // carrying it changes no answer.
+    // add-ons at all nothing evaluates it and what is under test is only whether
+    // carrying it changes the answer.
     let fixture = fixture(&router, "address-member-pool", None).await;
     let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
 
@@ -909,25 +932,27 @@ async fn a_source_address_inside_its_bound_changes_no_answer_an_operation_gives(
         "ConfirmForgotPassword",
         "ResendConfirmationCode",
     ] {
-        for (client_index, (client_case, client_id, client_secret)) in [
+        for (client_index, (client_case, client_id, client_secret, propagates)) in [
             (
                 "an app client that does not propagate user context data",
                 fixture.client_id.as_str(),
                 None,
+                false,
             ),
             (
                 "an app client that propagates user context data",
                 fixture.propagating_client_id.as_str(),
                 Some(fixture.propagating_client_secret.as_str()),
+                true,
             ),
         ]
         .into_iter()
         .enumerate()
         {
             // The same request WITHOUT any user context data, which is the
-            // answer every row of this operation has to match. A name a sign-up
-            // claims carries no whitespace, which `UsernameType`'s pattern
-            // excludes, so the nonce is built from indices.
+            // answer every row that SENDS no address has to match. A name a
+            // sign-up claims carries no whitespace, which `UsernameType`'s
+            // pattern excludes, so the nonce is built from indices.
             let (status, payload) = call(
                 &router,
                 operation,
@@ -966,12 +991,20 @@ async fn a_source_address_inside_its_bound_changes_no_answer_an_operation_gives(
                     ),
                 )
                 .await;
+                let case = format!("{operation:?} on {client_case:?} carrying {address_case:?}");
+                // An app client that does not propagate the address is not
+                // allowed to send one at all, so every row that SENDS one is
+                // refused with that sentence; the empty string the member's
+                // `@length` admits sends none.
+                if !propagates && !address.is_empty() {
+                    assert_not_propagated(&case, status, &payload);
+                    continue;
+                }
                 assert_eq!(
                     (status, error_code(&payload).to_string()),
                     baseline,
-                    "case {operation:?} on {client_case:?} carrying {address_case:?}: \
-                     a source address inside its bound changes no answer, expected \
-                     {baseline:?}, got {status} with {payload}"
+                    "case {case}: a source address inside its bound changes no answer, \
+                     expected {baseline:?}, got {status} with {payload}"
                 );
             }
         }

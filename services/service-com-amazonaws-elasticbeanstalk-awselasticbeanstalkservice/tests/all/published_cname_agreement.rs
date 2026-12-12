@@ -6,17 +6,17 @@
 //!
 //! RULE: `CheckDNSAvailability$FullyQualifiedCNAME` is "the fully qualified CNAME
 //! to reserve when CreateEnvironment is called with the provided prefix"
-//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the ONE bare name
-//! this service publishes for that prefix — and the environment that reserves the
-//! prefix publishes that same name under a label of its OWN as
-//! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment").
-//! One prefix in one Region is one reservation, so the two reads cannot disagree
-//! about WHICH prefix in WHICH Region they are about, nor about where that name's
-//! traffic goes: a client that reads the report, creates the environment and reads
-//! its description back is handed one prefix every time, the name that prefix forms
-//! is served for the environment holding it, and a client that reads the report
-//! after the environment has been TERMINATED and its prefix freed is told that same
-//! reserved value again.
+//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the ONE value this
+//! service publishes for that prefix — and the environment that reserves the
+//! prefix publishes that same value as `EnvironmentDescription$CNAME` ("the URL to
+//! the CNAME for this environment"), the address this emulator answers that name's
+//! traffic at. One prefix in one Region is one reservation, so the two reads cannot
+//! disagree about WHICH prefix in WHICH Region they are about, nor about where that
+//! name's traffic goes: a client that reads the report, creates the environment and
+//! reads its description back is handed one address every time, the DNS name that
+//! prefix forms is served for the environment holding it, and a client that reads
+//! the report after the environment has been TERMINATED and its prefix freed is
+//! told that same reserved value again.
 //!
 //! The table spans what the rule generalises over: a prefix a caller supplies and
 //! one the launch derives for itself, a prefix read back before the environment
@@ -142,13 +142,21 @@ async fn application(emulator: &Emulator, case: &str, region: &str) {
     );
 }
 
-/// The NAME the CNAME prefix `prefix` forms in `region` — the service's OWN
-/// composition of it ([`eb::state::fully_qualified_cname`]), held to the form a
-/// DNS name has ([`crate::lifecycle::assert_reserved_cname`]) before it is used:
-/// what a client may resolve to this emulator and address by `Host`.
+/// The DNS NAME the CNAME prefix `prefix` forms in `region` — the service's OWN
+/// composition of it ([`eb::state::fully_qualified_cname`]): the name a client may
+/// point at this emulator itself and then address by `Host`, which carries no port
+/// and no path because a name cannot. What the API REPORTS for that prefix is the
+/// ADDRESS this emulator answers that name's traffic at, which is a different value
+/// and the one the two reads are held to agreeing on.
 fn name_of(case: &str, region: &str, prefix: &str) -> String {
     let name = eb::state::fully_qualified_cname(region, prefix);
-    crate::lifecycle::assert_reserved_cname(case, &name, region, prefix);
+    let label = service_common::data_plane_addressing::dns_label(prefix);
+    assert_eq!(
+        name,
+        format!("{label}.{region}.{}", crate::lifecycle::CNAME_ZONE),
+        "case {case:?}: the name a prefix forms is that prefix, then this Region, then the \
+         service's own zone"
+    );
     name
 }
 
@@ -215,12 +223,18 @@ async fn one_prefix_names_one_cname_in_both_reads() {
             .reserved_prefix(&environment_id)
             .unwrap_or_else(|| panic!("case {:?}: expected the launch to reserve a prefix", row.case));
         let name = name_of(row.case, row.region, &prefix);
+        // And the ADDRESS this emulator publishes for that prefix, which is what
+        // both reads report.
+        let published = emulator.environment_address(
+            row.region,
+            &service_common::data_plane_addressing::dns_label(&prefix),
+        );
         assert_published_cname(row.case, &cname, row.region, &prefix);
         if let Some(before) = before.as_deref() {
             assert_eq!(
-                before, name,
-                "case {:?}: the value the prefix was reported to reserve is the name that prefix \
-                 forms in this Region",
+                before, published,
+                "case {:?}: the value the prefix was reported to reserve is the address this \
+                 emulator publishes for that prefix in this Region",
                 row.case
             );
             // And the two reads are about the one prefix in the one Region: the
@@ -281,7 +295,7 @@ async fn one_prefix_names_one_cname_in_both_reads() {
         );
         assert_eq!(
             named.as_deref(),
-            Some(name.as_str()),
+            Some(published.as_str()),
             "case {:?}: the freed prefix reserves the same value it did before",
             row.case
         );

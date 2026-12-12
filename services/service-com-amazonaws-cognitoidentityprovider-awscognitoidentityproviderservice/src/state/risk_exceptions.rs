@@ -37,6 +37,71 @@ pub enum PresentedAddress<'a> {
     Propagated(Option<&'a str>),
 }
 
+/// The message an app-client-facing request carrying a source address its app
+/// client is not configured to propagate is refused with.
+///
+/// "When `true`, your application can include additional `UserContextData` in
+/// authentication requests… If you don't include this parameter, you can't send
+/// the source IP address to Amazon Cognito threat protection features"
+/// (`EnablePropagateAdditionalUserContextData` in this service's model): sending
+/// one anyway is a request the service does not accept, so it is refused rather
+/// than served with the address ignored. Fixed text, naming the member the address
+/// arrived in and nothing of the value itself — `UserContextDataType` is
+/// `@sensitive`.
+pub const USER_CONTEXT_ADDRESS_NOT_PROPAGATED_MESSAGE: &str =
+    "Cannot use IP Address passed into UserContextData";
+
+impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
+    /// Why an app-client-facing request carrying `ip_address` in its
+    /// `UserContextData` under the app client `client_id` cannot be served —
+    /// [`USER_CONTEXT_ADDRESS_NOT_PROPAGATED_MESSAGE`], an
+    /// `InvalidParameterException` — and `None` where it can.
+    ///
+    /// ONE reading for every operation whose input models `UserContextData`, so
+    /// the whole app-client-facing half of this API judges a propagated address
+    /// the one way.
+    ///
+    /// A request that carries NO address, or the empty string the member's
+    /// `@length` admits, sends none and is served whatever the client is
+    /// configured for. An app client this store does not hold is not judged here
+    /// either: the operation's own lookup is what reports an id that names no app
+    /// client.
+    #[must_use]
+    pub fn propagated_address_refusal(
+        &self,
+        client_id: &str,
+        ip_address: Option<&str>,
+    ) -> Option<&'static str> {
+        ip_address.filter(|address| !address.is_empty())?;
+        let client = self.pool_of_client(client_id)?.clients.get(client_id)?;
+        (!client.enable_propagate_additional_user_context_data)
+            .then_some(USER_CONTEXT_ADDRESS_NOT_PROPAGATED_MESSAGE)
+    }
+}
+
+/// Why the app-client-facing request of the app client `client_id` carrying
+/// `ip_address` in its `UserContextData` cannot be served, read off the store in
+/// `engine` — and `None` where it can.
+///
+/// The seam every operation whose input models `UserContextData` asks this
+/// question through, so the whole app-client-facing half of this API refuses a
+/// non-propagated address with ONE sentence and no handler keeps a second reading
+/// of the rule
+/// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::propagated_address_refusal`]).
+///
+/// An engine holding no store of this service judges nothing: the operation's own
+/// store lookup is what reports that.
+#[must_use]
+pub fn user_context_address_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    client_id: &str,
+    ip_address: Option<&str>,
+) -> Option<&'static str> {
+    let state = service_state(engine)?;
+    let refusal = state.lock().propagated_address_refusal(client_id, ip_address);
+    refusal
+}
+
 impl UserPool {
     /// Whether this pool's threat protection blocks an authentication request
     /// that the app client `client_id` carries and that presents `presented`.
@@ -58,11 +123,11 @@ impl UserPool {
     /// * the request presents an address threat protection receives
     ///   ([`PresentedAddress`]) — a `UserContextData` address reaches this
     ///   evaluation only from an app client configured to propagate it, which is
-    ///   the ONLY thing that flag decides: the address is the context a request
-    ///   carries about the user's device, so an operation whose input models
-    ///   `UserContextData` serves a request carrying one whatever its app client
-    ///   is configured for, and the member's modelled `@length` is the only
-    ///   refusal an address earns;
+    ///   what that flag decides: a request carrying one under an app client that
+    ///   does not propagate it is not served at all
+    ///   ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::propagated_address_refusal`]),
+    ///   so every address that reaches this evaluation came from a client that
+    ///   propagates it;
     /// * a range of the configuration that applies to this app client
     ///   ([`UserPool::blocked_ip_ranges`]) covers that address.
     #[must_use]

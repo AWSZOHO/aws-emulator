@@ -185,8 +185,9 @@ const RSA_MODULUS_BYTES: usize = 2048 / 8;
 ///
 /// The CONTAINER: ONE `-----BEGIN CERTIFICATE-----` … `-----END CERTIFICATE-----` block whose
 /// every line — the two encapsulation boundaries and every base64 line between them — is
-/// terminated by a single LF, so a loader that splits the armour on `\n` is handed lines with
-/// nothing trailing them (RFC 7468 section 2).
+/// terminated by a CRLF, the ending API Gateway writes a generated client certificate's
+/// armour with (RFC 7468 section 2), so a loader that reads the member expects that pair and
+/// nothing else between its lines.
 ///
 /// The CERTIFICATE: base64 that decodes to a DER SEQUENCE spanning every decoded byte, parsing
 /// as an X.509 certificate signed under [`SHA256_WITH_RSA_ENCRYPTION`] over a
@@ -194,16 +195,17 @@ const RSA_MODULUS_BYTES: usize = 2048 / 8;
 /// against the service, so a client that validates the key family or size accepts it.
 fn assert_pem_certificate(pem: &str, case: &str) {
     assert!(
-        pem.starts_with(&format!("{PEM_BEGIN}\n")),
-        "case {case}: expected the PEM to open with {PEM_BEGIN:?} and an LF, got {pem:?}"
+        pem.starts_with(&format!("{PEM_BEGIN}\r\n")),
+        "case {case}: expected the PEM to open with {PEM_BEGIN:?} and a CRLF, got {pem:?}"
     );
     assert!(
-        pem.ends_with(&format!("{PEM_END}\n")),
-        "case {case}: expected the PEM to close with {PEM_END:?} and an LF, got {pem:?}"
+        pem.ends_with(&format!("{PEM_END}\r\n")),
+        "case {case}: expected the PEM to close with {PEM_END:?} and a CRLF, got {pem:?}"
     );
-    assert!(
-        !pem.contains('\r'),
-        "case {case}: expected every PEM line terminated by an LF and nothing else, got {pem:?}"
+    assert_eq!(
+        (pem.matches("\r\n").count(), pem.matches('\r').count()),
+        (pem.matches('\n').count(), pem.matches('\n').count()),
+        "case {case}: expected every PEM line terminated by a CRLF and nothing else, got {pem:?}"
     );
     assert_eq!(
         (pem.matches(PEM_BEGIN).count(), pem.matches(PEM_END).count()),
@@ -211,8 +213,8 @@ fn assert_pem_certificate(pem: &str, case: &str) {
         "case {case}: expected a single certificate block, got {pem:?}"
     );
     let body: Vec<&str> = pem
-        .trim_end_matches('\n')
-        .split('\n')
+        .trim_end_matches(['\r', '\n'])
+        .split("\r\n")
         .filter(|line| *line != PEM_BEGIN && *line != PEM_END)
         .collect();
     assert!(

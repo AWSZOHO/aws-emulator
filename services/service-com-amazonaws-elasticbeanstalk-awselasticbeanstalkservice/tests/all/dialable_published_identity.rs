@@ -40,7 +40,7 @@ use crate::lifecycle::{
     assert_published_address, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
     TEST_REGION,
 };
-use crate::published_environment_name::{dialled_request, plane_port};
+use crate::published_environment_name::{dialled_at, plane_port};
 use crate::running_application_process::{launched, published};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -186,7 +186,7 @@ async fn boot_at(emulator: &Emulator, case: &str, address: &str) -> String {
     let target = "/boot";
     let deadline = std::time::Instant::now() + ANSWER_DEADLINE;
     loop {
-        let answered = dialled_request(case, port, address, target).await;
+        let answered = dialled_at(case, port, address, target).await;
         let status: u16 = answered
             .split_whitespace()
             .nth(1)
@@ -240,8 +240,9 @@ async fn every_published_identity_is_dialled_as_published_and_answered() {
         let mut answered_by: Vec<(Member, String)> = Vec::new();
         for member in [Member::Cname, Member::Endpoint] {
             let address = published_address(&emulator, row.case, row.name, member).await;
-            // A name or an address of what it names, and nothing else: a value
-            // carrying a scheme, a port or a path could not be resolved at all.
+            // An address of this emulator's own, and nothing else: a client of
+            // this emulator resolves no name, so a value naming a host AWS serves
+            // could not be dialled at all.
             assert_published_address(row.case, member.member(), &address);
             let boot = boot_at(&emulator, row.case, &address).await;
             answered_by.push((member, boot));

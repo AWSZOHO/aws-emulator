@@ -232,6 +232,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A source address the request's app client is not configured to propagate
+        // is a request this service does not accept, whatever else the request
+        // carries ([`crate::state::user_context_address_refusal`]).
+        if let Some(message) = crate::state::user_context_address_refusal(
+            &*self.engine,
+            &input.client_id,
+            input
+                .user_context_data
+                .as_ref()
+                .and_then(|context| context.ip_address.as_deref()),
+        ) {
+            return Err(invalid_parameter(message.to_string()));
+        }
         // The recovery is served first and LOGGED after, because what the pool's threat
         // protection records about it is the outcome this call reached
         // ([`crate::state::auth_events`]).
