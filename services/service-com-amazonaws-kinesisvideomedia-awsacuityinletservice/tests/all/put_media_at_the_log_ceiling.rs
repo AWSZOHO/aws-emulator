@@ -21,8 +21,9 @@
 //! fragments, after everything held).
 //!
 //! The cursor half of the same write is pinned too: a continuation token a reader was
-//! already handed for a fragment the log STILL holds keeps naming that fragment across
-//! the eviction, whatever position the new fragment took.
+//! already handed resumes with the fragments the log still holds that the stream numbered
+//! after the chunk which carried it, across the eviction and whatever position the new
+//! fragment took.
 //!
 //! Every assertion goes over the wire through the router the production emulator mounts,
 //! reusing the container builders in [`crate::put_media_ingest`] and the payload reader in
@@ -416,7 +417,10 @@ async fn the_fragment_an_ingest_just_stored_survives_the_count_ceiling() {
         let served_before = delivered(case, read.body(), &chunks_before);
         let cursor_at = 5usize;
         let token = served_before[cursor_at].1.clone();
-        let resumes_at = served_before[cursor_at + 1].0.clone();
+        // The chunk that carried the cursor, hence the numbering its client has been handed:
+        // the read answered the whole log, so that client holds every fragment the stream
+        // numbered up to this one and none of the later ones.
+        let handed_with = served_before[cursor_at].0.clone();
 
         // The reconnecting session: one Cluster, whose instant this row places.
         let reconnect = Container::of(vec![cluster(row.timecode, 1, 0, 0x7E)]);
@@ -531,36 +535,53 @@ async fn the_fragment_an_ingest_just_stored_survives_the_count_ceiling() {
             error_code(&resumed),
             text(&resumed)
         );
+        // The cursor handed out before the eviction resumes with the chunks its client has
+        // not been handed: the fragments the log still holds that this stream numbered after
+        // the chunk which carried the cursor. A session is a contiguous run of the log to its
+        // end, so it starts at the LOWEST index of those — the arriving fragment's own, where
+        // that capture landed behind the cursor — and is answered in fragment-number order.
         let at = numbers
             .iter()
-            .position(|number| *number == resumes_at)
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: the log must still hold fragment {resumes_at}, got {} \
-                     fragment(s) from {:?} to {:?}",
-                    numbers.len(),
-                    numbers.first(),
-                    numbers.last()
-                )
-            });
-        // The run that cursor names, answered in fragment-number order: the fragment the
-        // cursor resumes at is the lowest-numbered of that run, since what the
-        // reconnecting session added carries the stream's newest number.
+            .position(|number| value_of(number) > value_of(&handed_with))
+            .unwrap_or(numbers.len());
         let run_numbers: Vec<String> = numbers[at..].to_vec();
+        let expected_resumed: Vec<String> = in_fragment_number_order(&run_numbers)
+            .iter()
+            .map(|offset| run_numbers[*offset].clone())
+            .collect();
         let answered_run: Vec<Vec<u8>> = in_fragment_number_order(&run_numbers)
             .iter()
             .map(|offset| chunks_after[at + *offset].clone())
             .collect();
-        let first_resumed = delivered(case, resumed.body(), &answered_run)
-            .first()
-            .map(|(number, _)| number.clone())
-            .unwrap_or_default();
-        assert_eq!(
-            first_resumed, resumes_at,
-            "case {case:?}: the cursor must still resume at fragment {resumes_at}, got \
-             {first_resumed:?}"
+        let resumed_numbers: Vec<String> = delivered(case, resumed.body(), &answered_run)
+            .into_iter()
+            .map(|(number, _)| number)
+            .collect();
+        assert!(
+            resumed_numbers == expected_resumed,
+            "case {case:?}: the cursor handed out with fragment {handed_with} must resume \
+             with {} fragment(s) starting {:?}, got {} starting {:?}",
+            expected_resumed.len(),
+            &expected_resumed[..expected_resumed.len().min(4)],
+            resumed_numbers.len(),
+            &resumed_numbers[..resumed_numbers.len().min(4)]
+        );
+        // And the fragment the reconnecting session added is media that client has not been
+        // handed, so it reaches it wherever the capture instant placed it in the log.
+        assert!(
+            resumed_numbers.contains(&stored),
+            "case {case:?}: the cursor handed out with fragment {handed_with} must hand over \
+             fragment {stored}, which arrived after it; it answered {} fragment(s) starting \
+             {:?}",
+            resumed_numbers.len(),
+            &resumed_numbers[..resumed_numbers.len().min(4)]
         );
     }
+}
+
+/// One fragment number as a value, for this suite's own comparison of the numbering.
+fn value_of(number: &str) -> u128 {
+    number.parse().unwrap_or(u128::MAX)
 }
 
 /// RULE: the same at the BYTES ceiling — the eviction makes room for the write that

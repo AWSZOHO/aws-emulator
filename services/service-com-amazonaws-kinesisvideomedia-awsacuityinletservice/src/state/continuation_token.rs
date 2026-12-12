@@ -51,10 +51,7 @@ const CONTINUATION_TOKEN_PREFIX: &str = "kvm";
 /// that needs the token a client would hold for a cursor minted at a stated instant asks for
 /// it here rather than writing the text itself.
 pub fn continuation_token_text(stream_id: u64, cursor_id: u64, minted_at: SystemTime) -> String {
-    format!(
-        "{CONTINUATION_TOKEN_PREFIX}-{stream_id}-{cursor_id}-{}",
-        token_millis(minted_at)
-    )
+    MintedCursor::minted_at(cursor_id, minted_at).text(stream_id)
 }
 
 /// What one token of a given log says about itself: which cursor of that log it names and
@@ -69,12 +66,45 @@ pub struct MintedCursor {
 }
 
 impl MintedCursor {
+    /// The cursor `cursor_id` of a log, handed out at `at`: what the token minted for it
+    /// states about itself, which is also what a log records for a cursor it holds
+    /// ([`super::MediaStream`] keeps this value rather than the text, because the text is
+    /// this value and the log's own id, [`Self::text`]).
+    #[must_use]
+    pub fn minted_at(cursor_id: u64, at: SystemTime) -> Self {
+        Self {
+            cursor_id,
+            minted_at_millis: token_millis(at),
+        }
+    }
+
+    /// The text a client holds for this cursor of the log `stream_id`: the one spelling of a
+    /// continuation token ([`continuation_token_text`]).
+    #[must_use]
+    pub fn text(&self, stream_id: u64) -> String {
+        format!(
+            "{CONTINUATION_TOKEN_PREFIX}-{stream_id}-{}-{}",
+            self.cursor_id, self.minted_at_millis
+        )
+    }
+
     /// Whether this token may still be presented at `now`: its window runs from the instant
     /// it was minted and is [`CONTINUATION_TOKEN_LIFETIME`] long, so the last instant it is
     /// live at is the one before that span has passed.
     pub fn is_live_at(&self, now: SystemTime) -> bool {
         let lifetime = u64::try_from(CONTINUATION_TOKEN_LIFETIME.as_millis()).unwrap_or(u64::MAX);
         token_millis(now) < self.minted_at_millis.saturating_add(lifetime)
+    }
+
+    /// This same cursor as it reads had it been minted `by` earlier.
+    #[must_use]
+    pub fn aged_by(&self, by: Duration) -> Self {
+        Self {
+            cursor_id: self.cursor_id,
+            minted_at_millis: self
+                .minted_at_millis
+                .saturating_sub(u64::try_from(by.as_millis()).unwrap_or(u64::MAX)),
+        }
     }
 
     /// The text this same cursor of the log `stream_id` would read as had it been minted `by`
@@ -84,12 +114,7 @@ impl MintedCursor {
     /// state a client that paused between two reads would have found is reached without
     /// pausing ([`super::ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::aged_continuation_cursor`]).
     pub fn minted_earlier(&self, stream_id: u64, by: Duration) -> String {
-        format!(
-            "{CONTINUATION_TOKEN_PREFIX}-{stream_id}-{}-{}",
-            self.cursor_id,
-            self.minted_at_millis
-                .saturating_sub(u64::try_from(by.as_millis()).unwrap_or(u64::MAX))
-        )
+        self.aged_by(by).text(stream_id)
     }
 }
 

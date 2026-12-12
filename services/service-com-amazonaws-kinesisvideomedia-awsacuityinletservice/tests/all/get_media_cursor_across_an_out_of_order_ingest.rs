@@ -4,20 +4,23 @@
 //!
 //! The rule under test, one level above any single call:
 //!
-//! > A continuation token names a position in ONE stream's fragment log — the first
-//! > fragment still to deliver — so the session a client resumes with it delivers exactly
-//! > the chunks that follow the chunk whose framing carried the token in the log, answered
-//! > in the order this operation documents for the stream it returns, by fragment number:
-//! > it repeats none the earlier session already delivered and skips none between
-//! > them (`GetMediaOutput$Payload`: "In the event your GetMedia call terminates, you can
-//! > use this continuation token in your next request to get the next chunk where the last
-//! > request terminated"). Every mutation of the log moves the token with it, because a
-//! > mutation of a position-indexed log renumbers the positions behind it: a fragment the
-//! > ingest plane takes in CAPTURE order lands inside the log — a reconnecting producer's
-//! > session legitimately names instants an earlier session already covered — and a
-//! > fragment the per-stream ceiling evicts leaves it, and a token that was not moved with
-//! > the fragments either one shifted would resume at a different chunk than the one it was
-//! > minted for.
+//! > A continuation token is a resumption cursor over ONE stream's fragment log, so it names
+//! > the LOWEST position in that log among the fragments the session it resumes has not been
+//! > handed: the read presenting it delivers every one of those fragments — answered in the
+//! > order this operation documents for the stream it returns, by fragment number — and
+//! > skips none of them, at the cost of repeating a chunk that sits between them in the log
+//! > (`GetMediaOutput$Payload`: "In the event your GetMedia call terminates, you can use this
+//! > continuation token in your next request to get the next chunk where the last request
+//! > terminated"). Every mutation of the log moves that cursor with it: a fragment the ingest
+//! > plane takes in CAPTURE order lands INSIDE the log — a reconnecting producer's session
+//! > legitimately names instants an earlier session already covered — and such a fragment is
+//! > media no session of that cursor chain has handed over, so the cursor resumes AT it
+//! > rather than past it; a fragment the per-stream ceiling evicts leaves the log, and the
+//! > cursors behind the gap it closed are renumbered with it. So the client that follows the
+//! > token channel — the only channel the model hands the token back through — is given every
+//! > chunk the stream numbered after the one it last read, exactly as the sibling
+//! > FRAGMENT_NUMBER cursor over that same numbering gives it
+//! > (`crate::get_media_fragment_number_cursor_across_an_out_of_order_ingest`).
 //!
 //! The rows span what the rule generalises over: how much media the log holds when the
 //! token is handed out (one chunk, three, five, a log at its per-stream ceiling), WHERE the
@@ -48,6 +51,27 @@ fn answered_in_number_order(numbers: &[String]) -> Vec<String> {
         .into_iter()
         .map(|at| numbers[at].clone())
         .collect()
+}
+
+/// One fragment number as a value, for the oracle's own comparison of the numbering.
+fn value_of(number: &str) -> u128 {
+    number.parse().unwrap_or(u128::MAX)
+}
+
+/// The chunks the session that resumes on the cursor handed out with fragment `own` must
+/// deliver, out of the fragment numbers `in_the_log` holds IN LOG ORDER.
+///
+/// The rule as the client holding that cursor sees it: a whole-log read handed it every
+/// fragment the stream had numbered up to `own` and none numbered later, so the fragments
+/// still to deliver are exactly the ones numbered after `own` — wherever the log holds them.
+/// A session is a contiguous run of the log to its end, so it starts at the LOWEST index of
+/// those fragments, leaving none of them behind, and is answered in fragment-number order.
+fn resumes_with(in_the_log: &[String], own: &str) -> Vec<String> {
+    let cursor = in_the_log
+        .iter()
+        .position(|number| value_of(number) > value_of(own))
+        .unwrap_or(in_the_log.len());
+    answered_in_number_order(&in_the_log[cursor..])
 }
 
 /// The epoch instant every capture instant in this suite is laid out from.
@@ -82,6 +106,15 @@ fn continuation(token: &str) -> serde_json::Value {
     serde_json::json!({
         "StartSelectorType": "CONTINUATION_TOKEN",
         "ContinuationToken": token,
+    })
+}
+
+/// `StartSelector` for the SIBLING resumption cursor of the same intent: start with the
+/// chunk after fragment `number`.
+fn after_fragment(number: &str) -> serde_json::Value {
+    serde_json::json!({
+        "StartSelectorType": "FRAGMENT_NUMBER",
+        "AfterFragmentNumber": number,
     })
 }
 
@@ -192,12 +225,13 @@ fn delivered_fragment_numbers(payload: &[u8]) -> Vec<String> {
     delivered
 }
 
-/// RULE: a continuation token keeps naming the fragment it was minted for when a
-/// reconnecting producer's session has a fragment taken into the log ahead of it, so the
-/// resumed session delivers exactly the chunks that follow the chunk which carried the
-/// token — repeating none of them and skipping none.
+/// RULE: a continuation token resumes with the fragments the session it names has not been
+/// handed, so a fragment a reconnecting producer's session had taken into the log BEHIND that
+/// cursor is still delivered — the token channel skips no media the stream numbered after the
+/// chunk that carried it, and answers exactly what the sibling FRAGMENT_NUMBER cursor of the
+/// same intent answers.
 #[tokio::test]
-async fn a_cursor_keeps_naming_its_fragment_across_an_out_of_order_ingest() {
+async fn a_cursor_resumes_with_every_fragment_an_out_of_order_ingest_added() {
     for (index, row) in rows().into_iter().enumerate() {
         let case = row.case;
         let harness = Harness::new();
@@ -214,7 +248,8 @@ async fn a_cursor_keeps_naming_its_fragment_across_an_out_of_order_ingest() {
             captured.push((number, *offset));
         }
 
-        // One read of the whole log: every chunk carries the token that resumes after it.
+        // One read of the whole log: every chunk carries the token that resumes after it, so
+        // the client holding that token has been handed every fragment numbered up to it.
         let first = harness.get_media(&addressing, earliest()).await;
         assert_eq!(
             status(&first),
@@ -280,17 +315,11 @@ async fn a_cursor_keeps_naming_its_fragment_across_an_out_of_order_ingest() {
              {expected_order:?}, got {answered:?}"
         );
 
-        // Every token the first read handed out still names its own fragment: the session it
-        // resumes delivers the chunks that follow that one IN THE LOG — the run a cursor
-        // names — and nothing else, answered in fragment-number order.
+        // Every token the first read handed out resumes with the chunks its client has not
+        // been handed: the fragments this stream numbered after the chunk that carried it,
+        // from the lowest index the log holds one of them at.
         for (own_number, token) in &cursors {
-            let resumes_after = in_the_log
-                .iter()
-                .position(|number| number == own_number)
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: the log must still hold fragment {own_number}")
-                });
-            let expected: Vec<String> = answered_in_number_order(&in_the_log[resumes_after + 1..]);
+            let expected = resumes_with(&in_the_log, own_number);
             let resumed = harness.get_media(&addressing, continuation(token)).await;
             assert_eq!(
                 status(&resumed),
@@ -304,7 +333,37 @@ async fn a_cursor_keeps_naming_its_fragment_across_an_out_of_order_ingest() {
             assert_eq!(
                 answered, expected,
                 "case {case:?}: the cursor handed out with fragment {own_number} must resume \
-                 with the fragments after it in the log ({expected:?}), got {answered:?}"
+                 with {expected:?} from the log {in_the_log:?}, got {answered:?}"
+            );
+            // The invariant the cursor exists for: no fragment the stream numbered after the
+            // chunk that carried the token is left out, wherever the log holds it.
+            for number in &in_the_log {
+                if value_of(number) > value_of(own_number) {
+                    assert!(
+                        answered.contains(number),
+                        "case {case:?}: resuming after fragment {own_number} skipped fragment \
+                         {number}, which this stream numbered later; it answered {answered:?}"
+                    );
+                }
+            }
+            // And the two resumption cursors of this one handler agree: the same intent
+            // expressed over the stream's numbering answers the same chunks.
+            let sibling = harness
+                .get_media(&addressing, after_fragment(own_number))
+                .await;
+            assert_eq!(
+                status(&sibling),
+                200,
+                "case {case:?}: reading after fragment {own_number} expected HTTP 200, \
+                 got {} ({})",
+                status(&sibling),
+                error_code(&sibling)
+            );
+            let by_number = delivered_fragment_numbers(sibling.body());
+            assert_eq!(
+                by_number, answered,
+                "case {case:?}: the token handed out with fragment {own_number} must answer \
+                 what AfterFragmentNumber={own_number} answers ({answered:?}), got {by_number:?}"
             );
             // And the media bytes delivered are those fragments' own, in that order: the
             // framing alone would not catch a chunk served under another's number.
@@ -325,9 +384,9 @@ async fn a_cursor_keeps_naming_its_fragment_across_an_out_of_order_ingest() {
 
 /// RULE (the same one, where the log is also EVICTING): a log at its per-stream ceiling
 /// drops a fragment to make room for the arriving one, and a cursor the reader already holds
-/// still resumes with the fragments the log holds after the chunk that carried it — the
-/// eviction renumbers the cursors behind the gap it closed, exactly as the capture-order
-/// insert renumbers the ones behind it.
+/// still resumes with every fragment the log holds that the stream numbered after the chunk
+/// which carried it — the eviction renumbers the cursors behind the gap it closed, and the
+/// capture-order insert hands the cursors it put a fragment behind that fragment.
 #[tokio::test]
 async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
     let ceiling = media::state::MAX_STORED_FRAGMENTS_PER_STREAM;
@@ -397,22 +456,15 @@ async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
         &order[..order.len().min(4)]
     );
 
-    // (which cursor, the fragment numbers the session it resumes must deliver)
-    let resumed_cases: Vec<(usize, Vec<String>)> = vec![
-        // The cursor handed out with the chunk the eviction took: the log closed up behind
-        // that fragment, so the cursor resumes with the fragment that followed it.
-        (0, (2..=ceiling).map(|n| n.to_string()).collect()),
-        // One in the middle of the log, and the last one — which resumes at the end of the
-        // log, where nothing is left to send: the fragment that arrived was captured before
-        // it, so it sits behind that cursor and not after it.
-        (
-            ceiling / 2,
-            (ceiling / 2 + 2..=ceiling).map(|n| n.to_string()).collect(),
-        ),
-        (ceiling - 1, Vec::new()),
-    ];
-
-    for (cursor_at, expected) in resumed_cases {
+    // Which cursor is resumed: the one handed out with the chunk the eviction took, one in
+    // the middle of the log, and the one handed out with the last chunk — which sat at the
+    // end of the log, where a session that delivered everything stops, until the arriving
+    // fragment landed behind it.
+    for cursor_at in [0, ceiling / 2, ceiling - 1] {
+        // The chunk that carried this cursor, hence the numbering its client had been
+        // handed: the first read answered the log in fragment-number order.
+        let own = (cursor_at + 1).to_string();
+        let expected = resumes_with(&order, &own);
         let token = cursors
             .get(cursor_at)
             .cloned()
@@ -428,10 +480,19 @@ async fn a_cursor_survives_an_out_of_order_ingest_at_the_log_ceiling() {
         let answered = delivered_fragment_numbers(resumed.body());
         assert!(
             answered == expected,
-            "case {case:?}: the cursor handed out with chunk {cursor_at} must resume with \
+            "case {case:?}: the cursor handed out with chunk {own} must resume with \
              {} fragment(s) starting {:?}, got {} starting {:?}",
             expected.len(),
             &expected[..expected.len().min(4)],
+            answered.len(),
+            &answered[..answered.len().min(4)]
+        );
+        // The invariant: the fragment the reconnecting session added is media no read of
+        // this cursor chain had handed over, so it reaches the client holding it.
+        assert!(
+            answered.contains(&arriving.to_string()),
+            "case {case:?}: the cursor handed out with chunk {own} must hand over fragment \
+             {arriving}, which arrived after it; it answered {} fragment(s) starting {:?}",
             answered.len(),
             &answered[..answered.len().min(4)]
         );

@@ -73,6 +73,23 @@ pub struct Fragment {
     pub chunk: Vec<u8>,
 }
 
+/// One continuation cursor a stream's media log has handed out.
+///
+/// The position is the log's own ([`MediaStream::dropped`] plus an index), so a mutation of
+/// the log moves it; what the token states is kept beside it rather than the token's text,
+/// because the text IS that value and the log's id ([`MintedCursor::text`]) — so a cursor
+/// costs two numbers and an id, and the text a client presents cannot drift from the cursor
+/// the log holds.
+#[derive(Debug, Clone, Copy)]
+struct HeldCursor {
+    /// The absolute position (see [`MediaStream::dropped`]) of the first fragment the cursor
+    /// resumes with.
+    position: u64,
+    /// What the token a client holds for this cursor says about itself: the cursor id this
+    /// log minted it under and the instant it was minted at.
+    minted: MintedCursor,
+}
+
 /// A stream's persisted media log.
 #[derive(Debug, Clone)]
 pub struct MediaStream {
@@ -121,23 +138,26 @@ pub struct MediaStream {
     /// drop off the oldest end raises this count by exactly as much as it lowers every
     /// held fragment's index, so a cursor keeps naming the fragment it was minted for.
     pub dropped: u64,
-    /// The continuation cursors this log has handed out, keyed by the absolute position
-    /// (see [`Self::dropped`]) of the first fragment the cursor resumes with and valued by
-    /// the text of the token that names it.
+    /// The continuation cursors this log has handed out, keyed by the cursor id the token
+    /// that names each one states ([`MintedCursor`]).
     ///
     /// Held WITH the media they index, because every mutation of [`Self::fragments`] moves
     /// them: a fragment INSERTED in capture order, and a fragment evicted from inside the
     /// log, both renumber the fragments behind them, as any mutation of a position-indexed
-    /// log does. Each of those renumbers these cursors too ([`Self::insert_fragment`],
-    /// [`Self::remove_fragment`]), so a token keeps naming the fragment it was minted for
-    /// and the session it resumes neither repeats a chunk it already delivered nor skips
-    /// one.
+    /// log does. Each of those moves these cursors too ([`Self::insert_fragment`],
+    /// [`Self::remove_fragment`]), so a cursor keeps naming the first fragment the session
+    /// it resumes has not been handed, and that session skips none of the media it still
+    /// has to deliver.
     ///
-    /// Keyed by position, so re-reading the same fragments answers the token already minted
-    /// there while that token's own window is still open ([`Self::cursor_at`]), and this log
-    /// holds at most one cursor per fragment it still holds plus the one that resumes at its
-    /// end — which is what bounds the cursors by the media they describe.
-    cursors: BTreeMap<u64, String>,
+    /// Keyed by the cursor id rather than by the position, because several cursors can name
+    /// ONE position: an insert behind two cursors leaves both resuming at the fragment it
+    /// stored, which is the first fragment neither of their sessions has been handed. What
+    /// each entry holds is the position and what the token says about itself, so the text a
+    /// client presents is this log's id and that value and is never stored twice. How many
+    /// entries one log holds is bounded by [`MAX_CURSORS_PER_STREAM_LOG`], enforced where
+    /// they grow ([`Self::cursor_at`]), and the id is minted upwards and never reused, so the
+    /// first entry is always the cursor handed out longest ago.
+    cursors: BTreeMap<u64, HeldCursor>,
     /// The last cursor id handed out over this log; the next one is one higher. It is the
     /// number a continuation token's text carries
     /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::record_continuation`]).
@@ -157,71 +177,67 @@ pub struct MediaStream {
 
 impl MediaStream {
     /// Store `fragment` at `index`, keeping every cursor already handed out naming the
-    /// fragment it was minted for.
+    /// first fragment the session it resumes has not been handed.
     ///
-    /// An insert renumbers the fragment at `index` and the ones behind it, as any insert
-    /// into a position-indexed log does, so the cursors past that point are renumbered with
-    /// them. A cursor sitting EXACTLY at `index` stays where it is: it names the first
-    /// fragment still to deliver, the fragment just stored is now that one, and the one the
-    /// cursor named follows it — so the session it resumes delivers both and repeats
-    /// neither. That is also what hands a newly produced fragment to a reader whose cursor
-    /// sits at the end of the log, where a session that delivered everything stops.
+    /// A cursor names the LOWEST index of the fragments its session still has to deliver
+    /// ([`crate::ops::get_media`] states that rule for every cursor this operation resolves),
+    /// and the fragment stored here has been handed to nobody. So a cursor sitting PAST
+    /// `index` — one the insert put a fragment BEHIND — resumes at `index` from now on: the
+    /// fragment just stored is the lowest index it has to deliver, and the session it resumes
+    /// delivers that fragment and the contiguous run after it, repeating the chunks in
+    /// between rather than skipping media no read of that cursor chain would ever hand over.
+    ///
+    /// A cursor at or before `index` already names a fragment at or behind the insert, so it
+    /// stays where it is. That is every cursor of a plain append — the ingest an in-order
+    /// producer makes, where the fragment lands at the end of the log, at the position where
+    /// a session that delivered everything stopped — so such a session is handed the new
+    /// fragment and repeats nothing.
     fn insert_fragment(&mut self, index: usize, fragment: Fragment) {
         self.fragments.insert(index, fragment);
-        self.renumber_cursors_past(index, |position| position.saturating_add(1));
+        let resumes_at = self.position_of(index);
+        self.move_cursors_past(index, move |_| resumes_at);
     }
 
-    /// Drop the fragment at `index`, together with the cursor that named it, and answer it.
+    /// Drop the fragment at `index`, together with the cursors that named it, and answer it.
     ///
-    /// The cursor AT that fragment goes with the media it named: the session it would have
-    /// resumed can no longer be served from where it stopped, which a live log still
+    /// Every cursor AT that fragment goes with the media it named: the session each would
+    /// have resumed can no longer be served from where it stopped, which a live log still
     /// recognises as a cursor of its own that has fallen behind what it holds
     /// ([`Self::minted_cursor_is_gone`]). Every cursor behind it keeps naming its own
     /// fragment — off the oldest end by the count [`Self::dropped`] absorbs, from inside
     /// the log by renumbering the cursors past the gap the removal closed.
     fn remove_fragment(&mut self, index: usize) -> Fragment {
         let gone = self.fragments.remove(index);
-        self.cursors.remove(&self.position_of(index));
+        let named = self.position_of(index);
+        self.cursors.retain(|_, held| held.position != named);
         if index == 0 {
             // The log's oldest end moved: every held fragment is one index closer to it,
             // which is exactly what this count absorbs, so no cursor is renumbered.
             self.dropped = self.dropped.saturating_add(1);
         } else {
-            self.renumber_cursors_past(index, |position| position.saturating_sub(1));
+            self.move_cursors_past(index, |position| position.saturating_sub(1));
         }
         gone
     }
 
-    /// Renumber with `moved` every cursor PAST the position `index` names — the cursors of
+    /// Move with `moved` every cursor PAST the position `index` names — the cursors of
     /// the fragments a mutation at `index` shifted, and only those: a cursor at or before
     /// that position names a fragment the mutation left where it was.
     ///
-    /// Two cursors never land on one position, because the mutation that moves them leaves
-    /// the position they move into free: an insert at `index` vacates the one after it, and a
-    /// removal there vacates `index` itself (the cursor that named the fragment which went is
-    /// forgotten with it).
-    fn renumber_cursors_past(&mut self, index: usize, moved: impl Fn(u64) -> u64) {
+    /// Cursors that land on one position are each KEPT: an insert hands every cursor it moved
+    /// the one fragment it stored, so more than one of them resumes there, and a cursor this
+    /// log stopped holding would be read as one whose fragment has gone
+    /// ([`Self::minted_cursor_is_gone`]) rather than as the live cursor its client holds. The
+    /// pass is in place over the cursors this log holds — bounded by
+    /// [`MAX_CURSORS_PER_STREAM_LOG`] — so a write costs one walk of them and rebuilds
+    /// nothing; a plain append, the ingest an in-order producer makes, moves none of them.
+    fn move_cursors_past(&mut self, index: usize, moved: impl Fn(u64) -> u64) {
         let pivot = self.position_of(index);
-        // Nothing this log handed out sits behind the mutation, which is every cursor of a
-        // plain append — the ingest an in-order producer makes.
-        if self
-            .cursors
-            .keys()
-            .next_back()
-            .is_none_or(|furthest| *furthest <= pivot)
-        {
-            return;
+        for held in self.cursors.values_mut() {
+            if held.position > pivot {
+                held.position = moved(held.position);
+            }
         }
-        self.cursors = std::mem::take(&mut self.cursors)
-            .into_iter()
-            .map(|(position, token)| {
-                if position > pivot {
-                    (moved(position), token)
-                } else {
-                    (position, token)
-                }
-            })
-            .collect();
     }
 
     /// The absolute position (see [`Self::dropped`]) the index `index` into this log names.
@@ -245,16 +261,47 @@ impl MediaStream {
     /// from minting a token that resumes nowhere.
     fn cursor_at(&mut self, index: usize, now: SystemTime) -> String {
         let position = self.position_of(index.min(self.fragments.len()));
-        if let Some(held) = self.cursors.get(&position) {
-            if minted_cursor(held, self.id).is_some_and(|cursor| cursor.is_live_at(now)) {
-                return held.clone();
+        // The newest cursor already naming this position whose window is still open: ids are
+        // minted upwards, so the walk back from the newest finds it first.
+        if let Some(held) = self
+            .cursors
+            .values()
+            .rev()
+            .find(|held| held.position == position && held.minted.is_live_at(now))
+        {
+            return held.minted.text(self.id);
+        }
+        let cursor_id = self.next_cursor_id;
+        self.next_cursor_id = cursor_id.saturating_add(1);
+        let minted = MintedCursor::minted_at(cursor_id, now);
+        // One more cursor, so the ceiling on them is enforced here — the one place their
+        // number grows.
+        self.make_room_for_a_cursor(now);
+        self.cursors.insert(cursor_id, HeldCursor { position, minted });
+        minted.text(self.id)
+    }
+
+    /// Make room for one more cursor on this log: while it holds as many as
+    /// [`MAX_CURSORS_PER_STREAM_LOG`] allows, forget the cursors whose own window has closed,
+    /// and then the one handed out longest ago.
+    ///
+    /// A cursor past its window resumes nothing — a read presenting it is refused from the
+    /// token's own text, before the cursor is placed on the log
+    /// ([`Self::minted_cursor_has_expired`]) — so forgetting one costs a client nothing.
+    /// Past that the cursor with the lowest id goes, which is the one handed out longest ago
+    /// and so the likeliest to belong to a session that is over; a client that does present
+    /// it is answered as it is for a cursor whose fragment has gone, the condition this
+    /// store's other ceilings already produce.
+    fn make_room_for_a_cursor(&mut self, now: SystemTime) {
+        if self.cursors.len() < MAX_CURSORS_PER_STREAM_LOG {
+            return;
+        }
+        self.cursors.retain(|_, held| held.minted.is_live_at(now));
+        while self.cursors.len() >= MAX_CURSORS_PER_STREAM_LOG {
+            if self.cursors.pop_first().is_none() {
+                return;
             }
         }
-        let minted = self.next_cursor_id;
-        self.next_cursor_id = minted.saturating_add(1);
-        let token = continuation_token_text(self.id, minted, now);
-        self.cursors.insert(position, token.clone());
-        token
     }
 
     /// The INDEX into this log the cursor `token` resumes at, or `None` when no cursor this
@@ -263,22 +310,31 @@ impl MediaStream {
     /// A cursor exactly at the end of the log is live — it is where the next fragment will
     /// land, so it resumes with an empty payload.
     fn cursor_index(&self, token: &str) -> Option<usize> {
-        let position = self
-            .cursors
-            .iter()
-            .find(|(_, held)| held.as_str() == token)
-            .map(|(position, _)| *position)?;
+        let position = self.held_cursor(token)?.position;
         let index = usize::try_from(position.saturating_sub(self.dropped)).unwrap_or(usize::MAX);
         (index <= self.fragments.len()).then_some(index)
     }
 
+    /// The cursor this log holds that `token` is the text of, or `None` when it holds none.
+    ///
+    /// The text has to be that cursor's OWN: a token naming a cursor id this log holds while
+    /// stating another mint instant is not the text that cursor was handed out as, so it names
+    /// no cursor here — which is what a token resolves by, since a cursor's record and its
+    /// text are the same value ([`MintedCursor`]).
+    fn held_cursor(&self, token: &str) -> Option<&HeldCursor> {
+        let cursor = self.minted_cursor_of_this_log(token)?;
+        self.cursors
+            .get(&cursor.cursor_id)
+            .filter(|held| held.minted == cursor)
+    }
+
     /// Whether `token` is a cursor THIS log handed out that it no longer holds — a cursor
-    /// whose fragment has gone ([`Self::remove_fragment`] is the one thing that forgets
-    /// one), as against text no cursor of this log was ever minted under, which names
-    /// nothing at all.
+    /// whose fragment has gone ([`Self::remove_fragment`] forgets a cursor with the media it
+    /// named) or one the ceiling on the cursors a log keeps has forgotten
+    /// ([`Self::make_room_for_a_cursor`]) — as against text no cursor of this log was ever
+    /// minted under, which names nothing at all.
     fn minted_cursor_is_gone(&self, token: &str) -> bool {
-        self.minted_cursor_of_this_log(token).is_some()
-            && !self.cursors.values().any(|held| held == token)
+        self.minted_cursor_of_this_log(token).is_some() && self.held_cursor(token).is_none()
     }
 
     /// Whether `token` is a cursor THIS log handed out whose window has closed by `now`: a
@@ -321,6 +377,23 @@ pub const MAX_STORED_FRAGMENTS_PER_STREAM: usize = 1024;
 /// per second"), which is also what bounds one read session and one ingest request — so
 /// a stream's whole retained log can still be read back in one session.
 pub const MAX_STORED_MEDIA_BYTES_PER_STREAM: usize = 25_000_000;
+
+/// The most continuation cursors one stream's media log holds at once.
+///
+/// A cursor is two numbers and an id rather than any media ([`HeldCursor`]), so this ceiling
+/// sits well above the positions a full log has, as the fragment-number marks' ceiling sits
+/// above the number of logs: one read of a full log hands out a cursor per position, a stream
+/// is read by as many clients at once as it answers sessions for
+/// ([`MAX_OPEN_READ_SESSIONS`]), and a cursor outlives the read that minted it for
+/// [`CONTINUATION_TOKEN_LIFETIME`] — so the cursors outstanding at one instant are a multiple
+/// of a log's positions rather than one per position. It is what bounds them at all, because
+/// a capture-order insert leaves several cursors resuming at ONE position
+/// ([`MediaStream::insert_fragment`]), so the positions a log has no longer bound them.
+///
+/// At the ceiling the cursors whose window has closed go first, then the one handed out
+/// longest ago ([`MediaStream::make_room_for_a_cursor`]).
+pub const MAX_CURSORS_PER_STREAM_LOG: usize =
+    MAX_OPEN_READ_SESSIONS * (MAX_STORED_FRAGMENTS_PER_STREAM + 1);
 
 /// The most stream media logs this store holds at once.
 ///
@@ -643,9 +716,9 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     ///
     /// The NUMBER comes from the log's own mark, which counts over the stream's whole
     /// lifetime, so one number never names two chunks of one stream however the fragment is
-    /// placed. The insert is the log's own, which renumbers the cursors the fragments behind
-    /// the write carry: an insert moves them, so a cursor that was not moved with them would
-    /// name a different fragment than the one it was minted for.
+    /// placed. The insert is the log's own, which moves the cursors the write put a fragment
+    /// behind: a cursor the insert left where it was would resume past a fragment the session
+    /// it names has not been handed ([`MediaStream::insert_fragment`]).
     ///
     /// Private, and resolving nothing: a log is not a stream, so the caller has already
     /// resolved the stream this media belongs to in the control-plane registry
@@ -901,10 +974,12 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// (`^[a-zA-Z0-9_\.\-]+$`, 1..128).
     ///
     /// `next_fragment_index` is an index into the log AS IT IS NOW. What the log records is
-    /// the absolute position that index names, and every mutation of the log renumbers the
-    /// cursors the fragments it moved carry ([`MediaStream::cursors`]), so the token keeps
-    /// naming the same fragment after an earlier-captured fragment is inserted ahead of it
-    /// and after older ones are dropped.
+    /// the absolute position that index names, and every mutation of the log moves the
+    /// cursors the fragments it shifted carry ([`MediaStream::cursors`]), so the token keeps
+    /// naming the first fragment the session it resumes has not been handed — after older
+    /// fragments are dropped, and after an earlier-captured fragment is taken into the log
+    /// behind it, which is a fragment that session still has to deliver
+    /// ([`MediaStream::insert_fragment`]).
     ///
     /// A stream this store holds no log for has no chunk to hand a token out with, so
     /// nothing is recorded for it and the text answered carries a cursor id no log mints:
@@ -964,14 +1039,11 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         by: Duration,
     ) -> Option<String> {
         let stream = self.streams.get_mut(stream_arn)?;
-        let position = *stream
-            .cursors
-            .iter()
-            .find(|(_, held)| held.as_str() == token)
-            .map(|(position, _)| position)?;
-        let aged = stream.minted_cursor_of_this_log(token)?.minted_earlier(stream.id, by);
-        stream.cursors.insert(position, aged.clone());
-        Some(aged)
+        let id = stream.id;
+        let cursor = stream.held_cursor(token)?.minted;
+        let aged = cursor.aged_by(by);
+        stream.cursors.get_mut(&cursor.cursor_id)?.minted = aged;
+        Some(aged.text(id))
     }
 
     /// The INDEX a previously minted token resumes at in the log of the stream
@@ -1347,4 +1419,130 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsKinesisvideomediaAwsacuityinletserviceState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The instant the cases below are built around: a fixed point on the epoch clock, so no
+    /// case depends on when it ran.
+    const NOW_MILLIS: u64 = 1_761_000_000_000;
+
+    fn at(millis: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_millis(millis)
+    }
+
+    /// A media log holding nothing, as [`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::log_mut`]
+    /// creates one.
+    fn empty_log() -> MediaStream {
+        MediaStream {
+            arn: "arn:aws:kinesisvideo:us-east-1:000000000000:stream/probe/1".to_string(),
+            name: "probe".to_string(),
+            content_type: DEFAULT_CONTENT_TYPE.to_string(),
+            fragments: Vec::new(),
+            next_fragment_number: 1,
+            id: 1,
+            dropped: 0,
+            cursors: BTreeMap::new(),
+            next_cursor_id: 1,
+            written_at: 1,
+        }
+    }
+
+    /// One fragment carrying no media: these cases are about the cursors a log keeps, not
+    /// about what it serves.
+    fn fragment(number: u64, captured_at: SystemTime) -> Fragment {
+        Fragment {
+            fragment_number: number.to_string(),
+            producer_timestamp: captured_at,
+            server_timestamp: captured_at,
+            chunk: Vec::new(),
+        }
+    }
+
+    /// RULE: what one log KEEPS of the cursors it has handed out is bounded by
+    /// [`MAX_CURSORS_PER_STREAM_LOG`], however many are minted and wherever a producer's
+    /// capture instants place its fragments — the positions of the log do not bound them,
+    /// because an insert leaves every cursor it moved resuming at the one fragment it stored.
+    /// At the ceiling the cursor handed out longest ago is what goes, and the newest keeps
+    /// resuming where it was minted.
+    #[test]
+    fn the_cursors_one_log_keeps_are_bounded_however_many_are_minted() {
+        let now = at(NOW_MILLIS);
+        let mut log = empty_log();
+        // Each round stores one fragment at the OLDEST end — the capture-order insert that
+        // leaves every cursor already handed out resuming at that fragment — and then hands
+        // one more cursor out at the end of the log, a position no cursor names any more. So
+        // every round mints a cursor while the log's own positions hold at most one.
+        let rounds = MAX_CURSORS_PER_STREAM_LOG + 64;
+        let mut handed: Vec<String> = Vec::with_capacity(rounds);
+        for round in 0..rounds {
+            log.insert_fragment(0, fragment(round as u64 + 1, now));
+            let end = log.fragments.len();
+            handed.push(log.cursor_at(end, now));
+            assert!(
+                log.cursors.len() <= MAX_CURSORS_PER_STREAM_LOG,
+                "round {round}: a log must keep at most {MAX_CURSORS_PER_STREAM_LOG} cursors, \
+                 got {}",
+                log.cursors.len()
+            );
+        }
+        let newest = handed.last().cloned().unwrap_or_default();
+        assert_eq!(
+            log.cursor_index(&newest),
+            Some(log.fragments.len()),
+            "case \"past the ceiling\": the cursor handed out last must still resume where it \
+             was minted, the end of the log"
+        );
+        let oldest = handed.first().cloned().unwrap_or_default();
+        assert!(
+            log.minted_cursor_is_gone(&oldest),
+            "case \"past the ceiling\": the cursor handed out longest ago must be forgotten, \
+             and read as a cursor of this log whose media it can no longer resume"
+        );
+    }
+
+    /// RULE: a cursor whose own window has closed is forgotten before a live one is, since a
+    /// read presenting it is refused from the token's own text and it resumes nothing.
+    #[test]
+    fn a_closed_window_cursor_goes_before_a_live_one() {
+        let mut log = empty_log();
+        // Every cursor but the last is handed out a whole window before the mint that finds
+        // the log at its ceiling, so each of them is past its own window by then.
+        let stale = at(NOW_MILLIS);
+        let now = stale + CONTINUATION_TOKEN_LIFETIME;
+        let mut handed: Vec<String> = Vec::new();
+        for round in 0..MAX_CURSORS_PER_STREAM_LOG {
+            log.insert_fragment(0, fragment(round as u64 + 1, stale));
+            let end = log.fragments.len();
+            handed.push(log.cursor_at(end, stale));
+        }
+        assert_eq!(
+            log.cursors.len(),
+            MAX_CURSORS_PER_STREAM_LOG,
+            "setup: the log must be at its cursor ceiling"
+        );
+        let end = log.fragments.len();
+        let live = log.cursor_at(end, now);
+        assert_eq!(
+            log.cursors.len(),
+            1,
+            "case \"a window closed\": every cursor past its window must go, got {} held",
+            log.cursors.len()
+        );
+        assert_eq!(
+            log.cursor_index(&live),
+            Some(end),
+            "case \"a window closed\": the cursor just handed out must resume at the end of \
+             the log"
+        );
+        for (round, token) in handed.iter().enumerate() {
+            assert!(
+                log.minted_cursor_is_gone(token),
+                "case \"a window closed\": the cursor of round {round} was past its window, so \
+                 the log must no longer hold it"
+            );
+        }
+    }
 }

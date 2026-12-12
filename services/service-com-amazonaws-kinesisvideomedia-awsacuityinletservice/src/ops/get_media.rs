@@ -51,8 +51,8 @@
 //! that — `NotAuthorizedException` (401), "The caller is not authorized to perform an
 //! operation on the given stream, or the token has expired" — before the cursor is placed on
 //! the stream, so an expired credential never resumes a session and is never answered as
-//! text this service cannot decode. A token inside its window resumes where it was minted,
-//! whatever the log's own cursors have done since.
+//! text this service cannot decode. A token inside its window resumes the read it was minted
+//! for, whatever the log's own cursors have done since.
 //!
 //! A session that STOPS on an error reports it where `GetMediaOutput$Payload` says such an
 //! error is reported — in the payload, as the `AWS_KINESISVIDEO_ERROR_CODE` /
@@ -1331,9 +1331,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     SessionStart::At(cursor_from_stamp(fragments, stamp, wanted))
                 }
                 // "CONTINUATION_TOKEN - Read using the specified continuation token":
-                // the cursor is whatever this service recorded when it minted the
-                // token, and a token it never minted (or one minted for another
-                // stream) names no chunk.
+                // the cursor is the one this service recorded when it minted the token,
+                // which the log keeps naming the first fragment the session it resumes
+                // has not been handed ([`crate::state::MediaStream::insert_fragment`]) —
+                // the same reading every cursor resolved here follows
+                // ([`cursor_delivering`]). A token it never minted (or one minted for
+                // another stream) names no chunk.
                 "CONTINUATION_TOKEN" => {
                     let token = selector.continuation_token.as_deref().unwrap_or_default();
                     // A token is a credential this service issued for a window of its own,
@@ -1482,8 +1485,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself, so such a session repeats nothing.
         //
         // The cursor is recorded on the stream's own log, which moves it with the fragments
-        // every later write shifts, so it keeps naming that fragment however the log is
-        // written to in between.
+        // every later write shifts and hands it the fragment a later write takes into the log
+        // BEHIND it, so the session it resumes still delivers media no read of that cursor
+        // chain would otherwise hand over
+        // ([`crate::state::MediaStream::insert_fragment`]).
         //
         // Walked once from the end of the run, so each chunk's resume position is the
         // running lowest offset of the chunks behind it in the delivered order.
