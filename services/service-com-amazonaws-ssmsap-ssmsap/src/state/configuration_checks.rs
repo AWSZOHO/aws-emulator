@@ -512,42 +512,55 @@ pub const ABAP_APPLICATION_TYPE: &str = "SAP_ABAP";
 
 /// The longest `RuleResultMetadata` value the model admits
 /// (`smithy_query(query="shape", shape="RuleResultMetadataValue")`: length 1..1000),
-/// which is what [`rule_metadata`] cuts a value to — a registration may name more
-/// databases, credentials or components than one metadata value can hold.
+/// which is the bound [`rule_metadata`] holds a value within — a registration may name
+/// more databases, credentials or components than one metadata value can hold.
 pub const MAX_RULE_RESULT_METADATA_VALUE_LENGTH: usize = 1000;
 
-/// `RuleResultMetadata` from the entries that have a value: the model constrains a
-/// metadata value to 1..1000 characters, so an entry whose value is empty is left out
-/// rather than written as an empty string, and a longer one is cut to the first
-/// [`MAX_RULE_RESULT_METADATA_VALUE_LENGTH`] CHARACTERS — the unit the constraint is
-/// declared in, so a multi-byte name is neither split nor counted twice.
+/// `RuleResultMetadata` from the entries that HAVE a value the model admits: the model
+/// constrains a metadata value to 1..1000 characters, so an entry only ever carries a
+/// value of at least one and at most [`MAX_RULE_RESULT_METADATA_VALUE_LENGTH`] CHARACTERS
+/// — the unit the constraint is declared in, so a multi-byte name is neither split nor
+/// counted twice — and an entry that has no such value is left out rather than reported
+/// with an empty one.
 ///
-/// A value that lists several names joined by [`METADATA_LIST_SEPARATOR`] is cut at an
-/// ELEMENT boundary, dropping the entry the bound would have halved, so every name a
-/// caller reads in it is a whole one.
+/// A value lists the names it reports joined by [`METADATA_LIST_SEPARATOR`], so the bound
+/// is applied at an ELEMENT boundary: the reported value is the longest run of WHOLE
+/// elements from the front of the value that fits, dropping the element the bound would
+/// have halved, so every name a caller reads in it is a whole one. A value NO whole
+/// element of which fits — one name longer than the bound, whatever separators that name
+/// itself contains — therefore contributes no entry at all, because neither a halved name
+/// nor the empty string is a value this map may carry.
 fn rule_metadata(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
     entries
         .iter()
-        .filter(|(_, value)| !value.is_empty())
-        .map(|(key, value)| {
-            let within_bound: String = value
-                .chars()
-                .take(MAX_RULE_RESULT_METADATA_VALUE_LENGTH)
-                .collect();
-            let whole_entries = if within_bound.chars().count() < value.chars().count() {
-                match within_bound.rfind(METADATA_LIST_SEPARATOR) {
-                    Some(last) => within_bound
-                        .get(..last)
-                        .unwrap_or(within_bound.as_str())
-                        .to_string(),
-                    None => within_bound,
-                }
-            } else {
-                within_bound
-            };
-            ((*key).to_string(), whole_entries)
+        .filter_map(|(key, value)| {
+            bounded_metadata_value(value).map(|bounded| ((*key).to_string(), bounded))
         })
         .collect()
+}
+
+/// The `RuleResultMetadataValue` the metadata value `value` is reported as, or `None`
+/// when it has none the model admits — the rule [`rule_metadata`] states.
+fn bounded_metadata_value(value: &str) -> Option<String> {
+    if value.chars().count() <= MAX_RULE_RESULT_METADATA_VALUE_LENGTH {
+        return (!value.is_empty()).then(|| value.to_string());
+    }
+    let mut kept = String::new();
+    let mut kept_length = 0;
+    for (position, element) in value.split(METADATA_LIST_SEPARATOR).enumerate() {
+        // Every element but the first costs the separator that joins it to the one before.
+        let separator = usize::from(position > 0);
+        let length = kept_length + separator + element.chars().count();
+        if length > MAX_RULE_RESULT_METADATA_VALUE_LENGTH {
+            break;
+        }
+        if separator == 1 {
+            kept.push(METADATA_LIST_SEPARATOR);
+        }
+        kept.push_str(element);
+        kept_length = length;
+    }
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// What joins the names a `RuleResultMetadata` value lists, and therefore the boundary
@@ -1125,4 +1138,178 @@ pub fn configuration_check_definitions() -> Vec<(String, ConfigurationCheckDefin
     // walk the catalogue in the same order, however the model happens to list it.
     definitions.sort_by(|(left, _), (right, _)| left.cmp(right));
     definitions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The longest `RuleResultMetadataValue` the model admits, which is also the shortest
+    /// one past the bound — see [`MAX_RULE_RESULT_METADATA_VALUE_LENGTH`].
+    const BOUND: usize = MAX_RULE_RESULT_METADATA_VALUE_LENGTH;
+
+    /// The longest `DatabaseName` an `ApplicationCredential` admits
+    /// (`smithy_query(query="shape", shape="ApplicationCredential")`: length 1..100), the
+    /// published bound the row naming more databases than one value holds is built on.
+    const MAX_DATABASE_NAME_LENGTH: usize = 100;
+
+    /// One row: a value a rule hands to [`rule_metadata`], and the `RuleResultMetadataValue`
+    /// the model admits for it — `None` when the entry carries no value and is left out.
+    struct MetadataCase {
+        label: &'static str,
+        value: String,
+        expected: Option<String>,
+    }
+
+    /// `character` repeated `count` times, the way the rows build a name of a given
+    /// CHARACTER length.
+    fn repeated(character: char, count: usize) -> String {
+        character.to_string().repeat(count)
+    }
+
+    /// `count` database names of the longest length a credential may name one by.
+    fn long_names(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|n| format!("TENANT{n:0>width$}", width = MAX_DATABASE_NAME_LENGTH - 6))
+            .collect()
+    }
+
+    /// The rows: they differ along what the rule generalises over — the length of the
+    /// value, how many names it lists, where the separators sit (including one at the
+    /// front), and whether a name is multi-byte.
+    fn metadata_cases() -> Vec<MetadataCase> {
+        let names = long_names(20);
+        // 101 characters per name after the first, so nine whole names is the longest run
+        // that fits: 9 * 100 + 8 = 908 characters, and a tenth would make 1009.
+        let whole_run = 9;
+        vec![
+            MetadataCase {
+                label: "no value at all",
+                value: String::new(),
+                expected: None,
+            },
+            MetadataCase {
+                label: "one short name",
+                value: "HDB".to_string(),
+                expected: Some("HDB".to_string()),
+            },
+            MetadataCase {
+                label: "a short list of names",
+                value: "HDB,TNT1,TNT2".to_string(),
+                expected: Some("HDB,TNT1,TNT2".to_string()),
+            },
+            MetadataCase {
+                label: "one name exactly at the bound",
+                value: repeated('a', BOUND),
+                expected: Some(repeated('a', BOUND)),
+            },
+            MetadataCase {
+                label: "one name one character past the bound",
+                value: repeated('a', BOUND + 1),
+                expected: None,
+            },
+            MetadataCase {
+                label: "one name past the bound whose only separator starts it",
+                value: format!(",{}", repeated('a', BOUND + 200)),
+                expected: None,
+            },
+            MetadataCase {
+                label: "a whole name followed by one past the bound",
+                value: format!("HDB,{}", repeated('a', BOUND)),
+                expected: Some("HDB".to_string()),
+            },
+            MetadataCase {
+                label: "an empty leading element kept with the whole name after it",
+                value: format!(",HDB,{}", repeated('a', BOUND)),
+                expected: Some(",HDB".to_string()),
+            },
+            MetadataCase {
+                label: "more whole names than one value holds",
+                value: names.join(","),
+                expected: Some(names[..whole_run].join(",")),
+            },
+            MetadataCase {
+                label: "multi-byte names are counted in characters, not bytes",
+                value: repeated('é', BOUND),
+                expected: Some(repeated('é', BOUND)),
+            },
+            MetadataCase {
+                label: "a multi-byte name one character past the bound",
+                value: repeated('é', BOUND + 1),
+                expected: None,
+            },
+            MetadataCase {
+                label: "a multi-byte list cut at an element boundary",
+                value: [repeated('ü', 500), repeated('ü', 500), repeated('ü', 500)].join(","),
+                expected: Some(repeated('ü', 500)),
+            },
+        ]
+    }
+
+    /// RULE: a reported metadata value is the longest run of WHOLE separator-joined
+    /// elements from the front of the value that fits the modelled 1..1000 CHARACTER
+    /// bound, and a value no whole element of which fits is reported as no entry at all
+    /// rather than as an empty or a halved one.
+    #[test]
+    fn a_metadata_value_keeps_whole_elements_within_the_modelled_bound() {
+        for case in metadata_cases() {
+            let MetadataCase {
+                label,
+                value,
+                expected,
+            } = case;
+            let reported = bounded_metadata_value(&value);
+            assert_eq!(
+                reported, expected,
+                "case {label:?}: expected {expected:?}, got {reported:?}"
+            );
+            if let Some(reported) = reported {
+                let length = reported.chars().count();
+                assert!(
+                    (1..=BOUND).contains(&length),
+                    "case {label:?}: a reported value is within the modelled length, got \
+                     {length} characters"
+                );
+                let whole = reported == value
+                    || value
+                        .strip_prefix(reported.as_str())
+                        .is_some_and(|rest| rest.starts_with(METADATA_LIST_SEPARATOR));
+                assert!(
+                    whole,
+                    "case {label:?}: a reported value lists whole elements of {value:?}, got \
+                     {reported:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the map an entry list yields carries exactly the entries that have a value
+    /// the model admits — one whose value has none is left out, never written empty.
+    #[test]
+    fn an_entry_with_no_admissible_value_is_left_out_of_the_map() {
+        let unreportable = format!(",{}", repeated('a', BOUND + 200));
+        let names = long_names(2);
+        let metadata = rule_metadata(&[
+            ("DatabaseCount", "1"),
+            ("DatabaseNames", &unreportable),
+            ("SystemDatabases", &names.join(",")),
+            ("ComponentId", ""),
+        ]);
+        assert_eq!(
+            metadata.keys().cloned().collect::<Vec<String>>(),
+            vec![
+                "DatabaseCount".to_string(),
+                "SystemDatabases".to_string()
+            ],
+            "expected only the entries with an admissible value, got {metadata:?}"
+        );
+        for (key, value) in &metadata {
+            let length = value.chars().count();
+            assert!(
+                (1..=BOUND).contains(&length),
+                "entry {key:?}: a reported value is within the modelled length, got {length} \
+                 characters"
+            );
+        }
+    }
 }
