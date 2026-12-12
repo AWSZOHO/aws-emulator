@@ -3,8 +3,9 @@
 //! @op DescribeKeywords
 //!
 //! IMPLEMENTED: reports the keyword configurations the origination identity the request
-//! names holds ([`crate::state::PhoneNumberRecord::keywords`]), narrowed by `Keywords` and
-//! `Filters` and paged over the record's stable key order. A pure read: it writes nothing.
+//! names holds — a stored phone number ([`crate::state::PhoneNumberRecord::keywords`]) or a
+//! pool ([`crate::state::PoolRecord::keywords`]) — narrowed by `Keywords` and `Filters` and
+//! paged over the record's stable key order. A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -187,9 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Keywords are reported for ONE origination identity, which must name a resource
         // this account holds: `OriginationIdentity` is a `PhoneOrPoolIdOrArn`, and the
-        // identities this slice of the service holds are leased phone numbers, which an
-        // identity names by id, by ARN or by the number itself.
-        let Some(owner) = state.find_phone_number(&input.origination_identity) else {
+        // identities this slice of the service holds are leased phone numbers and the pools
+        // they belong to, each of which an identity names by id or by ARN — a number also by
+        // the number itself.
+        let Some(identity) = state.find_origination_identity(&input.origination_identity) else {
             let named = crate::state::origination_identity_resource(&input.origination_identity);
             return Err(DescribeKeywordsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -199,6 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )),
                     resource_type: Some(named.resource_type),
                     resource_id: Some(named.resource_id),
+                },
+            )
+            .into());
+        };
+        let Some(held) = state.keywords_of(&identity) else {
+            return Err(DescribeKeywordsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "the keywords of origination identity {} are unreadable",
+                        identity.id
+                    )),
+                    request_id: None,
                 },
             )
             .into());
@@ -213,8 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(ref named) if !named.is_empty() => {
                 let mut records = Vec::with_capacity(named.len());
                 for keyword in named {
-                    let Some(record) = owner.keywords.get(&crate::state::keyword_key(keyword))
-                    else {
+                    let Some(record) = held.get(&crate::state::keyword_key(keyword)) else {
                         return Err(DescribeKeywordsErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
                                 message: Some(crate::state::resource_not_found_message(
@@ -230,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 records
             }
-            _ => owner.keywords.values().collect(),
+            _ => held.values().collect(),
         };
 
         // Every filter must match (AND); within one filter any value matches (OR).
@@ -271,7 +284,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `MaxResults` caps one page; absent, the whole remainder is returned.
         let end = crate::state::page_end(start, input.max_results, matching.len());
-        let page: Vec<KeywordInformation> = matching[start..end]
+        let page: Vec<KeywordInformation> = matching
+            .get(start..end)
+            .unwrap_or_default()
             .iter()
             .copied()
             .map(keyword_information)
@@ -280,8 +295,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
 
         Ok(DescribeKeywordsOutput {
-            origination_identity_arn: Some(owner.arn.clone()),
-            origination_identity: Some(owner.id.clone()),
+            origination_identity_arn: Some(identity.arn.clone()),
+            origination_identity: Some(identity.id.clone()),
             // `KeywordInformationList` carries no minimum, so an identity holding no
             // keyword at all is reported as an empty list rather than an absent one.
             keywords: Some(page),

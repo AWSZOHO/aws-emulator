@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeletePool
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeletePool`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeletePool::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: closes the pool the request names
+//! ([`crate::state::ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::close_pool`]),
+//! disassociating every origination identity that was in it, and answers the record as it
+//! read while it still existed — so a later read of the pool is a not-found and a later read
+//! of the numbers reports them standalone again.
+//!
+//! "If the pool status isn't active or if deletion protection is enabled, an error is
+//! returned": a pool under deletion protection is refused with the modelled conflict, and
+//! nothing is written. The status is NOT a gate here: the window in which a fresh pool is
+//! still coming up is this emulator's own span
+//! ([`crate::state::POOL_CREATION_SPAN`]), so refusing a delete inside it would refuse a
+//! delete the real service serves.
 //!
 //! ## Shape of an operation
 //!
@@ -110,6 +114,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `ConflictExceptionReason` a delete of a pool whose deletion protection is on carries.
+const DELETION_PROTECTION_REASON: &str = "DELETION_PROTECTION_ENABLED";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -183,18 +190,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeletePool` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeletePoolErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeletePool"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(DeletePoolErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the origination-identity store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // A pool reaches `ACTIVE` without anybody asking, and the delete turns on that
+        // status, so the transition the clock already owes is materialised first.
+        state.settle_pool_creations(::std::time::SystemTime::now());
+
+        // `PoolId` is a `PoolIdOrArn`, so the pool is found by either form — and it must name
+        // a pool this account holds.
+        let Some(pool) = state.find_pool(&input.pool_id).cloned() else {
+            let named = crate::state::origination_identity_resource(&input.pool_id);
+            return Err(DeletePoolErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        &named.resource_type,
+                        &named.resource_id,
+                    )),
+                    resource_type: Some(named.resource_type),
+                    resource_id: Some(named.resource_id),
+                },
+            )
+            .into());
+        };
+
+        // Deletion protection refuses the delete and leaves the pool in place.
+        if pool.deletion_protection_enabled {
+            return Err(DeletePoolErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::conflict_message(
+                    DELETION_PROTECTION_REASON,
+                    crate::state::POOL_ID_PREFIX,
+                    &pool.id,
+                )),
+                reason: Some(DELETION_PROTECTION_REASON.to_string()),
+                resource_type: Some(crate::state::POOL_ID_PREFIX.to_string()),
+                resource_id: Some(pool.id.clone()),
+            })
+            .into());
+        }
+
+        // The write: the pool stops existing and every origination identity it held is a
+        // standalone one again.
+        let Some(closed) = state.close_pool(&pool.id) else {
+            return Err(DeletePoolErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!("the pool {} could not be deleted", pool.id)),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+
+        // The response is the record that was REMOVED: the pool as it read while it existed.
+        Ok(DeletePoolOutput {
+            pool_arn: Some(closed.arn),
+            pool_id: Some(closed.id),
+            status: Some(closed.status),
+            message_type: Some(closed.message_type),
+            two_way_enabled: closed.two_way_enabled,
+            two_way_channel_arn: closed.two_way_channel_arn,
+            two_way_channel_role: closed.two_way_channel_role,
+            self_managed_opt_outs_enabled: closed.self_managed_opt_outs_enabled,
+            opt_out_list_name: Some(closed.opt_out_list_name),
+            shared_routes_enabled: closed.shared_routes_enabled,
+            created_timestamp: Some(crate::state::to_timestamp(closed.created_timestamp)),
+        })
     }
 }

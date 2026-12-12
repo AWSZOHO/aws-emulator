@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePool
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePool`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePool::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints one pool around the origination identity the request names — a stored
+//! phone number ([`crate::state::PhoneNumberRecord`]) — inheriting that identity's
+//! configuration, makes the number an origination identity OF the pool, and answers from the
+//! record it just wrote, so every later read reports the pool and the number's membership.
 //!
 //! ## Shape of an operation
 //!
@@ -140,6 +136,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `ServiceQuotaExceededExceptionReason` a create past the per-account pool quota
+/// carries, the quota the model names for this resource.
+const POOLS_PER_ACCOUNT_REASON: &str = "POOLS_PER_ACCOUNT";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -214,18 +214,186 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePool` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePoolErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePool"))
+        let region = crate::state::request_region(ctx);
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(CreatePoolErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the origination-identity store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+        let now = ::std::time::SystemTime::now();
+        // A pool reaches `ACTIVE` without anybody asking, and a replayed `ClientToken` is
+        // answered from the stored record, so the transition the clock already owes is
+        // materialised before any status is reported.
+        state.settle_pool_creations(now);
+
+        // The request this `ClientToken` is scoped to: every member that shapes the pool.
+        let mut fingerprinted: Vec<String> = vec![
+            input.origination_identity.clone(),
+            input.message_type.clone(),
+            input.iso_country_code.clone().unwrap_or_default(),
+            input
+                .deletion_protection_enabled
+                .unwrap_or(false)
+                .to_string(),
+        ];
+        for tag in input.tags.iter().flatten() {
+            fingerprinted.push(format!("{}={}", tag.key, tag.value));
+        }
+        let fingerprint = crate::state::request_fingerprint(
+            &fingerprinted
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<&str>>(),
+        );
+
+        // Idempotency: the same `ClientToken` must not open a second pool. A token replayed
+        // with a DIFFERENT request is a different request, which AWS does not answer
+        // idempotently, so it is refused.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(seen) = state.client_token_record(Self::NAME, token).cloned() {
+                if seen.fingerprint != fingerprint {
+                    return Err(CreatePoolErrorModeled::ConflictException(ConflictException {
+                        message: Some(crate::state::CLIENT_TOKEN_CONFLICT_MESSAGE.to_string()),
+                        reason: None,
+                        resource_type: None,
+                        resource_id: None,
+                    })
+                    .into());
+                }
+                if let Some(existing) = state.pools.get(&seen.resource) {
+                    return Ok(pool_output(existing));
+                }
+            }
+        }
+
+        // A pool is created AROUND an origination identity, so the identity must name a
+        // resource this account holds. `OriginationIdentity` is a `PhoneOrSenderIdOrArn`, and
+        // the identities this slice of the service holds are leased phone numbers, which an
+        // identity names by id, by ARN or by the number itself.
+        let Some(source) = state.find_phone_number(&input.origination_identity).cloned() else {
+            let named = crate::state::origination_identity_resource(&input.origination_identity);
+            return Err(CreatePoolErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        &named.resource_type,
+                        &named.resource_id,
+                    )),
+                    resource_type: Some(named.resource_type),
+                    resource_id: Some(named.resource_id),
+                },
+            )
+            .into());
+        };
+
+        // "If the origination identity is a phone number and is already associated with
+        // another pool, an error is returned": a number is an origination identity of at most
+        // one pool, and it is that pool that owns its configuration.
+        if source.pool_id.is_some() {
+            return Err(CreatePoolErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::conflict_message(
+                    crate::state::POOLED_NUMBER_REASON,
+                    "phone-number",
+                    &source.id,
+                )),
+                reason: Some(crate::state::POOLED_NUMBER_REASON.to_string()),
+                resource_type: Some("phone-number".to_string()),
+                resource_id: Some(source.id.clone()),
+            })
+            .into());
+        }
+
+        // The pool inherits the identity's message type, so a create that names a different
+        // one asks for a pool the identity cannot be an origination identity of.
+        if input.message_type != source.message_type {
+            return Err(CreatePoolErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::conflict_message(
+                    crate::state::MESSAGE_TYPE_MISMATCH_REASON,
+                    "phone-number",
+                    &source.id,
+                )),
+                reason: Some(crate::state::MESSAGE_TYPE_MISMATCH_REASON.to_string()),
+                resource_type: Some("phone-number".to_string()),
+                resource_id: Some(source.id.clone()),
+            })
+            .into());
+        }
+
+        // The per-account quota bounds this store: past it the create is refused, so a loop
+        // of creates cannot grow the emulator's memory without limit.
+        if state.pools.len() >= crate::state::MAX_POOLS_PER_ACCOUNT {
+            return Err(CreatePoolErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "the account already holds {} pools",
+                        crate::state::MAX_POOLS_PER_ACCOUNT
+                    )),
+                    reason: Some(POOLS_PER_ACCOUNT_REASON.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The write: the pool and the number's membership of it have to OUTLIVE this request.
+        // "Deletion protection isn't inherited from the origination identity and defaults to
+        // false", so that one member comes from the create rather than from the identity.
+        let Some(id) = state.open_pool(
+            &region,
+            &source.id,
+            input.deletion_protection_enabled.unwrap_or(false),
+            input.tags.unwrap_or_default(),
+            now,
+        ) else {
+            return Err(CreatePoolErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "the pool could not be opened around origination identity {}",
+                        source.id
+                    )),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        if let Some(token) = input.client_token.as_deref() {
+            state.remember_client_token(Self::NAME, token, &id, fingerprint);
+        }
+
+        // Read the response back out of the store: what the caller sees is what was
+        // persisted, not what was passed in.
+        let Some(stored) = state.pools.get(&id) else {
+            return Err(CreatePoolErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!("the pool {id} could not be read back")),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        Ok(pool_output(stored))
+    }
+}
+
+/// The response for one stored pool, every member read from the record.
+fn pool_output(record: &crate::state::PoolRecord) -> CreatePoolOutput {
+    CreatePoolOutput {
+        pool_arn: Some(record.arn.clone()),
+        pool_id: Some(record.id.clone()),
+        status: Some(record.status.clone()),
+        message_type: Some(record.message_type.clone()),
+        two_way_enabled: record.two_way_enabled,
+        two_way_channel_arn: record.two_way_channel_arn.clone(),
+        two_way_channel_role: record.two_way_channel_role.clone(),
+        self_managed_opt_outs_enabled: record.self_managed_opt_outs_enabled,
+        opt_out_list_name: Some(record.opt_out_list_name.clone()),
+        shared_routes_enabled: record.shared_routes_enabled,
+        deletion_protection_enabled: record.deletion_protection_enabled,
+        // `Tags` is optional and AWS omits it when the resource carries none.
+        tags: (!record.tags.is_empty()).then(|| record.tags.clone()),
+        created_timestamp: Some(crate::state::to_timestamp(record.created_timestamp)),
     }
 }

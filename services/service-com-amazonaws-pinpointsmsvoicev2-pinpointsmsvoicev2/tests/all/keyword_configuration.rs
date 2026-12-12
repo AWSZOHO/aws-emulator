@@ -42,9 +42,8 @@ type ReportedKeyword = (String, String, String);
 
 /// One emulator: the shared engine plus a router with only this service mounted.
 ///
-/// The engine handle is kept alongside the router so a test can write a state no modelled
-/// operation of this slice reaches yet (a number's pool membership) into the same store the
-/// handlers read, the way they reach it.
+/// The engine handle is kept alongside the router so a test can write a number's pool
+/// membership into the same store the handlers read, the way they reach it.
 struct Emulator {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
@@ -168,9 +167,10 @@ impl Emulator {
         reported_keywords(&described)
     }
 
-    /// Make a stored number a member of a pool, which no operation of this slice does yet:
-    /// `AssociateOriginationIdentity` is still a scaffold, so the membership the refusal
-    /// below weighs is written straight into the store the handler reads.
+    /// Make a stored number a member of a pool, with the membership written straight into the
+    /// store the handler reads: the refusals below weigh the membership ALONE, so the number
+    /// is not taken through `CreatePool` (which would also give the pool the number's
+    /// keywords) and the pool id under assertion stays this test's own.
     fn join_pool(&self, phone_number_id: &str, pool_id: &str) {
         let store = sms_voice::state::service_state(&*self.engine).expect("this service's store");
         let mut state = store.lock();

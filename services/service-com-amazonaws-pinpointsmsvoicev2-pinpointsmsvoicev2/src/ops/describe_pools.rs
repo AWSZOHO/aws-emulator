@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribePools
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribePools`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribePools::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the pools this account holds ([`crate::state::PoolRecord`]), narrowed
+//! by `PoolIds`, by `Filters` and by `Owner`, and paged over the store's stable key order. A
+//! read: the only state it writes is the `CREATING` -> `ACTIVE` transition the clock already
+//! owes each pool ([`crate::state::ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::settle_pool_creations`]).
 //!
 //! ## Shape of an operation
 //!
@@ -96,6 +92,20 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The prefix every `NextToken` this operation issues carries, and the one it requires a
+/// cursor to carry, so a cursor another paginated read issued is not one of this one's.
+const NEXT_TOKEN_PREFIX: &str = "poollist-";
+
+/// The `Owner` that selects the pools this ACCOUNT owns, as against the ones shared with it:
+/// every pool this emulator holds was created by this account, so `SHARED` selects none.
+const SELF_OWNER: &str = "SELF";
+
+/// The input members `Owner` cannot be combined with: "the Owner and PoolIds parameters can't
+/// be used at the same time" (`DescribePools`).
+const OWNER_FIELD: &str = "Owner";
+/// See [`OWNER_FIELD`].
+const POOL_IDS_FIELD: &str = "PoolIds";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -168,18 +178,157 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribePools` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribePoolsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribePools"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribePoolsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the origination-identity store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // "The Owner and PoolIds parameters can't be used at the same time": two ways of
+        // choosing which pools to report cannot both decide it.
+        let named_ids = input
+            .pool_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.is_empty());
+        if input.owner.is_some() && named_ids {
+            return Err(DescribePoolsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_parameters_message(&[
+                        OWNER_FIELD,
+                        POOL_IDS_FIELD,
+                    ])),
+                    reason: Some(crate::state::INVALID_PARAMETER_REASON.to_string()),
+                    fields: Some(vec![
+                        ValidationExceptionField {
+                            name: OWNER_FIELD.to_string(),
+                            message: "cannot be used together with PoolIds".to_string(),
+                        },
+                        ValidationExceptionField {
+                            name: POOL_IDS_FIELD.to_string(),
+                            message: "cannot be used together with Owner".to_string(),
+                        },
+                    ]),
+                },
+            )
+            .into());
+        }
+
+        // A pool reaches `ACTIVE` without anybody asking, so this read materialises the
+        // transition the clock already owes before reporting any status.
+        state.settle_pool_creations(::std::time::SystemTime::now());
+
+        // `PoolIds` SELECTS: each entry is a `PoolId` or a `PoolArn`, and each one must name a
+        // pool this account holds — "if you specify a pool ID that isn't valid, an error is
+        // returned". One entry is one reported pool, in the order the request named them.
+        // Absent (or empty), the whole account is reported in the store's stable key order.
+        let selected: Vec<&crate::state::PoolRecord> = match input.pool_ids {
+            Some(ref ids) if !ids.is_empty() => {
+                let mut records = Vec::with_capacity(ids.len());
+                for named in ids {
+                    let Some(record) = state.find_pool(named) else {
+                        let addressed = crate::state::origination_identity_resource(named);
+                        return Err(DescribePoolsErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::resource_not_found_message(
+                                    &addressed.resource_type,
+                                    &addressed.resource_id,
+                                )),
+                                resource_type: Some(addressed.resource_type),
+                                resource_id: Some(addressed.resource_id),
+                            },
+                        )
+                        .into());
+                    };
+                    records.push(record);
+                }
+                records
+            }
+            // `Owner` narrows by who owns the pool. Every pool this emulator holds was
+            // created by this account, so `SELF` reports them all and `SHARED` — a pool
+            // another account shared with this one — reports none.
+            _ => match input.owner.as_deref() {
+                Some(owner) if owner != SELF_OWNER => Vec::new(),
+                _ => state.pools.values().collect(),
+            },
+        };
+
+        // Every filter must match (AND); within one filter any value matches (OR).
+        let filters = input.filters.unwrap_or_default();
+        let matching: Vec<&crate::state::PoolRecord> = selected
+            .into_iter()
+            .filter(|record| {
+                filters.iter().all(|filter| {
+                    record.filterable(&filter.name).is_some_and(|actual| {
+                        actual.iter().any(|value| filter.values.contains(value))
+                    })
+                })
+            })
+            .collect();
+
+        // `NextToken` is this emulator's own cursor, minted and parsed by the one shared
+        // helper every paginated read of this service uses.
+        let start = match crate::state::page_start(
+            NEXT_TOKEN_PREFIX,
+            input.next_token.as_deref(),
+            matching.len(),
+        ) {
+            Ok(start) => start,
+            Err(rejection) => {
+                return Err(DescribePoolsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(rejection.message.to_string()),
+                        reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
+                        fields: Some(vec![ValidationExceptionField {
+                            name: crate::state::NEXT_TOKEN_FIELD.to_string(),
+                            message: rejection.field_message.to_string(),
+                        }]),
+                    },
+                )
+                .into())
+            }
+        };
+
+        // `MaxResults` caps one page; absent, the whole remainder is returned.
+        let end = crate::state::page_end(start, input.max_results, matching.len());
+        let page: Vec<PoolInformation> = matching
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .map(pool_information)
+            .collect();
+        let next_token =
+            (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
+
+        Ok(DescribePoolsOutput {
+            // `PoolInformationList` carries no minimum, so an account holding no pool at all
+            // is reported as an empty list rather than an absent one.
+            pools: Some(page),
+            next_token,
+        })
+    }
+}
+
+/// One stored pool as the modelled `PoolInformation`, every member read from the record.
+fn pool_information(record: &crate::state::PoolRecord) -> PoolInformation {
+    PoolInformation {
+        pool_arn: record.arn.clone(),
+        pool_id: record.id.clone(),
+        status: record.status.clone(),
+        message_type: record.message_type.clone(),
+        two_way_enabled: record.two_way_enabled,
+        two_way_channel_arn: record.two_way_channel_arn.clone(),
+        two_way_channel_role: record.two_way_channel_role.clone(),
+        self_managed_opt_outs_enabled: record.self_managed_opt_outs_enabled,
+        opt_out_list_name: record.opt_out_list_name.clone(),
+        shared_routes_enabled: record.shared_routes_enabled,
+        deletion_protection_enabled: record.deletion_protection_enabled,
+        created_timestamp: crate::state::to_timestamp(record.created_timestamp),
     }
 }

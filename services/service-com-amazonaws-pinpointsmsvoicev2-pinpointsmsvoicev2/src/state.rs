@@ -21,6 +21,16 @@ pub mod message_events;
 /// message parts it occupies, both of which an event reports.
 pub mod message_body;
 
+/// Pools: the origination-identity container a phone number can belong to, and the keyword
+/// configurations a pool therefore owns.
+pub mod pools;
+
+pub use pools::{
+    OriginationIdentity, PoolRecord, KEYWORDS_PER_POOL_REASON, MAX_POOLS_PER_ACCOUNT,
+    MESSAGE_TYPE_MISMATCH_REASON, POOLED_NUMBER_REASON, POOL_ACTIVE, POOL_CREATING,
+    POOL_CREATION_SPAN,
+};
+
 /// This service's SigV4 signing name, which is also its ARN namespace.
 ///
 /// From the model's `awsService` identity (`OPERATIONS.md` "Wire protocol": sigv4
@@ -77,6 +87,8 @@ pub const CREATE_RCS_AGENT: &str = "CreateRcsAgent";
 pub const CREATE_REGISTRATION: &str = "CreateRegistration";
 /// See [`CREATE_CONFIGURATION_SET`].
 pub const CREATE_REGISTRATION_ATTACHMENT: &str = "CreateRegistrationAttachment";
+/// See [`CREATE_CONFIGURATION_SET`].
+pub const CREATE_POOL: &str = "CreatePool";
 
 /// What a `ClientToken` for an event-destination create points at: a destination is named
 /// only within one configuration set, so the set's name is part of the key. Neither name
@@ -169,6 +181,11 @@ pub const MAX_EVENT_DESTINATIONS_PER_CONFIGURATION_SET: usize = 5;
 /// for the same reason as [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`]: AWS publishes an
 /// adjustable quota here, not a fixed one.
 pub const MAX_KEYWORDS_PER_ORIGINATION_IDENTITY: usize = 100;
+
+/// The `ServiceQuotaExceededExceptionReason` a keyword past the quota of a PHONE NUMBER
+/// carries, as against [`KEYWORDS_PER_POOL_REASON`] for one of a pool: the model names a
+/// quota per holder kind.
+pub const KEYWORDS_PER_PHONE_NUMBER_REASON: &str = "KEYWORDS_PER_PHONE_NUMBER";
 
 /// How many of the most recent sends the message log retains. The log is a diagnostic
 /// trail with no operation that reads or trims it, and each record holds caller-sized
@@ -490,11 +507,11 @@ pub const PROTECT_CONFIGURATION_RESOURCE: &str = "protect-configuration";
 /// The type prefix of a minted `PhoneNumberId`.
 pub const PHONE_NUMBER_ID_PREFIX: &str = "phone";
 
-/// The type prefix of a `PoolId`, which is also the ARN resource type of a pool.
+/// The type prefix of a minted `PoolId`, which is also the ARN resource type of a pool and
+/// the `ResourceType` this service's exceptions name a pool by.
 ///
-/// No operation of this slice mints one yet (`CreatePool` is still a scaffold); the prefix
-/// is what lets a bare identifier be recognized as naming a POOL rather than a phone
-/// number, so a refusal names the kind the caller addressed.
+/// The prefix is also what lets a bare identifier be recognized as naming a POOL rather than
+/// a phone number, so a refusal names the kind the caller addressed.
 pub const POOL_ID_PREFIX: &str = "pool";
 
 /// The type prefix of a minted `RegistrationId`.
@@ -1251,6 +1268,8 @@ pub struct ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     /// Keyed by `PhoneNumberId`. Bounded by [`MAX_PHONE_NUMBERS_PER_ACCOUNT`], enforced
     /// by `RequestPhoneNumber`.
     pub phone_numbers: BTreeMap<String, PhoneNumberRecord>,
+    /// Keyed by `PoolId`. Bounded by [`MAX_POOLS_PER_ACCOUNT`], enforced by `CreatePool`.
+    pub pools: BTreeMap<String, PoolRecord>,
     /// Keyed by `ProtectConfigurationId`. Bounded by
     /// [`MAX_PROTECT_CONFIGURATIONS_PER_ACCOUNT`], enforced by
     /// `CreateProtectConfiguration`.
@@ -1455,6 +1474,7 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         let held = match addressed.resource_type.as_str() {
             "configuration-set" => self.configuration_sets.contains_key(id),
             "opt-out-list" => self.opt_out_lists.contains_key(id),
+            POOL_ID_PREFIX => self.pools.contains_key(id),
             "protect-configuration" => self.protect_configurations.contains_key(id),
             "phone-number" => self.phone_numbers.contains_key(id),
             "rcs-agent" => self.rcs_agents.contains_key(id),
@@ -1482,6 +1502,7 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
                 .get(id)
                 .map(|record| record.tags.clone()),
             "opt-out-list" => self.opt_out_lists.get(id).map(|record| record.tags.clone()),
+            POOL_ID_PREFIX => self.pools.get(id).map(|record| record.tags.clone()),
             "protect-configuration" => self
                 .protect_configurations
                 .get(id)
@@ -1516,6 +1537,7 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
                 .get_mut(id)
                 .map(|record| &mut record.tags),
             "opt-out-list" => self.opt_out_lists.get_mut(id).map(|record| &mut record.tags),
+            POOL_ID_PREFIX => self.pools.get_mut(id).map(|record| &mut record.tags),
             "protect-configuration" => self
                 .protect_configurations
                 .get_mut(id)

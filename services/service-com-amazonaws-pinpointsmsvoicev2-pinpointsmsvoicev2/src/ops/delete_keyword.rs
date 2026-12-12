@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteKeyword
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteKeyword`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteKeyword::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes one keyword configuration from the origination identity the request
+//! names — a stored phone number ([`crate::state::PhoneNumberRecord::keywords`]) or a pool
+//! ([`crate::state::PoolRecord::keywords`]) — and answers the configuration it removed, so
+//! every later read of that identity reports it no more.
+//!
+//! The keyword is addressed by its text folded to upper case ([`crate::state::keyword_key`]),
+//! so a delete finds the configuration however the request spells it; a keyword the identity
+//! holds none under is the modelled not-found, and a number that belongs to a pool is not
+//! where its keywords live, so a delete addressed at such a number is the modelled conflict.
 //!
 //! ## Shape of an operation
 //!
@@ -97,6 +98,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `ResourceType` a keyword configuration is named by, one of the model's `ResourceType`
+/// values.
+const KEYWORD_RESOURCE: &str = "keyword";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -170,18 +175,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteKeyword` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteKeywordErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteKeyword"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteKeywordErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the origination-identity store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // A keyword is configured ON an origination identity, so the identity must name a
+        // resource this account holds — a leased phone number or a pool, by id or by ARN, a
+        // number also by the number itself.
+        let Some(identity) = state.find_origination_identity(&input.origination_identity) else {
+            let named = crate::state::origination_identity_resource(&input.origination_identity);
+            return Err(DeleteKeywordErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        &named.resource_type,
+                        &named.resource_id,
+                    )),
+                    resource_type: Some(named.resource_type),
+                    resource_id: Some(named.resource_id),
+                },
+            )
+            .into());
+        };
+
+        // A number that belongs to a pool is not where its keywords live: the pool holds the
+        // keywords of every number in it, so such a delete has to name the pool.
+        if identity.owning_pool.is_some() {
+            return Err(DeleteKeywordErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::conflict_message(
+                    crate::state::POOLED_NUMBER_REASON,
+                    &identity.resource_type,
+                    &identity.id,
+                )),
+                reason: Some(crate::state::POOLED_NUMBER_REASON.to_string()),
+                resource_type: Some(identity.resource_type.clone()),
+                resource_id: Some(identity.id.clone()),
+            })
+            .into());
+        }
+
+        // The configuration to remove, found however the request spells the keyword. A
+        // keyword the identity holds none under is no resource of this account at all.
+        let key = crate::state::keyword_key(&input.keyword);
+        let removed = state
+            .keywords_of_mut(&identity)
+            .and_then(|keywords| keywords.remove(&key));
+        let Some(removed) = removed else {
+            return Err(DeleteKeywordErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        KEYWORD_RESOURCE,
+                        &input.keyword,
+                    )),
+                    resource_type: Some(KEYWORD_RESOURCE.to_string()),
+                    resource_id: Some(input.keyword),
+                },
+            )
+            .into());
+        };
+
+        // The response is the configuration that was REMOVED, read off the record that held
+        // it, and the identity as the store holds it.
+        Ok(DeleteKeywordOutput {
+            origination_identity_arn: Some(identity.arn.clone()),
+            origination_identity: Some(identity.id.clone()),
+            keyword: Some(removed.keyword),
+            keyword_message: Some(removed.keyword_message),
+            keyword_action: Some(removed.keyword_action),
+        })
     }
 }

@@ -3,11 +3,15 @@
 //! @op PutKeyword
 //!
 //! IMPLEMENTED: writes one keyword configuration onto the origination identity the request
-//! names — a stored phone number ([`crate::state::PhoneNumberRecord::keywords`]) — and
-//! answers from the record it just wrote, so every later read of that identity reports it.
+//! names — a stored phone number ([`crate::state::PhoneNumberRecord::keywords`]) or a pool
+//! ([`crate::state::PoolRecord::keywords`]) — and answers from the record it just wrote, so
+//! every later read of that identity reports it.
 //! A keyword's identity is its text folded to upper case ([`crate::state::keyword_key`]),
 //! so a second put of the same keyword REPLACES the configuration the identity held rather
 //! than adding a second one.
+//!
+//! A number that belongs to a pool is NOT such an identity: the pool it is an origination
+//! identity of owns its keyword configuration, so a put addressed at the number is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -105,8 +109,9 @@ use super::types::*;
 
 /// The `ConflictExceptionReason` a put against a number that belongs to a pool carries:
 /// the keyword configurations of a pooled number are the pool's, so the number itself is
-/// not where one can be written.
-const POOLED_NUMBER_REASON: &str = "PHONE_NUMBER_ASSOCIATED_TO_POOL";
+/// not where one can be written. Stated once for the whole service, beside the pool state
+/// that is what makes a number a pooled one.
+use crate::state::POOLED_NUMBER_REASON;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -196,9 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A keyword is configured ON an origination identity, so the identity must name a
         // resource this account holds. `OriginationIdentity` is a `PhoneOrPoolIdOrArn`, and
-        // the identities this slice of the service holds are leased phone numbers, which an
-        // identity names by id, by ARN or by the number itself.
-        let Some(record) = state.find_phone_number(&input.origination_identity) else {
+        // the identities this slice of the service holds are leased phone numbers and the
+        // pools they belong to, each of which an identity names by id or by ARN — a number
+        // also by the number itself.
+        let Some(identity) = state.find_origination_identity(&input.origination_identity) else {
             let named = crate::state::origination_identity_resource(&input.origination_identity);
             return Err(PutKeywordErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -215,40 +221,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A number that belongs to a pool is not where its keywords live: the pool holds the
         // keywords of every number in it, so such a put has to name the pool.
-        if record.pool_id.is_some() {
-            let pooled = record.id.clone();
+        if identity.owning_pool.is_some() {
             return Err(PutKeywordErrorModeled::ConflictException(ConflictException {
                 message: Some(crate::state::conflict_message(
                     POOLED_NUMBER_REASON,
-                    "phone-number",
-                    &pooled,
+                    &identity.resource_type,
+                    &identity.id,
                 )),
                 reason: Some(POOLED_NUMBER_REASON.to_string()),
-                resource_type: Some("phone-number".to_string()),
-                resource_id: Some(pooled),
+                resource_type: Some(identity.resource_type.clone()),
+                resource_id: Some(identity.id.clone()),
             })
             .into());
         }
 
         // The identity reported back is the one the STORE holds, whichever form the request
         // named it in.
-        let identity = record.id.clone();
-        let identity_arn = record.arn.clone();
+        let reported_identity = identity.id.clone();
+        let identity_arn = identity.arn.clone();
 
         // One keyword is held once per identity, however it is spelled, so a put under a key
         // the identity already holds REPLACES that configuration and only a key it holds
         // none for grows the record — which is what the per-identity quota bounds.
         let key = crate::state::keyword_key(&input.keyword);
-        if !record.keywords.contains_key(&key)
-            && record.keywords.len() >= crate::state::MAX_KEYWORDS_PER_ORIGINATION_IDENTITY
-        {
+        let held = state
+            .keywords_of(&identity)
+            .map_or(0, ::std::collections::BTreeMap::len);
+        let holds_key = state
+            .keywords_of(&identity)
+            .is_some_and(|keywords| keywords.contains_key(&key));
+        if !holds_key && held >= crate::state::MAX_KEYWORDS_PER_ORIGINATION_IDENTITY {
             return Err(PutKeywordErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
                     message: Some(format!(
-                        "origination identity {identity} already holds {} keywords",
+                        "origination identity {reported_identity} already holds {} keywords",
                         crate::state::MAX_KEYWORDS_PER_ORIGINATION_IDENTITY
                     )),
-                    reason: Some("KEYWORDS_PER_PHONE_NUMBER".to_string()),
+                    reason: Some(identity.keywords_quota_reason().to_string()),
                 },
             )
             .into());
@@ -264,10 +273,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .keyword_action
                 .unwrap_or_else(|| crate::state::DEFAULT_KEYWORD_ACTION.to_string()),
         };
-        let written = match state.phone_numbers.get_mut(&identity) {
-            Some(owner) => {
-                owner.keywords.insert(key.clone(), stored);
-                owner.keywords.get(&key).cloned()
+        let written = match state.keywords_of_mut(&identity) {
+            Some(keywords) => {
+                keywords.insert(key.clone(), stored);
+                keywords.get(&key).cloned()
             }
             None => None,
         };
@@ -278,7 +287,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(PutKeywordErrorModeled::InternalServerException(
                 InternalServerException {
                     message: Some(format!(
-                        "the keyword could not be stored on origination identity {identity}"
+                        "the keyword could not be stored on origination identity \
+                         {reported_identity}"
                     )),
                     request_id: None,
                 },
@@ -287,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         Ok(PutKeywordOutput {
             origination_identity_arn: Some(identity_arn),
-            origination_identity: Some(identity),
+            origination_identity: Some(reported_identity),
             keyword: Some(written.keyword),
             keyword_message: Some(written.keyword_message),
             keyword_action: Some(written.keyword_action),
