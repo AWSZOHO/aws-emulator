@@ -52,17 +52,19 @@
 //! from the appliers the service has, never from a reading of its own: the shared collector
 //! ([`service_common::validation::refusing_violations`], which drives the protocol's own
 //! deserializer and the framework's `constraints::validate` over the built input) and, for
-//! the modelled expressions that walk cannot reproduce, the operation's own judge (see the
-//! section below). So this front refuses exactly the requests this service's constraints
+//! the modelled expressions that walk does not apply as the model reads them, the
+//! operation's own judge (see the section below). So this front refuses exactly the requests this service's constraints
 //! refuse — and states them in the modelled shape. [`refused`] stays as the second line of
 //! defence for a refusal this front declines (one whose request names no modelled
 //! operation).
 //!
 //! # Every violation of ONE request, in ONE answer
 //!
-//! That collector carries the violations the walk can FIND, and a modelled `@pattern` whose
-//! expression the walk's engine cannot reproduce is not among them: those are applied by
-//! this service itself (`crate::state::satisfies_tag_key_pattern` and its siblings), per
+//! That collector carries the violations the walk can FIND, and a modelled `@pattern` the
+//! walk does not apply as the model reads it — one its engine cannot compile, or one over a
+//! member it never visits, or one it compiles and reads more LOOSELY than the model — is
+//! not found there, or not for every value the model excludes: those expressions are applied
+//! by this service itself (`crate::state::satisfies_tag_key_pattern` and its siblings), per
 //! operation, over that operation's own input. A request breaking one constraint of each
 //! kind carries violations of both, and it is ONE request: this front therefore collects
 //! both before it words anything and states them TOGETHER
@@ -248,8 +250,9 @@ fn register<Op: Operation>(
 }
 
 /// How one operation judges its own input against the modelled `@pattern`s the walk behind
-/// this front cannot apply: the violations of ONE built input, as that operation's module
-/// states them (`crate::ops::<operation>::hand_applied_pattern_violations`).
+/// this front does not apply as the model reads them: the violations of ONE built input, as
+/// that operation's module states them
+/// (`crate::ops::<operation>::hand_applied_pattern_violations`).
 ///
 /// A function of the INPUT alone — no engine, no store, no request — because a `@pattern` is
 /// a rule about the request and about nothing this service holds.
