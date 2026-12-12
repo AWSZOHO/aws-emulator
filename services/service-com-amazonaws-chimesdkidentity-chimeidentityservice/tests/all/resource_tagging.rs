@@ -5,8 +5,9 @@
 //! The RULE pinned here: a resource's tags are state. `TagResource` MERGES the pairs it
 //! carries into what the resource already has (a repeated key is re-valued, an untouched
 //! one kept), `UntagResource` removes exactly the keys it names and nothing else, and
-//! `ListTagsForResource` reports back the tags those two and the create left — an empty
-//! list for a resource carrying none. A tagging call keyed by a resource of this service
+//! `ListTagsForResource` reports back the tags those two and the create left — and no
+//! `Tags` member at all for a resource carrying none, the modelled list being bound at
+//! `@length(min: 1)`. A tagging call keyed by a resource of this service
 //! that does not exist is refused with the modelled client error carrying the `NotFound`
 //! code, and one that would take a resource past the modelled maximum number of tags with
 //! the modelled resource-limit error. The tags a CREATE carries are the same state and the
@@ -932,7 +933,8 @@ async fn a_tagging_arn_is_resolved_by_its_resource_type_whatever_id_it_carries()
                  {tag_status} {tag_body:?}"
             );
             // The untag names the one key that write applied, so the resource is left
-            // carrying none and the listing reports that empty set rather than a refusal.
+            // carrying none and the listing reports that — the `Tags` member left out —
+            // rather than a refusal.
             let (untag_status, untag_body) = &answers[1].1;
             assert_eq!(
                 *untag_status, 204,

@@ -192,9 +192,379 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         Ok(ListTagsForResourceOutput {
-            // The member is reported even when the resource carries no tags: the answer
-            // is the list of its tags, which is then empty, not an absent member.
-            tags: Some(tags),
+            // `TagList` is `@length(min: 1, max: 50)`, so an empty list is not a value this
+            // member can carry: a resource carrying no tags — one created without the member,
+            // or one whose last key an untag removed — is reported by LEAVING the member out,
+            // the one representation of "no tags" the model admits. The same reading of the
+            // same constraint the creates make of the member on the way in.
+            tags: (!tags.is_empty()).then_some(tags),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `ListTagsForResource` end to end, through the same `MultiServiceRouter` the
+    //! production front door dispatches through, so what is pinned is the wire body a
+    //! client reads and never the shape of a Rust struct.
+    //!
+    //! The RULE: a response member whose modelled target is a list bound at
+    //! `@length(min: 1)` has no empty value, so a reporting operation that computes an
+    //! EMPTY collection for it leaves the member OUT of the body rather than writing a
+    //! zero-length list; it is present, and holds exactly what state holds, whenever that
+    //! collection is non-empty. Here that member is `ListTagsForResourceResponse$Tags`,
+    //! which targets `TagList`
+    //! (`smithy_query(query="shape",shape="ListTagsForResourceResponse,TagList")`).
+    //!
+    //! The table spans what the rule generalises over: how a resource came to carry no tags
+    //! (created without the member, tagged and then fully untagged, untagged by a key it
+    //! never carried), how many tags it is left with (none, one, several), and which type of
+    //! this service's resources the ARN addresses (an `AppInstance`, an `AppInstanceUser`,
+    //! an `AppInstanceBot`).
+
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    /// The region every request below signs for, which the minted ARNs are scoped to.
+    const REGION: &str = "us-west-2";
+
+    /// A well-formed Amazon Lex V2 bot-alias ARN, which `Configuration.Lex.LexBotAliasArn`
+    /// is pattern-bound to (`smithy_query(query="shape",shape="LexConfiguration")`).
+    const LEX_BOT_ALIAS_ARN: &str = "arn:aws:lex:us-west-2:123456789012:bot-alias/BOTIDAAAAA/ALIASAAAAA";
+
+    /// This service mounted on one shared engine, behind the production router.
+    /// Request authentication is switched off, so the signature itself is never checked.
+    fn emulator() -> MultiServiceRouter {
+        let engine = Arc::new(::engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::new(engine));
+        router
+    }
+
+    /// One caller value as the single URI component it occupies, through the maintained
+    /// coder for that encoding: an ARN carries `:` and `/`, which a query value escapes.
+    fn uri_component(value: &str) -> String {
+        ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
+            .to_string()
+    }
+
+    /// One buffered request in, the status and the parsed body out.
+    async fn call(
+        router: &MultiServiceRouter,
+        method: &str,
+        path_and_query: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let payload = body
+            .map(|body| Bytes::from(serde_json::to_vec(&body).expect("a serializable body")))
+            .unwrap_or_default();
+        let host = format!("identity-chime.{REGION}.amazonaws.com");
+        let request = ::http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path_and_query}"))
+            .header("host", host.clone())
+            .header("content-type", "application/json")
+            // A SigV4 `Authorization` header is how a request names the service it is for
+            // and the region it addressed.
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/chime/aws4_request, \
+                     SignedHeaders=host, Signature=00"
+                ),
+            )
+            .body(payload)
+            .expect("a well-formed request");
+        let answer = router.dispatch(request).await;
+        let status = answer.status().as_u16();
+        let raw = answer.into_body();
+        if raw.is_empty() {
+            return (status, Value::Null);
+        }
+        let parsed = serde_json::from_slice(&raw).unwrap_or_else(|_| {
+            panic!(
+                "{method} {path_and_query} answered {status} with a non-JSON body: {:?}",
+                String::from_utf8_lossy(&raw)
+            )
+        });
+        (status, parsed)
+    }
+
+    /// The pairs as the modelled `TagList` carries them.
+    fn tag_list(pairs: &[(&str, &str)]) -> Value {
+        Value::Array(
+            pairs
+                .iter()
+                .map(|(key, value)| json!({ "Key": key, "Value": value }))
+                .collect(),
+        )
+    }
+
+    /// Every type of this service's resources a tagging call can address.
+    #[derive(Debug, Clone, Copy)]
+    enum Kind {
+        Instance,
+        User,
+        Bot,
+    }
+
+    /// Mint one resource of this kind under `parent`, carrying `tags`, and answer the ARN
+    /// a tagging call addresses it by. `seed` keeps the names and tokens of two rows apart.
+    async fn mint(
+        router: &MultiServiceRouter,
+        kind: Kind,
+        parent: &str,
+        seed: usize,
+        tags: &[(&str, &str)],
+        case: &str,
+    ) -> String {
+        let (path, mut body, member) = match kind {
+            Kind::Instance => (
+                "/app-instances",
+                json!({
+                    "Name": format!("instance-{seed}"),
+                    "ClientRequestToken": format!("tok-{seed}"),
+                }),
+                "AppInstanceArn",
+            ),
+            Kind::User => (
+                "/app-instance-users",
+                json!({
+                    "AppInstanceArn": parent,
+                    "AppInstanceUserId": format!("user-{seed}"),
+                    "Name": format!("user-{seed}"),
+                    "ClientRequestToken": format!("tok-{seed}"),
+                }),
+                "AppInstanceUserArn",
+            ),
+            Kind::Bot => (
+                "/app-instance-bots",
+                json!({
+                    "AppInstanceArn": parent,
+                    "Name": format!("bot-{seed}"),
+                    "ClientRequestToken": format!("tok-{seed}"),
+                    "Configuration": {
+                        "Lex": {
+                            "LexBotAliasArn": LEX_BOT_ALIAS_ARN,
+                            "LocaleId": "en_US",
+                            "RespondsTo": "STANDARD_MESSAGES",
+                        }
+                    },
+                }),
+                "AppInstanceBotArn",
+            ),
+        };
+        if !tags.is_empty() {
+            body["Tags"] = tag_list(tags);
+        }
+        let (status, answer) = call(router, "POST", path, Some(body)).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the create of a {kind:?} to answer 201, got {status} \
+             with {answer:?}"
+        );
+        answer[member]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the create reported no {member}: {answer:?}")
+            })
+            .to_string()
+    }
+
+    /// One row: the tags the create carries, the tags a later write applies, the keys an
+    /// untag names, and the tags the resource is left carrying.
+    struct Case {
+        case: &'static str,
+        kind: Kind,
+        created_with: &'static [(&'static str, &'static str)],
+        tagged: &'static [(&'static str, &'static str)],
+        untagged: &'static [&'static str],
+        left: &'static [(&'static str, &'static str)],
+    }
+
+    /// RULE: the `Tags` member is absent exactly when the resource carries no tags — the
+    /// modelled `@length(min: 1)` on `TagList` admits no empty list — and otherwise carries
+    /// exactly the pairs state holds.
+    #[tokio::test]
+    async fn an_empty_tag_set_is_reported_by_leaving_the_bounded_member_out() {
+        let router = emulator();
+        // The scope the users and bots of every row below are minted under; it carries no
+        // tags of its own, so no row reads another's state.
+        let parent = mint(&router, Kind::Instance, "", 0, &[], "the parent instance").await;
+
+        let cases = [
+            Case {
+                case: "an app instance created without the member",
+                kind: Kind::Instance,
+                created_with: &[],
+                tagged: &[],
+                untagged: &[],
+                left: &[],
+            },
+            Case {
+                case: "an app instance whose create-time tags were all untagged",
+                kind: Kind::Instance,
+                created_with: &[("env", "dev"), ("team", "identity")],
+                tagged: &[],
+                untagged: &["env", "team"],
+                left: &[],
+            },
+            Case {
+                case: "an app instance left carrying one of its two create-time tags",
+                kind: Kind::Instance,
+                created_with: &[("env", "dev"), ("team", "identity")],
+                tagged: &[],
+                untagged: &["env"],
+                left: &[("team", "identity")],
+            },
+            Case {
+                case: "an app instance tagged after an untagged create",
+                kind: Kind::Instance,
+                created_with: &[],
+                tagged: &[("env", "prod")],
+                untagged: &[],
+                left: &[("env", "prod")],
+            },
+            Case {
+                case: "an app instance untagged by a key it never carried",
+                kind: Kind::Instance,
+                created_with: &[],
+                tagged: &[],
+                untagged: &["absent"],
+                left: &[],
+            },
+            Case {
+                case: "an app instance user created without the member",
+                kind: Kind::User,
+                created_with: &[],
+                tagged: &[],
+                untagged: &[],
+                left: &[],
+            },
+            Case {
+                case: "an app instance user whose one tag was untagged",
+                kind: Kind::User,
+                created_with: &[("env", "dev")],
+                tagged: &[],
+                untagged: &["env"],
+                left: &[],
+            },
+            Case {
+                case: "an app instance user tagged, fully untagged and tagged again",
+                kind: Kind::User,
+                created_with: &[("env", "dev")],
+                tagged: &[("owner", "ops")],
+                untagged: &["env", "owner"],
+                left: &[],
+            },
+            Case {
+                case: "an app instance bot created without the member",
+                kind: Kind::Bot,
+                created_with: &[],
+                tagged: &[],
+                untagged: &[],
+                left: &[],
+            },
+            Case {
+                case: "an app instance bot left carrying one of three tags",
+                kind: Kind::Bot,
+                created_with: &[("env", "dev"), ("team", "identity")],
+                tagged: &[("owner", "ops")],
+                untagged: &["env", "owner"],
+                left: &[("team", "identity")],
+            },
+            Case {
+                case: "an app instance bot whose every tag was untagged",
+                kind: Kind::Bot,
+                created_with: &[("env", "dev"), ("team", "identity"), ("owner", "ops")],
+                tagged: &[],
+                untagged: &["owner", "team", "env"],
+                left: &[],
+            },
+        ];
+
+        for (index, row) in cases.iter().enumerate() {
+            let case = row.case;
+            let arn = mint(&router, row.kind, &parent, index + 1, row.created_with, case).await;
+
+            if !row.tagged.is_empty() {
+                let (status, answer) = call(
+                    &router,
+                    "POST",
+                    "/tags?operation=tag-resource",
+                    Some(json!({ "ResourceARN": arn, "Tags": tag_list(row.tagged) })),
+                )
+                .await;
+                assert_eq!(
+                    status, 204,
+                    "case {case:?}: expected the tag write to be served, got {status} with \
+                     {answer:?}"
+                );
+            }
+            if !row.untagged.is_empty() {
+                let (status, answer) = call(
+                    &router,
+                    "POST",
+                    "/tags?operation=untag-resource",
+                    Some(json!({ "ResourceARN": arn, "TagKeys": row.untagged })),
+                )
+                .await;
+                assert_eq!(
+                    status, 204,
+                    "case {case:?}: expected the untag to be served, got {status} with \
+                     {answer:?}"
+                );
+            }
+
+            let (status, body) = call(
+                &router,
+                "GET",
+                &format!("/tags?arn={}", uri_component(&arn)),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the listing to be served, got {status} with {body:?}"
+            );
+
+            if row.left.is_empty() {
+                assert_eq!(
+                    body.get("Tags"),
+                    None,
+                    "case {case:?}: expected no Tags member for a resource carrying no tags, \
+                     got {body:?}"
+                );
+            } else {
+                let reported: BTreeMap<String, String> = body["Tags"]
+                    .as_array()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected a Tags list, got {body:?}")
+                    })
+                    .iter()
+                    .map(|tag| {
+                        (
+                            tag["Key"].as_str().unwrap_or_default().to_string(),
+                            tag["Value"].as_str().unwrap_or_default().to_string(),
+                        )
+                    })
+                    .collect();
+                let expected: BTreeMap<String, String> = row
+                    .left
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect();
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: expected the listing to report the tags state holds, got \
+                     {body:?}"
+                );
+            }
+        }
     }
 }
