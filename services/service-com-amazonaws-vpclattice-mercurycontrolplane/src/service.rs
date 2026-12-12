@@ -40,6 +40,14 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
+//! A sixth seam, `override_protocol`, is taken here too: it settles the WIDTH of the
+//! fractional-second component RFC 3339 leaves optional, which the format alone does not
+//! state. This control plane answers every `date-time` member at MILLISECOND precision —
+//! three digits, an instant on the second included — so the shared `restJson1` date-time
+//! codec is held in a field and handed back from that seam
+//! ([`EmulatedService::protocol`]). Nothing else about the codec changes: the model's own
+//! `restJson1` reads and writes every other member.
+//!
 //! Beside the modelled operations this service serves ONE request no routing key names: a
 //! service's OWN TRAFFIC, sent to one of the names a lattice service answers at. That is the
 //! DATA plane ([`data_plane`]), claimed in [`EmulatedService::can_handle`] and served from
@@ -123,6 +131,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// See [`Self::data_plane_unsigned`]: the mounting that serves a request presenting a
     /// SigV4 credential, whose signature the emulator verifies before the plane runs.
     data_plane_signed: data_plane::DataPlane<Eng>,
+    /// This service's wire protocol: the model's own `restJson1`, rendering every
+    /// `date-time` member at the width this control plane answers one in. Built ONCE here
+    /// because [`Service::override_protocol`] hands back a borrow of it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -134,6 +146,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             data_plane_unsigned: data_plane::DataPlane::unsigned(Arc::clone(&engine)),
             data_plane_signed: data_plane::DataPlane::signed(Arc::clone(&engine)),
+            protocol: ::service_common::date_time_json::DateTimeRestJson::milliseconds(),
             engine,
         }
     }
@@ -242,5 +255,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // Every timestamp member of this model targets `com.amazonaws.vpclattice#Timestamp`,
+        // which carries `@timestampFormat("date-time")`
+        // (`smithy_query(query="shape",shape="Timestamp")`), and the member docs say the
+        // instant is reported "in ISO-8601 format". RFC 3339 leaves the fractional-second
+        // component optional and its width to the writer, so the declared format alone does
+        // not settle a member's text: this control plane answers every such member at
+        // MILLISECOND precision — exactly three digits, an instant on the second included —
+        // and that width belongs to the service, so it is supplied once here rather than by
+        // each projection that builds an instant.
+        //
+        // Reading is unchanged: a date-time sent by a client is parsed at whatever precision
+        // it carries.
+        Some(&self.protocol)
     }
 }

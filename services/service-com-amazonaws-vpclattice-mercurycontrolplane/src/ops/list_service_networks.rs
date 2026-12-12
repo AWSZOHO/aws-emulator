@@ -7,6 +7,11 @@
 //! from the persisted associations rather than from a stored counter, exactly as
 //! `GetServiceNetwork` counts them.
 //!
+//! Each summary also reports `managed`, which the model snapshot of
+//! `ServiceNetworkSummary` does not declare and a recorded AWS listing carries on every
+//! entry: whether the service manages the network on the account's behalf, read off the
+//! stored record (`crate::state::ServiceNetwork::managed`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -210,6 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `CreateServiceNetworkResourceAssociation` is still a 501, so there is
                 // nothing to count.
                 number_of_associated_resource_configurations: Some(0),
+                // Read off the persisted record, which a create stamps: a network the
+                // caller asked for is not one the service manages for the account.
+                managed: Some(network.managed),
             });
         }
 

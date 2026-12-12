@@ -28,7 +28,9 @@ pub struct ListServiceNetworksOutput {
 /// `ServiceNetworkSummary`, with its schema written out instead of derived because
 /// `createdAt` and `lastUpdatedAt` are `@timestampFormat("date-time")`; the note in
 /// `shared_types` says why that cannot be derived here. Member for member this is the
-/// model's shape: same ids, same order, same indices.
+/// model's shape — same ids, same order, same indices — plus `managed`, which the model
+/// snapshot omits and a recorded AWS listing carries on every entry, declared last so no
+/// modelled member's index moves.
 ///
 /// The deserializer is reproduced too: `ListServiceNetworksOutput` above is derived, and its
 /// generated read path for `items` calls
@@ -43,6 +45,12 @@ pub struct ServiceNetworkSummary {
     pub number_of_associated_vp_cs: Option<i64>,
     pub number_of_associated_services: Option<i64>,
     pub number_of_associated_resource_configurations: Option<i64>,
+    /// Whether the service manages this network on the account's behalf.
+    ///
+    /// The model snapshot of `ServiceNetworkSummary` declares no such member, but a
+    /// recorded AWS listing carries it on every entry, so it is declared here beside the
+    /// modelled ones and given the next member index after them.
+    pub managed: Option<bool>,
 }
 
 #[allow(non_upper_case_globals)]
@@ -72,6 +80,8 @@ impl ServiceNetworkSummary {
             Long,
             7
         );
+    const M_MANAGED: ::aws_smithy_schema::Schema =
+        shared_types::member_of!("ServiceNetworkSummary", "managed", Boolean, 8);
 
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
@@ -89,6 +99,7 @@ impl ServiceNetworkSummary {
             &Self::M_NUMBER_OF_ASSOCIATED_VP_CS,
             &Self::M_NUMBER_OF_ASSOCIATED_SERVICES,
             &Self::M_NUMBER_OF_ASSOCIATED_RESOURCE_CONFIGURATIONS,
+            &Self::M_MANAGED,
         ],
     );
 }
@@ -128,6 +139,9 @@ impl ::aws_smithy_schema::serde::SerializableStruct for ServiceNetworkSummary {
         {
             serializer.write_long(&Self::M_NUMBER_OF_ASSOCIATED_RESOURCE_CONFIGURATIONS, *value)?;
         }
+        if let Some(value) = self.managed.as_ref() {
+            serializer.write_boolean(&Self::M_MANAGED, *value)?;
+        }
         Ok(())
     }
 }
@@ -160,6 +174,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for ServiceNetworkSummary 
                         value.read_long(&Self::M_NUMBER_OF_ASSOCIATED_RESOURCE_CONFIGURATIONS)?,
                     );
                 }
+                Some(8) => summary.managed = Some(value.read_boolean(&Self::M_MANAGED)?),
                 _ => {}
             }
             Ok(())

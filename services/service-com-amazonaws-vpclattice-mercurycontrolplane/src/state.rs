@@ -602,6 +602,14 @@ pub struct ServiceNetwork {
     pub tags: HashMap<String, String>,
     pub created_at: SystemTime,
     pub last_updated_at: SystemTime,
+    /// Whether this service network is one the SERVICE manages on the account's behalf
+    /// rather than one the account created for itself: `false` for a network minted by
+    /// `CreateServiceNetwork`, which is every network this store holds.
+    ///
+    /// SOURCE: recorded AWS behaviour — a listed summary carries this boolean on every
+    /// entry, `false` for a network the caller created itself. Held on the record, not
+    /// decided by the projection, so the listing reports what was persisted at create time.
+    pub managed: bool,
     /// Creation order, so a listing pages deterministically. See [`encode_cursor`].
     pub sequence: u64,
 }

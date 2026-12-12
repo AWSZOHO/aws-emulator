@@ -77,6 +77,16 @@ fn at_or_after(later: DateTime, earlier: DateTime) -> bool {
     (later.secs(), later.subsec_nanos()) >= (earlier.secs(), earlier.subsec_nanos())
 }
 
+/// `instant` with its sub-millisecond remainder dropped — the precision this service
+/// reports a `date-time` member at.
+fn whole_milliseconds(instant: DateTime) -> DateTime {
+    const NANOS_PER_MILLI: u32 = 1_000_000;
+    DateTime::from_secs_and_nanos(
+        instant.secs(),
+        instant.subsec_nanos() / NANOS_PER_MILLI * NANOS_PER_MILLI,
+    )
+}
+
 /// Rule 1, over a table that varies the created `authType` (including the omitted
 /// default), the values the updates ask for, how many updates run, and which identifier
 /// form the update and the read use. The recorded case — created `AWS_IAM`, updated to
@@ -305,7 +315,11 @@ async fn an_update_of_an_unknown_network_is_404_and_a_bad_auth_type_is_400() {
 #[tokio::test]
 async fn every_timestamp_member_of_every_read_is_the_modelled_date_time_string() {
     let lattice = Lattice::new();
-    let before_any_call = DateTime::from(std::time::SystemTime::now());
+    // The lower bound every reported instant is compared against, stated at the precision
+    // this service reports one at: its answers carry whole MILLISECONDS, so an instant
+    // taken here at the host clock's own finer resolution would sit inside the millisecond
+    // a resource created a moment later reports, and read as later than it.
+    let before_any_call = whole_milliseconds(DateTime::from(std::time::SystemTime::now()));
 
     let network = lattice
         .create_service_network(serde_json::json!({ "name": "clock-net" }))

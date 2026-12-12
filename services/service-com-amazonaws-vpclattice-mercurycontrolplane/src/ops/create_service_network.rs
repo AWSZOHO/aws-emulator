@@ -310,6 +310,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.clone().unwrap_or_default(),
             created_at: now,
             last_updated_at: now,
+            // The caller asked for this network itself, so the service does not manage it
+            // on the account's behalf; see `ServiceNetwork::managed`.
+            managed: false,
             sequence,
         };
 

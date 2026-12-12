@@ -399,10 +399,14 @@ pub const VERIFICATION_STATUS_VALUES: &[&str] = &["PENDING", "VERIFICATION_TIMED
 //
 // The generator gap is filed as
 // `issues/things-that-do-not-work/20261022T000000Z-smithy-macros-drops-timestampformat-from-member-schemas.md`;
-// the fix belongs in `vendor/smithy-macros`, which a service crate may not change. Until
-// then a shape of this service that serializes a timestamp writes its schema out with
-// these two builders, which differ from the macro's output in exactly one chain call —
-// [`date_time_member_schema`]'s `.with_timestamp_format(DateTime)`.
+// the fix belongs in `vendor/smithy-macros`, which a service crate may not change. The
+// declared form is supplied instead at the PROTOCOL seam this service takes
+// (`crate::service`, through `service_common::date_time_json`), which covers every
+// timestamp member of this service — the ones whose schemas are hand-written here and the
+// ones the macro derives — and also settles the WIDTH of the fractional-second component
+// RFC 3339 leaves optional, which a member-level format cannot state. So the builders
+// below emit exactly what the macro emits for the same member, and a shape written out by
+// hand here is written out for its OTHER members' sake, not for the format.
 //
 // This service's model carries NO `@jsonName` and no `@http*` binding on any output
 // member (`smithy_query(query="operation",...)`), so a member schema here needs nothing
@@ -432,8 +436,14 @@ pub const fn member_schema(
     )
 }
 
-/// One timestamp member's schema: [`member_schema`] plus the `@timestampFormat`
-/// the model declares on `Timestamp` and the macro drops.
+/// One timestamp member's schema: [`member_schema`] for a member whose model target is
+/// `Timestamp`.
+///
+/// The `@timestampFormat("date-time")` that target declares is NOT written onto the
+/// member here. It reaches the codec from the protocol seam instead (see the note above),
+/// which is also where the width of the rendered fractional-second component comes from —
+/// and a member that declares a format of its own is left alone by that seam, so stating
+/// it twice would pin this service's members to the width the formatter happens to choose.
 pub const fn date_time_member_schema(
     absolute: &'static str,
     wire_name: &'static str,
@@ -445,7 +455,6 @@ pub const fn date_time_member_schema(
         ::aws_smithy_schema::ShapeType::Timestamp,
         index,
     )
-    .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime)
 }
 
 /// [`member_schema`] for one member of `$shape`, spelling the member's shape id out of
