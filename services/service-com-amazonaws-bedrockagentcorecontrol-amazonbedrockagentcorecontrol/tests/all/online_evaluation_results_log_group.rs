@@ -5,8 +5,9 @@
 //!
 //! The rule under test: **an online evaluation configuration whose results go to a dedicated
 //! results log group is stored and reported with the group they are written to — the one the
-//! caller named, or the service-managed group under this service's reserved
-//! `/aws/bedrock-agentcore/evaluations/` namespace when the caller named none — and that group
+//! caller named, or the service-managed group under the `results/` path of this service's
+//! reserved `/aws/bedrock-agentcore/evaluations/` namespace, named for the configuration's own
+//! id, when the caller named none — and that group
 //! exists in CloudWatch Logs from the served write onward.** So a client that creates a
 //! configuration without an `outputConfig` still reads the destination off the configuration
 //! and finds the group there, which is the one piece of information needed to read, query or
@@ -42,10 +43,12 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol 
 /// The Region the rows are signed for unless one names another.
 const REGION: &str = "us-east-1";
 
-/// The namespace this service holds a configuration's own service-managed results group under.
-/// Spelled out here rather than read off the implementation, so a drift in it is a failing
-/// test.
-const RESULTS_PREFIX: &str = "/aws/bedrock-agentcore/evaluations/";
+/// The service-reserved namespace this service holds every log group it creates for an online
+/// evaluation under, and the prefix inside it a configuration's own service-managed RESULTS
+/// group is named under. Spelled out here rather than read off the implementation, so a drift
+/// in either is a failing test.
+const RESERVED_NAMESPACE: &str = "/aws/bedrock-agentcore/evaluations/";
+const RESULTS_PREFIX: &str = "/aws/bedrock-agentcore/evaluations/results/";
 
 /// The two values of `ResultDestination`.
 const DEDICATED: &str = "DEDICATED_LOG_GROUP";
@@ -456,7 +459,7 @@ async fn only_a_dedicated_destination_takes_a_group_in_the_reserved_namespace() 
         dedicated.status, dedicated.body
     );
 
-    let under_reserved = log_group_names(&router, case, REGION, RESULTS_PREFIX).await;
+    let under_reserved = log_group_names(&router, case, REGION, RESERVED_NAMESPACE).await;
     let expected = vec![format!(
         "{RESULTS_PREFIX}{}",
         text(&dedicated.body, "onlineEvaluationConfigId")

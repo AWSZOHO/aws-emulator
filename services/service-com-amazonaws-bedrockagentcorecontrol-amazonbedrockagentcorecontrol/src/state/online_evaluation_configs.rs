@@ -197,12 +197,20 @@ pub fn online_evaluation_config_status_conflict(
     }
 }
 
-/// The namespace this service holds the results log group it creates for an online evaluation
-/// under: the service-reserved `/aws/bedrock-agentcore/evaluations/` prefix a caller-named
-/// group may not be under, "apart from this configuration's own service-managed default group"
-/// (`smithy_query doc shape=CloudWatchOutputConfig member=logGroupName`). Fixed: the service
-/// writes into its own namespace, and the caller names no part of it.
-pub const EVALUATION_RESULTS_LOG_GROUP_PREFIX: &str = "/aws/bedrock-agentcore/evaluations/";
+/// The namespace this service holds every log group it creates for an online evaluation
+/// under, and the path segment inside it that holds the groups an evaluation's RESULTS are
+/// written to.
+///
+/// The namespace is the service-reserved `/aws/bedrock-agentcore/evaluations/` prefix a
+/// caller-named group may not be under, "apart from this configuration's own service-managed
+/// default group" (`smithy_query doc shape=CloudWatchOutputConfig member=logGroupName`).
+///
+/// RECORDED BEHAVIOUR: the model names that namespace but states no generated name, and the
+/// service-managed default group an online evaluation configuration's results are written to
+/// is served under the namespace's `results/` segment, so this whole prefix is fixed — the
+/// service writes into its own namespace, and the caller names no part of it.
+pub const EVALUATION_RESULTS_LOG_GROUP_PREFIX: &str =
+    "/aws/bedrock-agentcore/evaluations/results/";
 
 /// The `ResultDestination` a configuration's results are written to a DEDICATED results log
 /// group under — "`DEDICATED_LOG_GROUP` (default) – Writes results to a dedicated result log
@@ -212,7 +220,9 @@ pub const EVALUATION_RESULTS_LOG_GROUP_PREFIX: &str = "/aws/bedrock-agentcore/ev
 pub const RESULT_DESTINATION_DEDICATED_LOG_GROUP: &str = "DEDICATED_LOG_GROUP";
 
 /// The service-managed results log group ONE configuration's evaluation results are written
-/// to: this service's reserved namespace and the `onlineEvaluationConfigId` the create minted.
+/// to: the results prefix inside this service's reserved namespace
+/// ([`EVALUATION_RESULTS_LOG_GROUP_PREFIX`]) and the `onlineEvaluationConfigId` the create
+/// minted.
 ///
 /// The id is the configuration's own, so the name is a function of the resource rather than of
 /// anything the caller sent, and every character of it is one CloudWatch Logs admits in a group
@@ -665,6 +675,199 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         for config_id in expired {
             if let Some(record) = self.online_evaluation_configs.remove(&config_id) {
                 self.online_evaluation_config_names.remove(&record.name);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The namespace the results prefix sits inside, and the segment of it that holds the
+    /// groups results are written to — spelled out here rather than read off the constant
+    /// under test, so a drift in either is a failing test.
+    const RESERVED_NAMESPACE: &str = "/aws/bedrock-agentcore/evaluations/";
+    const RESULTS_SEGMENT: &str = "results/";
+
+    /// `LogGroupName`'s constraints, which the derived name has to stay inside
+    /// (`smithy_query(query="shape", shape="LogGroupName",
+    /// model_path="services/service-com-amazonaws-cloudwatchlogs-logs-20140328/smithy-model/\
+    /// com-amazonaws-cloudwatchlogs-logs-20140328.json")`): length 1..512 and the pattern
+    /// `^[\.\-_/#A-Za-z0-9]+$`.
+    const MAX_LOG_GROUP_NAME_LEN: usize = 512;
+    fn is_a_log_group_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= MAX_LOG_GROUP_NAME_LEN
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/' | '#'))
+    }
+
+    /// Identifiers spanning what an `OnlineEvaluationConfigId`
+    /// (`^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`) can be: the shortest such value, one
+    /// carrying each admitted character class, and the longest one.
+    fn config_ids() -> Vec<(&'static str, String)> {
+        vec![
+            ("the shortest identifier", "a-0123456789".to_string()),
+            (
+                "an identifier carrying every admitted character class",
+                "Eval_config-01-aB9cD8eF7g".to_string(),
+            ),
+            (
+                "an identifier as long as the shape admits",
+                format!("c{}-ABCDE12345", "x".repeat(99 - "-ABCDE12345".len())),
+            ),
+        ]
+    }
+
+    /// RULE: the service-managed group an online evaluation configuration's results are written
+    /// to is named from the fixed results prefix inside this service's reserved namespace and
+    /// the identifier the service minted for the configuration — nothing else.
+    #[test]
+    fn a_service_managed_results_group_is_the_results_prefix_and_the_config_id() {
+        for (case, config_id) in config_ids() {
+            let derived = evaluation_results_log_group(&config_id);
+
+            assert_eq!(
+                derived,
+                format!("{RESERVED_NAMESPACE}{RESULTS_SEGMENT}{config_id}"),
+                "case {case:?}: expected the reserved namespace, the results segment and the \
+                 identifier, got {derived:?}"
+            );
+            assert!(
+                derived.starts_with(RESERVED_NAMESPACE),
+                "case {case:?}: expected a name inside the reserved namespace, got {derived:?}"
+            );
+            assert!(
+                is_a_log_group_name(&derived),
+                "case {case:?}: expected a name CloudWatch Logs admits, got {derived:?}"
+            );
+        }
+    }
+
+    /// One request's output configuration, and what resolving it must report.
+    struct Case {
+        case: &'static str,
+        requested: Option<OutputConfig>,
+        /// `None` where the resolved group is the configuration's own service-managed one;
+        /// `Some(name)` where the request's own name has to survive untouched.
+        expected_group: Option<&'static str>,
+    }
+
+    fn cloud_watch(
+        log_group_name: Option<&str>,
+        metrics_namespace: Option<&str>,
+        result_destination: &str,
+    ) -> Option<OutputConfig> {
+        Some(OutputConfig {
+            cloud_watch_config: CloudWatchOutputConfig {
+                log_group_name: log_group_name.map(str::to_string),
+                metrics_namespace: metrics_namespace.map(str::to_string),
+                result_destination: result_destination.to_string(),
+            },
+        })
+    }
+
+    /// The forms a write's output configuration takes: none at all, one naming neither member,
+    /// one naming the dedicated destination alone, one naming it beside another member, one
+    /// naming a group of its own, and one sending the results back to the source group.
+    fn output_config_cases() -> Vec<Case> {
+        vec![
+            Case {
+                case: "no output configuration at all",
+                requested: None,
+                expected_group: None,
+            },
+            Case {
+                case: "neither the destination nor a group",
+                requested: cloud_watch(None, None, ""),
+                expected_group: None,
+            },
+            Case {
+                case: "the dedicated destination alone",
+                requested: cloud_watch(None, None, RESULT_DESTINATION_DEDICATED_LOG_GROUP),
+                expected_group: None,
+            },
+            Case {
+                case: "the dedicated destination beside a metrics namespace",
+                requested: cloud_watch(
+                    None,
+                    Some("AgentCore/Evaluations"),
+                    RESULT_DESTINATION_DEDICATED_LOG_GROUP,
+                ),
+                expected_group: None,
+            },
+            Case {
+                case: "an empty group name beside the dedicated destination",
+                requested: cloud_watch(Some(""), None, RESULT_DESTINATION_DEDICATED_LOG_GROUP),
+                expected_group: None,
+            },
+            Case {
+                case: "a group the request named itself",
+                requested: cloud_watch(
+                    Some("/aws/agentcore/my-results"),
+                    None,
+                    RESULT_DESTINATION_DEDICATED_LOG_GROUP,
+                ),
+                expected_group: Some("/aws/agentcore/my-results"),
+            },
+            Case {
+                case: "results written back to the source group",
+                requested: cloud_watch(
+                    Some("/aws/agentcore/traces"),
+                    None,
+                    "SOURCE_LOG_GROUP",
+                ),
+                expected_group: Some("/aws/agentcore/traces"),
+            },
+        ]
+    }
+
+    /// RULE, through the one derivation every write and read of a configuration reports: a
+    /// request that leaves the dedicated results group unnamed is resolved to the
+    /// configuration's own service-managed group under the results prefix, and a request that
+    /// names a group keeps the name it sent.
+    #[test]
+    fn resolving_an_output_config_fills_in_the_service_managed_results_group() {
+        for (id_case, config_id) in config_ids() {
+            for Case {
+                case,
+                requested,
+                expected_group,
+            } in output_config_cases()
+            {
+                let resolved = resolved_output_config(&config_id, requested);
+                let reported = resolved.cloud_watch_config.log_group_name.as_deref();
+                let expected = expected_group
+                    .map(str::to_string)
+                    .unwrap_or_else(|| evaluation_results_log_group(&config_id));
+
+                assert_eq!(
+                    reported,
+                    Some(expected.as_str()),
+                    "case {id_case:?}/{case:?}: expected the resolved results group \
+                     {expected:?}, got {reported:?}"
+                );
+                // A group this service MANAGES is the one it creates; a caller's own group and
+                // the source group are reported but not minted under the results prefix.
+                let created = results_log_group_to_create(&resolved);
+                if resolved.cloud_watch_config.result_destination
+                    == RESULT_DESTINATION_DEDICATED_LOG_GROUP
+                {
+                    assert_eq!(
+                        created,
+                        Some(expected.as_str()),
+                        "case {id_case:?}/{case:?}: expected the group the results are written \
+                         to be created, got {created:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        created, None,
+                        "case {id_case:?}/{case:?}: expected no group created for results sent \
+                         back to the source group, got {created:?}"
+                    );
+                }
             }
         }
     }

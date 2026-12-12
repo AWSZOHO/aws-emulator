@@ -121,8 +121,8 @@ fn cloud_watch_logs(inner: Value) -> Value {
 /// The output configuration a read must report for `row_body`, which is the one the service
 /// RESOLVED: the destination the create named, or — for a create that named none, or named the
 /// dedicated destination without naming a group — the service-managed results log group under
-/// this service's reserved `/aws/bedrock-agentcore/evaluations/` namespace, named for the
-/// configuration's own id.
+/// the `results/` path of this service's reserved `/aws/bedrock-agentcore/evaluations/`
+/// namespace, named for the configuration's own id.
 ///
 /// Source: `CloudWatchOutputConfig.resultDestination` defaults to `DEDICATED_LOG_GROUP` and
 /// `logGroupName`'s own documentation names that namespace as the one "this configuration's own
@@ -132,7 +132,7 @@ fn expected_output_config(row_body: &Value, config_id: &str) -> Value {
     match row_body.get("outputConfig") {
         Some(named) => named.clone(),
         None => json!({"cloudWatchConfig": {
-            "logGroupName": format!("/aws/bedrock-agentcore/evaluations/{config_id}"),
+            "logGroupName": format!("/aws/bedrock-agentcore/evaluations/results/{config_id}"),
             "resultDestination": "DEDICATED_LOG_GROUP"
         }}),
     }
