@@ -177,7 +177,9 @@ const UNHANDLED_ERROR_TYPE: &str = "Unhandled";
 #[derive(Debug, Clone)]
 pub enum Unreached {
     /// Lambda ANSWERED, refusing the invocation (no such function, a function that cannot be
-    /// invoked yet, an invocation it cannot perform). The reason is Lambda's own.
+    /// invoked yet, an invocation it cannot perform). The reason is Lambda's own, rendered as
+    /// the exception the SDK layer that made the call raises for that answer
+    /// ([`refused_sentence`]).
     Refused(String),
     /// Nothing in this emulator serves Lambda, so the invocation reached no function.
     NoLambda,
@@ -240,12 +242,28 @@ pub async fn invoke(
             if ::service_common::in_process_refusal::is_transport_refusal(&raw) {
                 return Err(Unreached::NoLambda);
             }
-            return Err(Unreached::Refused(
-                error
-                    .message()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| error.code().unwrap_or("Unknown").to_string()),
-            ));
+            // WHICH class the SDK raised for the answer: a code the called service's own model
+            // DECLARES for this operation is raised as that error's own class, and anything
+            // else Lambda answered as the service's base exception ([`raised_class`]).
+            let class = raised_class(error.code()).to_string();
+            let reason = error
+                .message()
+                .map(str::to_string)
+                .unwrap_or_else(|| error.code().unwrap_or(BASE_EXCEPTION).to_string());
+            // The answer the refusal is relayed FROM, where Lambda answered one at all: the
+            // status it answered with and the identifier it reported for that call, both read
+            // off the answer rather than stated here.
+            let answered = error.raw_response().map(|response| Answered {
+                status: response.status().as_u16(),
+                request_id: ::service_common::relayed_refusal::answered_request_id(
+                    response.headers(),
+                ),
+            });
+            return Err(Unreached::Refused(refused_sentence(
+                &class,
+                &reason,
+                answered.as_ref(),
+            )));
         }
     };
     Ok(Ran {
@@ -256,6 +274,123 @@ pub async fn invoke(
         function_error: output.function_error,
     })
 }
+
+/// The ANSWER a relayed refusal came back on, as far as it says who answered: the HTTP status
+/// Lambda answered the invocation with, and the identifier it reported for that call.
+///
+/// Both are read off that answer rather than stated by this service, so the status and the id a
+/// relayed message names the call by are the ones of the call that was actually made.
+#[derive(Debug, Clone)]
+struct Answered {
+    status: u16,
+    request_id: String,
+}
+
+/// The sentence a refusal LAMBDA ITSELF answered is reported with: the RENDERING of the
+/// exception the SDK layer that made the call raises for that answer, which is what the field
+/// the invocation was made for reports verbatim.
+///
+/// That rendering is the exception's own: the fully qualified name of its class — the package
+/// the called service's exception classes live in ([`EXCEPTION_PACKAGE`]) and `class` — then
+/// the sentence Lambda itself worded, then the envelope naming the relayed call: which service
+/// answered, with what status, under which request id and after how many attempts
+/// ([`::service_common::relayed_refusal`], this workspace's one rendering of that envelope). So
+/// a client parses the class, the service and the status back out of a relayed message exactly
+/// as it does out of the one AWS states, and nothing of the refusal is re-worded here.
+///
+/// A refusal no answer came back on is reported as its sentence alone: there is no relayed call
+/// to name, so no envelope is invented for one.
+fn refused_sentence(class: &str, reason: &str, answered: Option<&Answered>) -> String {
+    let Some(answered) = answered else {
+        return reason.to_string();
+    };
+    format!(
+        "{EXCEPTION_PACKAGE}{class}: {reason}{}",
+        ::service_common::relayed_refusal::relay_envelope_of(
+            ::service_common::relayed_refusal::RelayedCall::once(RELAYED_SERVICE, answered.status),
+            &answered.request_id,
+        )
+    )
+}
+
+/// The package the exception classes of the called service's own SDK live in, which is what the
+/// fully qualified class a relayed refusal names opens with.
+const EXCEPTION_PACKAGE: &str = "software.amazon.awssdk.services.lambda.model.";
+
+/// The class the SDK raises for an answer carrying `code`.
+///
+/// Which class that is follows the called service's own MODEL: an error the operation this hop
+/// makes DECLARES is raised as that error's own class ([`MODELLED_ERRORS`]), and anything else
+/// Lambda answers — an authorization refusal, a request it could not read, a fault of its
+/// frontend — as the service's BASE exception, a client having no modelled class to raise for
+/// it. The same reading the sibling data source takes of what the service it calls answered
+/// (`super::dynamodb`), so one relayed refusal is classified one way whichever service answered
+/// it.
+fn raised_class(code: Option<&str>) -> &str {
+    code.filter(|code| MODELLED_ERRORS.contains(code))
+        .unwrap_or(BASE_EXCEPTION)
+}
+
+/// The errors AWS Lambda DECLARES for the one operation this hop makes.
+///
+/// Source: the `errors` of `Invoke` in that service's model
+/// (`smithy_query(query="operation",operation="Invoke",
+/// model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/com-amazonaws-lambda-awsgirapiservice.json")`).
+const MODELLED_ERRORS: &[&str] = &[
+    "CodeArtifactUserDeletedException",
+    "CodeArtifactUserFailedException",
+    "CodeArtifactUserPendingException",
+    "DurableExecutionAlreadyStartedException",
+    "EC2AccessDeniedException",
+    "EC2ThrottledException",
+    "EC2UnexpectedException",
+    "EFSIOException",
+    "EFSMountConnectivityException",
+    "EFSMountFailureException",
+    "EFSMountTimeoutException",
+    "ENILimitReachedException",
+    "ENINotReadyException",
+    "InvalidParameterValueException",
+    "InvalidRequestContentException",
+    "InvalidRuntimeException",
+    "InvalidSecurityGroupIDException",
+    "InvalidSubnetIDException",
+    "InvalidZipFileException",
+    "KMSAccessDeniedException",
+    "KMSDisabledException",
+    "KMSInvalidStateException",
+    "KMSNotFoundException",
+    "ModeNotSupportedException",
+    "NoPublishedVersionException",
+    "RecursiveInvocationException",
+    "RequestTooLargeException",
+    "ResourceConflictException",
+    "ResourceNotFoundException",
+    "ResourceNotReadyException",
+    "RuntimeAliasDeletedException",
+    "RuntimeVersionDeletedException",
+    "S3FilesMountConnectivityException",
+    "S3FilesMountFailureException",
+    "S3FilesMountTimeoutException",
+    "SerializedRequestEntityTooLargeException",
+    "ServiceException",
+    "ServiceQuotaExceededException",
+    "SnapStartException",
+    "SnapStartNotReadyException",
+    "SnapStartRegenerationFailureException",
+    "SnapStartTimeoutException",
+    "SubnetIPAddressLimitReachedException",
+    "TooManyRequestsException",
+    "UnsupportedMediaTypeException",
+];
+
+/// The class the SDK raises for an answer the called service's model declares no error for:
+/// that service's own base exception, there being no modelled class to raise for it.
+const BASE_EXCEPTION: &str = "LambdaException";
+
+/// The called service's name, as the SDK layer that relayed the call reports it in the envelope
+/// of a failed one — neither its endpoint prefix nor the casing of its `sdkId`.
+const RELAYED_SERVICE: &str = "Lambda";
 
 /// Why the role `role_arn` may NOT invoke `function_arn`, or `None` when nothing withholds the
 /// invocation from it.
@@ -468,6 +603,131 @@ mod tests {
                 expected,
                 "case {case:?}: expected failed {expected}, got {}",
                 ran.failed()
+            );
+        }
+    }
+
+    #[test]
+    fn the_class_of_a_relayed_refusal_follows_the_called_services_model() {
+        // The rows differ along whether the called service's model DECLARES an error for the
+        // code it answered: two it declares for this operation that the recorded case does not
+        // name, one it does, two answers it declares nothing for (an authorization refusal and
+        // a code of another service's model), and an answer naming no code at all.
+        let cases: [(&str, Option<&str>, &str); 6] = [
+            (
+                "an invocation the service throttled",
+                Some("TooManyRequestsException"),
+                "TooManyRequestsException",
+            ),
+            (
+                "a fault of the service's own frontend",
+                Some("ServiceException"),
+                "ServiceException",
+            ),
+            (
+                "a function the service does not hold",
+                Some("ResourceNotFoundException"),
+                "ResourceNotFoundException",
+            ),
+            (
+                "an authorization refusal, which the model declares no error for",
+                Some("AccessDeniedException"),
+                "LambdaException",
+            ),
+            (
+                "a code of another service's model",
+                Some("ConditionalCheckFailedException"),
+                "LambdaException",
+            ),
+            ("an answer naming no code at all", None, "LambdaException"),
+        ];
+        for (case, code, expected) in cases {
+            let actual = raised_class(code);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_lambda_answered_is_rendered_as_the_exception_the_sdk_raised() {
+        /// One row: what a failing assertion calls it, the class the SDK raised, the sentence
+        /// Lambda worded, the answer it came back on, and the whole rendering expected.
+        type Refusal = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Option<(u16, &'static str)>,
+            &'static str,
+        );
+
+        // The rows differ along the class the answer was deserialized into (an error `Invoke`
+        // DECLARES, and the base exception an answer the model declares none for raises), the
+        // STATUS the answer carried, and the answer being absent altogether. The classes are
+        // `Invoke`'s own errors
+        // (`smithy_query(query="operation",operation="Invoke",
+        // model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/com-amazonaws-lambda-awsgirapiservice.json")`),
+        // of which `ResourceNotFoundException` (404) and `TooManyRequestsException` (429) are
+        // two.
+        let cases: [Refusal; 5] = [
+            (
+                "a function the service does not hold",
+                "ResourceNotFoundException",
+                "Function not found: arn:aws:lambda:us-east-1:000000000000:function:orders:$LATEST",
+                Some((404, "11111111-2222-3333-4444-555555555555")),
+                "software.amazon.awssdk.services.lambda.model.ResourceNotFoundException: \
+                 Function not found: \
+                 arn:aws:lambda:us-east-1:000000000000:function:orders:$LATEST (Service: Lambda, \
+                 Status Code: 404, Request ID: 11111111-2222-3333-4444-555555555555) \
+                 (SDK Attempt Count: 1)",
+            ),
+            (
+                "an invocation the service is throttling",
+                "TooManyRequestsException",
+                "Rate exceeded",
+                Some((429, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")),
+                "software.amazon.awssdk.services.lambda.model.TooManyRequestsException: \
+                 Rate exceeded (Service: Lambda, Status Code: 429, Request ID: \
+                 aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee) (SDK Attempt Count: 1)",
+            ),
+            (
+                "an answer the model declares no error for",
+                "LambdaException",
+                "User: arn:aws:sts::000000000000:assumed-role/reader/APPSYNC_ASSUME_ROLE is not \
+                 authorized to perform: lambda:InvokeFunction",
+                Some((403, "00000000-0000-0000-0000-000000000000")),
+                "software.amazon.awssdk.services.lambda.model.LambdaException: User: \
+                 arn:aws:sts::000000000000:assumed-role/reader/APPSYNC_ASSUME_ROLE is not \
+                 authorized to perform: lambda:InvokeFunction (Service: Lambda, Status Code: \
+                 403, Request ID: 00000000-0000-0000-0000-000000000000) (SDK Attempt Count: 1)",
+            ),
+            (
+                "a fault of the service's own frontend",
+                "ServiceException",
+                "An error occurred and the request cannot be processed.",
+                Some((500, "99999999-8888-7777-6666-555555555555")),
+                "software.amazon.awssdk.services.lambda.model.ServiceException: An error \
+                 occurred and the request cannot be processed. (Service: Lambda, Status Code: \
+                 500, Request ID: 99999999-8888-7777-6666-555555555555) (SDK Attempt Count: 1)",
+            ),
+            (
+                "a refusal no answer came back on",
+                "LambdaException",
+                "the call did not reach the service",
+                None,
+                "the call did not reach the service",
+            ),
+        ];
+        for (case, class, reason, answer, expected) in cases {
+            let answered = answer.map(|(status, request_id)| Answered {
+                status,
+                request_id: request_id.to_string(),
+            });
+            let actual = refused_sentence(class, reason, answered.as_ref());
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

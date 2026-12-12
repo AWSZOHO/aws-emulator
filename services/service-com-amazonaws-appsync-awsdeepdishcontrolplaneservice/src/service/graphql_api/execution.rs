@@ -2103,7 +2103,7 @@ impl Execution<'_> {
                 results
                     .into_iter()
                     .next()
-                    .unwrap_or_else(|| Err(NOT_ONE_RESULT.to_string().into()))
+                    .unwrap_or_else(|| Err(lambda_failure(NOT_ONE_RESULT.to_string())))
             })
             .and_then(|one| one);
         self.data_source_invoked(
@@ -2522,7 +2522,7 @@ impl Execution<'_> {
                     Ok(results) => results
                         .into_iter()
                         .next()
-                        .unwrap_or_else(|| Err(NOT_ONE_RESULT.to_string().into())),
+                        .unwrap_or_else(|| Err(lambda_failure(NOT_ONE_RESULT.to_string()))),
                     Err(failure) => Err(failure),
                 };
                 // The function WAS the call, so what it came to — the value it returned, or
@@ -2740,12 +2740,12 @@ impl Execution<'_> {
         mapping: ItemMapping,
     ) -> Result<Vec<Result<Json, Failure>>, Failure> {
         let Some(configured) = data_source.function_arn.as_deref() else {
-            return Err(
-                crate::state::missing_data_source_config_message(LAMBDA_CONFIG_MEMBER).into(),
-            );
+            return Err(lambda_failure(
+                crate::state::missing_data_source_config_message(LAMBDA_CONFIG_MEMBER),
+            ));
         };
         let Some(target) = lambda::function_target(configured) else {
-            return Err(format!("{NOT_A_FUNCTION} {configured}").into());
+            return Err(lambda_failure(format!("{NOT_A_FUNCTION} {configured}")));
         };
         // WHICH role, and whether AppSync may take it on at all: the invocation is made as a
         // SESSION of the data source's service role, so a role whose trust policy withholds the
@@ -2783,7 +2783,7 @@ impl Execution<'_> {
         };
         let ran = match lambda::invoke(&self.context.callback, &target, &document).await {
             Ok(ran) => ran,
-            Err(unreached) => return Err(unreached.reason().into()),
+            Err(unreached) => return Err(lambda_failure(unreached.reason())),
         };
         if ran.failed() {
             let (class, message) = ran.raised();
@@ -2798,7 +2798,10 @@ impl Execution<'_> {
             return Ok(vec![Ok(answered)]);
         }
         let Some(elements) = answered.as_array().filter(|list| list.len() == events.len()) else {
-            return Err(format!("{NOT_A_BATCHED_ANSWER} {}.", events.len()).into());
+            return Err(lambda_failure(format!(
+                "{NOT_A_BATCHED_ANSWER} {}.",
+                events.len()
+            )));
         };
         Ok(elements
             .iter()
@@ -2965,7 +2968,7 @@ impl Execution<'_> {
                 .get(member.field)
                 .zip(parents.get(member.parent).map(|(_, source)| source))
             else {
-                prepared.push(Err(NOT_ONE_RESULT.to_string().into()));
+                prepared.push(Err(lambda_failure(NOT_ONE_RESULT.to_string())));
                 continue;
             };
             let base = self.field_context(type_name, source, field);
@@ -3050,7 +3053,7 @@ impl Execution<'_> {
                         Ok(results) => results
                             .into_iter()
                             .next()
-                            .unwrap_or_else(|| Err(NOT_ONE_RESULT.to_string().into())),
+                            .unwrap_or_else(|| Err(lambda_failure(NOT_ONE_RESULT.to_string()))),
                         Err(failure) => Err(failure),
                     });
                 }
@@ -3108,7 +3111,7 @@ impl Execution<'_> {
                     continue;
                 }
                 None => {
-                    resolved.push(Err(NOT_ONE_RESULT.to_string().into()));
+                    resolved.push(Err(lambda_failure(NOT_ONE_RESULT.to_string())));
                     continue;
                 }
             };
@@ -4476,6 +4479,26 @@ const NOT_ONE_RESULT: &str =
 /// invokes a function a resolver names, the conflict handler of a versioned data source
 /// ([`super::dynamodb::versioned`]), so a failed invocation is reported one way.
 pub(crate) const LAMBDA_INVOCATION_ERROR_TYPE: &str = "Lambda:IllegalArgument";
+
+/// A failure of a step bound to an `AWS_LAMBDA` data source that the function itself did NOT
+/// raise: an invocation that produced no answer at all (one Lambda refused, one nothing served,
+/// one that did not answer in time — [`lambda::Unreached`]), a configuration naming no function
+/// to invoke, and an answer that resolved no field.
+///
+/// Every one of them is an error ABOUT THE INVOCATION, so it is reported as a raise under the
+/// class AppSync classifies an invocation of a Lambda data source it could not make by
+/// ([`LAMBDA_INVOCATION_ERROR_TYPE`]) — the class the refusals weighed BEFORE the invocation
+/// already carry. So no error of such a step reaches a client with no `errorType` at all: a
+/// client branching on that member reads a failed Lambda invocation as one, rather than having
+/// to match on the sentence, and the step's own `ctx.error.type` states the same class while
+/// the response half of its definition runs over the failure.
+fn lambda_failure(message: String) -> Failure {
+    Failure::Raised(Box::new(Raised {
+        message,
+        error_type: Some(LAMBDA_INVOCATION_ERROR_TYPE.to_string()),
+        ..Raised::default()
+    }))
+}
 
 #[cfg(test)]
 mod tests;

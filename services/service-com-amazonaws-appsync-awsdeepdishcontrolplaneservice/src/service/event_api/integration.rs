@@ -325,8 +325,9 @@ impl CallRefusal {
         }
     }
 
-    /// A refusal a call WAS made for, whose class the refusing service stated (the error a
-    /// function's own handler raised) or did not (a function this endpoint could not reach).
+    /// A refusal a call WAS made for, whose class is the refusing service's own: the error a
+    /// function's own handler raised, the class an invocation that produced no answer at all is
+    /// of, or the one the permissions the invocation was weighed against produced.
     fn invoked(message: String, error_type: Option<String>) -> Self {
         Self {
             message,
@@ -651,7 +652,15 @@ async fn invoked(
     let event = event_of(requested);
     let ran = lambda::invoke(&calls.callback, &target, &event)
         .await
-        .map_err(|unreached| CallRefusal::invoked(unreached.reason(), None))?;
+        // An invocation that produced no answer at all is still an error ABOUT THE INVOCATION,
+        // so it is reported under the class every unmakeable invocation of a Lambda data source
+        // carries, exactly as the refusals weighed above it are.
+        .map_err(|unreached| {
+            CallRefusal::invoked(
+                unreached.reason(),
+                Some(LAMBDA_INVOCATION_ERROR_TYPE.to_string()),
+            )
+        })?;
     if waits_for_the_answer(configured.invoke_type.as_deref()) {
         if ran.failed() {
             // The function WAS the call, so the error its own handler raised is what the
