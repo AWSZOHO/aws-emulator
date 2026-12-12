@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeOptedOutNumbers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeOptedOutNumbers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeOptedOutNumbers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the opted-out destination numbers the opt-out list the request
+//! names holds ([`crate::state::OptOutList::opted_out_numbers`]), narrowed by
+//! `OptedOutNumbers` and `Filters` and paged over the record's stable key order. A pure
+//! read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -101,6 +97,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The prefix every `NextToken` this operation issues carries, and the one it requires a
+/// cursor to carry, so a cursor another paginated read issued is not one of this one's.
+/// The cursor itself is minted and parsed by [`crate::state::page_cursor`] /
+/// [`crate::state::page_start`].
+const NEXT_TOKEN_PREFIX: &str = "ooncursor-";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -173,18 +175,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeOptedOutNumbers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeOptedOutNumbersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeOptedOutNumbers"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeOptedOutNumbersErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the opt-out-list store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        // A describe reports; it never writes. The guard is taken read-only.
+        let state = store.lock();
+
+        // Opted-out numbers are reported for ONE opt-out list, which must be one this
+        // account holds. `OptOutListName` here is an `OptOutListNameOrArn`, so the caller
+        // may name the list by ARN; the store is keyed by name.
+        let name = crate::state::name_from_name_or_arn(&input.opt_out_list_name).to_string();
+        let Some(list) = state.opt_out_lists.get(&name) else {
+            return Err(
+                DescribeOptedOutNumbersErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            "opt-out-list",
+                            &name,
+                        )),
+                        resource_type: Some("opt-out-list".to_string()),
+                        resource_id: Some(name),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // `OptedOutNumbers` SELECTS: one entry is one reported number, in the order the
+        // request named them, and each one must name a number the list holds — found
+        // however the request spells it, since the optional `+` is not part of a number's
+        // identity. Absent (or empty), every number the list holds is reported in the
+        // record's stable key order.
+        let selected: Vec<&crate::state::OptedOutNumberRecord> = match input.opted_out_numbers {
+            Some(ref named) if !named.is_empty() => {
+                let mut records = Vec::with_capacity(named.len());
+                for number in named {
+                    let Some(record) = list
+                        .opted_out_numbers
+                        .get(&crate::state::opted_out_number_key(number))
+                    else {
+                        return Err(
+                            DescribeOptedOutNumbersErrorModeled::ResourceNotFoundException(
+                                ResourceNotFoundException {
+                                    message: Some(crate::state::resource_not_found_message(
+                                        "opted-out-number",
+                                        number,
+                                    )),
+                                    resource_type: Some("opted-out-number".to_string()),
+                                    resource_id: Some(number.clone()),
+                                },
+                            )
+                            .into(),
+                        );
+                    };
+                    records.push(record);
+                }
+                records
+            }
+            _ => list.opted_out_numbers.values().collect(),
+        };
+
+        // Every filter must match (AND); within one filter any value matches (OR).
+        let filters = input.filters.unwrap_or_default();
+        let matching: Vec<&crate::state::OptedOutNumberRecord> = selected
+            .into_iter()
+            .filter(|record| {
+                filters.iter().all(|filter| {
+                    record.filterable(&filter.name).is_some_and(|actual| {
+                        actual.iter().any(|value| filter.values.contains(value))
+                    })
+                })
+            })
+            .collect();
+
+        // `NextToken` is this emulator's own cursor, minted and parsed by the one shared
+        // helper every paginated read of this service uses.
+        let start = match crate::state::page_start(
+            NEXT_TOKEN_PREFIX,
+            input.next_token.as_deref(),
+            matching.len(),
+        ) {
+            Ok(start) => start,
+            Err(rejection) => {
+                return Err(DescribeOptedOutNumbersErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(rejection.message.to_string()),
+                        reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
+                        fields: Some(vec![ValidationExceptionField {
+                            name: crate::state::NEXT_TOKEN_FIELD.to_string(),
+                            message: rejection.field_message.to_string(),
+                        }]),
+                    },
+                )
+                .into())
+            }
+        };
+
+        // `MaxResults` caps one page; absent, the whole remainder is returned. The page is
+        // taken through a CHECKED read of the range, so no caller-supplied cursor or
+        // maximum can index past the result set.
+        let end = crate::state::page_end(start, input.max_results, matching.len());
+        let page: Vec<OptedOutNumberInformation> = matching
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .map(opted_out_number_information)
+            .collect();
+        let next_token =
+            (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
+
+        Ok(DescribeOptedOutNumbersOutput {
+            opt_out_list_arn: Some(list.arn.clone()),
+            opt_out_list_name: Some(list.name.clone()),
+            // `OptedOutNumberInformationList` carries no minimum, so a list holding no
+            // opted-out number at all is reported as an empty list rather than an absent
+            // one.
+            opted_out_numbers: Some(page),
+            next_token,
+        })
+    }
+}
+
+/// One stored opted-out number as the modelled `OptedOutNumberInformation`, every member
+/// read from the record.
+fn opted_out_number_information(
+    record: &crate::state::OptedOutNumberRecord,
+) -> OptedOutNumberInformation {
+    OptedOutNumberInformation {
+        opted_out_number: record.opted_out_number.clone(),
+        opted_out_timestamp: crate::state::to_timestamp(record.opted_out_timestamp),
+        end_user_opted_out: record.end_user_opted_out,
     }
 }

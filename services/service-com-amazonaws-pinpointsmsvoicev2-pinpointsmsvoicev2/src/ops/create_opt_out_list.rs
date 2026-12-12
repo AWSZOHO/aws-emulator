@@ -259,6 +259,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: name.clone(),
             tags: input.tags.unwrap_or_default(),
             created_timestamp: ::std::time::SystemTime::now(),
+            // A new list holds no opted-out numbers; `PutOptedOutNumber` is what adds them.
+            opted_out_numbers: ::std::collections::BTreeMap::new(),
         };
         state.opt_out_lists.insert(name.clone(), record);
         if let Some(token) = input.client_token.as_deref() {

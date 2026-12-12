@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutOptedOutNumber
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutOptedOutNumber`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutOptedOutNumber::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: adds one destination phone number to the opt-out list the request names
+//! ([`crate::state::OptOutList::opted_out_numbers`]) and answers from the record it wrote,
+//! so every later read of that list reports the number and no other list does.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +156,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutOptedOutNumber` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutOptedOutNumberErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutOptedOutNumber"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(PutOptedOutNumberErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the opt-out-list store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // An opted-out number lives IN one opt-out list, so the list must be one this
+        // account holds. `OptOutListName` here is an `OptOutListNameOrArn`, so the caller
+        // may name the list by ARN; the store is keyed by name.
+        let name = crate::state::name_from_name_or_arn(&input.opt_out_list_name).to_string();
+        let Some(list) = state.opt_out_lists.get_mut(&name) else {
+            return Err(PutOptedOutNumberErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        "opt-out-list",
+                        &name,
+                    )),
+                    resource_type: Some("opt-out-list".to_string()),
+                    resource_id: Some(name),
+                },
+            )
+            .into());
+        };
+
+        // One destination number is opted out of a list once, however the request spells
+        // it, so only a number the list holds none of grows the record — which is what the
+        // per-list bound applies to.
+        let key = crate::state::opted_out_number_key(&input.opted_out_number);
+        if !list.opted_out_numbers.contains_key(&key)
+            && list.opted_out_numbers.len() >= crate::state::MAX_OPTED_OUT_NUMBERS_PER_OPT_OUT_LIST
+        {
+            return Err(PutOptedOutNumberErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(format!(
+                        "opt-out list {name} already holds {} opted out numbers",
+                        crate::state::MAX_OPTED_OUT_NUMBERS_PER_OPT_OUT_LIST
+                    )),
+                    reason: Some("INVALID_REQUEST".to_string()),
+                    fields: None,
+                },
+            )
+            .into());
+        }
+
+        // The write: the opt-out has to OUTLIVE this request, so every later read of the
+        // list reports it. A number the list ALREADY holds is already opted out — this put
+        // creates nothing further, so the record keeps the instant it was added at and
+        // keeps whoever asked for the opt-out.
+        let written = list
+            .opted_out_numbers
+            .entry(key)
+            .or_insert_with(|| crate::state::OptedOutNumberRecord {
+                opted_out_number: input.opted_out_number,
+                opted_out_timestamp: ::std::time::SystemTime::now(),
+                // This put is the ACCOUNT adding the number, not the end user asking for
+                // their number to be removed, which is the value the model declares as
+                // this member's default.
+                end_user_opted_out: false,
+            })
+            .clone();
+
+        // Read the response back out of the record that was written, and the list's own
+        // members out of the stored list: what the caller sees is what was persisted, not
+        // what was passed in.
+        Ok(PutOptedOutNumberOutput {
+            opt_out_list_arn: Some(list.arn.clone()),
+            opt_out_list_name: Some(list.name.clone()),
+            opted_out_number: Some(written.opted_out_number),
+            opted_out_timestamp: Some(crate::state::to_timestamp(written.opted_out_timestamp)),
+            end_user_opted_out: written.end_user_opted_out,
+        })
     }
 }

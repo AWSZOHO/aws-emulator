@@ -119,6 +119,13 @@ pub const MAX_PHONE_NUMBERS_PER_ACCOUNT: usize = 1_000;
 /// same reason as [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`].
 pub const MAX_OPT_OUT_LISTS_PER_ACCOUNT: usize = 1_000;
 
+/// The most opted-out destination numbers one opt-out list may hold. `PutOptedOutNumber`
+/// models no `ServiceQuotaExceededException`, so reaching it is refused with that
+/// operation's `ValidationException`, the way `PutResourcePolicy` refuses its own bound.
+/// The number itself is this emulator's choice, as for
+/// [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`].
+pub const MAX_OPTED_OUT_NUMBERS_PER_OPT_OUT_LIST: usize = 1_000;
+
 /// The most RCS agents one account may hold, answered with
 /// `ServiceQuotaExceededException` / `reason = RCS_AGENTS_PER_ACCOUNT`. Chosen for the
 /// same reason as [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`].
@@ -842,6 +849,52 @@ pub struct OptOutList {
     pub arn: String,
     pub tags: Vec<Tag>,
     pub created_timestamp: SystemTime,
+    /// The destination numbers opted out of THIS list, keyed by [`opted_out_number_key`].
+    /// An opted-out number is a sub-resource of the list it was put on, so it lives on the
+    /// list's record: deleting the list takes its opted-out numbers with it, and two lists
+    /// hold two separate sets. Bounded by
+    /// [`MAX_OPTED_OUT_NUMBERS_PER_OPT_OUT_LIST`], enforced by `PutOptedOutNumber`.
+    pub opted_out_numbers: BTreeMap<String, OptedOutNumberRecord>,
+}
+
+/// The key an opted-out destination number is held under on its opt-out list: the number
+/// with the optional leading `+` stripped.
+///
+/// `PhoneNumber` (`^\+?[1-9][0-9]{1,18}$`) accepts one destination number written either
+/// way, so both spellings name the SAME number — the reading
+/// [`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::find_phone_number`] already
+/// takes of an origination identity — and a put, a read and a delete all address a stored
+/// opted-out number through this one function.
+pub fn opted_out_number_key(number: &str) -> String {
+    number.strip_prefix('+').unwrap_or(number).to_string()
+}
+
+/// A destination phone number opted out of one opt-out list.
+#[derive(Debug, Clone)]
+pub struct OptedOutNumberRecord {
+    /// The number as the put that added it spelled it: the number's IDENTITY ignores the
+    /// optional `+` ([`opted_out_number_key`]), so the spelling is what is reported back
+    /// rather than what the record is found by.
+    pub opted_out_number: String,
+    /// When the number was added to the list, which is what `OptedOutTimestamp` reports.
+    pub opted_out_timestamp: SystemTime,
+    /// `true` only for an opt-out the END USER asked for (a recipient's opt-out message),
+    /// `false` for one the account put on the list itself.
+    pub end_user_opted_out: bool,
+}
+
+impl OptedOutNumberRecord {
+    /// The record's value for one `OptedOutFilterName`, or `None` when the record carries
+    /// no value for that attribute (so no filter value can match it).
+    ///
+    /// The one name is the model's `OptedOutFilterName` enum, re-exported as
+    /// [`crate::ops::types::OPTED_OUT_FILTER_NAME_VALUES`].
+    pub fn filterable(&self, name: &str) -> Option<Vec<String>> {
+        match name {
+            "end-user-opted-out" => Some(vec![self.end_user_opted_out.to_string()]),
+            _ => None,
+        }
+    }
 }
 
 /// A stored RCS agent.
