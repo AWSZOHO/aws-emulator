@@ -110,10 +110,9 @@ pub(super) async fn delete_pass(
         // deletion in progress to report, so its disposal is reported by its completion
         // alone — which is what the rollback of a FAILED create records for the resource it
         // failed on. A type this emulator provisions nowhere is the stack's own record of a
-        // resource, and goes through the pair exactly as a resource that exists does.
-        if opened.insert(resource.logical_id.clone())
-            && (resource.materialised || owner.is_none())
-        {
+        // resource, and goes through the pair exactly as a resource that exists does
+        // ([`records_a_resource`], the one rule that says which records stand for a resource).
+        if opened.insert(resource.logical_id.clone()) && records_a_resource(resource) {
             outcome.transitions.push(ResourceTransition::starting(
                 resource,
                 crate::state::resource_status::DELETE_IN_PROGRESS,

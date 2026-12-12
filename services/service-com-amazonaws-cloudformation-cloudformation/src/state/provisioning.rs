@@ -3984,9 +3984,9 @@ pub async fn reconcile(
         }
     }
 
-    // The resources this deployment replaced or removed exist in their owning services
-    // and the stack no longer records them, so the deployment deletes them — a resource
-    // the stack stops recording must not be left behind. Judged against what the stack
+    // The resources this deployment replaced or removed are ones the stack no longer records,
+    // so the deployment takes them down — a resource the stack stops recording must not be
+    // left behind. Judged against what the stack
     // now records (not against the walk above, which a failed create may have stopped
     // early), so one logical resource is never recorded twice.
     //
@@ -4007,9 +4007,16 @@ pub async fn reconcile(
     let replaced: Vec<StoredResource> = previous
         .iter()
         .filter(|existing| {
-            existing.materialised
-                // One this walk already took down to make room for its replacement is gone
-                // ([`taken_down`]), so there is nothing left to ask its owning service for.
+            // A record the stack stops holding is taken down whenever it STANDS FOR a
+            // resource, which a record of a type this emulator provisions nowhere does
+            // ([`records_a_resource`]): whether an owning service had one to delete is not
+            // something a stack's event stream says, so the teardown reports the disposal of
+            // such a record exactly as it reports a resource that exists
+            // ([`teardown_walk::delete_pass`], which judges it by the same rule).
+            //
+            // One this walk already took down to make room for its replacement is gone
+            // ([`taken_down`]), so there is nothing left to ask its owning service for.
+            records_a_resource(existing)
                 && !taken_down.contains(&existing.physical_resource_id)
                 && !withheld.contains(existing.logical_id.as_str())
                 && !outcome
@@ -4193,6 +4200,22 @@ fn carry_forward(existing: &StoredResource, resource: &mut StoredResource) {
     // resource this deployment keeps unchanged they are the same document; where they
     // differ, this is what keeps the stack from recording a configuration nothing applied.
     resource.properties = existing.properties.clone();
+}
+
+/// Whether a record of the stack STANDS FOR a resource that can be taken down — the one rule
+/// every teardown judges a record by, written once so the walk that CHOOSES what a deployment
+/// removes ([`reconcile`]) and the walk that removes it ([`teardown_walk::delete_pass`]) cannot
+/// disagree about which records have a disposal to report.
+///
+/// A record whose create really produced a resource in the service that owns the type does
+/// ([`StoredResource::materialised`]). So does a record of a type this emulator provisions
+/// NOWHERE: nothing was called for it because there is no API to call — the stack's OWN record
+/// IS the resource — and CloudFormation creates, holds and deletes such a resource like any
+/// other, reporting each step on the stack's events. What does NOT is a record whose create was
+/// REFUSED by the service that owns it: nothing exists anywhere for it, so there is nothing for
+/// a later deployment to take down, and the identifier it carries may be another stack's.
+pub fn records_a_resource(resource: &StoredResource) -> bool {
+    resource.materialised || owner_for(&resource.resource_type).is_none()
 }
 
 /// Whether two records are the same resource: the same logical id, of the same type, with

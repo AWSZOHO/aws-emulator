@@ -689,6 +689,11 @@ impl StoredStack {
     /// ([`RequestedRollback`]), before the terminal status falls due; a revert an owning
     /// service refuses leaves the stack `UPDATE_ROLLBACK_FAILED` and a delete it refuses
     /// `ROLLBACK_FAILED`, the same as for a rollback no client asked for.
+    ///
+    /// Either way the opening event says what the operation IS: a rollback a client asked for
+    /// by itself ([`USER_INITIATED_ROLLBACK`]), rather than the create, update or delete a
+    /// client starts ([`USER_INITIATED`]) or the rollback another operation's failure owed,
+    /// whose own opening event carries that failure.
     pub fn begin_requested_rollback(
         &mut self,
         now: SystemTime,
@@ -711,10 +716,14 @@ impl StoredStack {
             .map(|plan| self.reverting(plan));
         if self.last_stable_status().is_none() {
             let discarded = self.current_resources();
-            self.begin_transition(
+            self.begin_transition_because(
                 now,
                 status::ROLLBACK_IN_PROGRESS,
                 status::ROLLBACK_COMPLETE,
+                // A rollback a CLIENT asked for by itself, which is what its opening event
+                // says ([`USER_INITIATED_ROLLBACK`]) — whichever of the two rollbacks this
+                // stack's state makes it.
+                USER_INITIATED_ROLLBACK,
                 Some(operation_id),
                 Some(client_request_token),
             );
@@ -745,10 +754,11 @@ impl StoredStack {
         // the revision in force before it — the same restore a rollback the failure itself
         // owed performs, read before the transition below opens this one.
         self.roll_configuration_back();
-        self.begin_transition(
+        self.begin_transition_because(
             now,
             status::UPDATE_ROLLBACK_IN_PROGRESS,
             status::UPDATE_ROLLBACK_COMPLETE,
+            USER_INITIATED_ROLLBACK,
             Some(operation_id),
             Some(client_request_token),
         );

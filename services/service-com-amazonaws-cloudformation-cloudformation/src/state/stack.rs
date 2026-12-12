@@ -2786,6 +2786,10 @@ impl StoredStack {
     /// service has accepted the delete of without having carried it out
     /// ([`stabilising::Awaited::Gone`]), and the ones the teardown has not been able to ask
     /// about yet ([`Self::owes_a_teardown`]).
+    ///
+    /// The opening event carries [`USER_INITIATED`], the sentence CloudFormation words for an
+    /// operation a client started; an operation it words differently opens through
+    /// [`Self::begin_transition_because`].
     pub fn begin_transition(
         &mut self,
         now: SystemTime,
@@ -2794,11 +2798,40 @@ impl StoredStack {
         operation_id: Option<String>,
         client_request_token: Option<String>,
     ) {
+        self.begin_transition_because(
+            now,
+            in_progress,
+            settles_to,
+            USER_INITIATED,
+            operation_id,
+            client_request_token,
+        );
+    }
+
+    /// [`Self::begin_transition`] for an operation CloudFormation words the OPENING of
+    /// differently: `opening_reason` is the `ResourceStatusReason` the event that opens it
+    /// carries, and the reason the stack reports while it is in flight.
+    ///
+    /// Every stack operation a client starts opens with the fixed sentence CloudFormation
+    /// words for THAT operation, and most of them are the one a create, an update or a delete
+    /// opens with ([`USER_INITIATED`]) — which is why [`Self::begin_transition`] passes it and
+    /// nothing else in this crate has to name it. A `RollbackStack` is a rollback a client
+    /// asked for by itself, and says so ([`USER_INITIATED_ROLLBACK`]): a consumer that tells a
+    /// rollback from an ordinary operation by that sentence reads it off this event.
+    pub fn begin_transition_because(
+        &mut self,
+        now: SystemTime,
+        in_progress: &str,
+        settles_to: &str,
+        opening_reason: &str,
+        operation_id: Option<String>,
+        client_request_token: Option<String>,
+    ) {
         // An operation starts only once the one before it is over: whatever its walk over
         // the resources still owed happened before this call.
         self.flush_resource_timeline(now);
         self.status = in_progress.to_string();
-        self.status_reason = Some(USER_INITIATED.to_string());
+        self.status_reason = Some(opening_reason.to_string());
         // `Stack$LastOperations`: "Information about the most recent operations performed
         // on this stack" — this call is that operation, and the type is the one the
         // status it opens names.
@@ -2817,7 +2850,7 @@ impl StoredStack {
         self.record_event(
             now,
             in_progress,
-            Some(USER_INITIATED.to_string()),
+            Some(opening_reason.to_string()),
             operation_id.clone(),
             client_request_token.clone(),
         );

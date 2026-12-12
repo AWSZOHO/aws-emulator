@@ -1642,6 +1642,17 @@ pub const CHANGE_TYPE_RESOURCE: &str = "Resource";
 /// The reason CloudFormation records on the event that opens a stack operation.
 pub const USER_INITIATED: &str = "User Initiated";
 
+/// The reason CloudFormation records on the event that opens a ROLLBACK a client asked for
+/// BY ITSELF, rather than one another operation's failure owed or one a client resumed.
+///
+/// `RollbackStack` is an operation of its own — "rolls back the specified stack to the last
+/// known stable state from CREATE_FAILED or UPDATE_FAILED stack statuses" — so the sentence
+/// its opening event carries says that a client initiated a ROLLBACK, which is what
+/// distinguishes it in the event stream from the [`USER_INITIATED`] of a create, an update or
+/// a delete a client started. All fixed text: the operation it names is the call, never this
+/// run's stack or token.
+pub const USER_INITIATED_ROLLBACK: &str = "User Initiated Rollback";
+
 /// The suffix every status of an operation that has STARTED and not concluded carries —
 /// the `*_IN_PROGRESS` statuses of [`status`] and of [`resource_status`]. A stack whose
 /// operation is still in flight is never LEFT in one of them, which is what a reader of a

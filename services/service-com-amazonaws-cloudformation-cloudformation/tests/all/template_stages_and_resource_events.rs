@@ -1496,14 +1496,18 @@ async fn an_update_and_a_delete_report_events_only_for_the_resources_they_act_on
             ],
         ),
         (
-            // `Added` is an `AWS::CloudFormation::WaitConditionHandle`, which no service
-            // this emulator calls holds: its removal asks nothing of anybody, so the
-            // operation reports the deletion it really carried out and not one it did not.
+            // `Added` is an `AWS::CloudFormation::WaitConditionHandle`, a type no service
+            // this emulator calls holds: the STACK's own record is the resource, so its
+            // removal goes through the delete pair exactly as the Systems Manager parameter's
+            // does — whether an owning service had one to delete is not something a stack's
+            // event stream says.
             "an update that removes two resources",
             THIRD,
             vec![
                 (DELETE_COMPLETE.to_string(), "Changed".to_string()),
                 (DELETE_IN_PROGRESS.to_string(), "Changed".to_string()),
+                (DELETE_COMPLETE.to_string(), "Added".to_string()),
+                (DELETE_IN_PROGRESS.to_string(), "Added".to_string()),
                 (
                     UPDATE_COMPLETE_CLEANUP_IN_PROGRESS.to_string(),
                     "churn".to_string(),
