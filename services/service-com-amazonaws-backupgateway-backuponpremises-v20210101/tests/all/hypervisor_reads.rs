@@ -15,10 +15,21 @@
 //! reports is derived from the stored record and the clock, so the activation an import
 //! starts becomes visible without anything polling for it.
 //!
+//! Every member a read reports that an operation of this API WRITES is set below by CALLING
+//! that operation: `ImportHypervisorConfiguration` for `Name`, `Host` and `KmsKeyArn`,
+//! `UpdateHypervisor` for `LogGroupArn`, `StartVirtualMachinesMetadataSync` for the
+//! metadata-sync members. So the member census reads back what the real write path wrote.
+//! The stored record is written to directly only for what NO operation of this API writes —
+//! a state the hypervisor itself reaches out of band (`OFFLINE`, `ERROR`) and a sync outcome
+//! of the same kind ([`SyncHistory::OutOfBand`]) — and to move an instant an earlier call
+//! already persisted (the activation an import started, the sync a start requested), so a
+//! row observes the point of that span it names instead of spending it.
+//!
 //! The tables below span that class — hypervisors differing in name, host form, which
-//! optional members they carry, which `HypervisorState` they are in and whether their
-//! activation is already due; and ARNs differing in resource type, partition, id and
-//! length, including each published bound of the modelled `ServerArn` and one past it.
+//! optional members they carry, which `HypervisorState` they are in, whether their
+//! activation is already due and where in a metadata sync's span they are read; and ARNs
+//! differing in resource type, partition, id and length, including each published bound of
+//! the modelled `ServerArn` and one past it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,10 +42,18 @@ use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gat
 
 use backup_gateway::state::{
     service_state, Creation, HypervisorConfiguration, HYPERVISOR_ONLINE, HYPERVISOR_PENDING,
-    HYPERVISOR_PENDING_FOR,
+    HYPERVISOR_PENDING_FOR, METADATA_SYNC_CREATED_MESSAGE, METADATA_SYNC_RUNNING_AFTER,
+    METADATA_SYNC_RUNNING_MESSAGE, METADATA_SYNC_SUCCEEDED_MESSAGE, METADATA_SYNC_SUCCEEDS_AFTER,
+    SYNC_METADATA_CREATED, SYNC_METADATA_RUNNING, SYNC_METADATA_SUCCEEDED,
 };
 
-use crate::gateway_lifecycle::{build_engine, build_router, call, create, Reply, REGION};
+use crate::gateway_lifecycle::{
+    build_engine, build_router, call, create, epoch_secs, Reply, INSTANT_TOLERANCE_SECS, REGION,
+};
+// The sync a census row needs is started the way a client starts one: the operation itself,
+// reached through the property mappings that are its precondition. Both wire helpers are the
+// sibling suite's, so there is one spelling of that workflow in this crate.
+use crate::metadata_sync_over_the_wire::{make_syncable, start_sync};
 
 /// An ARN of this service naming `resource_type`/`id`, in the region the harness signs
 /// for.
@@ -162,7 +181,56 @@ fn persisted_state(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> String {
         .unwrap_or_else(|| panic!("no hypervisor stored under {arn}"))
 }
 
-/// One hypervisor to put in the store, and what `GetHypervisor` must then report for it.
+/// How the metadata-sync members of a row came to be what a read must report.
+#[derive(Debug, Clone, Copy)]
+enum SyncHistory {
+    /// Nothing has ever synced this hypervisor's metadata.
+    Never,
+    /// `StartVirtualMachinesMetadataSync` — the one operation of this API that starts a
+    /// sync — was called for the record over the wire, and the read observes the sync this
+    /// long after it started.
+    Started(Duration),
+    /// A sync outcome this API's own sync never reaches: `FAILED` and `PARTIALLY_FAILED`
+    /// are members of `SyncMetadataStatus`
+    /// (`smithy_query(query="shape",shape="SyncMetadataStatus")`) that the hypervisor
+    /// itself ends up in, so no operation here writes one and the stored record is the only
+    /// place such a row can come from.
+    OutOfBand {
+        status: &'static str,
+        message: Option<&'static str>,
+        /// `LastSuccessfulMetadataSyncTime`, as epoch seconds.
+        last_successful_time: Option<u64>,
+    },
+}
+
+impl SyncHistory {
+    /// The `LatestMetadataSyncStatus` and `LatestMetadataSyncStatusMessage` a read must
+    /// report. For a sync started over the wire they are the point of the sync's span the
+    /// row observes, read off the published spans ([`METADATA_SYNC_RUNNING_AFTER`],
+    /// [`METADATA_SYNC_SUCCEEDS_AFTER`]), so the status and its sentence cannot disagree.
+    fn expected_status(self) -> (Option<&'static str>, Option<&'static str>) {
+        match self {
+            Self::Never => (None, None),
+            Self::Started(elapsed) if elapsed >= METADATA_SYNC_SUCCEEDS_AFTER => (
+                Some(SYNC_METADATA_SUCCEEDED),
+                Some(METADATA_SYNC_SUCCEEDED_MESSAGE),
+            ),
+            Self::Started(elapsed) if elapsed >= METADATA_SYNC_RUNNING_AFTER => (
+                Some(SYNC_METADATA_RUNNING),
+                Some(METADATA_SYNC_RUNNING_MESSAGE),
+            ),
+            Self::Started(_) => (
+                Some(SYNC_METADATA_CREATED),
+                Some(METADATA_SYNC_CREATED_MESSAGE),
+            ),
+            Self::OutOfBand {
+                status, message, ..
+            } => (Some(status), message),
+        }
+    }
+}
+
+/// One hypervisor to build, and what `GetHypervisor` must then report for it.
 #[derive(Debug, Clone)]
 struct Seed {
     case: &'static str,
@@ -173,22 +241,22 @@ struct Seed {
     /// hypervisor.
     host: &'static str,
     kms_key_arn: Option<&'static str>,
-    log_group_arn: Option<&'static str>,
-    /// The `HypervisorState` to persist.
-    state: &'static str,
+    /// The `LogGroupArn` each `UpdateHypervisor` call this row drives carries, in order —
+    /// empty for a row that never calls it. The member accepts the empty string
+    /// (`^$|^arn:...`, `smithy_query(query="shape",shape="LogGroupArn")`), which means "no
+    /// log group", so a row can set one, replace it and clear it again.
+    log_group_arn: Vec<&'static str>,
+    /// A `HypervisorState` no operation of this API writes, to persist on the record;
+    /// `None` leaves the state the import wrote and the clock carries.
+    out_of_band_state: Option<&'static str>,
     /// When the record's activation falls due, in seconds from now: a negative offset is
     /// already due, a positive one is not yet, `None` is a record whose state no longer
     /// moves on its own.
     online_due_in: Option<i64>,
-    /// The `HypervisorState` a read must report, given `state` and `online_due_in`.
+    /// The `HypervisorState` a read must report, given the two above.
     expected_state: &'static str,
-    /// `LatestMetadataSyncStatus` — a `SyncMetadataStatus` value: `CREATED`, `RUNNING`,
-    /// `FAILED`, `PARTIALLY_FAILED` or `SUCCEEDED`
-    /// (`smithy_query(query="shape",shape="SyncMetadataStatus")`).
-    latest_metadata_sync_status: Option<&'static str>,
-    latest_metadata_sync_status_message: Option<&'static str>,
-    /// `LastSuccessfulMetadataSyncTime`, as epoch seconds.
-    last_successful_metadata_sync_time: Option<u64>,
+    /// Where the metadata-sync members a read reports come from.
+    sync: SyncHistory,
 }
 
 impl Seed {
@@ -200,27 +268,92 @@ impl Seed {
             name: name.to_string(),
             host,
             kms_key_arn: None,
-            log_group_arn: None,
-            state: HYPERVISOR_PENDING,
+            log_group_arn: Vec::new(),
+            out_of_band_state: None,
             online_due_in: Some(3_600),
             expected_state: HYPERVISOR_PENDING,
-            latest_metadata_sync_status: None,
-            latest_metadata_sync_status_message: None,
-            last_successful_metadata_sync_time: None,
+            sync: SyncHistory::Never,
         }
+    }
+
+    /// The `LogGroupArn` a read must report: the one the row's last `UpdateHypervisor` call
+    /// carried, and nothing at all when that call cleared it with the empty string the
+    /// member accepts or when no such call was made.
+    fn expected_log_group_arn(&self) -> Option<&'static str> {
+        self.log_group_arn
+            .last()
+            .copied()
+            .filter(|arn| !arn.is_empty())
     }
 }
 
-/// Import `seed` over the wire and then set the members no IMPLEMENTED operation writes
-/// yet, straight on the stored record.
+/// The instant the sync in flight on `arn` started at, as the store holds it.
+fn sync_started(engine: &Arc<engine::InMemoryEngine>, arn: &str) -> SystemTime {
+    service_state(&**engine)
+        .expect("the in-memory engine must expose this state")
+        .lock()
+        .hypervisor(arn)
+        .unwrap_or_else(|| panic!("no hypervisor stored under {arn}"))
+        .metadata_sync_started
+        .unwrap_or_else(|| panic!("no sync in flight on {arn}"))
+}
+
+/// The `LastSuccessfulMetadataSyncTime` a read of `arn` must report, in epoch seconds: a
+/// sync started over the wire dates its success at the instant it fell due
+/// ([`METADATA_SYNC_SUCCEEDS_AFTER`] after the instant the start persisted), and a sync that
+/// has not finished has succeeded at nothing.
+fn expected_success_time(
+    engine: &Arc<engine::InMemoryEngine>,
+    arn: &str,
+    sync: SyncHistory,
+) -> Option<f64> {
+    match sync {
+        SyncHistory::Never => None,
+        SyncHistory::Started(elapsed) if elapsed >= METADATA_SYNC_SUCCEEDS_AFTER => Some(
+            epoch_secs(sync_started(engine, arn) + METADATA_SYNC_SUCCEEDS_AFTER),
+        ),
+        SyncHistory::Started(_) => None,
+        SyncHistory::OutOfBand {
+            last_successful_time,
+            ..
+        } => last_successful_time.map(|secs| secs as f64),
+    }
+}
+
+/// Start a metadata sync on `arn` the way a client does: through the operation itself, on a
+/// hypervisor configured for a sync with wire calls only ([`make_syncable`], the one
+/// spelling of that precondition in this crate).
+async fn start_sync_over_the_wire(router: &MultiServiceRouter, case: &str, arn: &str) {
+    let id = arn
+        .rsplit_once('/')
+        .map(|(_, id)| id)
+        .expect("a minted hypervisor ARN ends in its resource id");
+    make_syncable(router, id, arn).await;
+    let started = start_sync(router, arn).await;
+    assert_eq!(
+        (started.status, started.str_at("/HypervisorArn")),
+        (200, Some(arn)),
+        "case {case:?}: StartVirtualMachinesMetadataSync must answer 200 with the record's \
+         own ARN, got {} {:?}",
+        started.status,
+        started.body
+    );
+}
+
+/// Build the record `seed` describes and hand back the ARN the import minted, driving every
+/// member an operation of this API WRITES through that operation.
 ///
-/// `Name`, `Host` and `KmsKeyArn` come from the import request itself. The rest —
-/// `LogGroupArn` (`UpdateHypervisor`), a state the service reaches out of band
-/// (`OFFLINE`, `ERROR`), and the metadata-sync members
-/// (`StartVirtualMachinesMetadataSync`) — are written by operations that are still
-/// scaffolds answering 501 under their own stub issues, so the store is the only place
-/// they can come from until those are implemented. Seeding them here is what lets this
-/// table span every member `HypervisorDetails` reports.
+/// `Name`, `Host` and `KmsKeyArn` come from the import request itself; `LogGroupArn` from
+/// `UpdateHypervisor`, the one operation that writes it; the metadata-sync members from
+/// `StartVirtualMachinesMetadataSync` ([`start_sync_over_the_wire`]).
+///
+/// The stored record is written to only for what NO operation of this API writes — a state
+/// the hypervisor itself reaches out of band and a sync outcome of the same kind
+/// ([`SyncHistory::OutOfBand`]) — and to MOVE an instant an earlier call already persisted:
+/// the activation the import started and the sync the start requested are carried by the
+/// clock alone, so moving their instant back is the same observation as waiting for them,
+/// and it is what lets this table span every member `HypervisorDetails` reports without
+/// spending either span.
 async fn import_seed(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -242,13 +375,36 @@ async fn import_seed(
         .unwrap_or_else(|| panic!("no HypervisorArn in {:?}", reply.body))
         .to_string();
 
+    for log_group_arn in &seed.log_group_arn {
+        let updated = call(
+            router,
+            "UpdateHypervisor",
+            &json!({ "HypervisorArn": &arn, "LogGroupArn": log_group_arn }),
+        )
+        .await;
+        assert_eq!(
+            (updated.status, updated.str_at("/HypervisorArn")),
+            (200, Some(arn.as_str())),
+            "case {:?}: UpdateHypervisor must answer 200 with the record's own ARN, got {} \
+             {:?}",
+            seed.case,
+            updated.status,
+            updated.body
+        );
+    }
+
+    if let SyncHistory::Started(_) = seed.sync {
+        start_sync_over_the_wire(router, seed.case, &arn).await;
+    }
+
     let state = service_state(&**engine).expect("the in-memory engine must expose this state");
     let mut store = state.lock();
     let record = store
         .hypervisor_mut(&arn)
         .expect("the record just imported must be in the store");
-    record.log_group_arn = seed.log_group_arn.map(str::to_string);
-    record.state = seed.state.to_string();
+    if let Some(out_of_band_state) = seed.out_of_band_state {
+        record.state = out_of_band_state.to_string();
+    }
     record.online_due = seed.online_due_in.map(|offset| {
         let now = SystemTime::now();
         if offset < 0 {
@@ -257,12 +413,25 @@ async fn import_seed(
             now + Duration::from_secs(offset.unsigned_abs())
         }
     });
-    record.latest_metadata_sync_status = seed.latest_metadata_sync_status.map(str::to_string);
-    record.latest_metadata_sync_status_message =
-        seed.latest_metadata_sync_status_message.map(str::to_string);
-    record.last_successful_metadata_sync_time = seed
-        .last_successful_metadata_sync_time
-        .map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+    match seed.sync {
+        SyncHistory::Never => {}
+        SyncHistory::Started(elapsed) => {
+            let started = record
+                .metadata_sync_started
+                .expect("the start must have persisted the sync's own instant");
+            record.metadata_sync_started = Some(started - elapsed);
+        }
+        SyncHistory::OutOfBand {
+            status,
+            message,
+            last_successful_time,
+        } => {
+            record.latest_metadata_sync_status = Some(status.to_string());
+            record.latest_metadata_sync_status_message = message.map(str::to_string);
+            record.last_successful_metadata_sync_time =
+                last_successful_time.map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        }
+    }
     arn
 }
 
@@ -416,7 +585,7 @@ async fn an_imported_hypervisor_reads_back_through_get_hypervisor() {
 
 /// Every member `GetHypervisor` reports comes out of the persisted record, for
 /// hypervisors spanning the optional members, each `HypervisorState` and the sync
-/// history.
+/// history — each member set by the operation that writes it ([`import_seed`]).
 #[tokio::test]
 async fn get_hypervisor_reports_the_stored_record() {
     let engine = build_engine();
@@ -431,54 +600,79 @@ async fn get_hypervisor_reports_the_stored_record() {
         Seed::imported("the fewest members a record can carry", "hv", "198.51.100.10"),
         Seed {
             kms_key_arn: Some(kms_key_arn),
-            log_group_arn: Some(log_group_arn),
+            log_group_arn: vec![log_group_arn],
             online_due_in: Some(-1),
             expected_state: HYPERVISOR_ONLINE,
+            sync: SyncHistory::Started(Duration::ZERO),
             ..Seed::imported(
-                "an activation the clock has already made due",
+                "an activation the clock has already made due, with a sync just requested",
                 "hv-one",
                 "hypervisor.example.com",
             )
         },
         Seed {
-            state: "OFFLINE",
+            out_of_band_state: Some("OFFLINE"),
             online_due_in: None,
             expected_state: "OFFLINE",
-            latest_metadata_sync_status: Some("FAILED"),
-            latest_metadata_sync_status_message: Some("The hypervisor could not be reached."),
+            sync: SyncHistory::OutOfBand {
+                status: "FAILED",
+                message: Some("The hypervisor could not be reached."),
+                // A record whose last sync FAILED can still carry the time an earlier one
+                // succeeded at: with no sync in flight, that is the member a read reports
+                // as stored.
+                last_successful_time: Some(1_700_000_000),
+            },
             ..Seed::imported("offline after a failed sync", "hv-2", "203.0.113.7")
         },
         Seed {
-            state: "ERROR",
+            out_of_band_state: Some("ERROR"),
             online_due_in: None,
             expected_state: "ERROR",
-            latest_metadata_sync_status: Some("PARTIALLY_FAILED"),
+            sync: SyncHistory::OutOfBand {
+                status: "PARTIALLY_FAILED",
+                message: None,
+                last_successful_time: None,
+            },
             ..Seed::imported("in the error state", "A", "a.b")
         },
         Seed {
-            log_group_arn: Some(log_group_arn),
-            state: HYPERVISOR_ONLINE,
-            online_due_in: None,
+            // Set, then replaced: the member a read reports is the one the LAST update
+            // wrote.
+            log_group_arn: vec![
+                "arn:aws:logs:us-west-2:000000000000:log-group:/aws/first:*",
+                "arn:aws-cn:logs:cn-north-1:000000000000:log-group:/aws/backup-gateway:*",
+            ],
+            online_due_in: Some(-1),
             expected_state: HYPERVISOR_ONLINE,
-            latest_metadata_sync_status: Some("SUCCEEDED"),
-            latest_metadata_sync_status_message: Some("The metadata sync succeeded."),
-            last_successful_metadata_sync_time: Some(1_700_000_000),
+            sync: SyncHistory::Started(METADATA_SYNC_RUNNING_AFTER),
+            ..Seed::imported("a sync past its start", "hv-running", "198.51.100.11")
+        },
+        Seed {
+            // Set, then cleared with the empty string the member's pattern accepts, which
+            // means "no log group": the read reports nothing for it again.
+            log_group_arn: vec![log_group_arn, ""],
+            online_due_in: Some(-1),
+            expected_state: HYPERVISOR_ONLINE,
+            sync: SyncHistory::Started(METADATA_SYNC_SUCCEEDS_AFTER),
             ..Seed::imported(
-                "online with a succeeded sync",
+                "online with a succeeded sync and its log group cleared",
                 &"n".repeat(100),
                 "very-long-hypervisor-host.subdomain.example.com",
             )
         },
     ];
 
+    // Each row is read as soon as it is built: the metadata-sync members a row expects are
+    // a point of the sync's span on the clock, so the read that asserts them belongs with
+    // the calls that wrote them rather than after every other row's calls. The second pass
+    // below then re-reads every record, which is what shows each ARN still reports its own.
     let mut arns = Vec::new();
     for seed in &rows {
-        arns.push(import_seed(&router, &engine, seed).await);
-    }
-
-    for (seed, arn) in rows.iter().zip(&arns) {
+        let arn = import_seed(&router, &engine, seed).await;
         let case = seed.case;
-        let reply = get_hypervisor(&router, arn).await;
+        let (expected_status, expected_message) = seed.sync.expected_status();
+        let expected_success = expected_success_time(&engine, &arn, seed.sync);
+        let reply = get_hypervisor(&router, &arn).await;
         assert_eq!(
             reply.status, 200,
             "case {case:?}: GetHypervisor on a stored hypervisor must answer 200, got {} \
@@ -511,8 +705,9 @@ async fn get_hypervisor_reports_the_stored_record() {
         );
         assert_eq!(
             reply.str_at("/Hypervisor/LogGroupArn"),
-            seed.log_group_arn,
-            "case {case:?}: the report must carry the stored LogGroupArn, got {:?}",
+            seed.expected_log_group_arn(),
+            "case {case:?}: the report must carry the LogGroupArn the update wrote, got \
+             {:?}",
             reply.body
         );
         assert_eq!(
@@ -523,27 +718,65 @@ async fn get_hypervisor_reports_the_stored_record() {
         );
         assert_eq!(
             reply.str_at("/Hypervisor/LatestMetadataSyncStatus"),
-            seed.latest_metadata_sync_status,
-            "case {case:?}: the report must carry the stored LatestMetadataSyncStatus, \
-             got {:?}",
+            expected_status,
+            "case {case:?}: the report must carry the LatestMetadataSyncStatus of the \
+             record's sync, got {:?}",
             reply.body
         );
         assert_eq!(
             reply.str_at("/Hypervisor/LatestMetadataSyncStatusMessage"),
-            seed.latest_metadata_sync_status_message,
-            "case {case:?}: the report must carry the stored \
-             LatestMetadataSyncStatusMessage, got {:?}",
+            expected_message,
+            "case {case:?}: the report must carry the \
+             LatestMetadataSyncStatusMessage of that status, got {:?}",
             reply.body
         );
+        let reported_success = reply
+            .body
+            .pointer("/Hypervisor/LastSuccessfulMetadataSyncTime")
+            .and_then(Value::as_f64);
+        match expected_success {
+            None => assert_eq!(
+                reported_success, None,
+                "case {case:?}: a record with no successful sync must report no \
+                 LastSuccessfulMetadataSyncTime, got {reported_success:?}"
+            ),
+            Some(expected) => assert!(
+                reported_success
+                    .is_some_and(|secs| (secs - expected).abs() < INSTANT_TOLERANCE_SECS),
+                "case {case:?}: the report must date the last successful sync at \
+                 {expected}, got {reported_success:?}"
+            ),
+        }
+        arns.push(arn);
+    }
+
+    // One ARN, one record: with every row built, each ARN still reports the members of its
+    // own record that no clock moves.
+    for (seed, arn) in rows.iter().zip(&arns) {
+        let case = seed.case;
+        let reply = get_hypervisor(&router, arn).await;
         assert_eq!(
-            reply
-                .body
-                .pointer("/Hypervisor/LastSuccessfulMetadataSyncTime")
-                .and_then(Value::as_f64),
-            seed.last_successful_metadata_sync_time
-                .map(|secs| secs as f64),
-            "case {case:?}: the report must carry the stored \
-             LastSuccessfulMetadataSyncTime, got {:?}",
+            (
+                reply.status,
+                reply.str_at("/Hypervisor/HypervisorArn"),
+                reply.str_at("/Hypervisor/Name"),
+                reply.str_at("/Hypervisor/Host"),
+                reply.str_at("/Hypervisor/KmsKeyArn"),
+                reply.str_at("/Hypervisor/LogGroupArn"),
+                reply.str_at("/Hypervisor/State"),
+            ),
+            (
+                200,
+                Some(arn.as_str()),
+                Some(seed.name.as_str()),
+                Some(seed.host),
+                seed.kms_key_arn,
+                seed.expected_log_group_arn(),
+                Some(seed.expected_state),
+            ),
+            "case {case:?}: every record must still report its own members once the rest \
+             are built, got {} {:?}",
+            reply.status,
             reply.body
         );
     }
@@ -1245,4 +1478,239 @@ async fn a_record_imported_through_the_state_api_reads_back_the_same_way() {
         "the second import must mint its own ARN, got the seeded one again: {:?}",
         again.body
     );
+}
+
+/// Read `arn` until the `LatestMetadataSyncStatus` it reports is `status`, and hand back
+/// that reply.
+///
+/// The sync is carried by the clock alone, so this waits for the CONDITION — looking again
+/// until it holds or a deadline far beyond the published span passes — rather than for a
+/// span of time, and nothing it does moves the sync along.
+async fn read_until_sync_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    status: &str,
+) -> Reply {
+    let deadline = SystemTime::now() + Duration::from_secs(60);
+    loop {
+        let reply = get_hypervisor(router, arn).await;
+        if reply.str_at("/Hypervisor/LatestMetadataSyncStatus") == Some(status) {
+            return reply;
+        }
+        assert!(
+            SystemTime::now() < deadline,
+            "case {case:?}: the sync must reach {status} on the clock alone, last read {} \
+             {:?}",
+            reply.status,
+            reply.body
+        );
+        // Blocking `std::thread::sleep` rather than `tokio::time::sleep`: this workspace
+        // pins tokio with the `macros`/`rt` features only, so there is no `tokio::time` to
+        // await. Looking again is the only thing this loop does.
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// One row of [`every_member_a_read_reports_is_written_by_a_wire_call`]: the case, the
+/// `Name` and `Host` the import carries, its optional `KmsKeyArn`, and the `LogGroupArn` of
+/// each `UpdateHypervisor` call the row then drives.
+type WireRow = (
+    &'static str,
+    String,
+    &'static str,
+    Option<&'static str>,
+    Vec<&'static str>,
+);
+
+/// Every member `GetHypervisor` reports is reachable for a client that only has the API:
+/// each one is written by the operation that owns it — `ImportHypervisorConfiguration`
+/// (`Name`, `Host`, `KmsKeyArn`), `UpdateHypervisor` (`LogGroupArn`),
+/// `StartVirtualMachinesMetadataSync` (the metadata-sync members) — and the `State` is
+/// carried by the clock, with nothing reaching into the store to arrange any of it.
+///
+/// The rows differ in host form, name length, whether a KMS key was imported, and in the
+/// `LogGroupArn` updates they drive: one, two in a row (the second replacing the first),
+/// and one cleared again with the empty string the member accepts. None of that is what the
+/// read keys on.
+#[tokio::test]
+async fn every_member_a_read_reports_is_written_by_a_wire_call() {
+    let engine = build_engine();
+    let router = build_router(&engine);
+
+    // (case, Name, Host, KmsKeyArn, the LogGroupArn of each UpdateHypervisor call)
+    let rows: Vec<WireRow> = vec![
+        (
+            "one log group, no KMS key",
+            "hv-wire".to_string(),
+            "198.51.100.30",
+            None,
+            vec!["arn:aws:logs:us-west-2:000000000000:log-group:/aws/backup-gateway:*"],
+        ),
+        (
+            "a KMS key and a log group replaced by a second update",
+            "hv-wire-two".to_string(),
+            "wire.example.com",
+            Some("arn:aws:kms:us-west-2:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab"),
+            vec![
+                "arn:aws:logs:us-west-2:000000000000:log-group:/aws/first:*",
+                "arn:aws-us-gov:logs:us-gov-west-1:000000000000:log-group:/aws/second:*",
+            ],
+        ),
+        (
+            "the longest name, with the log group cleared again",
+            "n".repeat(100),
+            "a.b",
+            None,
+            vec![
+                "arn:aws:logs:us-west-2:000000000000:log-group:/aws/cleared:*",
+                "",
+            ],
+        ),
+    ];
+
+    for (case, name, host, kms_key_arn, log_groups) in &rows {
+        let reply = call(
+            &router,
+            "ImportHypervisorConfiguration",
+            &import_body(name, host, *kms_key_arn, &BTreeMap::new()),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: the import must answer 200, got {} {:?}",
+            reply.status, reply.body
+        );
+        let arn = reply
+            .str_at("/HypervisorArn")
+            .unwrap_or_else(|| panic!("case {case:?}: no HypervisorArn in {:?}", reply.body))
+            .to_string();
+
+        // What the import itself wrote, and nothing else: no call has written a log group
+        // or started a sync yet.
+        let imported = get_hypervisor(&router, &arn).await;
+        assert_eq!(
+            (
+                imported.status,
+                imported.str_at("/Hypervisor/Name"),
+                imported.str_at("/Hypervisor/Host"),
+                imported.str_at("/Hypervisor/KmsKeyArn"),
+                imported.str_at("/Hypervisor/LogGroupArn"),
+                imported.str_at("/Hypervisor/LatestMetadataSyncStatus"),
+            ),
+            (
+                200,
+                Some(name.as_str()),
+                Some(*host),
+                *kms_key_arn,
+                None,
+                None
+            ),
+            "case {case:?}: a read must report what the import wrote and nothing more, got \
+             {} {:?}",
+            imported.status,
+            imported.body
+        );
+
+        // `LogGroupArn` has ONE writer: each update is visible to the next read, and the
+        // empty string the member accepts means the record has no log group again.
+        for log_group_arn in log_groups {
+            let updated = call(
+                &router,
+                "UpdateHypervisor",
+                &json!({ "HypervisorArn": &arn, "LogGroupArn": log_group_arn }),
+            )
+            .await;
+            assert_eq!(
+                (updated.status, updated.str_at("/HypervisorArn")),
+                (200, Some(arn.as_str())),
+                "case {case:?}: the update must answer 200 with the record's own ARN, got \
+                 {} {:?}",
+                updated.status,
+                updated.body
+            );
+            let read = get_hypervisor(&router, &arn).await;
+            assert_eq!(
+                read.str_at("/Hypervisor/LogGroupArn"),
+                (!log_group_arn.is_empty()).then_some(*log_group_arn),
+                "case {case:?}: a read must report the LogGroupArn the update just wrote \
+                 ({log_group_arn:?}), got {:?}",
+                read.body
+            );
+        }
+
+        // The metadata-sync members have one writer too, and a caller reading straight
+        // after the start still sees the sync it requested.
+        start_sync_over_the_wire(&router, case, &arn).await;
+        let created = get_hypervisor(&router, &arn).await;
+        assert_eq!(
+            (
+                created.status,
+                created.str_at("/Hypervisor/LatestMetadataSyncStatus"),
+                created.str_at("/Hypervisor/LatestMetadataSyncStatusMessage"),
+                created
+                    .body
+                    .pointer("/Hypervisor/LastSuccessfulMetadataSyncTime")
+                    .is_some(),
+            ),
+            (
+                200,
+                Some(SYNC_METADATA_CREATED),
+                Some(METADATA_SYNC_CREATED_MESSAGE),
+                false
+            ),
+            "case {case:?}: a sync just requested must read back as CREATED with nothing \
+             succeeded yet, got {} {:?}",
+            created.status,
+            created.body
+        );
+
+        // Nothing but the clock carries the sync along or the activation to ONLINE: reading
+        // again until the sync has succeeded is what makes both visible.
+        let succeeded = read_until_sync_status(&router, case, &arn, SYNC_METADATA_SUCCEEDED).await;
+        let success_time = succeeded
+            .body
+            .pointer("/Hypervisor/LastSuccessfulMetadataSyncTime")
+            .and_then(Value::as_f64);
+        assert_eq!(
+            (
+                succeeded.str_at("/Hypervisor/LatestMetadataSyncStatusMessage"),
+                succeeded.str_at("/Hypervisor/State"),
+                succeeded.str_at("/Hypervisor/LogGroupArn"),
+            ),
+            (
+                Some(METADATA_SYNC_SUCCEEDED_MESSAGE),
+                Some(HYPERVISOR_ONLINE),
+                log_groups
+                    .last()
+                    .copied()
+                    .filter(|log_group_arn| !log_group_arn.is_empty()),
+            ),
+            "case {case:?}: a succeeded sync must report its own sentence beside the \
+             members the other calls wrote, got {:?}",
+            succeeded.body
+        );
+        assert!(
+            success_time.is_some(),
+            "case {case:?}: a succeeded sync must report the instant it succeeded at, got \
+             {:?}",
+            succeeded.body
+        );
+
+        // And that instant is a fact of the record, not of the read: reading again reports
+        // the same one.
+        let again = get_hypervisor(&router, &arn).await;
+        assert_eq!(
+            (
+                again.str_at("/Hypervisor/LatestMetadataSyncStatus"),
+                again
+                    .body
+                    .pointer("/Hypervisor/LastSuccessfulMetadataSyncTime")
+                    .and_then(Value::as_f64),
+            ),
+            (Some(SYNC_METADATA_SUCCEEDED), success_time),
+            "case {case:?}: a second read must report the same successful sync, got {:?}",
+            again.body
+        );
+    }
 }

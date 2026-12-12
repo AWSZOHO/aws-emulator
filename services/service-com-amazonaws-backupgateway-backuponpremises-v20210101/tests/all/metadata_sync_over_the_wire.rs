@@ -111,7 +111,7 @@ pub(crate) async fn associate_gateway(
 
 /// Put `mappings` on `hypervisor_arn` over the wire, asserting the put answered with the
 /// stored record's ARN.
-async fn put_mappings(
+pub(crate) async fn put_mappings(
     router: &MultiServiceRouter,
     hypervisor_arn: &str,
     iam_role_arn: &str,
@@ -152,28 +152,38 @@ pub(crate) async fn served_hypervisor_with_mappings(
     hypervisor
 }
 
-/// A hypervisor a metadata sync can be STARTED on, built with wire calls only: the sync's
-/// precondition is that the hypervisor's property mappings are configured, so every suite
-/// that starts a sync over the wire reaches its hypervisor through this rather than through
-/// a bare import.
+/// Configure the hypervisor `arn` names so a metadata sync can be STARTED on it, with wire
+/// calls only: the sync's precondition is that the hypervisor's property mappings are
+/// configured, and a put reaches the appliance of a gateway serving the hypervisor, so both
+/// calls are made here.
 ///
-/// The role and the one mapping are what any configured hypervisor carries — which
-/// mappings they are is not what the sync keys on (the
+/// The role and the one mapping are what any configured hypervisor carries — which mappings
+/// they are is not what the sync keys on (the
 /// `metadata_sync_requires_property_mappings` suite spans that), so one set serves every
-/// caller here.
+/// caller. `name` only has to be unique per hypervisor: it names the gateway created for it
+/// and the role the mappings are put with.
+pub(crate) async fn make_syncable(router: &MultiServiceRouter, name: &str, arn: &str) {
+    associate_gateway(router, &format!("gw-{name}"), arn).await;
+    put_mappings(
+        router,
+        arn,
+        &role_arn("aws", &format!("syncable-{name}")),
+        &[mapping("tier", "gold", "Tier", "Gold")],
+    )
+    .await;
+}
+
+/// A hypervisor a metadata sync can be STARTED on, built with wire calls only: an import,
+/// then the configuration [`make_syncable`] puts on it — which is how every suite that
+/// starts a sync over the wire reaches its hypervisor, rather than through a bare import.
 pub(crate) async fn syncable_hypervisor(
     router: &MultiServiceRouter,
     name: &str,
     host: &str,
 ) -> String {
-    served_hypervisor_with_mappings(
-        router,
-        name,
-        host,
-        &role_arn("aws", &format!("syncable-{name}")),
-        &[mapping("tier", "gold", "Tier", "Gold")],
-    )
-    .await
+    let hypervisor = import(router, name, host).await;
+    make_syncable(router, name, &hypervisor).await;
+    hypervisor
 }
 
 /// The `LatestMetadataSyncStatus`, its message and the `LastSuccessfulMetadataSyncTime` a
