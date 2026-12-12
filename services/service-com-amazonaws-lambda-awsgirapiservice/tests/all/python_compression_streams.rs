@@ -19,6 +19,13 @@
 //! and WHICH interface the handler drove (the whole-buffer calls, the incremental compressor
 //! and decompressor fed in chunks, a decompressor read a piece at a time, the module's file
 //! object and the module's `open`).
+//!
+//! One payload and one INTERFACE per INVOCATION: the span one invocation of this emulator may
+//! take is bounded (`state::execution::HOST_WAIT_CEILING`), and this target runs its suites in
+//! parallel over the run slots and the CPU of one host, so a single run carrying every payload
+//! through every interface is one whose completion turns on how much of that host it got.
+//! Driven a row at a time, each run does a fraction of that work and the rows read are the
+//! same ones.
 
 use std::sync::Arc;
 
@@ -26,6 +33,21 @@ use serde_json::{json, Value};
 
 use crate::invoke_request_id::{is_host_bound, one_invocation_stream_at_a_time};
 use crate::python_frame_source_lines::{create_function, invoke, poll_until_active, router_on};
+
+/// The payloads the probe compresses, one per invocation, named as its `PAYLOADS` table below
+/// names them. Source: that table in [`PROBE_SOURCE`].
+const PAYLOADS: &[&str] = &[
+    "no bytes at all",
+    "a single byte",
+    "repeating text",
+    "every byte value",
+    "more bytes than one read of the engine",
+];
+
+/// How many interfaces of the two modules each payload is driven through, one per invocation.
+/// Source: the `CODECS` table in [`PROBE_SOURCE`], whose length the probe reports back so a
+/// run that drove another of its rows than the one it was asked for fails rather than passing.
+const INTERFACES: usize = 15;
 
 /// The bytes a bzip2 stream begins with, as hexadecimal. Source: the bzip2 format's own file
 /// header, `BZh` followed by the block-size digit.
@@ -86,7 +108,7 @@ fn text(case: &str, document: &Value, name: &str) -> String {
 }
 
 /// The whole rule, driven END TO END as one test: one real `CreateFunction` and one real
-/// `Invoke` per table over the router.
+/// `Invoke` per row over the router.
 ///
 /// One test and one stream of invocations, the way the sibling runtime suites are built, for
 /// the reason they are: the memory bound a run is stopped on is read from the whole process. A
@@ -115,22 +137,63 @@ async fn the_python_runtime_compresses_and_reads_back_what_it_was_handed() {
 /// The recorded shape and its generalisation: every payload compressed by either module reads
 /// back as exactly the bytes it was made of.
 ///
-/// Answers whether a run answered this table.
+/// One invocation per ROW — one payload through one interface — so the work of the whole table
+/// is spread over the runs it is made of rather than asked of a single one.
+///
+/// Answers whether this table was read for a payload through EVERY interface, which is what
+/// the table asserted of one run before it was driven a row at a time.
 async fn every_stream_reads_back_as_the_bytes_it_was_made_of(
     router: &smithy_server_runtime::MultiServiceRouter,
     probe: &str,
 ) -> bool {
-    let case = "a payload compressed and read back";
-    let Some(document) = answered(router, probe, case, &json!({"case": "round_trip"})).await else {
+    let mut whole_payloads = 0;
+    for payload in PAYLOADS {
+        let mut read = 0;
+        for interface in 0..INTERFACES {
+            read += usize::from(
+                one_stream_reads_back_as_the_bytes_it_was_made_of(
+                    router, probe, payload, interface,
+                )
+                .await,
+            );
+        }
+        whole_payloads += usize::from(read == INTERFACES);
+    }
+    whole_payloads > 0
+}
+
+/// ONE row of that table: the payload `payload` through the interface the probe's `CODECS`
+/// table holds at `interface`, which the row the answer carries names.
+///
+/// Answers whether a run answered it.
+async fn one_stream_reads_back_as_the_bytes_it_was_made_of(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    probe: &str,
+    payload: &str,
+    interface: usize,
+) -> bool {
+    let case = format!("the payload {payload:?} compressed and read back by interface {interface}");
+    let case = case.as_str();
+    let event = json!({"case": "round_trip", "payload": payload, "interface": interface});
+    let Some(document) = answered(router, probe, case, &event).await else {
         return false;
     };
+    let held = member(case, &document, "interfaces")
+        .as_u64()
+        .unwrap_or_default() as usize;
+    assert_eq!(
+        held, INTERFACES,
+        "case {case:?}: expected the probe to hold a row per interface of both modules, got \
+         {held}"
+    );
     let rows = member(case, &document, "rows")
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: expected the answer to carry rows, got {document}"))
         .clone();
-    assert!(
-        rows.len() >= 50,
-        "case {case:?}: expected the probe to have driven a row per payload and interface, got \
+    assert_eq!(
+        rows.len(),
+        1,
+        "case {case:?}: expected the run to have driven exactly the row it was asked for, got \
          {} rows",
         rows.len()
     );
@@ -277,14 +340,14 @@ import io
 import lzma
 
 # The PAYLOADS every interface below carries, and whether each has enough repetition in it to
-# come out smaller than it went in.
-PAYLOADS = (
-    ("no bytes at all", b"", False),
-    ("a single byte", b"\x00", False),
-    ("repeating text", b"lambda compression " * 512, True),
-    ("every byte value", bytes(range(256)) * 4, True),
-    ("more bytes than one read of the engine", bytes(range(256)) * 300, True),
-)
+# come out smaller than it went in. ONE of them is carried per invocation, named by the event.
+PAYLOADS = {
+    "no bytes at all": (b"", False),
+    "a single byte": (b"\x00", False),
+    "repeating text": (b"lambda compression " * 512, True),
+    "every byte value": (bytes(range(256)) * 4, True),
+    "more bytes than one read of the engine": (bytes(range(256)) * 300, True),
+}
 
 # How many bytes of a payload are handed to an incremental compressor at a time, and how many
 # bytes of a stream to an incremental decompressor: neither divides any payload or stream
@@ -412,12 +475,14 @@ CODECS = (
 
 
 def _round_trip(event):
-    """Every payload through every interface, and what came back."""
-    rows = {}
-    for name, payload, compressible in PAYLOADS:
-        for label, format, squeeze, expand in CODECS:
-            squeezed = squeeze(payload)
-            rows[name + " / " + label] = {
+    """The payload the event names through the interface it names, and what came back."""
+    name = event["payload"]
+    payload, compressible = PAYLOADS[name]
+    label, format, squeeze, expand = CODECS[event["interface"]]
+    squeezed = squeeze(payload)
+    return {
+        "rows": {
+            name + " / " + label: {
                 "payload": payload.hex(),
                 "restored": expand(squeezed).hex(),
                 "compressed": len(squeezed),
@@ -425,7 +490,9 @@ def _round_trip(event):
                 "format": format,
                 "head": squeezed[:8].hex(),
             }
-    return {"rows": rows}
+        },
+        "interfaces": len(CODECS),
+    }
 
 
 def _raised(call):
