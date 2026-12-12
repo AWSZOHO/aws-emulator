@@ -28,6 +28,16 @@ use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state::{
 };
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::EmulatedService;
 
+/// `MeterUsage`'s two duplicate-validation regimes and the `ClientToken` that selects
+/// between them — a concern of its own, driven through this suite's router and helpers.
+///
+/// The `#[path]` keeps it a CHILD of this suite rather than a suite of its own: a module
+/// reached through a `#[path]` resolves its children against the directory its own file
+/// sits in, which is `tests/all/`, and a second file there would be a second suite —
+/// which only `tests/all.rs` may declare.
+#[path = "metering_loop/client_token_regimes.rs"]
+mod client_token_regimes;
+
 /// The seller's published product every happy-path call in this suite meters against.
 const PRODUCT: &str = "7xkh1qv0ab2cd3ef4gh5ij6kl";
 /// A second published product, used to show a decision keys on the product rather

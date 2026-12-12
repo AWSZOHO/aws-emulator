@@ -8,10 +8,18 @@
 //! the hour bucket the reported `Timestamp` falls in, and the `ClientToken` the
 //! request arrived with.
 //!
-//! * The same (product, customer, dimension, hour) reported again with the SAME
-//!   quantity replays the stored id — "The Timestamp request parameter is rounded
-//!   down to the hour and used to enforce this once-per-hour rule for idempotency" —
-//!   and with a DIFFERENT quantity is a `DuplicateRequestException`.
+//! * The model gives this operation TWO duplicate-validation regimes, and the request's
+//!   `ClientToken` is what selects between them:
+//!   * With NO `ClientToken`, the same (product, customer, dimension, hour) reported
+//!     again with the SAME quantity replays the stored id — "The Timestamp request
+//!     parameter is rounded down to the hour and used to enforce this once-per-hour rule
+//!     for idempotency" — and with a DIFFERENT quantity is a `DuplicateRequestException`.
+//!   * WITH one, that token is the whole of the duplicate validation: "The Timestamp
+//!     request parameter is not rounded down to the hour and is not used for duplicate
+//!     validation. Requests with duplicate Timestamps are aggregated as long as the
+//!     ClientToken is unique." So a token the ledger has not seen meters usage of its
+//!     own even where the hour it reports already holds records: the hour rule is never
+//!     carried into this regime.
 //! * `UsageQuantity` and `UsageQuantityAsDecimal` are two spellings of ONE quantity:
 //!   at most one of them may be present, and it is the VALUE that is compared, never
 //!   the text — "Quantities are compared by value when checking for duplicate or
@@ -414,20 +422,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // Already metered for this product, customer, dimension and hour: the same
-        // quantity is the idempotent replay the model documents, a different one is a
-        // duplicate request, because a recorded value cannot be modified.
-        let already_metered = state
-            .dedup_entry(
-                &input.product_code,
-                // This operation's request names no agreement at all: it meters against
-                // the product code it carries.
-                "",
-                caller,
-                &input.usage_dimension,
-                timestamp_secs,
-            )
-            .cloned();
+        // WHICH duplicate validation this request is subject to is decided by whether it
+        // carries an idempotency token, because the model gives the operation two regimes
+        // and says which applies when:
+        //
+        // * carrying NO `ClientToken`, usage may be reported once per (dimension, hour) —
+        //   "The Timestamp request parameter is rounded down to the hour and used to
+        //   enforce this once-per-hour rule for idempotency" — so the hour bucket decides:
+        //   the same quantity replays the id already stored for that hour, and a different
+        //   one is a duplicate request, because a recorded value cannot be modified.
+        // * carrying one, that token is the whole of the validation — "The Timestamp
+        //   request parameter is not rounded down to the hour and is not used for
+        //   duplicate validation. Requests with duplicate Timestamps are aggregated as
+        //   long as the ClientToken is unique" — so a token the ledger has not seen (which
+        //   is every token reaching here, the seen ones being answered above) meters usage
+        //   of its own, however much the hour it reports already holds.
+        //
+        // What is written is indexed by its hour under either regime: the index answers a
+        // LATER call that carries no token, and such a call may report an hour only where
+        // nothing has metered it yet.
+        let already_metered = if input.client_token.is_some() {
+            None
+        } else {
+            state
+                .dedup_entry(
+                    &input.product_code,
+                    // This operation's request names no agreement at all: it meters against
+                    // the product code it carries.
+                    "",
+                    caller,
+                    &input.usage_dimension,
+                    timestamp_secs,
+                )
+                .cloned()
+        };
         let metering_record_id = match already_metered {
             Some(entry) if entry.quantity != quantity => {
                 return Err(MeterUsageErrorModeled::DuplicateRequestException(

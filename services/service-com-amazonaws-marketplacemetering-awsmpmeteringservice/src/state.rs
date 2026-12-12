@@ -69,10 +69,15 @@ pub use published_grants::*;
 pub use quantity::*;
 pub use usage_window::*;
 
-/// The number of seconds in the bucket `MeterUsage` de-duplicates within.
+/// The number of seconds in the bucket the once-per-hour rule de-duplicates within.
 ///
 /// Cited: `MeterUsage` — "The Timestamp request parameter is rounded down to the
 /// hour and used to enforce this once-per-hour rule for idempotency."
+///
+/// That sentence states the rule for usage validated by the instant it reports: every
+/// `BatchMeterUsage` record, and a `MeterUsage` request carrying no `ClientToken`. A
+/// `MeterUsage` request that carries one is validated by its token instead, so its
+/// reported instant is neither rounded nor compared (see that operation's module docs).
 pub const USAGE_BUCKET_SECS: i64 = 3600;
 
 /// `UsageRecordResultStatus` values, as `USAGE_RECORD_RESULT_STATUS_VALUES` in the
