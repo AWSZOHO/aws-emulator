@@ -54,6 +54,12 @@ pub struct NetworkMigrationCodeGenerationJob {
     /// The request's `codeGenerationOutputFormatTypes`: the formats the run generates code
     /// in, empty when the request named none.
     pub output_format_types: Vec<String>,
+    /// The components this run generates code for, recorded with the run itself: the
+    /// definition's target network and one per source configuration it names (see
+    /// `super::network_migration_code_generation_segments`). Stored rather than computed per
+    /// read, so two reads answer the same segments, and reported only once the run's
+    /// completion is owed — until then it has generated nothing.
+    pub segments: Vec<NetworkMigrationCodeGenerationSegmentRecord>,
     pub created_at: SystemTime,
     /// The instant this job's work is due to have finished: until then the job is running,
     /// from then on it has succeeded.
@@ -62,14 +68,16 @@ pub struct NetworkMigrationCodeGenerationJob {
 
 impl NetworkMigrationCodeGenerationJob {
     /// The job a code-generation start records: minted for `execution_id` under
-    /// `definition_id` in `account_id`, generating `output_format_types`, running from `at`
-    /// and due to have finished one [`CODE_GENERATION_JOB_DURATION`] later.
+    /// `definition_id` in `account_id`, generating `output_format_types` for `segments`,
+    /// running from `at` and due to have finished one [`CODE_GENERATION_JOB_DURATION`]
+    /// later.
     pub fn started(
         job_id: String,
         definition_id: &str,
         execution_id: &str,
         account_id: &str,
         output_format_types: Vec<String>,
+        segments: Vec<NetworkMigrationCodeGenerationSegmentRecord>,
         at: SystemTime,
     ) -> Self {
         Self {
@@ -78,6 +86,7 @@ impl NetworkMigrationCodeGenerationJob {
             network_migration_definition_id: definition_id.to_string(),
             account_id: account_id.to_string(),
             output_format_types,
+            segments,
             created_at: at,
             completes_at: at + CODE_GENERATION_JOB_DURATION,
         }

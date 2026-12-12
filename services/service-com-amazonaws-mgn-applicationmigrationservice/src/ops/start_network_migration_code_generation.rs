@@ -354,6 +354,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let job_id = store.mint_network_migration_job_id();
+        // The components the run generates code for are read off the definition the
+        // execution belongs to — its target network and the source configurations it names
+        // — and recorded WITH the run, so every later read of them answers the same
+        // segments rather than a composition computed per read.
+        let source_environments: Vec<String> = store
+            .network_migration_definition_of(&account, &definition_id)
+            .map(|definition| {
+                definition
+                    .configuration
+                    .source_configurations
+                    .iter()
+                    .map(|source| source.source_environment.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let segments =
+            store.generated_code_generation_segments(&source_environments, &output_formats);
         let stored = store.insert_network_migration_code_generation_job(
             crate::state::NetworkMigrationCodeGenerationJob::started(
                 job_id.clone(),
@@ -361,6 +378,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &execution_id,
                 &account,
                 output_formats,
+                segments,
                 now,
             ),
         );

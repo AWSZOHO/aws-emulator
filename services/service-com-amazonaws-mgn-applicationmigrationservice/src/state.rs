@@ -25,6 +25,12 @@ pub use network_migration_jobs::*;
 mod network_migration_code_generation_jobs;
 pub use network_migration_code_generation_jobs::*;
 
+/// The network-migration CODE-GENERATION SEGMENT concern: the components a code-generation
+/// run turns into code, which `ListNetworkMigrationCodeGenerationSegments` reports.
+/// Re-exported like every other part of this state.
+mod network_migration_code_generation_segments;
+pub use network_migration_code_generation_segments::*;
+
 /// The TARGET NETWORK CIDR concern: the subnets the service provisions for a network
 /// migration definition's target network, and the space it provisions them from.
 /// Re-exported like every other part of this state.
