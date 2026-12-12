@@ -143,16 +143,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A `range` entry has to be a range: the model constrains each endpoint to
-        // 1..65535 but cannot say that the start does not pass the end, so the refusal
-        // names the member and the bound it broke.
+        // 1..65535 but cannot say that the start does not pass the end, so the refusal is
+        // this service's own sentence for the ordering it broke
+        // (`crate::state::port_range_order_message`), naming both endpoints the request
+        // carried.
         for spec in &input.allowed_ports {
             if let PortSpecification::Range(range) = spec {
                 if range.start_port > range.end_port {
                     return Err(CreateMicrovmAuthTokenErrorModeled::ValidationException(
                         ValidationException {
-                            message: Some(format!(
-                                "allowedPorts range startPort {} must not be greater than endPort {}",
-                                range.start_port, range.end_port
+                            message: Some(crate::state::port_range_order_message(
+                                range.start_port,
+                                range.end_port,
                             )),
                         },
                     )

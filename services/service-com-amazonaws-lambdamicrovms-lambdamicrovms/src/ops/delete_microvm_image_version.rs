@@ -5,10 +5,11 @@
 //! Deletes ONE version of the [`crate::state::MicrovmImage`] the `imageIdentifier` names:
 //! the call records that version `DELETING` and the removal the clock then owes takes the
 //! record, so a later read of it and the version listing both miss. The delete is
-//! idempotent — a repeat while the removal is in flight reports the same `DELETING`, and
-//! one addressed at a version an earlier delete already took reports the settled
-//! `DELETED` — while a version the image never held is refused with the modelled 404, and
-//! an `imageIdentifier` naming no image of this account at all with the modelled 400
+//! idempotent for as long as the record is still THERE — a repeat while the removal is in
+//! flight reports the same `DELETING` — while a version the image does not hold, whether
+//! it never held it or an earlier delete has already taken it, is refused with the
+//! modelled 404, and an `imageIdentifier` naming no image of this account at all with the
+//! modelled 400
 //! ([`crate::state::VERSION_DELETE_IMAGE_NOT_FOUND_REFUSAL`]). An
 //! image always holds at least one version, so the delete of the last one it still holds
 //! is refused with the modelled 400
@@ -184,11 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = match store.resolve_image_access(&region, &input.image_identifier) {
             crate::state::ImageAccess::Granted(name) => name,
             // An identifier of this account's own namespace naming no image record here
-            // is this DELETE's bad REQUEST, not a resource absence: the call is
-            // `@idempotent` and its 404 is the benign outcome a repeat of a VERSION's own
-            // delete takes, so an address that names no IMAGE at all is the modelled 400
-            // (`crate::state::VERSION_DELETE_IMAGE_NOT_FOUND_REFUSAL`) a client's
-            // bad-request branch can tell apart.
+            // is this DELETE's bad REQUEST, not a resource absence: the IMAGE half of the
+            // address failing is classified apart from the VERSION half, whose own
+            // absence is the modelled 404 below, so a client's bad-request branch can
+            // tell the two apart.
             crate::state::ImageAccess::Absent => {
                 return Err(image_not_found());
             }
@@ -224,22 +224,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // honest answer for an address naming no image is the same 400 as above.
             return Err(image_not_found());
         };
-        // Past the image's verdict the lookup is an own-account one. A version this image
-        // no longer HOLDS is one of two different answers. "This operation is idempotent;
-        // deleting a version that has already been deleted succeeds without error": a
-        // version an earlier delete took is reported in the settled deletion state
-        // `MicrovmImageVersionState` names for it, so a client that retries its own delete
-        // is told the deletion stands rather than that the version is missing. A version
-        // the image NEVER held is the modelled 404, which is what keeps a delete of a
-        // mistyped version from being reported as a deletion.
+        // Past the image's verdict the lookup is an own-account one, and the answer turns
+        // on whether the version RECORD is there. "This operation is idempotent; deleting a
+        // version that has already been deleted succeeds without error" covers the window
+        // in which the removal this call schedules is still in flight: the record is still
+        // there in `DELETING` and a repeat reports that same state. Once the removal has
+        // settled the record is gone and the address resolves to nothing, so the delete is
+        // refused with the modelled 404 — the same answer a version the image never held
+        // takes, and the same terminal signal the whole image's delete gives for an
+        // identifier whose record the clock has already removed. That 404 is what a cleanup
+        // or reconciliation loop stops on, and what keeps a delete of a mistyped version
+        // from being reported as a deletion.
         if !image.versions.contains_key(&input.image_version) {
-            return match image.deleted_version_state(&input.image_version) {
-                Some(settled) => Ok(deleted(&input, settled)),
-                None => Err(not_found(crate::state::image_version_not_found_message(
-                    &image.image_arn,
-                    &input.image_version,
-                ))),
-            };
+            return Err(not_found(crate::state::image_version_not_found_message(
+                &image.image_arn,
+                &input.image_version,
+            )));
         }
 
         // A MicroVM image is addressed THROUGH its versions — a launch pins one, a build

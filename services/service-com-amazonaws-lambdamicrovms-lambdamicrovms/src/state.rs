@@ -372,14 +372,20 @@ pub fn image_not_found_message(identifier: &str) -> String {
     format!("MicroVMImage not found for MicroVMImageID: {identifier}")
 }
 
-/// The `message` of the 404 a read addressed at BOTH a MicroVM image and one VERSION of
-/// it answers when the identifier resolves to no image of this account, built from the
-/// identifier and the version label the request carried.
+/// The `message` of the 404 `GetMicrovmImageVersion` answers for an address that resolves
+/// to no version record, built from the `imageIdentifier` and the `imageVersion` the
+/// request carried.
 ///
-/// The read addresses a version, so its refusal names the whole address it was given
-/// rather than the image half alone ([`image_not_found_message`], what the
-/// image-addressed reads answer): the two are distinct messages of the same error class
-/// (recorded AWS behaviour).
+/// This is the version READ's one not-found sentence, whichever half of the address failed
+/// — an identifier resolving to no image of this account, or a resolved image holding no
+/// such version — because either way the address the request gave resolves to nothing, and
+/// the read names the address it was given in the form it was given rather than the image
+/// half alone ([`image_not_found_message`], what the image-addressed reads answer). The
+/// fixed text `MicroVMImage not found for MicroVMImage: ` and `, Version: ` is AWS's own
+/// for this operation, and is NOT the sentence the other version-addressed calls answer
+/// with ([`image_version_not_found_message`], whose wording AWS words differently down to
+/// the case of `version`), so neither may be reused for the other (recorded AWS
+/// behaviour).
 pub fn version_address_image_not_found_message(identifier: &str, image_version: &str) -> String {
     format!("MicroVMImage not found for MicroVMImage: {identifier}, Version: {image_version}")
 }
@@ -388,9 +394,9 @@ pub fn version_address_image_not_found_message(identifier: &str, image_version: 
 /// `imageIdentifier` it addresses resolves to no image record of the calling account.
 ///
 /// The version DELETE refuses an unresolvable image as a bad REQUEST rather than as a
-/// resource absence: the call is `@idempotent` and a not-found is the benign outcome a
-/// repeated delete of a VERSION takes, so the one answer a client must be able to tell
-/// apart — the address naming no image at all — is the modelled `ValidationException`.
+/// resource absence, which is what separates the IMAGE half of the address failing from
+/// the VERSION half: a version the resolved image does not hold is the modelled
+/// `ResourceNotFoundException` ([`image_version_not_found_message`]).
 /// The sentence is AWS's own for this refusal and has NO variable parts: it names
 /// neither the identifier nor the version the request carried, and nothing of the clock
 /// or of the record, which is why it is a constant rather than a template (recorded AWS
@@ -1108,8 +1114,9 @@ pub fn no_image_build_message(image_arn: &str, image_version: &str) -> String {
     format!("No image build found for MicroVM image {image_arn} and version {image_version}")
 }
 
-/// The `message` of the 404 a version-addressed call answers when the image it resolved
-/// carries no such `imageVersion`.
+/// The `message` of the 404 the version-addressed calls OTHER than the version read —
+/// `DeleteMicrovmImageVersion`, `UpdateMicrovmImageVersion`, `GetMicrovmImageBuild` and
+/// `RunMicrovm` — answer when the image they resolved carries no such `imageVersion`.
 ///
 /// The sentence is AWS's own for this error class: the fixed text `MicroVM image version
 /// not found: ` and `, version: `, with the two variable parts the image the call resolved
@@ -1117,8 +1124,10 @@ pub fn no_image_build_message(image_arn: &str, image_version: &str) -> String {
 /// form `MicrovmImageIdentifier` the request addressed it by — and the `imageVersion` the
 /// request carried (recorded AWS behaviour). Naming the MISSING VERSION first is what
 /// tells a client which half of the address failed, since a missing image and a missing
-/// version are the same code and the same status
-/// ([`version_address_image_not_found_message`], [`image_not_found_message`]).
+/// version are the same code and the same status. AWS words the version READ's own
+/// not-found differently ([`version_address_image_not_found_message`], capital-V
+/// `Version: ` and the identifier as the request spelled it), so the two are not
+/// interchangeable ([`image_not_found_message`] is the image-addressed calls').
 pub fn image_version_not_found_message(image: &str, image_version: &str) -> String {
     format!("MicroVM image version not found: {image}, version: {image_version}")
 }
@@ -1250,6 +1259,19 @@ pub fn auth_token_expiration_exceeded_message(requested: i32) -> String {
     format!("ExpirationMinutes {requested} exceeded max allowed of {MAX_AUTH_TOKEN_EXPIRATION_MINUTES}.")
 }
 
+/// The `message` of the 400 `CreateMicrovmAuthToken` answers for an `allowedPorts` entry
+/// whose `range` is not a range, built from the two endpoints the request carried.
+///
+/// `PortRange` constrains each endpoint to a `PortNumber` (`@range(1..65535)`) but cannot
+/// say that the start does not pass the end, so the ordering is the service's own check.
+/// The sentence is AWS's own for it: the fixed text `startPort (`, `) must be <= endPort (`
+/// and the closing `)`, with the two variable parts the `startPort` and `endPort` the
+/// request's range member carried, parenthesised as AWS parenthesises them (recorded AWS
+/// behaviour).
+pub fn port_range_order_message(start_port: i32, end_port: i32) -> String {
+    format!("startPort ({start_port}) must be <= endPort ({end_port})")
+}
+
 /// The refusal a `DeleteMicrovmImage` of an image a MicroVM still runs from carries.
 ///
 /// Entirely fixed text: it names neither the image nor the MicroVMs holding it, so a
@@ -1332,9 +1354,12 @@ pub const VERSION_STATE_FAILED: &str = "FAILED";
 /// flight.
 pub const VERSION_STATE_DELETING: &str = "DELETING";
 /// A `MicrovmImageVersionState` value (`MICROVM_IMAGE_VERSION_STATE_VALUES`): the state a
-/// version's deletion has SETTLED in, which is what the delete of a version an earlier
-/// delete already took reports ("this operation is idempotent; deleting a version that has
-/// already been deleted succeeds without error").
+/// version's deletion has SETTLED in.
+///
+/// No answer of this service carries it: the removal the delete owes takes the RECORD, so
+/// once the deletion has settled there is nothing left to report a state for and the
+/// address answers the modelled not-found instead ([`image_version_not_found_message`]).
+/// It is catalogued here because the model publishes it.
 pub const VERSION_STATE_DELETED: &str = "DELETED";
 
 /// Whether a version in `state` is one a delete is already taking.
@@ -1342,7 +1367,8 @@ pub const VERSION_STATE_DELETED: &str = "DELETED";
 /// The removal is asynchronous, so the record is still there while it runs, but nothing
 /// can be launched or built from such a version, it is not one of the versions its image
 /// still holds ([`MicrovmImage::live_versions`]), and a further delete of it is the
-/// documented idempotent success rather than a second deletion.
+/// documented idempotent success — the window that idempotence covers — rather than a
+/// second deletion.
 pub fn is_version_deletion_state(state: &str) -> bool {
     state == VERSION_STATE_DELETING
 }
@@ -1782,17 +1808,6 @@ pub struct MicrovmImage {
     pub latest_failed_image_version: Option<String>,
     pub tags: BTreeMap<String, String>,
     pub versions: BTreeMap<String, MicrovmImageVersion>,
-    /// The versions of this image a delete has already TAKEN, newest-last in
-    /// [`version_order`].
-    ///
-    /// The version record itself is gone once its removal is due, so its own read and the
-    /// version listing miss; what stays is the label, because the delete is documented
-    /// idempotent — "deleting a version that has already been deleted succeeds without
-    /// error" — and that answer is only possible for a version this image is known to have
-    /// held. It is what separates that settled success from the modelled 404 for a version
-    /// the image never held at all. Bounded by [`MAX_MICROVM_IMAGE_VERSIONS`], the oldest
-    /// label dropped first, so a caller cycling builds and deletes cannot grow the store.
-    pub deleted_versions: ::std::collections::BTreeSet<String>,
     /// When this image's asynchronous deletion removes it; `None` while no delete is
     /// in flight.
     pub delete_due_at: Option<Instant>,
@@ -1866,7 +1881,8 @@ impl MicrovmImage {
     /// A version whose deletion is in flight is already spoken for
     /// ([`is_version_deletion_state`]), so it is not one of them even while the record is
     /// still there — which is what makes the window in which the delete is idempotent a
-    /// window rather than a second deletable version.
+    /// window rather than a second deletable version. Past that window the record itself
+    /// is gone, so the address resolves to nothing at all.
     pub fn live_versions(&self) -> impl Iterator<Item = &MicrovmImageVersion> {
         self.versions
             .values()
@@ -1885,42 +1901,6 @@ impl MicrovmImage {
             && live.next().is_none()
     }
 
-    /// The state a delete of `image_version` reports when this image no longer HOLDS that
-    /// version: [`VERSION_STATE_DELETED`] for one an earlier delete took, and `None` for
-    /// one the image never held.
-    ///
-    /// "This operation is idempotent; deleting a version that has already been deleted
-    /// succeeds without error": the settled deletion is a state
-    /// `MicrovmImageVersionState` names, so the repeat reports it rather than minting a
-    /// second deletion or refusing. A version this image never held is a different answer
-    /// — the modelled 404 — which is what keeps a delete of a mistyped version from being
-    /// reported as a deletion.
-    pub fn deleted_version_state(&self, image_version: &str) -> Option<String> {
-        self.deleted_versions
-            .contains(image_version)
-            .then(|| VERSION_STATE_DELETED.to_string())
-    }
-
-    /// Record that `image_version` of this image has been taken by a delete, keeping at
-    /// most [`MAX_MICROVM_IMAGE_VERSIONS`] labels: the oldest goes first
-    /// ([`version_order`]), so the bound holds however many builds and deletes a caller
-    /// cycles through, and the delete of a label the bound dropped answers the modelled
-    /// 404 like any other version this image does not hold.
-    fn record_deleted_version(&mut self, image_version: &str) {
-        self.deleted_versions.insert(image_version.to_string());
-        while self.deleted_versions.len() > MAX_MICROVM_IMAGE_VERSIONS {
-            let Some(oldest) = self
-                .deleted_versions
-                .iter()
-                .min_by_key(|version| version_order(version))
-                .cloned()
-            else {
-                break;
-            };
-            self.deleted_versions.remove(&oldest);
-        }
-    }
-
     /// Start the asynchronous deletion of this image's version `image_version` at `now`,
     /// stamping `at`, and report the state the version then carries — `None` when the
     /// image holds no such version.
@@ -1930,7 +1910,9 @@ impl MicrovmImage {
     /// takes the record ([`regions::RegionalStore::materialize_due`]), so the version's own
     /// read and the version listing both miss once it is due. A repeat while that removal
     /// is still in flight leaves it exactly as it is and reports the same state, which is
-    /// the window the operation's documented idempotence covers.
+    /// the window the operation's documented idempotence covers — past it the record is
+    /// gone and the address resolves to nothing, so the delete answers the modelled
+    /// not-found like every other call addressed at a version that is not there.
     ///
     /// A version on its way out can launch nothing, so it is INACTIVE from the moment the
     /// delete is recorded and the image stops serving it: the pointers that named it
@@ -2512,10 +2494,9 @@ impl regions::RegionalStore {
 
         // `DeleteMicrovmImageVersion` is asynchronous: a version whose deletion the clock
         // has made due is REMOVED, with every build record it held, and the image it
-        // belonged to carries the instant it last changed — so the version's own read and
-        // the version listing both miss once it is due. The LABEL stays on the image
-        // ([`MicrovmImage::record_deleted_version`]), because the delete is documented
-        // idempotent and that settled answer is owed for a version this image held.
+        // belonged to carries the instant it last changed — so the version's own read, the
+        // version listing and a REPEAT of the delete all miss once it is due, exactly as
+        // the whole image's removal leaves its identifier resolving to nothing.
         let removed_at = now_datetime();
         for image in self.images.values_mut() {
             let due: Vec<String> = image
@@ -2526,7 +2507,6 @@ impl regions::RegionalStore {
                 .collect();
             for version in due {
                 image.versions.remove(&version);
-                image.record_deleted_version(&version);
                 image.updated_at = Some(removed_at);
             }
         }

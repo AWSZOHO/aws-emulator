@@ -10,7 +10,9 @@
 //!   `imageVersion` and `buildId` path labels;
 //! * a not-found refusal of a VERSION-addressed call carries AWS's own sentence for that
 //!   error class — the missing version named first, with the resolved image's own ARN and
-//!   the `imageVersion` the request carried — whichever operation resolved the version;
+//!   the `imageVersion` the request carried — whichever of those operations resolved the
+//!   version, while the version READ answers its own sentence for the address the request
+//!   gave;
 //! * a paginated child enumeration of an image (`ListMicrovmImageVersions`,
 //!   `ListMicrovmImageBuilds`) REPORTS what this region's store holds at the address the
 //!   request named and refuses nothing past the authorization verdict: an address this
@@ -100,8 +102,19 @@ fn expected_build_not_found(identifier: &str, image_version: &str, build_id: &st
 /// from the crate so a change to the wording fails this suite: the fixed text `MicroVM
 /// image version not found: ` and `, version: `, with the resolved image's own ARN and the
 /// `imageVersion` the request carried.
+///
+/// It is the sentence of every version-addressed call EXCEPT `GetMicrovmImageVersion`,
+/// which answers its own ([`expected_version_address_not_found`]).
 fn expected_version_not_found(image_arn: &str, image_version: &str) -> String {
     format!("MicroVM image version not found: {image_arn}, version: {image_version}")
+}
+
+/// AWS's sentence for `GetMicrovmImageVersion`'s not-found, spelled out here for the same
+/// reason: the fixed text `MicroVMImage not found for MicroVMImage: ` and `, Version: `
+/// — capital V, and no relation to the sentence above — with the `imageIdentifier` in the
+/// form the request spelled it and the `imageVersion` it carried.
+fn expected_version_address_not_found(identifier: &str, image_version: &str) -> String {
+    format!("MicroVMImage not found for MicroVMImage: {identifier}, Version: {image_version}")
 }
 
 /// A `buildId` in the form this service mints that no build of any version carries, so a
@@ -196,10 +209,11 @@ async fn a_build_the_version_does_not_hold_is_refused_in_awss_words() {
 /// own sentence for that class — the missing VERSION named first, then the resolved
 /// image's own ARN and the `imageVersion` the request carried — so the one discriminator
 /// the service offers tells a client which half of the address failed. The sentence is the
-/// same whichever operation resolved the version and whichever form of
-/// `MicrovmImageIdentifier` the request addressed the image by; a call whose IMAGE half
-/// resolves to nothing has no ARN to name and reports the whole address it was given
-/// instead.
+/// same whichever of those operations resolved the version and whichever form of
+/// `MicrovmImageIdentifier` the request addressed the image by; `GetMicrovmImageVersion`
+/// words its own ([`expected_version_address_not_found`]), naming the address the request
+/// gave, and a call whose IMAGE half resolves to nothing has no ARN to name and reports
+/// the whole address it was given instead.
 #[tokio::test]
 async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
     let router = emulator();
@@ -246,15 +260,11 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
 
     for (version_form, image_version) in &versions {
         for (id_form, identifier) in &identifiers {
-            // Every operation that resolves an `imageVersion` through the one address.
-            // `DeleteMicrovmImageVersion` is the documented idempotent one, so a version
-            // an earlier delete took is reported in its settled deletion state there and
-            // only a version the image NEVER held is refused through it.
-            let mut answers = vec![
-                (
-                    "GetMicrovmImageVersion",
-                    get_version(&router, identifier, image_version).await,
-                ),
+            // Every operation that resolves an `imageVersion` through the one address. A
+            // version an earlier delete took is refused exactly like one the image never
+            // held, `DeleteMicrovmImageVersion` included: past the removal the record is
+            // gone, so the address resolves to nothing whichever call gives it.
+            let answers = vec![
                 (
                     "UpdateMicrovmImageVersion",
                     publish_status(&router, identifier, image_version, VERSION_STATUS_INACTIVE)
@@ -272,13 +282,11 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
                     )
                     .await,
                 ),
-            ];
-            if image_version != FIRST_IMAGE_VERSION {
-                answers.push((
+                (
                     "DeleteMicrovmImageVersion",
                     delete_version(&router, identifier, image_version).await,
-                ));
-            }
+                ),
+            ];
 
             let expected = expected_version_not_found(&image_arn, image_version);
             for (operation, (status, body)) in answers {
@@ -299,6 +307,27 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
                     body["message"]
                 );
             }
+
+            // The version READ answers the same class for the same address, in its own
+            // words: the identifier as the request spelled it, and capital-V `Version: `.
+            let case = format!("{version_form} addressed by {id_form} on GetMicrovmImageVersion");
+            let (status, body) = get_version(&router, identifier, image_version).await;
+            let expected = expected_version_address_not_found(identifier, image_version);
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404, got {status} {body}"
+            );
+            assert_eq!(
+                body["__type"].as_str(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: expected ResourceNotFoundException, got {body}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {:?}",
+                body["message"]
+            );
         }
     }
 

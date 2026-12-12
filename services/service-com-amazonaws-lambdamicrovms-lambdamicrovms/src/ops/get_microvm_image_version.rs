@@ -5,7 +5,11 @@
 //! on the image the `imageIdentifier` names, after materialising every transition the
 //! clock has already made due. The authorization verdict on the image comes first — the
 //! same one the image's own read path takes — so a version of an identifier this account
-//! holds no record of is refused without the lookup ever happening.
+//! holds no record of is refused without the lookup ever happening. Either half of the
+//! address resolving to nothing — no such image of this account, or a resolved image
+//! holding no such version — is the modelled 404 carrying this read's own not-found
+//! sentence for the address the request gave
+//! ([`crate::state::version_address_image_not_found_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -246,9 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let Some(image) = image else {
-            // This read is addressed at a version, so the refusal for an image this
-            // account holds no record of names the whole address the request carried —
-            // the identifier and the version label — rather than the image half alone.
+            // This read is addressed at a version, so its refusal names the whole address
+            // the request carried — the identifier, in the form the request spelled it,
+            // and the version label — rather than the image half alone.
             return Err(not_found(
                 crate::state::version_address_image_not_found_message(
                     &input.image_identifier,
@@ -257,12 +261,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         // Past the image's verdict the lookup is an own-account one, so a version that
-        // image does not hold is the modelled 404.
+        // image does not hold is the modelled 404 — and it is the SAME refusal as above:
+        // either way the address the request gave resolves to no version record, so this
+        // read answers its one not-found sentence for the address it was given rather
+        // than a second sentence naming which half of it failed.
         let Some(version) = image.versions.get(&input.image_version) else {
-            return Err(not_found(crate::state::image_version_not_found_message(
-                &image.image_arn,
-                &input.image_version,
-            )));
+            return Err(not_found(
+                crate::state::version_address_image_not_found_message(
+                    &input.image_identifier,
+                    &input.image_version,
+                ),
+            ));
         };
 
         Ok(rendered(&image.image_arn, version))

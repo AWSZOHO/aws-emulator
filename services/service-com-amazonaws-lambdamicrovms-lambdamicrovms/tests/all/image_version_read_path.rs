@@ -11,7 +11,8 @@
 //! is looked up, so an identifier this account holds no record of is HTTP 403
 //! `AccessDeniedException` and a value that is no identifier of this API is HTTP 400
 //! `ValidationException`, while an own-account image that is gone, or a version the
-//! resolved image does not hold, is HTTP 404 `ResourceNotFoundException`.
+//! resolved image does not hold, is HTTP 404 `ResourceNotFoundException` carrying this
+//! read's one not-found sentence for the address the request gave.
 //!
 //! Each test states that rule and exercises it over a SET of inputs; the values any one
 //! row happens to carry are examples, not the specification. The wire harness
@@ -20,9 +21,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
-    image_version_not_found_message, invalid_arn_format_message, managed_base_image_arn,
-    next_image_version, version_address_image_not_found_message,
-    FIRST_IMAGE_VERSION, MANAGED_BASE_IMAGE_IDS,
+    invalid_arn_format_message, managed_base_image_arn, next_image_version,
+    version_address_image_not_found_message, FIRST_IMAGE_VERSION, MANAGED_BASE_IMAGE_IDS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -474,11 +474,11 @@ async fn each_generation_of_an_image_reads_back_its_own_record() {
     }
 }
 
-/// RULE: past the verdict on the image the lookup is an own-account one, so an
-/// `imageVersion` the resolved image does not hold is HTTP 404
-/// `ResourceNotFoundException` built from that image's ARN and the version the request
-/// named, and an own-account image the clock has already removed answers the image
-/// lookup's own 404.
+/// RULE: this read is addressed at BOTH an image and one version of it, so either half of
+/// the address resolving to nothing — an `imageVersion` the resolved image does not hold,
+/// or an own-account image the clock has already removed — is HTTP 404
+/// `ResourceNotFoundException` carrying this read's one not-found sentence, built from the
+/// `imageIdentifier` in the form the request spelled it and the version it named.
 #[tokio::test]
 async fn a_version_the_image_does_not_hold_is_not_found() {
     let router = emulator();
@@ -506,15 +506,15 @@ async fn a_version_the_image_does_not_hold_is_not_found() {
     ];
 
     for (case, image_version) in rows {
-        // Both identifier forms resolve the same image, so both answer the same 404 —
-        // whose message names the image's ARN however the request addressed it.
+        // Both identifier forms resolve the same image, and each answers the 404 built
+        // from the identifier the REQUEST carried.
         for identifier in [name, arn.as_str()] {
             let row = format!("{case:?} on {identifier:?}");
             let (status, body) = get_version(&router, identifier, image_version).await;
             assert_not_found(
                 status,
                 &body,
-                &image_version_not_found_message(&arn, image_version),
+                &version_address_image_not_found_message(identifier, image_version),
                 &row,
             );
         }

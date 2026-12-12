@@ -13,8 +13,8 @@
 //!
 //! RULE: a version-addressed delete whose `imageIdentifier` resolves to no image record of
 //! the calling account is refused as a BAD REQUEST — HTTP 400 `ValidationException` with
-//! this service's constant sentence for it — rather than as the resource absence a
-//! repeated delete of a VERSION takes.
+//! this service's constant sentence for it — rather than as the resource absence a version
+//! the RESOLVED image does not hold takes.
 //!
 //! Each test states that rule and exercises it over a SET of inputs; the values any one
 //! row happens to carry are examples, not the specification. The wire harness (`emulator`,
@@ -26,8 +26,7 @@ use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
     image_version_not_found_message, invalid_arn_format_message, managed_base_image_arn,
     no_active_version_message, FIRST_IMAGE_VERSION, IMAGE_STATE_UPDATED,
     IMAGE_STATE_UPDATE_FAILED, LAST_IMAGE_VERSION_REFUSAL, MANAGED_BASE_IMAGE_IDS,
-    VERSION_DELETE_IMAGE_NOT_FOUND_REFUSAL, VERSION_STATE_DELETED, VERSION_STATE_DELETING,
-    VERSION_STATE_SUCCESSFUL,
+    VERSION_DELETE_IMAGE_NOT_FOUND_REFUSAL, VERSION_STATE_DELETING, VERSION_STATE_SUCCESSFUL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -208,9 +207,9 @@ struct LastVersionCase {
 
 /// RULE: deleting a version of an image that still holds another one is accepted, reports
 /// that version `DELETING`, and the removal the clock then owes takes it — the version's
-/// own read and the version listing miss afterwards and a repeat of the delete is the
-/// documented idempotent success, while every other version of the image is left exactly
-/// as it was.
+/// own read and the version listing miss afterwards and a repeat of the delete, whose
+/// record is now gone, is the modelled not-found, while every other version of the image
+/// is left exactly as it was.
 #[tokio::test]
 async fn deleting_a_version_takes_that_version_and_leaves_the_others() {
     let router = emulator();
@@ -307,25 +306,25 @@ async fn deleting_a_version_takes_that_version_and_leaves_the_others() {
             );
         }
 
-        // "This operation is idempotent; deleting a version that has already been deleted
-        // succeeds without error": the repeat reports the state the deletion settled in,
-        // and resurrects nothing.
+        // The documented idempotency covers the window in which the removal is still in
+        // flight; past it the record is gone and the address resolves to nothing, so the
+        // repeat is refused with the modelled not-found rather than reported as a
+        // deletion — and resurrects nothing.
         let (status, again) = delete_version(&router, &identifier, target).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: a repeat of the delete succeeds, got {status} {again}"
+            status, 404,
+            "case {case:?}: a repeat of the settled delete is refused, got {status} {again}"
         );
         assert_eq!(
-            again["imageVersion"].as_str(),
-            Some(target),
-            "case {case:?}: the repeat names the version the request carried, got {:?}",
-            again["imageVersion"]
+            again["__type"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException, got {again}"
         );
         assert_eq!(
-            again["state"].as_str(),
-            Some(VERSION_STATE_DELETED),
-            "case {case:?}: the repeat reports the settled deletion, got {:?}",
-            again["state"]
+            again["message"].as_str(),
+            Some(image_version_not_found_message(&arn, target).as_str()),
+            "case {case:?}: expected the version-not-found refusal, got {:?}",
+            again["message"]
         );
         let (status, read) = get_version(&router, &arn, target).await;
         assert_eq!(

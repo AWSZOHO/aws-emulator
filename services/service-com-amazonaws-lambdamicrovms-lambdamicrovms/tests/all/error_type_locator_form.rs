@@ -23,9 +23,9 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
-    image_access_denied_message, image_not_found_message, image_version_not_found_message,
-    invalid_arn_format_message, managed_base_image_arn, version_address_image_not_found_message,
-    FIRST_IMAGE_VERSION, MANAGED_BASE_IMAGE_IDS,
+    image_access_denied_message, image_not_found_message, invalid_arn_format_message,
+    managed_base_image_arn, version_address_image_not_found_message, FIRST_IMAGE_VERSION,
+    MANAGED_BASE_IMAGE_IDS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -269,10 +269,7 @@ async fn every_failure_names_its_error_shape_in_the_qualified_form() {
             body: None,
             status: 404,
             shape: "ResourceNotFoundException",
-            message: Some(image_version_not_found_message(
-                &expected_image_arn(&held),
-                "9.9",
-            )),
+            message: Some(version_address_image_not_found_message(&held, "9.9")),
         },
         Row {
             case: "a version read on an AWS-owned identifier".to_string(),
