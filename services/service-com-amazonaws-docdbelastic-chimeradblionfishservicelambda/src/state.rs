@@ -139,6 +139,23 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     pub fn release_snapshot_name(&mut self, name: &str) {
         self.snapshot_names.remove(&snapshot_name_key(name));
     }
+
+    /// How many BYTES of captured cluster data every snapshot this store holds adds up to,
+    /// which is what [`MAX_SNAPSHOT_DATA_BYTES`] bounds.
+    ///
+    /// Data two snapshots hold JOINTLY — a copy and the snapshot it was copied from, which
+    /// share one immutable capture — is counted once, because that is what it occupies: a
+    /// copy of a snapshot stores no second set of documents.
+    pub fn snapshot_data_bytes(&self) -> usize {
+        let mut counted: ::std::collections::BTreeSet<usize> = ::std::collections::BTreeSet::new();
+        self.snapshots
+            .values()
+            .filter(|record| {
+                counted.insert(::std::sync::Arc::as_ptr(&record.data) as usize)
+            })
+            .map(|record| record.data.documents.bytes())
+            .sum()
+    }
 }
 
 /// How this service compares two snapshot names: case-folded, so names differing only
@@ -270,6 +287,15 @@ pub struct SnapshotRecord {
     /// The rest of the source cluster's configuration, captured when the snapshot was
     /// taken, so `RestoreClusterFromSnapshot` can rebuild a cluster from it.
     pub source_config: SourceClusterConfig,
+    /// The source cluster's DATA, captured when the snapshot was taken: a copy of the
+    /// documents it held and of which of its collections were sharded on which key
+    /// ([`cluster_data_plane::CapturedData`]).
+    ///
+    /// This is what a snapshot of an elastic cluster IS — the record of that cluster's
+    /// data — so `RestoreClusterFromSnapshot` rebuilds a cluster whose endpoint serves
+    /// those documents, and goes on doing so once the cluster they were copied from has
+    /// been deleted and its own volume dropped with its socket.
+    pub data: cluster_data_plane::SnapshotData,
     /// The change this snapshot is carrying; see
     /// [`ClusterRecord::change_in_flight_until`]. `None` once it has been materialised.
     pub change_in_flight_until: Option<Instant>,
@@ -865,6 +891,19 @@ pub const MAX_CLUSTERS: usize = 100;
 /// `DeleteClusterSnapshot` frees a slot.
 pub const MAX_CLUSTER_SNAPSHOTS: usize = 500;
 
+/// The most BYTES of captured cluster data this emulator holds across every snapshot at
+/// once.
+///
+/// Emulator resource guard. A snapshot carries a COPY of the documents its cluster held
+/// ([`cluster_data_plane::CapturedData`]), so the snapshot count alone no longer bounds what
+/// this store holds: `CreateClusterSnapshot` answers `ServiceQuotaExceededException` past
+/// this — the error the operation models for a quota — and `DeleteClusterSnapshot` frees the
+/// bytes with the record. Sized at four whole cluster volumes, the volume's own ceiling being
+/// what bounds ONE capture, so no snapshot of a cluster a caller could plausibly fill is ever
+/// refused for it.
+pub const MAX_SNAPSHOT_DATA_BYTES: usize = 4
+    * ::service_com_amazonaws_docdb_amazonrdsv19::state::cluster_data_plane::documents::MAX_VOLUME_BYTES;
+
 /// The most tags one resource carries.
 ///
 /// Source: `UntagResourceInput$tagKeys` is modelled `length(min: 0, max: 50)`, so no
@@ -1453,6 +1492,24 @@ pub fn ensure_snapshot_capacity(current: usize) -> Result<(), ServiceQuotaExceed
     })
 }
 
+/// Refuse a snapshot whose captured data would take this store past
+/// [`MAX_SNAPSHOT_DATA_BYTES`]: `held` is what every snapshot already holds
+/// ([`ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState::snapshot_data_bytes`])
+/// and `adding` what the one being taken would add.
+pub fn ensure_snapshot_data_capacity(
+    held: usize,
+    adding: usize,
+) -> Result<(), ServiceQuotaExceededException> {
+    if held.saturating_add(adding) <= MAX_SNAPSHOT_DATA_BYTES {
+        return Ok(());
+    }
+    Err(ServiceQuotaExceededException {
+        message: format!(
+            "The maximum amount of cluster snapshot data ({MAX_SNAPSHOT_DATA_BYTES} bytes) has been reached; delete a snapshot before creating another"
+        ),
+    })
+}
+
 /// Refuse a tag map larger than [`MAX_TAGS`], or a key or value longer than the
 /// AWS-wide tag limits. Checked before the map is stored, so one request's stored
 /// footprint is bounded.
@@ -1897,4 +1954,123 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the bytes of captured cluster data this store holds are bounded by
+    /// [`MAX_SNAPSHOT_DATA_BYTES`], so a snapshot is admitted while what it would add fits
+    /// beside what is already held and refused once it would not — judged at the published
+    /// bound itself and one byte past it.
+    #[test]
+    fn a_snapshots_captured_data_is_admitted_up_to_the_published_bound() {
+        let bound = MAX_SNAPSHOT_DATA_BYTES;
+        // (case, bytes already held, bytes this snapshot would add, admitted)
+        let rows: Vec<(&str, usize, usize, bool)> = vec![
+            ("an empty store and an empty cluster", 0, 0, true),
+            ("an empty store and one whole volume", 0, bound / 4, true),
+            ("the store filled exactly to the bound", 0, bound, true),
+            ("one byte past the bound", 0, bound + 1, false),
+            ("held data leaving room for exactly this one", bound / 2, bound / 2, true),
+            ("held data leaving one byte too little", bound / 2, bound / 2 + 1, false),
+            ("a store already at the bound, taking nothing", bound, 0, true),
+            ("a store already at the bound, taking one byte", bound, 1, false),
+            ("an addition that would overflow the count", bound, usize::MAX, false),
+        ];
+        for (case, held, adding, admitted) in rows {
+            let outcome = ensure_snapshot_data_capacity(held, adding);
+            assert_eq!(
+                outcome.is_ok(),
+                admitted,
+                "case {case}: expected admitted={admitted} for {held} held and {adding} added, \
+                 got {outcome:?}"
+            );
+            if let Err(refusal) = outcome {
+                assert!(
+                    refusal.message.contains(&MAX_SNAPSHOT_DATA_BYTES.to_string()),
+                    "case {case}: the refusal states the bound it enforces, got {:?}",
+                    refusal.message
+                );
+            }
+        }
+    }
+
+    /// RULE: the data two snapshots hold jointly — a copy and the snapshot it was copied
+    /// from, which share one immutable capture — is counted once, because that is what it
+    /// occupies, while a capture of its own is counted beside it.
+    #[test]
+    fn jointly_held_snapshot_data_is_counted_once() {
+        /// A capture holding `documents` in one collection, as a snapshot of a cluster that
+        /// held them carries.
+        fn capture(documents: Vec<::bson::Document>) -> cluster_data_plane::SnapshotData {
+            let mut volume = cluster_data_plane::Volume::default();
+            volume
+                .insert("shop", "orders", documents, true)
+                .expect("the documents are inside the volume's own bounds");
+            ::std::sync::Arc::new(cluster_data_plane::CapturedData {
+                documents: volume,
+                shard_keys: cluster_data_plane::sharding::ShardKeys::default(),
+            })
+        }
+        let shared = capture(vec![
+            ::bson::doc! { "tenant": "acme", "total": 1_i32 },
+            ::bson::doc! { "tenant": "globex", "total": 2_i32 },
+        ]);
+        let own = capture(vec![::bson::doc! { "tenant": "initech", "total": 3_i32 }]);
+        let shared_bytes = shared.documents.bytes();
+        let own_bytes = own.documents.bytes();
+        assert!(
+            shared_bytes > 0 && own_bytes > 0,
+            "the captures hold documents, got {shared_bytes} and {own_bytes} bytes"
+        );
+
+        let mut store = ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState::default();
+        for (name, data) in [
+            ("taken", ::std::sync::Arc::clone(&shared)),
+            ("copied", ::std::sync::Arc::clone(&shared)),
+            ("another", ::std::sync::Arc::clone(&own)),
+        ] {
+            store.snapshots.insert(name.to_string(), snapshot_holding(name, data));
+        }
+        assert_eq!(
+            store.snapshot_data_bytes(),
+            shared_bytes + own_bytes,
+            "two snapshots sharing one capture hold it once, beside the capture of the third: \
+             expected {} bytes over the {} records held",
+            shared_bytes + own_bytes,
+            store.snapshots.len()
+        );
+    }
+
+    /// A snapshot record carrying `data` and nothing else of interest.
+    fn snapshot_holding(name: &str, data: cluster_data_plane::SnapshotData) -> SnapshotRecord {
+        SnapshotRecord {
+            snapshot_name: name.to_string(),
+            snapshot_arn: name.to_string(),
+            cluster_arn: String::new(),
+            snapshot_creation_time: String::new(),
+            cluster_creation_time: String::new(),
+            status: STATUS_ACTIVE.to_string(),
+            snapshot_type: SNAPSHOT_TYPE_MANUAL.to_string(),
+            admin_user_name: String::new(),
+            kms_key_id: String::new(),
+            subnet_ids: Vec::new(),
+            vpc_security_group_ids: Vec::new(),
+            tags: BTreeMap::new(),
+            source_config: SourceClusterConfig {
+                admin_user_password: String::new(),
+                auth_type: String::new(),
+                shard_capacity: 2,
+                shard_count: 1,
+                shard_instance_count: None,
+                preferred_maintenance_window: String::new(),
+                preferred_backup_window: None,
+                backup_retention_period: None,
+            },
+            data,
+            change_in_flight_until: None,
+        }
+    }
 }

@@ -227,6 +227,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own record of the source cluster's configuration and a later delete of the
         // source snapshot leaves a restore from the copy intact.
         let source_config = source.source_config.clone();
+        // The copy is of that cluster's DATA, so it carries the documents and shard keys the
+        // source snapshot captured: a restore of the copy rebuilds the same cluster the
+        // source snapshot would have. The data a snapshot holds is never written again, so
+        // the two snapshots hold it jointly and a delete of either leaves the other's
+        // restore with everything it needs.
+        let data = source.data.clone();
         // `copyTags` defaults to false, so the copy starts with no tags of the source's
         // unless the request asked for them; the request's own `tags` are then assigned
         // to the new snapshot, and win on a key both carry.
@@ -277,6 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vpc_security_group_ids,
             tags,
             source_config,
+            data,
         };
         // Reported COPYING by this response, with ACTIVE owed from the moment it
         // answers: the next caller to look sees the copy settled.

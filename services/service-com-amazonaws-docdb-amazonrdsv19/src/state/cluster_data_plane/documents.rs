@@ -238,6 +238,28 @@ impl Volume {
         }
     }
 
+    /// This volume's documents as they are NOW, as the volume of ANOTHER cluster: an
+    /// independent copy of every database, collection, document and index it holds, publishing
+    /// the same namespaces' changes.
+    ///
+    /// What needs it is a snapshot of a cluster and a restore of one: the data a snapshot
+    /// carries is a copy of the volume as it was when the snapshot was taken, and the cluster a
+    /// restore brings up holds a copy of that — so a write to either volume afterwards, or the
+    /// loss of the one it was copied from, leaves the other where it is.
+    ///
+    /// Unlike [`snapshot`](Self::snapshot), which is the view ONE transaction reads and writes,
+    /// the copy keeps a cluster's own rolling change log rather than a transaction's journal,
+    /// and it records none of the changes the volume it was copied from took: the changes a
+    /// cluster publishes are the ones made to that cluster.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            databases: self.databases.clone(),
+            bytes: self.bytes,
+            changes: self.changes.rolling_like(),
+        }
+    }
+
     /// Land the writes a transaction took — the journal its own volume recorded — on this one,
     /// in the order it took them, and publish them to the streams over this volume at the
     /// positions after everything already committed.

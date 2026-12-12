@@ -258,6 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // socket the core opened for this cluster (`state::cluster_data_plane`). A restored
         // cluster is a cluster of its own, so it gets a socket and a volume of its own, and a
         // restore that ends up minting nothing drops the plane unused, closing the port.
+        //
+        // That volume starts from the DATA the snapshot captured: a restore of a snapshot
+        // brings up a cluster holding the documents and sharded collections the cluster the
+        // snapshot was taken from held, copied onto this cluster's own volume, so what either
+        // cluster is written afterwards is its own.
         let opened = state::cluster_data_plane::open_cluster_plane(
             &*self.engine,
             &store,
@@ -265,6 +270,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &opening.source.auth_type,
             &opening.admin_user_name,
             &opening.source.admin_user_password,
+            Some(&opening.data),
         )
         .await;
         // An emulator whose engine can open no socket at all cannot serve a cluster, so it
@@ -301,6 +307,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 admin_user_name,
                 subnet_ids: snapshot_subnet_ids,
                 vpc_security_group_ids: snapshot_vpc_security_group_ids,
+                // The documents the snapshot captured are already on the volume of the plane
+                // opened above, copied there from this same snapshot: what a snapshot holds is
+                // fixed when it is taken, so this read carries the same data and the record
+                // itself holds none.
+                data: _,
             } = inherited_from_snapshot(&mut guard, &input.snapshot_arn)?;
             state::ensure_cluster_capacity(guard.clusters.len())
                 .map_err(RestoreClusterFromSnapshotErrorModeled::ServiceQuotaExceededException)?;
@@ -373,6 +384,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 struct Inherited {
     /// The source cluster's configuration, as the snapshot captured it.
     source: crate::state::SourceClusterConfig,
+    /// The source cluster's DATA, as the snapshot captured it: what the restored cluster's own
+    /// volume is opened holding ([`crate::state::cluster_data_plane::ClusterStorage::holding`]).
+    data: crate::state::cluster_data_plane::SnapshotData,
     admin_user_name: String,
     subnet_ids: Vec<String>,
     vpc_security_group_ids: Vec<String>,
@@ -407,6 +421,7 @@ fn inherited_from_snapshot(
     snapshot.settle_unless_in_flight();
     Ok(Inherited {
         source: snapshot.source_config.clone(),
+        data: snapshot.data.clone(),
         admin_user_name: snapshot.admin_user_name.clone(),
         subnet_ids: snapshot.subnet_ids.clone(),
         vpc_security_group_ids: snapshot.vpc_security_group_ids.clone(),

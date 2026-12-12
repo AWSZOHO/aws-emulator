@@ -58,7 +58,11 @@ const NAMESPACE_EXISTS_CODE: i32 = 48;
 const ILLEGAL_OPERATION_CODE: i32 = 20;
 
 /// The shard key of each sharded collection of one cluster, by `<database>.<collection>`.
-#[derive(Debug, Default)]
+///
+/// `Clone`, because a snapshot of a cluster carries which of its collections were sharded on
+/// which key beside the documents it holds, and a restore of that snapshot gives the cluster it
+/// rebuilds a copy of them ([`super::CapturedData`]).
+#[derive(Debug, Default, Clone)]
 pub struct ShardKeys {
     sharded: BTreeMap<String, String>,
 }

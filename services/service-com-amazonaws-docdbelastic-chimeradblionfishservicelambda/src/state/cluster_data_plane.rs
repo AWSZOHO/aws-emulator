@@ -47,6 +47,11 @@
 //! The socket's life is the cluster's: the handle lives on this store under the cluster's own
 //! ARN, and dropping it (the delete) closes the port and severs every connection on it. The
 //! cluster's DOCUMENTS go with it, because they are that cluster's storage.
+//!
+//! What outlives them is a SNAPSHOT of the cluster: a snapshot captures a copy of the documents
+//! and shard keys the cluster held when it was taken ([`CapturedData`]), so a restore of that
+//! snapshot opens a socket over a volume holding them — even once the cluster they were copied
+//! from is gone.
 
 pub mod commands;
 pub mod refusal;
@@ -104,6 +109,27 @@ pub struct ClusterStorage {
     pub credentials: Arc<Mutex<Option<ScramCredentials>>>,
 }
 
+/// The DATA one snapshot of a cluster carries: a copy of the documents that cluster held when
+/// the snapshot was taken, and of which of its collections were sharded on which key.
+///
+/// A snapshot of an elastic cluster is a record of the cluster's DATA, so this is what makes a
+/// restore of one rebuild a cluster holding that data — and what makes a snapshot outlive the
+/// cluster it was taken from, whose own volume goes with the endpoint the delete closes. It is
+/// taken as a copy ([`ClusterStorage::capture`]) and never written again, so the cluster's
+/// later writes do not reach it.
+#[derive(Debug, Default)]
+pub struct CapturedData {
+    /// The databases, collections and documents the cluster held.
+    pub documents: Volume,
+    /// The shard key of each of its sharded collections ([`sharding`]).
+    pub shard_keys: sharding::ShardKeys,
+}
+
+/// How a snapshot record holds its data: shared, because a snapshot is immutable once taken —
+/// so a COPY of a snapshot carries the same data at no cost, and a restore of either takes a
+/// volume of its own out of it ([`ClusterStorage::holding`]).
+pub type SnapshotData = Arc<CapturedData>;
+
 /// Written by hand rather than derived, so nothing that formats this storage can print a
 /// value derived from the administrator's password.
 impl std::fmt::Debug for ClusterStorage {
@@ -117,6 +143,24 @@ impl std::fmt::Debug for ClusterStorage {
 }
 
 impl ClusterStorage {
+    /// Storage holding a COPY of what `captured` holds, or an empty volume when a cluster
+    /// starts from nothing.
+    ///
+    /// What hands it `captured` is a restore: the cluster it brings up starts from the
+    /// documents and shard keys the snapshot it names carries, copied rather than shared
+    /// ([`Volume::duplicate`]), because the restored cluster is a cluster of its own — a write
+    /// through its endpoint afterwards is its own, and so is a write through the endpoint of
+    /// the cluster the snapshot was taken from.
+    #[must_use]
+    pub fn holding(captured: Option<&CapturedData>) -> Self {
+        let storage = Self::default();
+        if let Some(captured) = captured {
+            *storage.lock_documents() = captured.documents.duplicate();
+            *storage.lock_shard_keys() = captured.shard_keys.clone();
+        }
+        storage
+    }
+
     /// The cluster's documents, locked — recovering from a poisoned lock the way the engine's
     /// own state handle does, so one session that panicked does not wedge the cluster for
     /// every later client.
@@ -129,6 +173,22 @@ impl ClusterStorage {
         self.shard_keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What a SNAPSHOT of this cluster carries: a copy of the documents it holds at this
+    /// instant and of which of its collections are sharded on which key, taken as one value a
+    /// snapshot record holds for as long as it exists.
+    ///
+    /// The copy is independent of this cluster from here on, which is what makes a snapshot a
+    /// record of the cluster's data: a later write through the cluster's endpoint does not
+    /// reach it, and neither does the delete that closes the endpoint and drops the volume
+    /// behind it.
+    #[must_use]
+    pub fn capture(&self) -> SnapshotData {
+        Arc::new(CapturedData {
+            documents: self.lock_documents().duplicate(),
+            shard_keys: self.lock_shard_keys().clone(),
+        })
     }
 
     /// Record the credential this cluster's endpoint authenticates a session against, which
@@ -438,6 +498,11 @@ pub async fn open_cluster_data_plane<Eng: Send + Sync + 'static>(
 /// command is judged by are read from the store under the cluster's ARN on every command, so
 /// until the record is there the endpoint reports itself as serving nothing.
 ///
+/// `restored_from` is the data a RESTORE starts this cluster's volume from: the documents and
+/// shard keys the snapshot it names captured, copied onto a volume of this cluster's own
+/// ([`ClusterStorage::holding`]). `None` for a cluster created from nothing, which starts
+/// empty.
+///
 /// `None` when this emulator's engine vends no listeners or the core could not bind, which the
 /// caller answers with a modelled failure rather than by storing a cluster it cannot serve.
 pub async fn open_cluster_plane<Eng: Send + Sync + 'static>(
@@ -447,8 +512,9 @@ pub async fn open_cluster_plane<Eng: Send + Sync + 'static>(
     auth_type: &str,
     admin_user_name: &str,
     admin_user_password: &str,
+    restored_from: Option<&CapturedData>,
 ) -> Option<ClusterDataPlane> {
-    let storage = ClusterStorage::default();
+    let storage = ClusterStorage::holding(restored_from);
     storage.set_credentials(credentials_for(
         None,
         auth_type,

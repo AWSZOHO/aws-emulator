@@ -308,6 +308,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.auth_type,
             &input.admin_user_name,
             &input.admin_user_password,
+            // A cluster created from nothing starts with an empty volume; the data a snapshot
+            // captured is what `RestoreClusterFromSnapshot` opens a plane over.
+            None,
         )
         .await;
         // An emulator whose engine can open no socket at all cannot serve a cluster, so it

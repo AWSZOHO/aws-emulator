@@ -209,10 +209,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The rest of the cluster's configuration travels with the snapshot, so a
         // restore can rebuild the cluster from it even once this cluster is deleted.
         let source_config = cluster.source_config();
+        // And so does the cluster's DATA, which is what a snapshot of an elastic cluster is
+        // a record of: the documents the cluster holds at this instant and which of its
+        // collections are sharded on which key are copied onto the snapshot, so a restore
+        // rebuilds a cluster serving them — a snapshot that carried the configuration alone
+        // would hand a restored cluster an empty volume and lose everything a caller wrote.
+        // A cluster this emulator opened no socket for has no documents to copy.
+        let data = guard
+            .cluster_planes
+            .get(&input.cluster_arn)
+            .map(|plane| plane.storage().capture())
+            .unwrap_or_default();
 
         // The snapshot map is reclaimed only by DeleteClusterSnapshot, so the record
         // count is capped.
         state::ensure_snapshot_capacity(guard.snapshots.len())
+            .map_err(CreateClusterSnapshotErrorModeled::ServiceQuotaExceededException)?;
+        // And so is what those records HOLD: a snapshot now carries a copy of its cluster's
+        // documents, so the bytes every snapshot adds up to are capped as the count is, with
+        // the same quota refusal and the same way to free them.
+        state::ensure_snapshot_data_capacity(guard.snapshot_data_bytes(), data.documents.bytes())
             .map_err(CreateClusterSnapshotErrorModeled::ServiceQuotaExceededException)?;
         // The name is taken when a snapshot holds it in ANY spelling: snapshot names
         // are compared case-insensitively.
@@ -244,6 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vpc_security_group_ids,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             source_config,
+            data,
         };
         // Reported CREATING by this response, with ACTIVE owed from the moment it
         // answers: the next caller to look sees the snapshot settled.

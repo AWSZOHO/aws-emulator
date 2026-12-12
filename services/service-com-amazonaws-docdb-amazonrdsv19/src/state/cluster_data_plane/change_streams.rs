@@ -189,6 +189,17 @@ impl ChangeStreamLog {
         }
     }
 
+    /// A CLUSTER's log that publishes what this log publishes and has recorded nothing: the log
+    /// of a volume copied as another cluster's own
+    /// ([`super::documents::Volume::duplicate`]), which rolls like the log of any cluster.
+    #[must_use]
+    pub fn rolling_like(&self) -> Self {
+        Self {
+            enabled: self.enabled.clone(),
+            ..Self::default()
+        }
+    }
+
     /// Turn change streams on (or off) for a namespace, where an empty database or collection
     /// name stands for every one of them — which is what `modifyChangeStreams` means by it.
     pub fn enable(
