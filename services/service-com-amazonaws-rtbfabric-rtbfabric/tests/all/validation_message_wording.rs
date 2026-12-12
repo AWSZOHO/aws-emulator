@@ -220,9 +220,14 @@ fn rows() -> Vec<Row> {
             method: "POST",
             path: "/requester-gateway",
             body: Some(bad_subnet_element),
+            // A constraint an ELEMENT broke is stated at the list member over the element
+            // shape's whole declared set; `tests/all/list_element_constraint_set.rs` is
+            // that rule's own cover.
             clause: concat!(
-                "Value at 'subnetIds.2.member' failed to satisfy constraint: Member must ",
-                r"satisfy regular expression pattern: subnet-\w{8,17}"
+                "Value at 'subnetIds' failed to satisfy constraint: Member must satisfy ",
+                "constraint: [Member must have length less than or equal to 24, Member must ",
+                "have length greater than or equal to 15, Member must satisfy regular ",
+                r"expression pattern: subnet-\w{8,17}]"
             ),
             submitted: Some("subnet-ABCDEF.0"),
         },
@@ -343,6 +348,13 @@ async fn a_pattern_clause_quotes_the_expression_without_the_models_anchors() {
         let Some((_, quoted)) = stated.split_once("regular expression pattern: ") else {
             continue;
         };
+        // A clause stated at a list member nests the element shape's set in brackets, so
+        // the expression there is closed by the set's bracket rather than by the message's
+        // end.
+        let quoted = quoted
+            .strip_suffix(']')
+            .filter(|_| stated.contains("Member must satisfy constraint: ["))
+            .unwrap_or(quoted);
         assert!(
             !quoted.starts_with('^') && !quoted.ends_with('$'),
             "case {case:?}: expected the quoted expression to carry no whole-value anchors, got {quoted:?}"
