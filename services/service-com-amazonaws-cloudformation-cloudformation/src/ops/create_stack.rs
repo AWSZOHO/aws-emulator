@@ -501,6 +501,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         crate::state::validate_stack_name(&input.stack_name)
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        // CloudFormation reads the policy document's CONTENT when the request submits it, so
+        // a body that is not a stack policy is refused HERE — before any stack record is
+        // minted — rather than stored as the protection a caller believes is in force
+        // (`crate::state::stack_policy::validate`). The policy this create carries is the one
+        // the new stack carries once it exists, which is what the refusal names. The stack
+        // IDENTIFIER the request names is weighed first, as it is for every operation of this
+        // service: a name no stack could carry is answered as the malformed request it is
+        // before anything the request CARRIES is read.
+        crate::state::stack_policy::validate_optional(
+            crate::state::stack_policy::AFTER_CREATION,
+            stack_policy_body.as_deref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // A tag key in AWS's own reserved namespace is not a tag a caller may set
         // (`crate::state::stack_tags`): refused HERE, so nothing is created carrying a key
         // the service itself owns — unless the service that owns the namespace is the one

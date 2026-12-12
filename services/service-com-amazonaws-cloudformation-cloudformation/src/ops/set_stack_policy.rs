@@ -8,7 +8,10 @@
 //! set here protects those resources from the next `UpdateStack` or `ExecuteChangeSet`.
 //! A policy named by URL says WHERE the document is rather than what it means, so the object
 //! it addresses is read from this emulator's own Amazon S3 and set on the stack exactly as an
-//! inline body is ([`crate::state::stack_policy::fetch`]).
+//! inline body is ([`crate::state::stack_policy::fetch`]). Either way the document is read for
+//! what it SAYS before it is stored ([`crate::state::stack_policy::validate`]): a body that is
+//! no policy document protects nothing, so it is refused rather than stored and reported back
+//! as the protection in force.
 //!
 //! ## Shape of an operation
 //!
@@ -198,6 +201,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Either StackPolicyBody or StackPolicyURL must be specified",
             ));
         };
+        // CloudFormation reads the policy document's CONTENT when the request submits it, so
+        // a body that is not a stack policy is refused HERE — before anything is written —
+        // rather than stored and reported back as a protection that is in force
+        // (`crate::state::stack_policy::validate`).
+        crate::state::stack_policy::validate(crate::state::stack_policy::SUBMITTED, &body)
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Not the shared in-memory engine: there is no stack to set a policy on, and

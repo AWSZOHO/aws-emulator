@@ -274,13 +274,17 @@ fn policy_cases() -> Vec<PolicyCase> {
             },
         },
         PolicyCase {
-            // The same reading at the bound: a document that IS a policy and carries no
-            // statement at all allows nothing, so the action it says nothing about is
-            // denied like any other.
-            case: "a policy whose statement list is empty",
-            stack: "policy-no-statements",
-            policy: policy_of(&[]),
-            updated: template("policy-no-statements-protected", "v2", "v1"),
+            // The same reading where the policy STATES something and says nothing about the
+            // resource the update reaches: a lone `Allow` for the sibling allows nothing on
+            // the protected resource, so its action is denied like any other the policy does
+            // not allow.
+            case: "a policy whose one statement allows another resource only",
+            stack: "policy-allows-the-sibling-only",
+            policy: policy_of(&[
+                r#"{"Effect":"Allow","Action":"Update:*","Principal":"*",
+                    "Resource":"LogicalResourceId/Free"}"#,
+            ]),
+            updated: template("policy-allows-the-sibling-only-protected", "v2", "v1"),
             expected: Expected::Denied {
                 statement: "none",
                 action: "Update:Modify",
@@ -288,16 +292,6 @@ fn policy_cases() -> Vec<PolicyCase> {
                 protects: "",
                 logical_id: "Protected",
             },
-        },
-        PolicyCase {
-            // A body that is no policy DOCUMENT at all — it carries no `Statement` element
-            // — governs nothing: no update is failed on account of a document nobody could
-            // read.
-            case: "a body that is not a policy document",
-            stack: "policy-not-a-document",
-            policy: "{}".to_string(),
-            updated: template("policy-not-a-document-protected", "v2", "v1"),
-            expected: Expected::Completed,
         },
     ]
 }

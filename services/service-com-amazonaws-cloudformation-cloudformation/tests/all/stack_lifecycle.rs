@@ -2032,6 +2032,12 @@ async fn completed_deletions_are_retained_only_up_to_the_retention_bound() {
     );
 }
 
+/// The last stack policy the suite below SETS on the stack that carries one: the statement
+/// written as the object itself rather than as a list, which is the other form the grammar
+/// admits — and so the document every refusal after it must leave in force.
+const IN_FORCE: &str =
+    r#"{"Statement":{"Effect":"Deny","Action":"Update:*","Principal":"*","Resource":"*"}}"#;
+
 #[tokio::test]
 async fn a_stack_policy_round_trips_and_a_policy_url_is_read_from_amazon_s3() {
     let router = router();
@@ -2142,12 +2148,12 @@ async fn a_stack_policy_round_trips_and_a_policy_url_is_read_from_amazon_s3() {
         (
             "a document carrying unicode, quotes and an ampersand",
             "unpoliced",
-            r#"{"Statement":[],"Note":"café \"quoted\" & <angled>"}"#,
+            r#"{"Statement":[{"Sid":"café","Effect":"Allow","Action":"Update:*","Principal":"*","Resource":"*"}],"Note":"café \"quoted\" & <angled>"}"#,
         ),
         (
-            "a one-character document, the modelled minimum length",
+            "the statement written as the object itself rather than as a list",
             "policed",
-            "x",
+            IN_FORCE,
         ),
     ];
     for (case, stack, policy) in set_cases {
@@ -2178,7 +2184,7 @@ async fn a_stack_policy_round_trips_and_a_policy_url_is_read_from_amazon_s3() {
 
     // A `SetStackPolicy` the service cannot carry out changes nothing: the policy set last
     // is still the one in force after each refusal.
-    let in_force = "x";
+    let in_force = IN_FORCE;
     /// One refusal row: the request, the status it must answer and the error code it must
     /// carry (none for the 501, whose body is the scaffold's).
     struct PolicyRefusal {

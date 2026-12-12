@@ -588,6 +588,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
             input.stack_policy_during_update_body = Some(body);
         }
+        // CloudFormation reads each submitted policy document's CONTENT, so a body that is
+        // not a stack policy is refused before the stack is touched — the policy that
+        // governs THIS update and the one the update would leave on the stack alike
+        // (`crate::state::stack_policy::validate`).
+        crate::state::stack_policy::validate_optional(
+            crate::state::stack_policy::DURING_UPDATE,
+            input.stack_policy_during_update_body.as_deref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        crate::state::stack_policy::validate_optional(
+            crate::state::stack_policy::AFTER_UPDATE,
+            input.stack_policy_body.as_deref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // The same rule a create's rollback triggers are held to: a trigger naming a type
         // CloudFormation cannot monitor is refused before the stack is touched, so an
         // update never puts unusable rollback monitoring on it

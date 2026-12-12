@@ -38,6 +38,10 @@
 //! could never be evaluated, so CloudFormation refuses the update before it deploys
 //! anything.
 //!
+//! A document is read for its GRAMMAR when a call submits it ([`validate`]): a body that is
+//! no policy document is refused there and then, so nothing a later update is held to was
+//! stored unreadable.
+//!
 //! Nothing here reads or writes the store: the handler that is deploying computes the plan,
 //! asks this module for the verdict, and fails the update itself. Both of the operations that
 //! deploy an update to a LIVE stack — `UpdateStack` and `ExecuteChangeSet` — ask, each with
@@ -143,6 +147,78 @@ pub fn one_policy_source(
         ));
     }
     Ok(())
+}
+
+/// How every refusal of a stack policy DOCUMENT is worded: what was being validated,
+/// followed by what it failed to be.
+///
+/// `subject` is the policy the call submitted, named as the operation that takes it names it
+/// ([`SUBMITTED`] and the three below) — the clause that tells a caller WHICH of the policies
+/// its request carried the service would not take.
+fn error_validating(subject: &str, defect: &str) -> String {
+    format!("Error validating {subject}: {defect}")
+}
+
+/// What a body that is not a stack policy document is refused as: fixed text for the whole
+/// class, carrying nothing of the document, since what a caller has to do about it is the
+/// same whichever clause of the grammar the document broke.
+const INVALID_STACK_POLICY: &str = "Invalid stack policy";
+
+/// The policy `SetStackPolicy` sets: the one the stack carries from then on, which is the
+/// only policy that call is about.
+pub const SUBMITTED: &str = "stack policy";
+
+/// The policy a `CreateStack` carries: the stack does not exist yet, so the document it
+/// submits is the one the new stack carries once it is created.
+pub const AFTER_CREATION: &str = "stack policy to be applied after stack creation";
+
+/// The policy an `UpdateStack` carries on its own policy member: the document that replaces
+/// the stack's policy, which — like a create's — takes effect once the update it came with
+/// has run.
+pub const AFTER_UPDATE: &str = "stack policy to be applied after stack update";
+
+/// The policy an `UpdateStack` carries on its DURING-update member: "a temporary overriding
+/// stack policy during this update", which governs that one update and is not left on the
+/// stack — the policy in force DURING the update, as the refusal names it.
+pub const DURING_UPDATE: &str = "stack policy during update";
+
+/// The policy already ON the stack, which an update's own template is weighed against
+/// ([`unknown_logical_id`]) rather than submitted by the call.
+const EXISTING: &str = "existing stack policy";
+
+/// `Err(message)` for a body that is not a stack policy DOCUMENT, naming which of the
+/// policies the request carried it was ([`SUBMITTED`] and the three beside it).
+///
+/// A stack policy is "a JSON document that defines the update actions that can be performed
+/// on designated resources", written in the policy language's own grammar: a document whose
+/// statements each state an `Effect` the language defines, the actions they govern and the
+/// principal they apply to. CloudFormation reads the document's CONTENT when it is submitted
+/// — which is why a body breaking that grammar is refused as a `ValidationError` rather than
+/// for the `@length` constraint its member carries — so a caller is never told its resources
+/// are protected by a document that protects nothing.
+///
+/// The grammar is the tree's ONE reading of the policy language
+/// ([`::service_common::iam_policy::resource_policy_defect`]), asked as a RESOURCE-attached
+/// document, which is the shape a stack policy's statements have (a `Principal`, which this
+/// grammar requires the statement to name, and a `Resource` naming what the statement
+/// protects) — the same reading the evaluator of a stored policy decides against, so a
+/// document this service stores is one it can evaluate.
+///
+/// WHICH clause was broken is not reported: every such body earns the one sentence above.
+pub fn validate(subject: &str, policy_body: &str) -> Result<(), String> {
+    match ::service_common::iam_policy::resource_policy_defect(policy_body) {
+        Some(_) => Err(error_validating(subject, INVALID_STACK_POLICY)),
+        None => Ok(()),
+    }
+}
+
+/// [`validate`] for a policy a request may not have carried at all: a request submitting no
+/// policy on that member submits nothing to validate.
+pub fn validate_optional(subject: &str, policy_body: Option<&str>) -> Result<(), String> {
+    match policy_body {
+        Some(body) => validate(subject, body),
+        None => Ok(()),
+    }
 }
 
 /// The update actions a stack policy statement names, as the policy grammar spells them.
@@ -482,10 +558,12 @@ pub fn unknown_logical_id(policy_body: &str, declared: &[String]) -> Result<(), 
 /// How an update whose stored stack policy protects a logical id the submitted template does
 /// not declare is refused: fixed text apart from the pattern the statement named.
 fn unknown_logical_id_message(pattern: &str) -> String {
-    format!(
-        "Error validating existing stack policy: Unknown logical id '{pattern}' in \
-         statement {{}} - stack policies can only be applied to logical ids referenced in \
-         the template"
+    error_validating(
+        EXISTING,
+        &format!(
+            "Unknown logical id '{pattern}' in statement {{}} - stack policies can only be \
+             applied to logical ids referenced in the template"
+        ),
     )
 }
 
