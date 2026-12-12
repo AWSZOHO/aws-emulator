@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateQuickConnect
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateQuickConnect`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateQuickConnect::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a quick connect (a transfer destination) inside an existing instance: a parameter
+//! the service cannot accept is a 400 refused before anything is resolved, an unknown
+//! `InstanceId` is a 404, a `Name` already taken within that instance is a 409, and the
+//! stored quick connect's ARN is the instance's own ARN plus
+//! `/transfer-destination/<QuickConnectId>`.
+//!
+//! The phone destination's number is judged HERE rather than at the request boundary: the
+//! snapshot spells `com.amazonaws.connect#PhoneNumber`'s `@pattern` with a second escaping
+//! level, so the expression the trait holds admits no number of the documented E.164 form
+//! at all. The member is therefore withheld from the constraint walk
+//! (`crate::service::types_local::quick_connect_boundary`, which explains why the whole
+//! nested chain is declared by hand) and the published expression is applied below
+//! (`crate::state::is_phone_number`, `src/state/phone_number_syntax.rs`).
 //!
 //! ## Shape of an operation
 //!
@@ -146,12 +151,17 @@ impl<Eng> CreateQuickConnect<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateQuickConnect<Eng>
 {
-    type Input = CreateQuickConnectInput;
+    type Input = crate::service::types_local::BoundaryCreateQuickConnectInput;
     type Output = CreateQuickConnectOutput;
     type Error = CreateQuickConnectError;
 
     const NAME: &'static str = "CreateQuickConnect";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_QUICK_CONNECT_INPUT_SCHEMA;
+    /// The input schema of the request as the BOUNDARY reads it: the modelled shape with the
+    /// phone destination's unsatisfiable `@pattern` and the `InstanceId` label's `@length`
+    /// withheld from the constraint walk, so both reach the handler below, which words this
+    /// plane's refusals. See `crate::service::types_local::quick_connect_boundary`.
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_CREATE_QUICK_CONNECT_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_QUICK_CONNECT_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
@@ -160,18 +170,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateQuickConnect` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateQuickConnectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateQuickConnect"))
+        // The modelled input every rule below speaks: the boundary shape differs from it in
+        // two members' constraint traits alone.
+        let input = input.into_modelled();
+
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this
+        // request may write, and the whole request is refused for it — the crate's single
+        // tag-key check, judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+
+        // The whole request is checked BEFORE any state is resolved: a parameter the
+        // service cannot accept is a client-input fault, so it is answered as one
+        // (`InvalidParameterException`, HTTP 400) whatever the store happens to hold.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+
+        // A configuration names ONE destination, and which member carries it follows the
+        // `QuickConnectType` the request chose: a type whose own destination member is
+        // absent describes nothing to transfer to, so it is refused naming that member.
+        if let Some(member) =
+            crate::state::missing_destination_member(&input.quick_connect_config)
+        {
+            return Err(invalid_parameter(member));
+        }
+        // The phone destination's number: the expression the model publishes for
+        // `PhoneNumber`, applied here because the snapshot's own spelling of it admits
+        // nothing (see this file's header). The refusal names the member, the way every
+        // other phone-number member of this service refuses a value of another form.
+        if let Some(phone) = input.quick_connect_config.phone_config.as_ref() {
+            if !crate::state::is_phone_number(&phone.phone_number) {
+                return Err(invalid_parameter(crate::state::PHONE_NUMBER_PARAMETER));
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateQuickConnectErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused create simply leaves its id unused.
+        let id = store.mint_resource_id();
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            CreateQuickConnectErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // A quick connect's name is unique within its instance.
+        if instance.quick_connect_id_named(&input.name).is_some() {
+            return Err(CreateQuickConnectErrorModeled::DuplicateResourceException(
+                DuplicateResourceException {
+                    message: Some(format!(
+                        "A quick connect with name {} already exists in Amazon Connect",
+                        input.name
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The store is bounded: a quick connect is kept until it is deleted, so a create
+        // that would grow this instance's map past the quota is refused.
+        if instance.quick_connects.len() >= crate::state::QUICK_CONNECTS_PER_INSTANCE_QUOTA {
+            return Err(CreateQuickConnectErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "The maximum number of quick connects ({}) for this instance has \
+                         been reached; delete a quick connect before creating another",
+                        crate::state::QUICK_CONNECTS_PER_INSTANCE_QUOTA
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let arn = instance.transfer_destination_arn(&id);
+        let record = crate::state::QuickConnectRecord {
+            id: id.clone(),
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            config: input.quick_connect_config,
+            tags: crate::state::tags_in(input.tags),
+            last_modified_time: now,
+            last_modified_region: region,
+        };
+        instance.quick_connects.insert(id.clone(), record);
+
+        Ok(CreateQuickConnectOutput {
+            quick_connect_id: Some(id),
+            quick_connect_arn: Some(arn),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a parameter this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> CreateQuickConnectError {
+    CreateQuickConnectErrorModeled::InvalidParameterException(crate::state::invalid_parameter(
+        member,
+    ))
+    .into()
 }

@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The quick connects (transfer destinations) of an instance: the record `CreateQuickConnect`
+//! writes, the projection `DescribeQuickConnect` reports, and the rule a configuration is
+//! held to.
+//!
+//! One concern, so one file. The store hangs off the instance the quick connects belong to,
+//! the same way every other resource inside an instance is kept, so an instance's delete
+//! drops its quick connects with it.
+//!
+//! A quick connect's configuration names ONE destination, and which member carries it
+//! follows the `QuickConnectType` the request chose: the model documents each of the three
+//! destination members as "required only if QuickConnectType is <that type>"
+//! (`smithy_query(query="shape",shape="QuickConnectConfig")`), so a configuration whose type
+//! does not carry its own destination describes nothing and is refused rather than stored —
+//! see [`missing_destination_member`].
+
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use crate::ops::types::{QuickConnect, QuickConnectConfig};
+
+use super::{tags_out, to_date_time, InstanceRecord};
+
+/// How many quick connects one instance holds before `CreateQuickConnect` refuses with the
+/// modelled `LimitExceededException`. The emulator's own bound on the store, for the reason
+/// [`super::INSTANCE_QUOTA`] gives; released by `DeleteQuickConnect` (and by deleting the
+/// instance).
+pub const QUICK_CONNECTS_PER_INSTANCE_QUOTA: usize = 1_000;
+
+/// The `QuickConnectType` values, from the `com.amazonaws.connect#QuickConnectType` enum
+/// (`smithy_query(query="shape",shape="QuickConnectType")` -> USER, QUEUE, PHONE_NUMBER,
+/// FLOW), each paired with the `QuickConnectConfig` member the model documents as required
+/// for it.
+pub const QUICK_CONNECT_DESTINATIONS: [(&str, &str); 4] = [
+    ("USER", "UserConfig"),
+    ("QUEUE", "QueueConfig"),
+    ("PHONE_NUMBER", "PhoneConfig"),
+    ("FLOW", "FlowConfig"),
+];
+
+/// The segment a quick connect's ARN adds to its instance's own: AWS publishes a quick
+/// connect as the instance's transfer destination
+/// (`arn:…:instance/<InstanceId>/transfer-destination/<QuickConnectId>`).
+pub const TRANSFER_DESTINATION_SEGMENT: &str = "transfer-destination";
+
+/// The `QuickConnectConfig` member `config` has to carry and does not, or `None` when the
+/// configuration names the destination its type requires.
+///
+/// The type decides which member that is ([`QUICK_CONNECT_DESTINATIONS`]); a type this
+/// service does not know names no member, so nothing is reported for it and the member the
+/// enum admits is what the boundary already held the value to.
+#[must_use]
+pub fn missing_destination_member(config: &QuickConnectConfig) -> Option<&'static str> {
+    let (_, member) = QUICK_CONNECT_DESTINATIONS
+        .iter()
+        .find(|(quick_connect_type, _)| *quick_connect_type == config.quick_connect_type)?;
+    let carried = match *member {
+        "UserConfig" => config.user_config.is_some(),
+        "QueueConfig" => config.queue_config.is_some(),
+        "PhoneConfig" => config.phone_config.is_some(),
+        _ => config.flow_config.is_some(),
+    };
+    (!carried).then_some(*member)
+}
+
+/// One stored quick connect, inside its instance.
+#[derive(Debug, Clone)]
+pub struct QuickConnectRecord {
+    /// `QuickConnectId`: this quick connect's identifier, and this record's key in the
+    /// instance.
+    pub id: String,
+    /// `QuickConnectARN`: the instance's own ARN plus the transfer-destination segment and
+    /// this identifier.
+    pub arn: String,
+    /// `Name`: unique within the instance, which is what makes a same-name create a
+    /// duplicate.
+    pub name: String,
+    pub description: Option<String>,
+    /// The configuration as created: the destination this quick connect transfers to.
+    pub config: QuickConnectConfig,
+    pub tags: BTreeMap<String, String>,
+    pub last_modified_time: SystemTime,
+    pub last_modified_region: String,
+}
+
+impl QuickConnectRecord {
+    /// The modelled `QuickConnect` shape `DescribeQuickConnect` returns.
+    #[must_use]
+    pub fn to_quick_connect(&self) -> QuickConnect {
+        QuickConnect {
+            quick_connect_arn: Some(self.arn.clone()),
+            quick_connect_id: Some(self.id.clone()),
+            name: Some(self.name.clone()),
+            description: self.description.clone(),
+            quick_connect_config: Some(self.config.clone()),
+            tags: tags_out(&self.tags),
+            last_modified_time: Some(to_date_time(self.last_modified_time)),
+            last_modified_region: Some(self.last_modified_region.clone()),
+        }
+    }
+}
+
+impl InstanceRecord {
+    /// The id of this instance's quick connect called `name`, if it has one. A quick
+    /// connect's name is unique within its instance, which is what makes a same-name create
+    /// a duplicate.
+    #[must_use]
+    pub fn quick_connect_id_named(&self, name: &str) -> Option<&str> {
+        self.quick_connects
+            .values()
+            .find(|quick_connect| quick_connect.name == name)
+            .map(|quick_connect| quick_connect.id.as_str())
+    }
+
+    /// The ARN a quick connect of this instance carries: the instance's own ARN plus the
+    /// transfer-destination segment and the quick connect's identifier.
+    #[must_use]
+    pub fn transfer_destination_arn(&self, quick_connect_id: &str) -> String {
+        format!(
+            "{}/{TRANSFER_DESTINATION_SEGMENT}/{quick_connect_id}",
+            self.arn
+        )
+    }
+}

@@ -23,3 +23,12 @@ pub mod instance_read_boundary;
 
 #[allow(unused_imports)]
 pub use instance_read_boundary::*;
+
+/// The quick-connect create request as the request boundary reads it: the phone
+/// destination's modelled `@pattern` is unsatisfiable as the snapshot spells it, and the
+/// member sits inside a NESTED shape, so the whole chain down to it is declared there.
+#[path = "../types/quick_connect_boundary.rs"]
+pub mod quick_connect_boundary;
+
+#[allow(unused_imports)]
+pub use quick_connect_boundary::*;

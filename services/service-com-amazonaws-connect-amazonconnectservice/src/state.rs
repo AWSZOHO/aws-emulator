@@ -219,6 +219,15 @@ pub use test_case_executions::{
 mod data_tables;
 pub use data_tables::DataTableRecord;
 
+/// The quick connects (transfer destinations) an instance holds, the rule a configuration is
+/// held to and the projection a read of one reports: one concern of its own, so its own file,
+/// re-exported so a handler reaches it through `crate::state` like everything else here.
+mod quick_connects;
+pub use quick_connects::{
+    missing_destination_member, QuickConnectRecord, QUICK_CONNECTS_PER_INSTANCE_QUOTA,
+    QUICK_CONNECT_DESTINATIONS, TRANSFER_DESTINATION_SEGMENT,
+};
+
 use crate::ops::types::{
     AvailableNumberSummary, ClaimedPhoneNumberSummary, ContactFlow, ContactFlowSummary,
     EncryptionConfig, HoursOfOperation, HoursOfOperationConfig, HoursOfOperationSummary,
@@ -1248,6 +1257,10 @@ pub struct InstanceRecord {
     /// writes (`CreateDataTable` and the rest of it are scaffolds of their own) and
     /// [`Self::data_table`] resolves.
     pub data_tables: BTreeMap<String, DataTableRecord>,
+    /// This instance's quick connects (transfer destinations), keyed by quick connect id —
+    /// the records `CreateQuickConnect` writes and `DescribeQuickConnect` projects. Bounded
+    /// by [`QUICK_CONNECTS_PER_INSTANCE_QUOTA`].
+    pub quick_connects: BTreeMap<String, QuickConnectRecord>,
 }
 
 impl InstanceRecord {
@@ -1293,6 +1306,7 @@ impl InstanceRecord {
             integration_associations: BTreeMap::new(),
             test_case_executions: BTreeMap::new(),
             data_tables: BTreeMap::new(),
+            quick_connects: BTreeMap::new(),
         }
     }
 

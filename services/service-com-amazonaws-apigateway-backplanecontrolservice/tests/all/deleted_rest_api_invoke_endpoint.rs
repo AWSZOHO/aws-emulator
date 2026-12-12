@@ -51,6 +51,7 @@ const OWN_ENDPOINT: &str = "127.0.0.1:9297";
 const DATA_PLANE_PREFIX: &str = "/_aws/execute-api";
 
 /// The refusal the endpoint owes every request made at it once the api is gone: the status and
+/// The refusal the endpoint owes every request made at it once the api is gone: the status and
 /// the body VERBATIM, separator included and with nothing after the document, which is the
 /// gateway response's own default template rendered for this class (the rendering
 /// `crate::stage_serves_the_deployed_snapshot`'s `gateway_body` and
