@@ -16,6 +16,7 @@
 //! of them on its own.
 
 use super::Portfolio;
+use crate::ops::types::PortfolioShareDetail;
 
 /// The `PortfolioShareType` an account-to-account share reads as from the RECIPIENT's
 /// side, and the value every operation that takes the member applies when a request names
@@ -34,6 +35,20 @@ pub const PORTFOLIO_SHARE_TYPE_AWS_ORGANIZATIONS: &str = "AWS_ORGANIZATIONS";
 /// list of accepted shares, and "AWS_SERVICECATALOG - Not supported. (Throws
 /// ResourceNotFoundException.)" for the accept, so no stored share ever carries it.
 pub const PORTFOLIO_SHARE_TYPE_AWS_SERVICECATALOG: &str = "AWS_SERVICECATALOG";
+
+/// The `DescribePortfolioShareType` an ACCOUNT-TO-ACCOUNT share is summarized under:
+/// "ACCOUNT - Represents an external account to account share"
+/// (`smithy_query query="doc" shape="DescribePortfolioSharesInput" member="Type"`).
+pub const DESCRIBE_PORTFOLIO_SHARE_TYPE_ACCOUNT: &str = "ACCOUNT";
+
+/// The `DescribePortfolioShareType` a share made through ORGANIZATIONAL sharing is
+/// summarized under: "ORGANIZATION_MEMBER_ACCOUNT - Represents a share to an account in
+/// the organization", which is the recipient of such a share — the two remaining values,
+/// "ORGANIZATION - Represents a share to an organization" and "ORGANIZATIONAL_UNIT -
+/// Represents a share to an organizational unit", name a share addressed to a NODE rather
+/// than to one account.
+pub const DESCRIBE_PORTFOLIO_SHARE_TYPE_ORGANIZATION_MEMBER_ACCOUNT: &str =
+    "ORGANIZATION_MEMBER_ACCOUNT";
 
 /// What a share to an ORGANIZATION NODE requires, in the words `CreatePortfolioShare`
 /// documents it with: "AWSOrganizationsAccess must be enabled in order to create a
@@ -74,6 +89,38 @@ pub struct PortfolioShare {
     /// sets: an outstanding offer is not an imported portfolio, so it is reported by no
     /// read of accepted shares.
     pub accepted: bool,
+}
+
+impl PortfolioShare {
+    /// The `DescribePortfolioShareType` this share is SUMMARIZED under, which follows
+    /// from the sharing that made it rather than from which request is asking: an
+    /// account-to-account share ([`PORTFOLIO_SHARE_TYPE_IMPORTED`] from the recipient's
+    /// side) is a share to an external account, and a share made through organizational
+    /// sharing ([`PORTFOLIO_SHARE_TYPE_AWS_ORGANIZATIONS`]) reaches one account of the
+    /// organization. Every stored share is addressed to one recipient ACCOUNT, so none is
+    /// summarized under the two node-addressed types.
+    pub fn describe_share_type(&self) -> &'static str {
+        if self.share_type == PORTFOLIO_SHARE_TYPE_AWS_ORGANIZATIONS {
+            DESCRIBE_PORTFOLIO_SHARE_TYPE_ORGANIZATION_MEMBER_ACCOUNT
+        } else {
+            DESCRIBE_PORTFOLIO_SHARE_TYPE_ACCOUNT
+        }
+    }
+
+    /// This share as the modelled `PortfolioShareDetail`, where `principal_id` is the
+    /// recipient this offer is keyed by: "the identifier of the recipient entity that
+    /// received the portfolio share". Every member comes from stored state, so the summary
+    /// reports the sharing flags the offer was made with and the acceptance the recipient
+    /// gave it.
+    pub fn detail(&self, principal_id: &str) -> PortfolioShareDetail {
+        PortfolioShareDetail {
+            principal_id: Some(principal_id.to_string()),
+            r#type: Some(self.describe_share_type().to_string()),
+            accepted: self.accepted,
+            share_tag_options: self.share_tag_options,
+            share_principals: self.share_principals,
+        }
+    }
 }
 
 impl Portfolio {

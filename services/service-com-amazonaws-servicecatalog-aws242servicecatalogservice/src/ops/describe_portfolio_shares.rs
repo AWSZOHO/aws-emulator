@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribePortfolioShares
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribePortfolioShares`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribePortfolioShares::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +149,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribePortfolioShares` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribePortfolioSharesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribePortfolioShares"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        // A pure read: summarizing "each of the portfolio shares that were created for the
+        // specified portfolio" writes nothing, page tokens included — a token is derived
+        // from the key it resumes at, so handing one back records nothing.
+        let state = state.lock();
+
+        // "The type of portfolio share to summarize. This field acts as a filter on the
+        // type of portfolio share": one of the four values `DescribePortfolioShareType`
+        // declares, each naming the kind of recipient a share was addressed to. The
+        // modelled value set is already refused before this handler runs, so reaching here
+        // means the request names one of them.
+        let requested_type = input.r#type;
+
+        // "The unique identifier of the portfolio for which shares will be retrieved": the
+        // shares summarized are one stored portfolio's own, so an id nothing stored carries
+        // is the modelled not-found rather than an empty page.
+        let portfolio_id = input.portfolio_id;
+        let Some(portfolio) = state.portfolios.get(&portfolio_id) else {
+            return Err(
+                DescribePortfolioSharesErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::portfolio_not_found_message(&portfolio_id)),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A page token is this service's own opaque cursor — the crate-shared codec in
+        // `crate::state` — carrying the recipient a share is keyed by that the next page
+        // resumes AT. Anything that is not one of ours is a bad parameter.
+        let resume_at = match input.page_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => match crate::state::decode_page_cursor(token) {
+                Some(recipient) => Some(recipient),
+                None => {
+                    return Err(
+                        DescribePortfolioSharesErrorModeled::InvalidParametersException(
+                            InvalidParametersException {
+                                message: Some("PageToken is not a valid page token.".to_string()),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+            None => None,
+        };
+
+        // `PageSize` is modelled `0..100` with a default of 0, and 0 asks for no
+        // caller-imposed bound: the whole remaining set is returned, which the portfolio's
+        // own share quota (`crate::state::MAX_PORTFOLIO_SHARES_PER_PORTFOLIO`) already
+        // bounds, so one small request cannot ask for an unbounded response.
+        let page_size = if input.page_size > 0 {
+            input.page_size as usize
+        } else {
+            crate::state::MAX_PORTFOLIO_SHARES_PER_PORTFOLIO
+        };
+
+        // The cursor is a map RANGE, not a scan: resuming costs the page, not the store —
+        // which is why a portfolio's shares live in an ordered map. The `Type` narrows the
+        // set by what each STORED share IS, so a request naming a kind of share this
+        // portfolio holds none of is served an empty page rather than another kind's.
+        let lower = match &resume_at {
+            Some(start) => ::std::ops::Bound::Included(start.clone()),
+            None => ::std::ops::Bound::Unbounded,
+        };
+        let mut portfolio_share_details = Vec::new();
+        let mut next_page_token = None;
+        for (recipient, share) in portfolio
+            .shares
+            .range((lower, ::std::ops::Bound::Unbounded))
+            .filter(|(_, share)| share.describe_share_type() == requested_type)
+        {
+            if portfolio_share_details.len() == page_size {
+                // More remain: hand back a cursor that resumes at this recipient.
+                next_page_token = Some(crate::state::encode_page_cursor(recipient));
+                break;
+            }
+            portfolio_share_details.push(share.detail(recipient));
+        }
+
+        Ok(DescribePortfolioSharesOutput {
+            portfolio_share_details: Some(portfolio_share_details),
+            next_page_token,
+        })
     }
 }
