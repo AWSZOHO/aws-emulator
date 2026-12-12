@@ -37,7 +37,13 @@
 //! * An `MofN` strategy asking for more approvals (M) than the team will have approvers
 //!   (N) earns `ValidationException` (400) — the same unsatisfiable combination
 //!   `CreateApprovalTeam` refuses, checked against the approver set the update produces.
-//!   `Approvers` naming one identity twice is refused the same way.
+//!   `Approvers` naming one identity twice is refused the same way. A request that names
+//!   BOTH `ApprovalStrategy` and `Approvers` brings M and N with it, so that comparison
+//!   takes nothing from the store and is decided BEFORE it is reached, beside the approver
+//!   rules and the ARN grammar — it earns the same status, code and sentence whatever the
+//!   store holds, exactly as `CreateApprovalTeam` decides it. Only a comparison one of
+//!   whose operands the STORED team supplies (a request naming one of the two members) is
+//!   decided with the refusals the store decides.
 //! * An approver whose `PrimaryIdentitySourceArn` addresses no identity source of this
 //!   service ([`crate::state::malformed_approver_identity_source`], the predicate
 //!   [`crate::state::addresses_identity_source`] every identity-source-valued member is
@@ -289,6 +295,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The strategy the update would store, read off the request alone (`None` when the
+        // request names no strategy and the team therefore keeps its own).
+        let new_strategy = input.approval_strategy.as_ref().map(|strategy| match strategy {
+            ApprovalStrategy::MofN(mof_n) => crate::state::StoredApprovalStrategy::MofN {
+                min_approvals_required: mof_n.min_approvals_required,
+            },
+        });
+
+        // M of N is measured against the approver set the update PRODUCES, and a request
+        // that names BOTH `ApprovalStrategy` and `Approvers` carries that set and that M
+        // with it: neither operand comes from the store, so the comparison is settled by
+        // the request's own content and is decided HERE, beside the approver rules above —
+        // the store-state refusals below (an ARN no team is stored under, a team being
+        // deleted, a team already waiting on a change) never classify it. A request that
+        // names only ONE of the two members takes the other operand off the stored team, so
+        // that comparison needs the store and waits for it below. WHICH combinations are
+        // unsatisfiable, and the sentence they are refused with, are `crate::state`'s one
+        // statement of the rule, shared with the create that first sets a team's strategy.
+        if let (Some(strategy), Some(requested)) = (new_strategy, input.approvers.as_ref()) {
+            if let Some(unsatisfiable) =
+                crate::state::unsatisfiable_m_of_n(strategy, requested.len())
+            {
+                return Err(
+                    UpdateApprovalTeamErrorModeled::ValidationException(unsatisfiable).into()
+                );
+            }
+        }
+
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateApprovalTeamError::Modeled(
                 UpdateApprovalTeamErrorModeled::InternalServerException(InternalServerException {
@@ -356,7 +390,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Both refusals an `Approvers` list earns from its own content are decided above,
-        // before this store is reached.
+        // before this store is reached, as is the M-of-N comparison a request that names
+        // both members settles on its own.
 
         // Rebuilding the approver set MINTS an id for every approver the request adds,
         // which advances the store's approver sequence: it is a write, so it waits until
@@ -367,20 +402,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .map_or(existing_approvers.len(), Vec::len);
 
-        let new_strategy = input.approval_strategy.as_ref().map(|strategy| match strategy {
-            ApprovalStrategy::MofN(mof_n) => crate::state::StoredApprovalStrategy::MofN {
-                min_approvals_required: mof_n.min_approvals_required,
-            },
-        });
-
-        // M of N is checked against the set the update PRODUCES, not the one it replaces:
-        // a request that omits `Approvers` keeps the team's own approvers and one that
-        // omits `ApprovalStrategy` keeps its own strategy, so this comparison reads the
-        // STORED team and is therefore decided here, with the other refusals the store
-        // decides — unlike the approver rules above, which the request settles on its own.
-        // WHICH combinations are unsatisfiable, and the sentence they are refused with,
-        // are `crate::state`'s one statement of the rule, shared with the create that
-        // first sets a team's strategy.
+        // What is left of the M-of-N rule is the comparison one of whose operands the
+        // STORED team supplies: a request that omits `Approvers` keeps the team's own
+        // approvers and one that omits `ApprovalStrategy` keeps its own strategy, so that
+        // comparison is decided here, with the other refusals the store decides. The
+        // combination a request settles on its own was decided before this store was
+        // reached, through the same one statement of the rule, so this re-decides nothing.
         if let Some(unsatisfiable) = crate::state::unsatisfiable_m_of_n(
             new_strategy.unwrap_or(current_strategy),
             requested_approver_count,

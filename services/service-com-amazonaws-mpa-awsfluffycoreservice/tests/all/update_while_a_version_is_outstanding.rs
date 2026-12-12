@@ -42,8 +42,11 @@ const PENDING_DESCRIPTION: &str = "the version the team is waiting on";
 
 /// How far the version the team is moving to has got. Both are OUTSTANDING — the team is
 /// still moving to that version — so both refuse a second configuration change.
+///
+/// Shared with `request_settled_refusal_order.rs`, which arranges the same two stages to
+/// ask what a request that needs nothing from the store earns against them.
 #[derive(Clone, Copy, Debug)]
-enum Stage {
+pub(crate) enum Stage {
     /// Waiting on the team's approval (`UPDATE_PENDING_APPROVAL`).
     AwaitingApproval,
     /// Approved, waiting on the activation (`UPDATE_PENDING_ACTIVATION`).
@@ -52,7 +55,7 @@ enum Stage {
 
 impl Stage {
     /// The status code `GetApprovalTeam` reports for a team at this stage.
-    fn status_code(self) -> &'static str {
+    pub(crate) fn status_code(self) -> &'static str {
         match self {
             Self::AwaitingApproval => state::TeamStatusCode::UpdatePendingApproval.as_wire(),
             Self::AwaitingActivation => state::TeamStatusCode::UpdatePendingActivation.as_wire(),
@@ -63,7 +66,7 @@ impl Stage {
 /// Push the instant an approved change's activation comes due well past the end of a test,
 /// so the version stays outstanding for as long as the test needs it to. Only the DUE
 /// INSTANT is moved, exactly as `pending_team_update.rs` moves the approval's.
-fn postpone_activation(harness: &Harness, team_arn: &str) {
+pub(crate) fn postpone_activation(harness: &Harness, team_arn: &str) {
     with_pending_update(harness, team_arn, |update| {
         update.activation_time = SystemTime::now() + Duration::from_secs(3600);
     });
@@ -71,14 +74,14 @@ fn postpone_activation(harness: &Harness, team_arn: &str) {
 
 /// A team with a version outstanding at `stage`: its ARN, the live version id and
 /// description it keeps, and the version id the outstanding change carries.
-struct Outstanding {
-    arn: String,
-    live_version: String,
-    live_description: String,
-    requested_version: String,
+pub(crate) struct Outstanding {
+    pub(crate) arn: String,
+    pub(crate) live_version: String,
+    pub(crate) live_description: String,
+    pub(crate) requested_version: String,
 }
 
-async fn team_with_an_outstanding_version(
+pub(crate) async fn team_with_an_outstanding_version(
     harness: &Harness,
     name: &str,
     approvers: usize,
