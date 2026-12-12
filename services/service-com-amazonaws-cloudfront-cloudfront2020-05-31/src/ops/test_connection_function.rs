@@ -231,16 +231,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The connection object" is the connection the code is run over: the service puts
         // it in scope for that code, so a payload that is not a JSON object describes no
-        // connection a connection function can decide about. The test therefore cannot be
-        // CARRIED OUT — there is no run to report — and that is the modelled server-side test
-        // failure rather than argument validation. The sentence served is the FIXED one that
-        // error carries; this emulator's own account of why the payload is unusable is logged
-        // rather than put on the wire.
+        // connection a connection function can decide about. That is the CALLER's argument
+        // being unusable rather than the service failing to carry the test out, so it is
+        // refused with the modelled client-side `InvalidArgument` before anything runs — the
+        // sentence served is the FIXED one that refusal states, and this emulator's own
+        // account of why the payload is unusable is logged rather than put on the wire.
         let connection_object =
             match ::serde_json::from_slice::<::serde_json::Value>(&input.connection_object) {
                 Ok(object @ ::serde_json::Value::Object(_)) => object.to_string(),
-                Ok(_) => return Err(unrunnable_connection_object(NOT_A_CONNECTION_OBJECT)),
-                Err(error) => return Err(unrunnable_connection_object(error)),
+                Ok(_) => return Err(invalid_connection_object(NOT_A_CONNECTION_OBJECT)),
+                Err(error) => return Err(invalid_connection_object(error)),
             };
 
         // The run itself: the code the store holds, over that connection object, under every
@@ -298,29 +298,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "The connection function error message" — the empty string for a run that
                 // reported no error.
                 connection_function_error_message: Some(reported.error_message),
-                // "The connection function output" — the decision the code took and the
-                // connection it took it on, as the code left it, and the empty JSON object
-                // for a run that took no decision at all.
+                // "The connection function output" — the DECISION the code took about the
+                // connection: the connection status it set and the custom log data it was
+                // taken with, and the empty JSON object for a run that took no decision at
+                // all.
                 connection_function_output: Some(reported.output),
             }),
         })
     }
 }
 
-/// The modelled `TestFunctionFailed` for a connection object the function cannot be run
-/// over, logging `reason` — what this emulator found wrong with the payload, which is a
-/// detail of this engine and is not part of the fixed sentence the error carries.
-fn unrunnable_connection_object(
-    reason: impl ::std::fmt::Display,
-) -> TestConnectionFunctionError {
+/// The modelled `InvalidArgument` (HTTP 400) for a connection object that describes no
+/// connection a function can be run over, logging `reason` — what this emulator found wrong
+/// with the payload, which is a detail of this engine and is not part of the fixed sentence
+/// the refusal states.
+fn invalid_connection_object(reason: impl ::std::fmt::Display) -> TestConnectionFunctionError {
     ::tracing::debug!(
         operation = "TestConnectionFunction",
         detail = %reason,
         "the connection object a connection function test carried describes no connection a \
          connection function can be passed",
     );
-    TestConnectionFunctionErrorModeled::TestFunctionFailed(TestFunctionFailed {
-        message: Some(TEST_FUNCTION_FAILED_MESSAGE.to_string()),
+    TestConnectionFunctionErrorModeled::InvalidArgument(InvalidArgument {
+        message: Some(INVALID_CONNECTION_OBJECT_MESSAGE.to_string()),
     })
     .into()
 }
@@ -342,8 +342,14 @@ const NOT_A_CONNECTION_OBJECT: &str =
     "the connection object is not a JSON object, so it describes no connection a connection \
      function can be passed";
 
-/// `TestFunctionFailed`'s message: the one FIXED sentence that error carries, served for
-/// every test this service could not carry out — a run that did not happen at all, and a
-/// connection object no function can be run over. It names no run and no value of its own,
-/// because the test produced no result to report.
+/// The sentence a test carrying a connection object no connection function can be run over is
+/// refused with: the FIXED text of that refusal, which states that the object submitted is not
+/// valid and that the caller should verify its input and invoke the function again. It names
+/// no value of its own — what was submitted is the caller's and is not repeated back.
+const INVALID_CONNECTION_OBJECT_MESSAGE: &str =
+    "The test connection object isn't valid. Verify your input and invoke the function again.";
+
+/// `TestFunctionFailed`'s message: the one FIXED sentence that error carries, served for a
+/// test this service could not carry out at all — a run that did not happen. It names no run
+/// and no value of its own, because the test produced no result to report.
 const TEST_FUNCTION_FAILED_MESSAGE: &str = "The test returned an unexpected result.";

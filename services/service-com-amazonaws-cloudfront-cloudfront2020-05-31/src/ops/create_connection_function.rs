@@ -181,18 +181,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default();
 
         // "The entity size limit was exceeded": a `FunctionBlob` admits more on the wire
-        // than CloudFront's published function-code quota allows, so code within the model
-        // but past that quota is refused with the modelled 413.
+        // than the size this service accepts as connection function code, so code within the
+        // model but past that size is refused with the modelled 413, carrying the FIXED
+        // sentence that refusal states and no figure of this emulator's own
+        // ([`crate::state::connection_function_code_too_large`]).
         if input.connection_function_code.len() > crate::state::MAX_CONNECTION_FUNCTION_CODE_BYTES {
             return Err(CreateConnectionFunctionErrorModeled::EntitySizeLimitExceeded(
-                EntitySizeLimitExceeded {
-                    message: Some(format!(
-                        "The entity size limit was exceeded: the code is {} bytes and at most \
-                         {} bytes are allowed per connection function",
-                        input.connection_function_code.len(),
-                        crate::state::MAX_CONNECTION_FUNCTION_CODE_BYTES
-                    )),
-                },
+                crate::state::connection_function_code_too_large(),
             )
             .into());
         }

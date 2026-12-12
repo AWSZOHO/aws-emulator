@@ -3,8 +3,9 @@
 //! The DECISION a connection function takes, as `TestConnectionFunction` reports it, end to
 //! end over HTTP.
 //!
-//! The rule: a test of a connection function reports what the run produced — the connection
-//! as the code left it, carrying the decision the code took on it — so two runs that decide
+//! The rule: a test of a connection function reports what the run produced — the DECISION the
+//! code took about the connection, as that function's result document: the connection status
+//! the decision set and the custom log data it was taken with — so two runs that decide
 //! DIFFERENTLY about the same connection report different outputs, and a run that raised
 //! reports the engine's message for that raise rather than a clean result. The code reaches
 //! the connection the way the runtime hands it over: as the global `connection` its body
@@ -36,10 +37,10 @@ struct Decision {
     code: &'static str,
     /// The connection object the request carries, as the JSON text a client submits.
     connection_object: &'static str,
-    /// The decision the output document must name, or `None` for a run that took none.
+    /// The connection status the output document must name, or `None` for a run that took no
+    /// decision.
     decision: Option<&'static str>,
-    /// WHERE the output document records that decision — on the connection object itself, or
-    /// on the connection it wraps — as a JSON pointer.
+    /// WHERE the output document records the decision taken, as a JSON pointer.
     decision_at: &'static str,
     /// A fragment the reported error message must contain, or `None` where the run must report
     /// no error at all.
@@ -48,8 +49,13 @@ struct Decision {
     logs: Vec<&'static str>,
 }
 
-/// Where a decision taken on the connection object itself is recorded.
-const DECISION_ON_THE_OBJECT: &str = "/decision";
+/// The member of the result document that carries the decision taken, as a JSON pointer.
+const DECISION_AT: &str = "/connectionStatus";
+
+/// The two connection statuses a decision sets, as literals so a wrong constant in the crate
+/// cannot make these assertions pass.
+const STATUS_ALLOWED: &str = "ALLOWED";
+const STATUS_DENIED: &str = "DENIED";
 
 /// Every rule below is asserted over these runs.
 fn decision_table() -> Vec<Decision> {
@@ -58,8 +64,8 @@ fn decision_table() -> Vec<Decision> {
             case: "code that allows the connection in its own body",
             code: "connection.allow();\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("allow"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_ALLOWED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -67,8 +73,8 @@ fn decision_table() -> Vec<Decision> {
             case: "code that denies the connection in its own body",
             code: "connection.deny();\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("deny"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_DENIED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -76,8 +82,8 @@ fn decision_table() -> Vec<Decision> {
             case: "a handler that allows the connection it is handed",
             code: "function handler(connection) { connection.allow(); }\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("allow"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_ALLOWED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -85,8 +91,8 @@ fn decision_table() -> Vec<Decision> {
             case: "a handler that denies the connection it is handed",
             code: "function handler(connection) { connection.deny(); }\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("deny"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_DENIED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -94,8 +100,8 @@ fn decision_table() -> Vec<Decision> {
             case: "a handler bound to a var that denies the connection",
             code: "var handler = function (connection) { connection.deny(); };\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("deny"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_DENIED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -103,8 +109,8 @@ fn decision_table() -> Vec<Decision> {
             case: "the single function the code declares, under another name",
             code: "function onConnection(connection) { connection.deny(); }\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("deny"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_DENIED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -116,8 +122,8 @@ fn decision_table() -> Vec<Decision> {
                    }\n\
                    globalThis.handler = decide;\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("allow"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_ALLOWED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -125,8 +131,8 @@ fn decision_table() -> Vec<Decision> {
             case: "code whose whole body is the function it declares",
             code: "(function (connection) { connection.allow(); })\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("allow"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_ALLOWED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -140,8 +146,8 @@ fn decision_table() -> Vec<Decision> {
                    \x20   }\n\
                    }\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("allow"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_ALLOWED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -155,8 +161,8 @@ fn decision_table() -> Vec<Decision> {
                    \x20   connection.allow();\n\
                    }\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("deny"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_DENIED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -167,8 +173,8 @@ fn decision_table() -> Vec<Decision> {
                    \x20   connection.deny();\n\
                    }\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("deny"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_DENIED),
+            decision_at: DECISION_AT,
             error: None,
             logs: vec!["denying 198.51.100.11"],
         },
@@ -178,8 +184,8 @@ fn decision_table() -> Vec<Decision> {
                    \x20   return Promise.resolve().then(function () { connection.deny(); });\n\
                    }\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("deny"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_DENIED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -190,7 +196,7 @@ fn decision_table() -> Vec<Decision> {
                    }\n",
             connection_object: CONNECTION_OBJECT,
             decision: None,
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision_at: DECISION_AT,
             error: Some("Error: no route for example.com"),
             logs: Vec::new(),
         },
@@ -202,7 +208,7 @@ fn decision_table() -> Vec<Decision> {
                    }\n",
             connection_object: CONNECTION_OBJECT,
             decision: None,
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision_at: DECISION_AT,
             error: Some("TypeError: the connection has no route"),
             logs: vec!["about to fail"],
         },
@@ -213,7 +219,7 @@ fn decision_table() -> Vec<Decision> {
                    }\n",
             connection_object: CONNECTION_OBJECT,
             decision: None,
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision_at: DECISION_AT,
             error: Some("rejected the connection"),
             logs: Vec::new(),
         },
@@ -221,8 +227,8 @@ fn decision_table() -> Vec<Decision> {
             case: "code that decides about the connection in scope",
             code: "connection.allow();\n",
             connection_object: CONNECTION_OBJECT,
-            decision: Some("allow"),
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision: Some(STATUS_ALLOWED),
+            decision_at: DECISION_AT,
             error: None,
             logs: Vec::new(),
         },
@@ -231,7 +237,7 @@ fn decision_table() -> Vec<Decision> {
             code: "connection.missing.member = 1;\n",
             connection_object: CONNECTION_OBJECT,
             decision: None,
-            decision_at: DECISION_ON_THE_OBJECT,
+            decision_at: DECISION_AT,
             error: Some("TypeError"),
             logs: Vec::new(),
         },
@@ -286,12 +292,13 @@ async fn a_test_reports_the_decision_the_code_took() {
                     "case {case}: expected the decision {decision:?} at {}, got {output}",
                     run.decision_at
                 );
-                // The connection the decision was taken on is reported as the code left it:
-                // every member the request submitted is still in it.
+                // The connection the decision was taken on is the test's INPUT, so no member
+                // of it is reported back beside the decision.
                 assert_eq!(
-                    document.pointer("/viewer/ip").and_then(Json::as_str),
-                    Some("198.51.100.11"),
-                    "case {case}: expected the connection the code decided about, got {output}"
+                    document.pointer("/viewer"),
+                    None,
+                    "case {case}: the connection submitted must not be reported back, got \
+                     {output}"
                 );
                 assert_eq!(
                     message, "",
@@ -352,17 +359,17 @@ async fn a_test_reports_the_decision_the_code_took() {
     }
 }
 
-/// Rendering the connection the code left is the code's own work too — a `toJSON` it put on
-/// the connection is called to render it — so it is held to the same bounds the rest of the run
-/// is: code whose `toJSON` never returns is reported as a run a bound STOPPED, with no
-/// connection to report and the engine left to serve the next caller.
+/// Rendering what the code attached to its decision is the code's own work too — a `toString`
+/// it put on the custom log data is called to render it — so it is held to the same bounds the
+/// rest of the run is: code whose `toString` never returns is reported as a run a bound
+/// STOPPED, with no decision to report and the engine left to serve the next caller.
 #[tokio::test]
 async fn a_renderer_the_code_installed_is_held_to_the_run_s_bounds() {
     let router = emulator();
     let created = create_one(
         &router,
         "diverging_renderer",
-        "connection.toJSON = function () { while (true) { } };\n",
+        "connection.allow({ toString: function () { while (true) { } } });\n",
     )
     .await;
 
@@ -382,7 +389,7 @@ async fn a_renderer_the_code_installed_is_held_to_the_run_s_bounds() {
     let output = result_text(answer.root(), "ConnectionFunctionOutput").unwrap_or_default();
     assert_eq!(
         output, "{}",
-        "a run a bound stopped reports no connection, got {output}"
+        "a run a bound stopped reports no decision, got {output}"
     );
     let message = result_text(answer.root(), "ConnectionFunctionErrorMessage").unwrap_or_default();
     assert!(
@@ -414,9 +421,9 @@ async fn a_renderer_the_code_installed_is_held_to_the_run_s_bounds() {
     let decided = result_text(after.root(), "ConnectionFunctionOutput").unwrap_or_default();
     assert_eq!(
         json(decided, "after a diverging renderer")
-            .pointer(DECISION_ON_THE_OBJECT)
+            .pointer(DECISION_AT)
             .and_then(Json::as_str),
-        Some("allow"),
+        Some(STATUS_ALLOWED),
         "expected the next run to report its own decision, got {decided}"
     );
 }
@@ -428,7 +435,7 @@ async fn a_renderer_the_code_installed_is_held_to_the_run_s_bounds() {
 async fn the_first_decision_the_code_takes_is_the_one_reported() {
     let router = emulator();
 
-    // (case, the code, the decision the result must name).
+    // (case, the code, the connection status the result must name).
     let rows: [(&str, &str, &str); 2] = [
         (
             "deny before allow",
@@ -436,7 +443,7 @@ async fn the_first_decision_the_code_takes_is_the_one_reported() {
              \x20   connection.deny();\n\
              \x20   connection.allow();\n\
              }\n",
-            "deny",
+            STATUS_DENIED,
         ),
         (
             "allow before deny",
@@ -444,7 +451,7 @@ async fn the_first_decision_the_code_takes_is_the_one_reported() {
              \x20   connection.allow();\n\
              \x20   connection.deny();\n\
              }\n",
-            "allow",
+            STATUS_ALLOWED,
         ),
     ];
 
@@ -467,7 +474,7 @@ async fn the_first_decision_the_code_takes_is_the_one_reported() {
             .unwrap_or_else(|| panic!("case {case}: the result carries no output: {}", answer.raw))
             .to_string();
         assert_eq!(
-            json(&output, case).pointer("/decision").and_then(Json::as_str),
+            json(&output, case).pointer(DECISION_AT).and_then(Json::as_str),
             Some(expected),
             "case {case}: expected the first decision {expected:?}, got {output}"
         );

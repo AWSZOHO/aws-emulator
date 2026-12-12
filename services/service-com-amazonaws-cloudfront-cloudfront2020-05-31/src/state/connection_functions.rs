@@ -28,7 +28,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     ConnectionFunctionSummary, DistributionConfig, EntityAlreadyExists, EntityNotFound,
-    FunctionConfig,
+    EntitySizeLimitExceeded, FunctionConfig,
 };
 
 use super::{
@@ -78,6 +78,32 @@ pub const MAX_CONNECTION_FUNCTIONS: usize = MAX_FUNCTIONS;
 /// modelled bound, and this quota rejects code that is within the model but past what
 /// CloudFront runs.
 pub const MAX_CONNECTION_FUNCTION_CODE_BYTES: usize = MAX_FUNCTION_CODE_BYTES;
+
+/// The sentence CloudFront refuses connection function code past the size it allows with, on
+/// the wire.
+///
+/// A QUOTA refusal states that serving the request would take the caller past the maximum
+/// size allowed for this kind of entity, and nothing else: the whole sentence is FIXED, so
+/// neither the size submitted nor the size allowed is any part of it. The number this
+/// emulator stops at ([`MAX_CONNECTION_FUNCTION_CODE_BYTES`]) is an internal bound, and a
+/// client that read it from an error message would be reading this emulator's own figure
+/// rather than CloudFront's quota.
+pub const CONNECTION_FUNCTION_CODE_TOO_LARGE_MESSAGE: &str =
+    "Processing your request will cause you to exceed the maximum size allowed for connection \
+     function code.";
+
+/// The modelled `EntitySizeLimitExceeded` (HTTP 413) for connection function code past the
+/// size this service accepts, which `CreateConnectionFunction` and `UpdateConnectionFunction`
+/// both answer with.
+///
+/// Takes neither the submitted size nor the bound, so every refusal of this condition — on
+/// either operation that stores code — reads the same
+/// ([`CONNECTION_FUNCTION_CODE_TOO_LARGE_MESSAGE`]).
+pub fn connection_function_code_too_large() -> EntitySizeLimitExceeded {
+    EntitySizeLimitExceeded {
+        message: Some(CONNECTION_FUNCTION_CODE_TOO_LARGE_MESSAGE.to_string()),
+    }
+}
 
 /// One stage of one connection function, as this emulator persists it.
 ///

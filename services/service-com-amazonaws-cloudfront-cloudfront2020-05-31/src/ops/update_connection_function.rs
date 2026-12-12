@@ -210,19 +210,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leaves the stored connection function exactly as it was: its code, its
         // configuration and its version token all stand.
 
-        // "The entity size limit was exceeded": the same published function-code quota the
-        // create path applies — code is stored by whichever call carries it, so an update
-        // cannot store code past what CloudFront runs either.
+        // "The entity size limit was exceeded": the same size the create path applies — code
+        // is stored by whichever call carries it, so an update cannot store code past what
+        // this service accepts either. The refusal carries the one FIXED sentence both
+        // operations state for it ([`crate::state::connection_function_code_too_large`]).
         if input.connection_function_code.len() > crate::state::MAX_CONNECTION_FUNCTION_CODE_BYTES {
             return Err(UpdateConnectionFunctionErrorModeled::EntitySizeLimitExceeded(
-                EntitySizeLimitExceeded {
-                    message: Some(format!(
-                        "The entity size limit was exceeded: the code is {} bytes and at most \
-                         {} bytes are allowed per connection function",
-                        input.connection_function_code.len(),
-                        crate::state::MAX_CONNECTION_FUNCTION_CODE_BYTES
-                    )),
-                },
+                crate::state::connection_function_code_too_large(),
             )
             .into());
         }

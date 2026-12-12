@@ -10,17 +10,15 @@
 //!   decides about in scope as the global `connection` — and is handed that connection where
 //!   it declares a `handler` — so the result is what the STORED code of the addressed stage DID
 //!   with the submitted connection object: the DECISION it took (`connection.allow()` or
-//!   `connection.deny()`, reported as the JSON of the connection as the code left it, carrying
-//!   the decision that was taken, since
-//!   `ConnectionFunctionTestResult$ConnectionFunctionOutput` is a plain string the model
-//!   states no structure for), the lines it logged in the order it logged them, and — when it
+//!   `connection.deny()`), reported as that function's RESULT document — the connection status
+//!   the decision set and the custom log data it was taken with, never the connection object
+//!   the request submitted — the lines it logged in the order it logged them, and — when it
 //!   failed — the error message of that failure, beside the summary of
 //!   the stage that ran and the share of the allowed execution time the run took. Code that
-//!   takes no decision and fails at nothing reports the connection as it left it and no
-//!   error;
+//!   takes no decision and fails at nothing reports no decision document and no error;
 //! * a result that is served at all reports BOTH halves of the run: the output member is
-//!   present on every 200 and carries the empty JSON object for a run that produced no
-//!   connection at all, and the error-message member is present on every 200 and carries the
+//!   present on every 200 and carries the empty JSON object for a run that took no decision
+//!   at all, and the error-message member is present on every 200 and carries the
 //!   EMPTY STRING for a run that reported no error;
 //! * the stage decides WHICH stored record runs: a request naming no stage tests the stage a
 //!   connection function is created in, `LIVE` tests what a publish copied there, and a stage
@@ -33,17 +31,17 @@
 //!   is not that stage's current one is a failed precondition (`PreconditionFailed`,
 //!   HTTP 412);
 //! * a connection object that is no JSON object describes no connection a function can be
-//!   handed, so the test cannot be carried out (`TestFunctionFailed`, HTTP 500) and nothing
-//!   runs;
+//!   handed, so the request is refused as the invalid argument it carries (`InvalidArgument`,
+//!   HTTP 400) and nothing runs;
 //! * a test REPORTS, so it persists nothing: the connection function, its version tokens and
 //!   its code stand exactly as they did before it.
 //!
-//! The table rows differ along everything the first rule generalises over — what the code
-//! DOES (allows the connection it was handed, allows it after changing it, computes what it
-//! adds from the connection, walks the connection it was handed, allows from inside a
-//! promise, logs, raises, decides nothing, does not compile, never returns) and which
-//! connection object it is handed — because the result is a property of the RUN rather than
-//! of any one script.
+//! The table rows differ along everything the first rule generalises over — WHICH decision the
+//! code takes (allow, deny, none), what it attaches to it (nothing, text it computed from the
+//! connection), HOW it states it (on the connection in scope, from a handler it declared, from
+//! inside a promise, as the result that handler returns), what else it did (changed the
+//! connection, logged, raised, did not compile, never returned) and which connection object it
+//! is handed — because the result is a property of the RUN rather than of any one script.
 
 use ::serde_json::Value as Json;
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::MAX_OUTPUT_BYTES;
@@ -201,12 +199,9 @@ struct Run {
     code: &'static str,
     /// The connection object the request carries, as the JSON text a client submits.
     connection_object: &'static str,
-    /// The JSON of the CONNECTION the `ConnectionFunctionOutput` member must report: the
-    /// document carries the decision the run took where it took one ([`reported`]).
-    output: Option<&'static str>,
-    /// Whether the run reported its output as a DECISION it took, rather than as the
-    /// connection it was handed and left as it stands.
-    decided: bool,
+    /// The decision the `ConnectionFunctionOutput` document must report — the connection
+    /// status and the custom log data it was taken with — or `None` for a run that took none.
+    decision: Option<(&'static str, &'static str)>,
     /// The log lines the result must report, in order.
     logs: Vec<&'static str>,
     /// A fragment the reported error message must contain, or `Some("")` for a run that must
@@ -215,27 +210,37 @@ struct Run {
     error: Option<&'static str>,
 }
 
-/// The output document a result reports for a run over the connection `connection`: the
-/// connection as the code left it, carrying the decision that was taken where `decided` says
-/// the run allowed it.
-fn reported(connection: &str, decided: bool) -> String {
-    let mut document: Json = ::serde_json::from_str(connection)
-        .expect("every row of this table submits a JSON connection object");
-    if decided {
-        document["decision"] = Json::String("allow".to_string());
-    }
-    document.to_string()
+/// The two connection statuses a decision sets, spelled out here as literals so a wrong
+/// constant in the crate cannot make these assertions pass.
+const STATUS_ALLOWED: &str = "ALLOWED";
+const STATUS_DENIED: &str = "DENIED";
+
+/// The result document a run that decided reports: the status it set and the custom log data
+/// it was taken with, and nothing of the connection it decided about.
+fn reported(status: &str, custom_log_data: &str) -> String {
+    ::serde_json::json!({
+        "connectionStatus": status,
+        "customLogData": custom_log_data,
+    })
+    .to_string()
 }
 
 /// Every rule below is asserted over these runs.
 fn run_table() -> Vec<Run> {
     vec![
         Run {
-            case: "a script that only allows the connection it was handed",
+            case: "a script that allows the connection it was handed",
             code: "connection.allow();\n",
             connection_object: CONNECTION_OBJECT,
-            output: Some(CONNECTION_OBJECT),
-            decided: true,
+            decision: Some((STATUS_ALLOWED, "")),
+            logs: Vec::new(),
+            error: None,
+        },
+        Run {
+            case: "a script that denies the connection it was handed",
+            code: "connection.deny();\n",
+            connection_object: CONNECTION_OBJECT,
+            decision: Some((STATUS_DENIED, "")),
             logs: Vec::new(),
             error: None,
         },
@@ -243,43 +248,33 @@ fn run_table() -> Vec<Run> {
             case: "a script that allows the other connection object",
             code: "connection.allow();\n",
             connection_object: OTHER_CONNECTION_OBJECT,
-            output: Some(OTHER_CONNECTION_OBJECT),
-            decided: true,
+            decision: Some((STATUS_ALLOWED, "")),
             logs: Vec::new(),
             error: None,
         },
         Run {
-            case: "a script that changes the connection before allowing it",
+            case: "a script that allows with custom log data computed from the connection",
+            code: "connection.allow('sni=' + connection.viewer.tls.sni);\n",
+            connection_object: CONNECTION_OBJECT,
+            decision: Some((STATUS_ALLOWED, "sni=example.com")),
+            logs: Vec::new(),
+            error: None,
+        },
+        Run {
+            case: "a script that denies with custom log data read off the other connection",
+            code: "connection.deny(connection.viewer.ip);\n",
+            connection_object: OTHER_CONNECTION_OBJECT,
+            decision: Some((STATUS_DENIED, "203.0.113.7")),
+            logs: Vec::new(),
+            error: None,
+        },
+        Run {
+            case: "a script that changes the connection before allowing it, which the result \
+                   does not report",
             code: "connection.decided = { by: 'tls', value: connection.viewer.tls.version };\n\
                    connection.allow();\n",
             connection_object: CONNECTION_OBJECT,
-            output: Some(
-                r#"{"version":"1.0",
-                 "context":{"distributionDomainName":"d111111abcdef8.cloudfront.net",
-                 "distributionId":"EDFDVBD6EXAMPLE","connectionId":"c-1"},
-                 "viewer":{"ip":"198.51.100.11","tls":{"version":"TLSv1.3",
-                 "cipher":"TLS_AES_128_GCM_SHA256","sni":"example.com"}},
-                 "decided":{"by":"tls","value":"TLSv1.3"}}"#,
-            ),
-            decided: true,
-            logs: Vec::new(),
-            error: None,
-        },
-        Run {
-            case: "a script whose change is computed from the connection it was handed",
-            code: "var names = Object.keys(connection.viewer.tls).sort();\n\
-                   connection.seen = names.length + ':' + names.join('-');\n\
-                   connection.allow();\n",
-            connection_object: OTHER_CONNECTION_OBJECT,
-            output: Some(
-                r#"{"version":"1.0",
-                 "context":{"distributionDomainName":"d222222abcdef8.cloudfront.net",
-                 "distributionId":"E2CDEFGHEXAMPLE","connectionId":"c-2"},
-                 "viewer":{"ip":"203.0.113.7","tls":{"version":"TLSv1.2",
-                 "cipher":"ECDHE-RSA-AES128-GCM-SHA256","sni":"shop.example.com"}},
-                 "seen":"3:cipher-sni-version"}"#,
-            ),
-            decided: true,
+            decision: Some((STATUS_ALLOWED, "")),
             logs: Vec::new(),
             error: None,
         },
@@ -287,55 +282,39 @@ fn run_table() -> Vec<Run> {
             case: "a script that computes over a loop, which the step budget leaves room for",
             code: "var total = 0;\n\
                    for (var index = 0; index < 10000; index++) { total += index; }\n\
-                   connection.total = total;\n\
-                   connection.allow();\n",
+                   connection.allow(String(total));\n",
             connection_object: CONNECTION_OBJECT,
-            output: Some(
-                r#"{"version":"1.0",
-                 "context":{"distributionDomainName":"d111111abcdef8.cloudfront.net",
-                 "distributionId":"EDFDVBD6EXAMPLE","connectionId":"c-1"},
-                 "viewer":{"ip":"198.51.100.11","tls":{"version":"TLSv1.3",
-                 "cipher":"TLS_AES_128_GCM_SHA256","sni":"example.com"}},
-                 "total":49995000}"#,
-            ),
-            decided: true,
+            decision: Some((STATUS_ALLOWED, "49995000")),
             logs: Vec::new(),
             error: None,
         },
         Run {
-            case: "a script that walks the connection it was handed, which carries only the \
-                   submitted members",
-            code: "connection.walked = Object.keys(connection).join(',');\n\
-                   connection.allow();\n",
+            case: "a handler the code declared, which denies the connection it is handed",
+            code: "function handler(connection) {\n\
+                   \x20   connection.deny(Object.keys(connection).join(','));\n\
+                   }\n",
             connection_object: CONNECTION_OBJECT,
-            output: Some(
-                r#"{"version":"1.0",
-                 "context":{"distributionDomainName":"d111111abcdef8.cloudfront.net",
-                 "distributionId":"EDFDVBD6EXAMPLE","connectionId":"c-1"},
-                 "viewer":{"ip":"198.51.100.11","tls":{"version":"TLSv1.3",
-                 "cipher":"TLS_AES_128_GCM_SHA256","sni":"example.com"}},
-                 "walked":"version,context,viewer"}"#,
-            ),
-            decided: true,
+            decision: Some((STATUS_DENIED, "version,context,viewer")),
             logs: Vec::new(),
             error: None,
         },
         Run {
             case: "a script that allows the connection from inside a promise",
             code: "Promise.resolve('TLSv1.3').then(function (version) {\n\
-                   \x20   connection.awaited = version === connection.viewer.tls.version;\n\
-                   \x20   connection.allow();\n\
+                   \x20   connection.allow(String(version === connection.viewer.tls.version));\n\
                    });\n",
             connection_object: CONNECTION_OBJECT,
-            output: Some(
-                r#"{"version":"1.0",
-                 "context":{"distributionDomainName":"d111111abcdef8.cloudfront.net",
-                 "distributionId":"EDFDVBD6EXAMPLE","connectionId":"c-1"},
-                 "viewer":{"ip":"198.51.100.11","tls":{"version":"TLSv1.3",
-                 "cipher":"TLS_AES_128_GCM_SHA256","sni":"example.com"}},
-                 "awaited":true}"#,
-            ),
-            decided: true,
+            decision: Some((STATUS_ALLOWED, "true")),
+            logs: Vec::new(),
+            error: None,
+        },
+        Run {
+            case: "a handler that states its decision as the result it returns",
+            code: "function handler(connection) {\n\
+                   \x20   return { connectionStatus: 'DENIED', customLogData: 'from the result' };\n\
+                   }\n",
+            connection_object: CONNECTION_OBJECT,
+            decision: Some((STATUS_DENIED, "from the result")),
             logs: Vec::new(),
             error: None,
         },
@@ -346,8 +325,7 @@ fn run_table() -> Vec<Run> {
                    console.error('deciding');\n\
                    connection.allow();\n",
             connection_object: CONNECTION_OBJECT,
-            output: Some(CONNECTION_OBJECT),
-            decided: true,
+            decision: Some((STATUS_ALLOWED, "")),
             logs: vec![
                 "ip 198.51.100.11",
                 "{\"version\":\"TLSv1.3\",\"cipher\":\"TLS_AES_128_GCM_SHA256\",\
@@ -361,18 +339,16 @@ fn run_table() -> Vec<Run> {
             code: "console.log('about to fail');\n\
                    throw new Error('no route for ' + connection.viewer.tls.sni);\n",
             connection_object: CONNECTION_OBJECT,
-            output: None,
-            decided: false,
+            decision: None,
             logs: vec!["about to fail"],
             error: Some("Error: no route for example.com"),
         },
         Run {
-            case: "a script that decides nothing about the connection, which reports the \
-                   connection as it left it",
+            case: "a script that decides nothing about the connection, which reports no \
+                   decision",
             code: "var unused = connection.viewer.ip;\n",
             connection_object: CONNECTION_OBJECT,
-            output: Some(CONNECTION_OBJECT),
-            decided: false,
+            decision: None,
             logs: Vec::new(),
             error: None,
         },
@@ -380,8 +356,7 @@ fn run_table() -> Vec<Run> {
             case: "code that does not compile",
             code: "connection.allow(;\n",
             connection_object: CONNECTION_OBJECT,
-            output: None,
-            decided: false,
+            decision: None,
             logs: Vec::new(),
             error: Some("SyntaxError"),
         },
@@ -389,8 +364,7 @@ fn run_table() -> Vec<Run> {
             case: "a script that never returns, which a bound stops",
             code: "while (true) { }\n",
             connection_object: CONNECTION_OBJECT,
-            output: None,
-            decided: false,
+            decision: None,
             logs: Vec::new(),
             error: Some("stopped"),
         },
@@ -485,14 +459,31 @@ async fn a_test_reports_what_the_stored_code_did_with_the_connection_object() {
         assert_eq!(
             json(output, case),
             json(
-                &run.output.map_or_else(
+                &run.decision.map_or_else(
                     || EMPTY_OUTPUT_DOCUMENT.to_string(),
-                    |connection| reported(connection, run.decided)
+                    |(status, custom_log_data)| reported(status, custom_log_data)
                 ),
                 case
             ),
-            "case {case}: expected the connection the run reported, got {output}"
+            "case {case}: expected the decision the run took, got {output}"
         );
+        // The connection the test SUBMITTED is the input, so no member of it is reported
+        // back: the document states the decision and nothing else.
+        let submitted: Json = json(run.connection_object, case);
+        let submitted = submitted
+            .as_object()
+            .expect("every row of this table submits a JSON connection object");
+        let decided = json(output, case);
+        let decided = decided
+            .as_object()
+            .expect("the reported output is a JSON object");
+        for member in submitted.keys() {
+            assert!(
+                !decided.contains_key(member),
+                "case {case}: the connection's own member {member:?} must not be reported \
+                 back, got {output}"
+            );
+        }
 
         let message = result_text(result, "ConnectionFunctionErrorMessage").unwrap_or_else(|| {
             panic!(
@@ -527,8 +518,7 @@ async fn a_test_reports_what_the_stored_code_did_with_the_connection_object() {
 #[tokio::test]
 async fn the_stage_the_request_names_decides_which_record_runs() {
     let router = emulator();
-    let code = "connection.ran = '1';\n\
-                connection.allow();\n";
+    let code = "connection.allow('ran');\n";
     let created = create_one(&router, "staged_connection_run", code).await;
 
     // The LIVE stage of a connection function nothing has published does not exist, so there
@@ -622,8 +612,8 @@ async fn the_stage_the_request_names_decides_which_record_runs() {
         });
         let allowed = json(output, case);
         assert_eq!(
-            allowed.pointer("/ran").and_then(Json::as_str),
-            Some("1"),
+            allowed.pointer("/customLogData").and_then(Json::as_str),
+            Some("ran"),
             "case {case}: expected the code of that stage to run, got {output}"
         );
     }
@@ -786,7 +776,7 @@ async fn a_test_needs_the_current_version_of_the_stage_it_runs() {
                 );
                 assert!(
                     result_text(answer.root(), "ConnectionFunctionOutput").is_some(),
-                    "case {case}: a test that ran reports the connection it allowed, got {}",
+                    "case {case}: a test that ran reports the decision it took, got {}",
                     answer.raw
                 );
             }
@@ -808,11 +798,11 @@ async fn a_test_needs_the_current_version_of_the_stage_it_runs() {
 }
 
 /// "The connection object" is what the function is handed, so a payload that is no JSON
-/// object describes no connection a function can be passed: the test cannot be carried out,
-/// which is the modelled server-side test failure (`TestFunctionFailed`, HTTP 500), and
-/// nothing runs.
+/// object describes no connection a function can be passed: the request carries an argument
+/// that is not valid, which is refused as the modelled client error (`InvalidArgument`,
+/// HTTP 400) with that refusal's fixed sentence, and nothing runs.
 #[tokio::test]
-async fn a_connection_object_that_is_no_json_object_fails_the_test() {
+async fn a_connection_object_that_is_no_json_object_is_refused() {
     let router = emulator();
     let created = create_one(
         &router,
@@ -834,14 +824,14 @@ async fn a_connection_object_that_is_no_json_object_fails_the_test() {
         let answer =
             test_connection_function(&router, &created.id, None, object, &created.etag).await;
         assert_eq!(
-            answer.status, 500,
-            "case {case}: expected HTTP 500, got {} with {}",
+            answer.status, 400,
+            "case {case}: expected HTTP 400, got {} with {}",
             answer.status, answer.raw
         );
         assert_eq!(
             answer.error_code(),
-            "TestFunctionFailed",
-            "case {case}: expected TestFunctionFailed, got {}",
+            "InvalidArgument",
+            "case {case}: expected InvalidArgument, got {}",
             answer.raw
         );
     }
@@ -853,8 +843,7 @@ async fn a_connection_object_that_is_no_json_object_fails_the_test() {
 #[tokio::test]
 async fn a_test_persists_nothing() {
     let router = emulator();
-    let code = "connection.stable = '1';\n\
-                connection.allow();\n";
+    let code = "connection.allow('stable');\n";
     let created = create_one(&router, "reported_only_connection", code).await;
 
     let before = describe_connection_function(&router, &created.id, None).await;
@@ -873,7 +862,7 @@ async fn a_test_persists_nothing() {
         first.status, first.raw
     );
     let first_output = result_text(first.root(), "ConnectionFunctionOutput")
-        .expect("the first test reports the connection the script allowed")
+        .expect("the first test reports the decision the script took")
         .to_string();
 
     let after = describe_connection_function(&router, &created.id, None).await;
@@ -911,7 +900,7 @@ async fn a_test_persists_nothing() {
         second.status, second.raw
     );
     let second_output = result_text(second.root(), "ConnectionFunctionOutput")
-        .expect("the second test reports the connection the script allowed")
+        .expect("the second test reports the decision the script took")
         .to_string();
     assert_eq!(
         json(&second_output, "a repeated test"),
@@ -920,15 +909,14 @@ async fn a_test_persists_nothing() {
     );
 }
 
-/// One run cannot make an unbounded answer out of a small request: a connection past the
-/// published output ceiling is reported as a run that FAILED, with the ceiling named and the
-/// empty output document beside it.
+/// One run cannot make an unbounded answer out of a small request: a decision whose custom log
+/// data is past the published output ceiling is reported as a run that FAILED, with the ceiling
+/// named and the empty output document beside it.
 #[tokio::test]
-async fn an_allowed_connection_past_the_output_ceiling_is_a_failed_run() {
+async fn a_decision_past_the_output_ceiling_is_a_failed_run() {
     let router = emulator();
     let verbose = format!(
-        "connection.big = 'x'.repeat({});\n\
-         connection.allow();\n",
+        "connection.allow('x'.repeat({}));\n",
         MAX_OUTPUT_BYTES + 1_000
     );
     let created = create_one(&router, "connection_output_ceiling", &verbose).await;
@@ -943,13 +931,13 @@ async fn an_allowed_connection_past_the_output_ceiling_is_a_failed_run() {
     .await;
     assert_eq!(
         answer.status, 200,
-        "a run that allowed too large a connection is still a run, got {} with {}",
+        "a run that answered with too large a decision is still a run, got {} with {}",
         answer.status, answer.raw
     );
     assert_eq!(
         result_text(answer.root(), "ConnectionFunctionOutput").unwrap_or_default(),
         EMPTY_OUTPUT_DOCUMENT,
-        "a connection past the ceiling must not be served: {}",
+        "a decision past the ceiling must not be served: {}",
         answer.raw
     );
     let message =

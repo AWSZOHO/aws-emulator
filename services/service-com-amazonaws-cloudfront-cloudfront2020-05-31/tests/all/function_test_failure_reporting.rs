@@ -16,8 +16,9 @@
 //! * an event object the function cannot be run against is no result at all, so it is
 //!   answered with the modelled server-side test failure (`TestFunctionFailed`, HTTP 500,
 //!   fault `Receiver`, carrying that error's own fixed sentence) rather than with argument
-//!   validation — on both surfaces of this service that test a function, since both model
-//!   that error.
+//!   validation — on the surface that tests a FUNCTION. The surface that tests a CONNECTION
+//!   function refuses the same payload as the client error it models instead
+//!   (`InvalidArgument`, HTTP 400, fault `Sender`), so the two are asserted apart.
 //!
 //! The rows of the first table differ along what the rule generalises over: HOW the run
 //! failed (the code raised an `Error` whose message it computed from the event object, raised
@@ -49,6 +50,16 @@ const FUNCTION_FAILED_SENTENCE: &str =
 /// `TestFunctionFailed`'s sentence — entirely fixed text, no variable parts — as a literal
 /// for the same reason.
 const TEST_FUNCTION_FAILED_SENTENCE: &str = "The test returned an unexpected result.";
+
+/// The sentence a connection object that is no connection at all is refused with — fixed text
+/// too — and the wire code, fault and status of the modelled client error that carries it
+/// (`smithy_query(query="shape", shape="InvalidArgument")`: `errorKind` client, `httpError`
+/// 400), spelled out rather than derived.
+const INVALID_CONNECTION_OBJECT_SENTENCE: &str =
+    "The test connection object isn't valid. Verify your input and invoke the function again.";
+const INVALID_ARGUMENT_CODE: &str = "InvalidArgument";
+const CLIENT_FAULT: &str = "Sender";
+const INVALID_ARGUMENT_STATUS: u16 = 400;
 
 /// The wire code and fault of the modelled server-side test failure
 /// (`smithy_query(query="shape", shape="TestFunctionFailed")`: `errorKind` server, `httpError`
@@ -335,11 +346,12 @@ async fn an_unusable_event_object_is_the_modeled_test_failure() {
     }
 }
 
-/// The same rule on the other surface of this service that tests a function: a connection
-/// object the connection function cannot be run over is the same modelled test failure,
-/// because that operation models the same error.
+/// The CONNECTION surface answers the same unusable payload differently, as the operation's
+/// own modelled client error: a connection object that is no JSON object is an argument that
+/// is not valid (`InvalidArgument`, HTTP 400, fault `Sender`), with that refusal's fixed
+/// sentence — so an SDK stops instead of retrying a payload that can never work.
 #[tokio::test]
-async fn an_unusable_connection_object_is_the_modeled_test_failure() {
+async fn an_unusable_connection_object_is_the_modeled_client_refusal() {
     let router = emulator();
     let created = create_connection_function(
         &router,
@@ -351,7 +363,29 @@ async fn an_unusable_connection_object_is_the_modeled_test_failure() {
     for (case, object) in unusable_payloads() {
         let answer =
             test_connection_function(&router, &created.id, None, object, &created.etag).await;
-        assert_test_failure(&answer, case);
+        assert_eq!(
+            answer.status, INVALID_ARGUMENT_STATUS,
+            "case {case}: expected HTTP {INVALID_ARGUMENT_STATUS}, got {} with {}",
+            answer.status, answer.raw
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_ARGUMENT_CODE,
+            "case {case}: expected {INVALID_ARGUMENT_CODE}, got {}",
+            answer.raw
+        );
+        let fault = answer.root().find_text("Type").unwrap_or_default();
+        assert_eq!(
+            fault, CLIENT_FAULT,
+            "case {case}: expected the {CLIENT_FAULT} fault, got {fault:?} in {}",
+            answer.raw
+        );
+        let message = answer.root().find_text("Message").unwrap_or_default();
+        assert_eq!(
+            message, INVALID_CONNECTION_OBJECT_SENTENCE,
+            "case {case}: expected the sentence {INVALID_CONNECTION_OBJECT_SENTENCE:?}, got \
+             {message:?}"
+        );
     }
 }
 

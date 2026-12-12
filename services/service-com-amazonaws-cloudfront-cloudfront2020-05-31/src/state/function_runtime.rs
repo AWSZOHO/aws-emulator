@@ -8,7 +8,9 @@
 //! second engine. Its programming model is the other one: the code runs over the connection
 //! CloudFront is deciding about, which this module puts in scope as the global `connection`
 //! and hands to a `handler` the code declares, and the DECISION it takes on that connection
-//! (`connection.allow()` or `connection.deny()`) is what the run produced.
+//! (`connection.allow()` or `connection.deny()`) is what the run produced — reported as the
+//! connection function's RESULT document, the connection status that decision set and the
+//! custom log data it carried ([`connection_decision_output`]).
 //!
 //! "CloudFront runs the function, passing it the event object that you provided, and returns
 //! the function's result (the modified event object) in the response. The response also
@@ -202,11 +204,10 @@ pub enum FunctionOutcome {
     /// a bound of this module stopped it.
     Failed(String),
     /// The code RAN and came back without answering, and nothing about it failed: a
-    /// connection function that took no decision about the connection it was run over,
-    /// declared no handler to take one, and whose connection could not be read back out of the
-    /// engine. There is nothing to report but the lines it logged and the time it spent — and
-    /// no error either, because nothing went wrong. A handler model run has no such outcome:
-    /// a handler that never settles is a run that failed.
+    /// connection function that took no decision about the connection it was run over, and
+    /// declared no handler to take one. There is nothing to report but the lines it logged
+    /// and the time it spent — and no error either, because nothing went wrong. A handler
+    /// model run has no such outcome: a handler that never settles is a run that failed.
     Unanswered,
     /// The run did not happen at all — the engine did not start, every run slot was taken,
     /// or the host gave up waiting for it. Nothing was learned about the code, which is a
@@ -351,9 +352,10 @@ enum Model {
     Handler,
     /// A connection function: the code runs over the connection it decides about, in scope as
     /// the global `connection` and handed to a `handler` it may declare, and the result is the
-    /// DECISION it took on that connection ([`returned_output`]). Code that only decides is a
-    /// whole connection function — and so is code that decides nothing, which is why taking no
-    /// decision is not a failure.
+    /// DECISION it took on that connection, reported as the connection function's result
+    /// document ([`connection_decision_output`]). Code that only decides is a whole connection
+    /// function — and so is code that decides nothing, which is why taking no decision is not
+    /// a failure.
     ConnectionScript,
 }
 
@@ -363,7 +365,7 @@ impl Model {
     fn output(self, text: &str) -> Result<String, String> {
         match self {
             Self::Handler => event_output(text),
-            Self::ConnectionScript => returned_output(text),
+            Self::ConnectionScript => connection_decision_output(text),
         }
     }
 
@@ -372,10 +374,9 @@ impl Model {
     /// A HANDLER that returned a promise nothing settled produced no event object, which is
     /// the run failing — the model states the function's result IS the event object it
     /// returns. A connection function that took no decision about the connection failed at
-    /// nothing: the model requires no decision of a connection function, so what the run
-    /// produced is the connection as the code left it, read back out of the engine, and this
-    /// is the answer only for a run whose connection could not be read back at all — its logs
-    /// and the time it spent, and neither an output nor an error.
+    /// nothing: the model requires no decision of a connection function, so a run that took
+    /// none produced no decision document — its logs and the time it spent, and neither an
+    /// output nor an error.
     fn unanswered(self) -> FunctionOutcome {
         match self {
             Self::Handler => FunctionOutcome::Failed(UNSETTLED.to_string()),
@@ -407,7 +408,7 @@ pub async fn run_function(
 /// A connection function is code of the same runtime, stored by the same create and held to
 /// the same quota as a CloudFront function, so it runs on the same engine under the same
 /// bounds ([`run_on_engine`]); what differs is the programming model: the code decides about
-/// the connection in scope, rather than returning an event object.
+/// the connection in scope, and the result is that decision rather than an event object.
 pub async fn run_connection_function(code: Vec<u8>, connection_object: String) -> FunctionRun {
     run_on_engine(
         code,
@@ -544,37 +545,14 @@ fn run(
     // line more of the caller's code.
     let breach = bounds.breach();
 
-    // The CONNECTION as the code LEFT it, read back out of the engine while this run's bounds
-    // are STILL IN FORCE: what a connection function's run produced is the connection it was
-    // deciding about with whatever the code did to it, so a run that took no decision of its
-    // own still reports that connection rather than nothing ([`Model::unanswered`]). Read from
-    // the engine rather than assembled here, so it is the document the code left behind.
-    //
-    // Rendering it runs the caller's own code again — a `toJSON` or an accessor the code put on
-    // the connection is called by the renderer — so it happens with the interrupt handler still
-    // installed and the same budget still being spent: code that diverges in a `toJSON` is
-    // stopped by the clock and the step count exactly as code that diverges in the body is, and
-    // a run already stopped is not re-entered at all.
-    let left = match (model, breach.as_ref()) {
-        (Model::ConnectionScript, None) => context.with(|ctx| {
-            ctx.globals()
-                .get::<_, Value<'_>>(CONNECTION_GLOBAL)
-                .ok()
-                .and_then(|connection| ctx.json_stringify(connection).ok().flatten())
-                .and_then(|text| text.to_string().ok())
-        }),
-        _ => None,
-    };
-
     // The run is over, and nothing the engine does to tear itself down is the function's
     // work: the interrupt handler is taken off first, then any exception a bound left
     // pending in the context is taken, so nothing of a stopped run is held at teardown.
     runtime.set_interrupt_handler(None);
     context.with(|ctx| drop(ctx.catch()));
 
-    // The stop a bound latched, including one the read-back above spent the last of the budget
-    // on: either way what the run came to is the stop.
-    if let Some(breach) = breach.or_else(|| bounds.breach()) {
+    // The stop a bound latched: what the run came to is the stop.
+    if let Some(breach) = breach {
         return finished(FunctionOutcome::Failed(breach), &collected, elapsed);
     }
     let outcome = match invoked {
@@ -587,17 +565,10 @@ fn run(
                     Err(message) => FunctionOutcome::Failed(message),
                 },
                 Some(Answered::Raised(message)) => FunctionOutcome::Failed(message),
-                // A connection function that took no decision of its own produced the
-                // connection it was handed, as it left it: its own mutations are what that run
-                // came to. A run whose connection could not be read back has nothing to report
-                // but what it did ([`Model::unanswered`]).
-                None => match left {
-                    Some(document) => match model.output(&document) {
-                        Ok(output) => FunctionOutcome::Returned(output),
-                        Err(message) => FunctionOutcome::Failed(message),
-                    },
-                    None => model.unanswered(),
-                },
+                // Nothing came back through the channel at all: a connection function that
+                // took no decision of its own produced no decision document, and a handler
+                // that never settled is a run that failed ([`Model::unanswered`]).
+                None => model.unanswered(),
             }
         }
     };
@@ -886,7 +857,7 @@ impl Loader for ProvidedLoader {
 /// this module puts that connection in scope before any of the caller's code is compiled —
 /// the connection object the request carried, carrying the two decisions the service lets code
 /// take on it, `allow()` and `deny()` — and TAKING one of them is what answers the run, so the
-/// result reports the connection as the code left it, carrying the decision that was taken
+/// result reports the connection STATUS that decision set and the custom log data it carried
 /// ([`CONNECTION_SOURCE`]).
 ///
 /// The code reaches that connection the way the runtime hands it over: as the global
@@ -896,12 +867,11 @@ impl Loader for ProvidedLoader {
 /// runtime calls. So the code runs first, and the function it declared is then called with the
 /// connection object, through the one invoker this module calls a handler through
 /// ([`INVOKER_SOURCE`]): a raise inside that function is reported exactly as a raise in the
-/// code's own body is, and a function that comes back with a value reports that value. The
-/// channel the answer travels through keeps the FIRST answer, so the decision the code took
-/// stands over whatever it then returned.
+/// code's own body is, and a function that comes back with a RESULT states its decision that
+/// way ([`connection_decision_output`]). The channel the answer travels through keeps the
+/// FIRST answer, so the decision the code took stands over whatever it then returned.
 ///
-/// Code that raises reports the raise; code that decided nothing reports the connection as it
-/// left it, read back by the caller of this function.
+/// Code that raises reports the raise; code that decided nothing produced no decision.
 fn invoke_script(
     ctx: &Ctx<'_>,
     source: &str,
@@ -935,7 +905,12 @@ fn invoke_script(
     };
     let settle = Func::from(settle_channel(answer));
     if let Err(caught) = prepare
-        .call::<_, ()>((connection.clone(), settle))
+        .call::<_, ()>((
+            connection.clone(),
+            settle,
+            CONNECTION_STATUS_ALLOWED,
+            CONNECTION_STATUS_DENIED,
+        ))
         .catch(ctx)
     {
         return (
@@ -1136,23 +1111,54 @@ fn completed_event_object(text: &str, stated: &Map<String, Json>, defined: &[&st
 
 /// The result `ConnectionFunctionTestResult$ConnectionFunctionOutput` carries for a
 /// connection function whose run answered with `text` (the JSON the engine rendered that
-/// answer as: the connection the code decided about, carrying the decision it took).
+/// answer as).
 ///
-/// Reported as it stands rather than re-serialised or wrapped in a member of this emulator's
-/// choosing — "the connection function output" is a plain string the model states no
-/// structure for — so what a caller reads is what the code's own decision produced. The one
-/// thing checked is that it is within what this operation's documents carry
-/// ([`MAX_OUTPUT_BYTES`]), and a value past that is the run failing, as an event object past
-/// it is.
-fn returned_output(text: &str) -> Result<String, String> {
-    if text.len() > MAX_OUTPUT_BYTES {
+/// "The connection function output" is the connection function's RESULT: the DECISION the code
+/// took about the connection it was run over — the connection status it set
+/// ([`CONNECTION_STATUS_MEMBER`]) and the custom log data it was taken with
+/// ([`CUSTOM_LOG_DATA_MEMBER`]) — and never the connection object the request carried, which
+/// is the test's INPUT. Both members are reported on every decision, the custom log data as
+/// the empty string where the code attached none, so a client reading either one finds it.
+///
+/// A run answers either by taking a decision on the connection in scope, which settles that
+/// document itself ([`CONNECTION_SOURCE`]), or by coming back with a result stating the status
+/// — and an answer that states no status at all is a run that took no decision, which has no
+/// result document to report ([`EMPTY_EVENT_OBJECT`]). A document past what this operation's
+/// documents carry ([`MAX_OUTPUT_BYTES`]) is the run failing, as an event object past it is.
+fn connection_decision_output(text: &str) -> Result<String, String> {
+    let Ok(Json::Object(answered)) = ::serde_json::from_str::<Json>(text) else {
+        return Ok(EMPTY_EVENT_OBJECT.to_string());
+    };
+    let Some(status) = answered
+        .get(CONNECTION_STATUS_MEMBER)
+        .and_then(Json::as_str)
+        .filter(|status| !status.is_empty())
+    else {
+        return Ok(EMPTY_EVENT_OBJECT.to_string());
+    };
+    let log_data = answered
+        .get(CUSTOM_LOG_DATA_MEMBER)
+        .and_then(Json::as_str)
+        .unwrap_or_default();
+    let document = Json::Object(Map::from_iter([
+        (
+            CONNECTION_STATUS_MEMBER.to_string(),
+            Json::String(status.to_string()),
+        ),
+        (
+            CUSTOM_LOG_DATA_MEMBER.to_string(),
+            Json::String(log_data.to_string()),
+        ),
+    ]))
+    .to_string();
+    if document.len() > MAX_OUTPUT_BYTES {
         return Err(format!(
-            "The function answered with a connection of {} bytes, and at most \
+            "The function answered with a connection decision of {} bytes, and at most \
              {MAX_OUTPUT_BYTES} bytes are allowed",
-            text.len()
+            document.len()
         ));
     }
-    Ok(text.to_string())
+    Ok(document)
 }
 
 /// The message a raise carries: the account the ENGINE gives of what was raised.
@@ -1375,52 +1381,56 @@ const INVOKER_SOURCE: &str = r#"
 /// `deny()`, which states that it may not — on the connection object the request carried, and
 /// binds that object as the global `connection` the code reads.
 ///
-/// Taking a decision RECORDS it on the connection it was taken on and ANSWERS the run with the
-/// connection object as it then stands, so what a caller reads is the connection the code
-/// decided about carrying the decision it took: the two decisions are the whole point of
-/// testing a connection function, so a run that allowed a connection and a run that denied the
-/// same one report different documents, and a client can tell a deny-by-default function from
-/// an allowing one.
+/// Taking a decision ANSWERS the run with the connection function's RESULT document: the
+/// connection status that decision set ([`CONNECTION_STATUS_ALLOWED`] or
+/// [`CONNECTION_STATUS_DENIED`], handed in by the host rather than spelled here) and the
+/// CUSTOM LOG DATA the decision carried — the text the code passed to it, and the empty string
+/// where it passed none. Its two members are the ones the result is reported under
+/// ([`CONNECTION_STATUS_MEMBER`] and [`CUSTOM_LOG_DATA_MEMBER`], which
+/// [`connection_decision_output`] reads the answer back through). So what a caller reads is the
+/// decision, never the connection the decision was taken on: a run that allowed a connection
+/// and a run that denied the same one report different documents, and a client reading the
+/// status can tell a deny-by-default function from an allowing one.
 ///
 /// The decisions are installed on the connection object the request carried, which is the one
 /// the code decides about and the one the handler it declares is called with.
 ///
 /// An expression rather than a global, for the reason [`INVOKER_SOURCE`] is one: the caller's
 /// code can neither read it nor replace it, and it captures `JSON.stringify` and `String`
-/// before any of that code runs, so code that rebinds either cannot change how the connection
-/// it decided about is rendered. The decisions report through the channel they are handed,
-/// which the caller's code cannot reach. They are defined as NON-ENUMERABLE members, so the
-/// connection a function walks — and the one the answer renders — is the document the request
-/// carried, with the decision the code took and nothing else of this emulator's own.
+/// before any of that code runs, so code that rebinds either cannot change how the decision is
+/// rendered. The decisions report through the channel they are handed, which the caller's code
+/// cannot reach. They are defined as NON-ENUMERABLE members, so nothing of this emulator's own
+/// is added to the connection a function walks.
 const CONNECTION_SOURCE: &str = r#"
 (function () {
     const stringify = JSON.stringify;
     const toText = String;
-    return function (connection, settle) {
-        const answer = function () {
-            let text;
-            try {
-                text = stringify(connection);
-            } catch (error) {
-                settle(true, toText(error));
-                return;
-            }
-            settle(false, text === undefined ? "null" : text);
-        };
-        const decision = function (object, taken) {
-            return function () {
-                object.decision = taken;
-                answer();
+    return function (connection, settle, allowed, denied) {
+        const decision = function (status) {
+            return function (customLogData) {
+                let text;
+                try {
+                    text = stringify({
+                        connectionStatus: status,
+                        customLogData: customLogData === undefined || customLogData === null
+                            ? ""
+                            : toText(customLogData)
+                    });
+                } catch (error) {
+                    settle(true, toText(error));
+                    return;
+                }
+                settle(false, text === undefined ? "null" : text);
             };
         };
         const install = function (object) {
             Object.defineProperty(object, "allow", {
                 enumerable: false,
-                value: decision(object, "allow")
+                value: decision(allowed)
             });
             Object.defineProperty(object, "deny", {
                 enumerable: false,
-                value: decision(object, "deny")
+                value: decision(denied)
             });
         };
         install(connection);
@@ -1429,9 +1439,27 @@ const CONNECTION_SOURCE: &str = r#"
 })()
 "#;
 
-/// The global a connection function's code reads the connection it decides about through, and
-/// the one the host reads the connection back out of once the run is over.
-const CONNECTION_GLOBAL: &str = "connection";
+/// The connection STATUS the result reports for a connection a function ALLOWED: the status
+/// of a connection the decision `allow()` let proceed.
+///
+/// `ConnectionFunctionTestResult$ConnectionFunctionOutput` is a plain string the model states
+/// no structure for, so the two statuses are spelled out here once, as the words the decisions
+/// they name are spelled with: a connection a function allowed is ALLOWED, and one it denied
+/// is [`CONNECTION_STATUS_DENIED`].
+pub const CONNECTION_STATUS_ALLOWED: &str = "ALLOWED";
+
+/// The connection STATUS the result reports for a connection a function DENIED: the status of
+/// a connection the decision `deny()` refused, the counterpart of
+/// [`CONNECTION_STATUS_ALLOWED`].
+pub const CONNECTION_STATUS_DENIED: &str = "DENIED";
+
+/// The member of a connection function's result document that carries the decision taken on
+/// the connection.
+pub const CONNECTION_STATUS_MEMBER: &str = "connectionStatus";
+
+/// The member of a connection function's result document that carries the custom log data the
+/// decision was taken with — the empty string where the code attached none.
+pub const CUSTOM_LOG_DATA_MEMBER: &str = "customLogData";
 
 /// The run's budget, as the engine's interrupt handler spends it, and the latch that says
 /// which bound ended the run.
