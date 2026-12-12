@@ -218,7 +218,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut remaining = state
             .channel_placement_groups
             .range::<str, _>((first, ::std::ops::Bound::Unbounded))
-            .filter(|(_, group)| group.cluster_id == input.cluster_id);
+            .filter(|(_, group)| group.cluster_id == input.cluster_id)
+            // A listing reports the groups the CLUSTER HAS. A group whose delete
+            // this service has accepted is on its way out of the account, so it
+            // is not one of them: its record stays readable through the id it was
+            // deleted by, which is what tells a deleted group apart from one
+            // nothing created, while a sweep that lists and deletes terminates
+            // instead of being handed the group it has just removed.
+            .filter(|(_, group)| !group.is_delete_accepted());
 
         // Every group is reported through the ONE projection
         // `DescribeChannelPlacementGroup` answers from, so a summary cannot drift

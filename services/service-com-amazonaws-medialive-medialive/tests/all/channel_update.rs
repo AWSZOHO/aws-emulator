@@ -8,14 +8,18 @@
 //!
 //! The suites are tables: a single renamed channel is ONE row of each.
 
+use std::time::SystemTime;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
-    MAX_CHANNEL_DESTINATIONS, MAX_INPUT_ATTACHMENTS,
+    ChannelEngineVersionCatalog, ChannelEngineVersionRecord, MAX_CHANNEL_DESTINATIONS,
+    MAX_INPUT_ATTACHMENTS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::{describe, wait_for_the_clock};
-use crate::wire::{call, error_code, error_message, medialive};
+use crate::engine_version_catalog::install;
+use crate::wire::{call, error_code, error_message, medialive, medialive_with_engine};
 
 /// The `EncoderSettings` an update can store: the four members the shape
 /// requires (`smithy_query(query="shape", shape="EncoderSettings")`:
@@ -458,7 +462,17 @@ async fn the_engine_version_reset_literal_un_pins_the_channel() {
     ];
 
     for (case, steps) in table {
-        let router = medialive();
+        // A pin is resolved against the account's engine version catalogue, so
+        // the identifiers the rows name are the ones this account is offered.
+        // Nothing invents a version: the catalogue is installed through the
+        // store's own type, as [`crate::engine_version_catalog`] does.
+        let (router, engine) = medialive_with_engine();
+        install(
+            &engine,
+            ChannelEngineVersionCatalog::of(["0.1.0", "0.2.0"].into_iter().map(|version| {
+                ChannelEngineVersionRecord::released(version.to_string(), SystemTime::now())
+            })),
+        );
         let id = idle_channel(&router, case, json!({ "name": "engine-versions" })).await;
 
         for (version, expected) in steps {
@@ -479,10 +493,10 @@ async fn the_engine_version_reset_literal_un_pins_the_channel() {
                 status, 200,
                 "case {case:?}/{version}: DescribeChannel: got {status}: {after}"
             );
-            let want = expected.map_or(Value::Null, |version| json!({ "version": version }));
+            let want = expected.map_or(Value::Null, |version| json!(version));
             assert_eq!(
-                after["channelEngineVersion"], want,
-                "case {case:?}/{version}: expected channelEngineVersion {want:?}, got {:?}",
+                after["channelEngineVersion"]["version"], want,
+                "case {case:?}/{version}: expected channelEngineVersion.version {want:?}, got {:?}",
                 after["channelEngineVersion"]
             );
         }

@@ -260,8 +260,11 @@ async fn a_created_node_is_read_back_by_describe() {
         );
         assert_eq!(
             node["arn"],
-            json!(format!("arn:aws:medialive:us-west-2:{ACCOUNT}:node:{id}")),
-            "case {case:?}: expected the ARN built from the signed region and the minted id, got {:?}",
+            json!(format!(
+                "arn:aws:medialive:us-west-2:{ACCOUNT}:node:{cluster_id}/{id}"
+            )),
+            "case {case:?}: expected the ARN built from the signed region, the cluster the node \
+             belongs to and the minted id, got {:?}",
             node["arn"]
         );
         assert_eq!(

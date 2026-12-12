@@ -16,9 +16,9 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
-    already_deleted_message, not_found_message, too_many_network_entries_message,
-    INVALID_IP_POOL_CIDR_MESSAGE, INVALID_ROUTE_MESSAGE, MAX_NETWORK_CIDR_ENTRIES,
-    NAME_ALREADY_IN_USE_MESSAGE,
+    already_deleted_message, invalid_ip_pool_cidr_message, not_found_message,
+    too_many_network_entries_message, INVALID_ROUTE_MESSAGE, MAX_NETWORK_CIDR_ENTRIES,
+    MISSING_IP_POOL_CIDR_MESSAGE, NAME_ALREADY_IN_USE_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -98,8 +98,9 @@ struct Update {
     case: &'static str,
     /// The `CreateNetwork` body the row stores first.
     create: fn() -> Value,
-    /// Whether the create's transient `CREATING` is allowed to settle into
-    /// `ACTIVE` before the update is called.
+    /// Whether the row lets the clock run between the create and the update.
+    /// Nothing is provisioned for a network, so the one settled state is all a
+    /// reader ever sees — the row varies the delay to assert exactly that.
     settle_before_update: bool,
     /// The `UpdateNetwork` body the row sends.
     change: fn() -> Value,
@@ -108,24 +109,24 @@ struct Update {
 /// Rule: `UpdateNetwork` replaces exactly the settings its request names and
 /// leaves every other one as it was — "Include this parameter only if you want to
 /// change …" on each of `Name`, `IpPools` and `Routes` — then reports the stored
-/// network, whose `State` the change puts in `UPDATING` with the clock owing it
-/// `ACTIVE` again, because `State` is "The current state of the Network. Only
-/// MediaLive Anywhere can change the state". The members no update request
+/// network, which an unattached network leaves `IDLE`: nothing is provisioned for
+/// a network, so a change to its settings is applied at once and its `State` goes
+/// on reporting whether anything is attached to it. The members no update request
 /// carries (the id, the ARN and the derived cluster association) cannot move, and
 /// both readers go on reporting the one stored record.
 ///
 /// The rows differ along WHICH members the update names, along the SIZE and FORM
 /// of the two CIDR lists it names (absent, empty, one entry, several, a route
 /// with a gateway and one without, the published prefix bounds, the most entries
-/// the service stores) and along WHEN the update is called (inside the transient
-/// `CREATING` window and after it has settled), because that is what the rule
+/// the service stores) and along WHEN the update is called (straight after the
+/// create and after the clock has run), because that is what the rule
 /// generalises over. What each row expects is read off its two REQUESTS and the
 /// network the create reported, never off the emulator.
 #[tokio::test]
 async fn an_update_replaces_the_members_it_names_and_leaves_the_rest_alone() {
     let table = [
         Update {
-            case: "a rename only, while the create is still CREATING",
+            case: "a rename only, straight after the create",
             create: || {
                 json!({
                     "name": "alpha",
@@ -137,7 +138,7 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest_alone() {
             change: || json!({ "name": "alpha-renamed" }),
         },
         Update {
-            case: "a rename only, once the network is ACTIVE",
+            case: "a rename only, once the clock has run",
             create: || {
                 json!({
                     "name": "beta",
@@ -274,17 +275,13 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest_alone() {
         }
 
         // What the network looks like one instant before the update, read back
-        // out of the store through its own reader.
+        // out of the store through its own reader. Nothing is attached to it, so
+        // it reads `IDLE` however long the clock has run.
         let before = read_back(&router, case, &id).await;
-        let state_before = if settle_before_update {
-            "ACTIVE"
-        } else {
-            "CREATING"
-        };
         assert_eq!(
             before["state"],
-            json!(state_before),
-            "case {case:?}: expected the network to be {state_before} before the update, got {:?}",
+            json!("IDLE"),
+            "case {case:?}: expected the unattached network to be IDLE before the update, got {:?}",
             before["state"]
         );
 
@@ -328,13 +325,13 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest_alone() {
                 answered.get(member)
             );
         }
-        // Applying a network's settings is asynchronous, so a caller that acts
-        // straight after the update still sees the transient state the clock owes
-        // `ACTIVE`.
+        // A network is provisioned nothing, so the change is applied at once and
+        // the state still reports what it reports: nothing is attached to this
+        // network, so it is `IDLE`.
         assert_eq!(
             answered["state"],
-            json!("UPDATING"),
-            "case {case:?}: expected the update to report UPDATING, got {:?}",
+            json!("IDLE"),
+            "case {case:?}: expected the updated unattached network to be IDLE, got {:?}",
             answered["state"]
         );
 
@@ -353,13 +350,13 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest_alone() {
 
         wait_for_the_clock();
 
-        // The change has come due: the network is `ACTIVE` again and every other
-        // member survived the transition exactly as the update stored it.
+        // The clock owes an updated network nothing: every member, the state
+        // included, reads exactly as the update answered it.
         let after = read_back(&router, case, &id).await;
         assert_eq!(
             after["state"],
-            json!("ACTIVE"),
-            "case {case:?}: expected the update to have settled, got {:?}",
+            json!("IDLE"),
+            "case {case:?}: expected the network to stay IDLE, got {:?}",
             after["state"]
         );
         for member in CHANGEABLE.into_iter().chain(UNCHANGEABLE) {
@@ -374,17 +371,19 @@ async fn an_update_replaces_the_members_it_names_and_leaves_the_rest_alone() {
 }
 
 /// Rule: an `UpdateNetwork` the service cannot satisfy is refused with the
-/// modelled error its class carries and writes NOTHING — an `IpPools` or `Routes`
-/// list this emulator cannot store is `BadRequestException` (400) worded exactly
-/// as `CreateNetwork` refuses the same list, and a `Name` another live network of
-/// the account holds is `ConflictException` (409), because `Name` is "unique in
-/// the AWS account".
+/// modelled error its class carries and writes NOTHING — an `IpPools` entry whose
+/// `Cidr` is not a valid IPv4 CIDR is `BadRequestException` (400) naming THAT
+/// value, a `Routes` list this emulator cannot store is the same 400 worded
+/// exactly as `CreateNetwork` refuses the same list, and a `Name` another live
+/// network of the account holds is `ConflictException` (409), because `Name` is
+/// "unique in the AWS account".
 ///
 /// The rows differ along WHICH member is out of bounds and HOW it fails: a prefix
 /// past the published /32 bound, a missing prefix, a non-numeric one, a
 /// non-address, an IPv6 block, an absent `Cidr`, a gateway that is not an
 /// address, a list one entry longer than the service stores, and a name the
-/// account already uses.
+/// account already uses — and, for the pools, along WHERE in the list the
+/// offending entry sits, because the refusal has to name that entry's own value.
 #[tokio::test]
 async fn an_update_the_service_cannot_satisfy_is_refused() {
     let router = medialive();
@@ -406,8 +405,8 @@ async fn an_update_the_service_cannot_satisfy_is_refused() {
     let before = read_back(&router, "before the refusals", &id).await;
     assert_eq!(
         before["state"],
-        json!("ACTIVE"),
-        "expected the subject to be ACTIVE before the refusals, got {:?}",
+        json!("IDLE"),
+        "expected the unattached subject to be IDLE before the refusals, got {:?}",
         before["state"]
     );
 
@@ -418,49 +417,49 @@ async fn an_update_the_service_cannot_satisfy_is_refused() {
             json!({ "ipPools": [{ "cidr": "192.0.2.0/33" }] }),
             400,
             "BadRequestException",
-            INVALID_IP_POOL_CIDR_MESSAGE.to_string(),
+            invalid_ip_pool_cidr_message("192.0.2.0/33"),
         ),
         (
             "no prefix at all",
             json!({ "ipPools": [{ "cidr": "192.0.2.0" }] }),
             400,
             "BadRequestException",
-            INVALID_IP_POOL_CIDR_MESSAGE.to_string(),
+            invalid_ip_pool_cidr_message("192.0.2.0"),
         ),
         (
             "a non-numeric prefix",
             json!({ "ipPools": [{ "cidr": "192.0.2.0/twenty" }] }),
             400,
             "BadRequestException",
-            INVALID_IP_POOL_CIDR_MESSAGE.to_string(),
+            invalid_ip_pool_cidr_message("192.0.2.0/twenty"),
         ),
         (
             "not an address",
             json!({ "ipPools": [{ "cidr": "not-an-address/24" }] }),
             400,
             "BadRequestException",
-            INVALID_IP_POOL_CIDR_MESSAGE.to_string(),
+            invalid_ip_pool_cidr_message("not-an-address/24"),
         ),
         (
             "an IPv6 pool",
             json!({ "ipPools": [{ "cidr": "2001:db8::/32" }] }),
             400,
             "BadRequestException",
-            INVALID_IP_POOL_CIDR_MESSAGE.to_string(),
+            invalid_ip_pool_cidr_message("2001:db8::/32"),
         ),
         (
             "a pool with no cidr",
             json!({ "ipPools": [{}] }),
             400,
             "BadRequestException",
-            INVALID_IP_POOL_CIDR_MESSAGE.to_string(),
+            MISSING_IP_POOL_CIDR_MESSAGE.to_string(),
         ),
         (
             "one good pool and one bad",
             json!({ "ipPools": [{ "cidr": "192.0.2.0/24" }, { "cidr": "192.0.2.0/99" }] }),
             400,
             "BadRequestException",
-            INVALID_IP_POOL_CIDR_MESSAGE.to_string(),
+            invalid_ip_pool_cidr_message("192.0.2.0/99"),
         ),
         (
             "a route with no cidr",
@@ -517,8 +516,7 @@ async fn an_update_the_service_cannot_satisfy_is_refused() {
             error_message(&refusal)
         );
         // The refusal was taken before anything was written, so the network is
-        // still exactly what it was — its lifecycle member included, which no
-        // refused update may move into `UPDATING`.
+        // still exactly what it was — its lifecycle member included.
         assert_eq!(
             read_back(&router, case, &id).await,
             before,

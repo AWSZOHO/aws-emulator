@@ -410,19 +410,20 @@ async fn every_network_member_is_the_stored_network_read_back() {
             "case {case:?}: expected no associated clusters, got {:?}",
             network["associatedClusterIds"]
         );
-        // The `NetworkState` a created network starts in
+        // The `NetworkState` a created network is in
         // (`smithy_query(query="shape", shape="NetworkState")`: CREATING |
         // CREATE_FAILED | ACTIVE | DELETING | IDLE | IN_USE | UPDATING |
-        // DELETE_FAILED | DELETED): creation is asynchronous, so the caller that
-        // acts straight after the create still sees the transient state.
+        // DELETE_FAILED | DELETED): nothing is provisioned for a network, so a
+        // created one is settled at once and its state reports whether anything
+        // is attached to it — and nothing is.
         assert_eq!(
             network["state"],
-            json!("CREATING"),
-            "case {case:?}: expected a freshly created network to be CREATING, got {:?}",
+            json!("IDLE"),
+            "case {case:?}: expected a freshly created unattached network to be IDLE, got {:?}",
             network["state"]
         );
 
-        // Both readers report the created network while it is still CREATING.
+        // Both readers report the created network verbatim.
         for (reader, read) in [
             ("DescribeNetwork", describe(&router, &id).await),
             ("ListNetworks", list(&router, "").await),
@@ -451,8 +452,9 @@ async fn every_network_member_is_the_stored_network_read_back() {
 
         wait_for_the_clock();
 
-        // Once the creation has come due the network is ACTIVE, and both readers
-        // agree on that too: there is one stored record, not one per operation.
+        // The clock owes a created network nothing: it is still `IDLE`, and both
+        // readers agree on that too — there is one stored record, not one per
+        // operation.
         let (status, described) = describe(&router, &id).await;
         assert_eq!(
             status, 200,
@@ -460,8 +462,8 @@ async fn every_network_member_is_the_stored_network_read_back() {
         );
         assert_eq!(
             described["state"],
-            json!("ACTIVE"),
-            "case {case:?}: expected the creation to have settled, got {:?}",
+            json!("IDLE"),
+            "case {case:?}: expected the network to stay IDLE, got {:?}",
             described["state"]
         );
         let (status, listed) = list(&router, "").await;
@@ -474,12 +476,12 @@ async fn every_network_member_is_the_stored_network_read_back() {
             summary, described,
             "case {case:?}: expected the listed summary to equal what DescribeNetwork reports"
         );
-        // And every other member survived the transition unchanged.
+        // And every other member reads back unchanged.
         for member in ["arn", "id", "name", "ipPools", "routes", "associatedClusterIds"] {
             assert_eq!(
                 described.get(member).cloned().unwrap_or(Value::Null),
                 network.get(member).cloned().unwrap_or(Value::Null),
-                "case {case:?}: expected {member} to be unchanged by the transition, got {:?}",
+                "case {case:?}: expected {member} to read back unchanged, got {:?}",
                 described.get(member)
             );
         }

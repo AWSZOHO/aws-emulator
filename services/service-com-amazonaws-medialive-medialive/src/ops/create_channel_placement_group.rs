@@ -96,6 +96,9 @@
 //!   GatewayTimeoutException
 //! * `InternalServerErrorException` (HTTP 500) — Placeholder documentation for
 //!   InternalServerErrorException
+//! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see the
+//!   `#[operation_error]` attribute below): the real service answers a `Nodes`
+//!   entry that names no node of the cluster with it.
 //! * `TooManyRequestsException` (HTTP 429) — Placeholder documentation for
 //!   TooManyRequestsException
 //! * `UnprocessableEntityException` (HTTP 422) — Placeholder documentation for
@@ -115,7 +118,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.jso
 // here — hence the `CreateChannelPlacementGroupError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.medialive#CreateChannelPlacementGroup")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.medialive#CreateChannelPlacementGroup",
+    // `NotFoundException` is a shape the SERVICE models, and one
+    // `DescribeChannelPlacementGroup` and `DeleteChannelPlacementGroup` declare
+    // for this very resource, which this operation's error list omits: the real
+    // service answers a `Nodes` entry that names no node of the cluster with it,
+    // so this operation needs it to say the same.
+    extra_errors = ["NotFoundException"]
+)]
 #[derive(Debug)]
 pub enum CreateChannelPlacementGroupErrorModeled {
     BadGatewayException(BadGatewayException),
@@ -123,6 +134,7 @@ pub enum CreateChannelPlacementGroupErrorModeled {
     ForbiddenException(ForbiddenException),
     GatewayTimeoutException(GatewayTimeoutException),
     InternalServerErrorException(InternalServerErrorException),
+    NotFoundException(NotFoundException),
     TooManyRequestsException(TooManyRequestsException),
     UnprocessableEntityException(UnprocessableEntityException),
 }
@@ -235,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.tags.unwrap_or_default(),
                 now,
             )
-            .map_err(|refusal| refused(refusal, &input.cluster_id))?;
+            .map_err(|refusal| refused(refusal, &region, &input.cluster_id))?;
 
         if let Some(token) = input.request_id {
             // Bounded, evicting write: a caller-chosen token can neither
@@ -263,13 +275,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// whose `ValidationErrors` is "A collection of validation error responses" —
 /// one entry naming the member the problem was found at, which is how this
 /// service already reports a semantically invalid request
-/// (`BatchUpdateSchedule`). A store that has reached this emulator's ceiling is
-/// `TooManyRequestsException` (429), as it is for every other create here.
+/// (`BatchUpdateSchedule`). A `Nodes` entry that names no node of the cluster is
+/// not that class: the resource it references does not exist, which is the 404
+/// `NotFoundException` naming it by its ARN. A store that has reached this
+/// emulator's ceiling is `TooManyRequestsException` (429), as it is for every
+/// other create here.
 ///
-/// `cluster_id` is the cluster the request was addressed to, so a refusal about
-/// a node reference that did not resolve can name what it was resolved against.
+/// `cluster_id` is the cluster the request was addressed to and `region` the one
+/// it was signed for, so a refusal about a node reference that did not resolve
+/// names the node by the ARN those two labels and the node id compose.
 fn refused(
     refusal: crate::state::ChannelPlacementGroupRefusal,
+    region: &str,
     cluster_id: &str,
 ) -> CreateChannelPlacementGroupError {
     match refusal {
@@ -288,12 +305,14 @@ fn refused(
         crate::state::ChannelPlacementGroupRefusal::UnassociableNode { node_id } => {
             // `Nodes` names the Node to associate the group with, and the two
             // must be in the same Cluster, so an id that names no node of this
-            // cluster leaves nothing to associate: the request cannot be
-            // processed, naming the member it was found at.
-            unprocessable(
-                "nodes",
-                crate::state::unassociable_node_message(cluster_id, &node_id),
-            )
+            // cluster names no node at all: the resource the request referenced
+            // does not exist, which is a 404 naming it by its ARN — the answer
+            // every other refusal about a node id this service makes gives.
+            CreateChannelPlacementGroupErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::node_not_found_message(
+                    region, cluster_id, &node_id,
+                )),
+            })
         }
         crate::state::ChannelPlacementGroupRefusal::NameTaken => unprocessable(
             "name",

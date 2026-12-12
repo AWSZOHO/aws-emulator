@@ -328,6 +328,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The engine version this update would pin is resolved against the
+        // catalogue `ListVersions` publishes, by the same rule `CreateChannel`
+        // resolves it by: a channel can only run on a version the account is
+        // offered, so a build identifier that listing does not offer names no
+        // engine to move the channel onto — the modelled `ConflictException`,
+        // asked before anything is written, so the channel keeps the pin it had.
+        if let Some(version) = state.channel_engine_versions.unoffered(
+            input
+                .channel_engine_version
+                .as_ref()
+                .and_then(|requested| requested.version.as_deref()),
+            now,
+        ) {
+            return Err(UpdateChannelErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::unoffered_engine_version_message(&version)),
+            })
+            .into());
+        }
+
         // The configuration this update WOULD leave on the channel — the members
         // its request names, over the ones the channel already had — is checked
         // by the rule `CreateChannel` validates a new channel's configuration

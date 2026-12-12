@@ -20,13 +20,15 @@
 //! the update suites cannot disagree about how a group is reached.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_medialive_medialive::state::MAX_CHANNEL_PLACEMENT_GROUPS;
+use service_com_amazonaws_medialive_medialive::state::{
+    node_not_found_message, MAX_CHANNEL_PLACEMENT_GROUPS,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::node_lifecycle::node_uri;
 use crate::support::percent_encoded;
-use crate::wire::{call, error_code, medialive, ACCOUNT};
+use crate::wire::{call, error_code, medialive, ACCOUNT, DEFAULT_REGION};
 
 /// The cluster collection URI
 /// (`smithy_query(query="operation", operation="CreateCluster")`:
@@ -366,9 +368,10 @@ async fn a_created_group_is_read_back_by_describe() {
         assert_eq!(
             group["arn"],
             json!(format!(
-                "arn:aws:medialive:us-west-2:{ACCOUNT}:channelPlacementGroup:{id}"
+                "arn:aws:medialive:us-west-2:{ACCOUNT}:channelPlacementGroup:{cluster}/{id}"
             )),
-            "case {case:?}: expected the ARN built from the signed region and the minted id, got {:?}",
+            "case {case:?}: expected the ARN built from the signed region, the cluster the group \
+             is scoped to and the minted id, got {:?}",
             group["arn"]
         );
         assert_eq!(
@@ -649,9 +652,9 @@ async fn nodes_accepts_at_most_one_node_id() {
 /// Rule: `Nodes` is a REFERENCE — "An array of one ID for the Node that you want
 /// to associate with the ChannelPlacementGroup", where "The Node and the
 /// ChannelPlacementGroup must be in the same Cluster" — so a create naming an id
-/// that is not a node of that cluster the account can still associate is refused
-/// with `UnprocessableEntityException` (HTTP 422) naming the member, and stores
-/// nothing.
+/// that is not a node of that cluster the account can still associate names no
+/// node at all: it is refused with `NotFoundException` (HTTP 404) naming that
+/// node by its ARN, and stores nothing.
 ///
 /// The rows differ along the shape of the id that does not resolve (an id no
 /// node has, a node of another cluster, ids from two other resource id spaces, a
@@ -703,25 +706,22 @@ async fn nodes_must_name_a_node_of_the_groups_own_cluster() {
         )
         .await;
         assert_eq!(
-            status, 422,
-            "case {case:?}: expected 422 for node {unresolvable:?}, got {status}: {body}"
+            status, 404,
+            "case {case:?}: expected 404 for node {unresolvable:?}, got {status}: {body}"
         );
         assert_eq!(
             error_code(status, &body),
-            "UnprocessableEntityException",
-            "case {case:?}: expected UnprocessableEntityException, got {body}"
+            "NotFoundException",
+            "case {case:?}: expected NotFoundException, got {body}"
         );
         assert_eq!(
-            body["validationErrors"][0]["elementPath"],
-            json!("nodes"),
-            "case {case:?}: expected the validation error to name the member, got {body}"
-        );
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains(&unresolvable),
-            "case {case:?}: expected the refusal to name the id it could not resolve, got {body}"
+            body["message"],
+            json!(node_not_found_message(
+                DEFAULT_REGION,
+                &cluster,
+                &unresolvable
+            )),
+            "case {case:?}: expected the refusal to name the node by its ARN, got {body}"
         );
 
         // Nothing was stored: the group that existed before is untouched, and

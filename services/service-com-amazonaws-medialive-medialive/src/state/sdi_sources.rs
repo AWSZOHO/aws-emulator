@@ -34,10 +34,12 @@ pub struct SdiSourceRecord {
     pub tags: HashMap<String, String>,
     /// Whether `DeleteSdiSource` has deleted this source.
     ///
-    /// A deleted SdiSource is NOT dropped from the account: `DELETED` is one of
+    /// A deleted SdiSource's record is NOT dropped: `DELETED` is one of
     /// the three states the model gives it (`smithy_query(query="shape",
     /// shape="SdiSourceState")`: IDLE | IN_USE | DELETED), and it is terminal,
-    /// so the record stays readable in that state rather than vanishing. PRIVATE,
+    /// so the record stays readable in that state through the id it was deleted
+    /// by rather than vanishing — while the LISTING, which reports the sources
+    /// the account has, no longer returns it. PRIVATE,
     /// so the only way into it is
     /// [`ComAmazonawsMedialiveMedialiveState::delete_sdi_source`] and the only way
     /// to read it is [`SdiSourceRecord::is_deleted`].
@@ -237,10 +239,12 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// Delete the SdiSource `id` names and answer it as the delete left it, or
     /// `None` when the store holds no source with that id.
     ///
-    /// The source moves to the terminal `DELETED` state and STAYS in the
-    /// account, so `DescribeSdiSource` and `ListSdiSources` keep reporting it
-    /// there rather than losing it. Idempotent — deleting an already deleted
-    /// source changes nothing.
+    /// The source moves to the terminal `DELETED` state and its record STAYS in
+    /// the store, so `DescribeSdiSource` — and this delete's own answer — keep
+    /// reporting it there through the id it was deleted by rather than losing
+    /// it. It is no longer one of the sources the account HAS, so `ListSdiSources`
+    /// stops returning it. Idempotent — deleting an already deleted source
+    /// changes nothing.
     ///
     /// A token never outlives the resource it minted: the source's idempotency
     /// window is over the moment it reaches that terminal state, so the tokens

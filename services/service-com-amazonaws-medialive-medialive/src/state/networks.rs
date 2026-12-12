@@ -40,12 +40,6 @@ pub struct NetworkRecord {
     /// tag operations are what report them: `ListTagsForResource` reads this map
     /// through [`ComAmazonawsMedialiveMedialiveState::resource_tags`].
     pub tags: HashMap<String, String>,
-    /// The `NetworkState` this network is in.
-    pub(super) state: String,
-    /// The instant the creation — or a later accepted settings change — becomes
-    /// due, so `CREATING` and `UPDATING` settle into `ACTIVE`. Stored, never
-    /// slept on.
-    pub(super) active_due: SystemTime,
     /// The instant an accepted deletion becomes due, so `DELETING` settles into
     /// the terminal `DELETED`. `None` until a delete is accepted, and `None`
     /// again once that deletion has come due — [`Self::deleted`] is what records
@@ -78,35 +72,15 @@ impl NetworkRecord {
         self.is_deleting() || self.is_deleted()
     }
 
-    /// Accept a settings change for this network: it moves into `UPDATING` and
-    /// owes `ACTIVE` once [`TRANSIENT_STATE_SPAN`] has passed.
-    ///
-    /// `State` is documented "The current state of the Network. Only MediaLive
-    /// Anywhere can change the state" and the model's `NetworkState` declares
-    /// `UPDATING`, so applying a network's new settings is asynchronous just as
-    /// its creation is: the caller polls `DescribeNetwork` for `ACTIVE` again.
-    /// The due instant is stored, never slept on.
-    pub(super) fn begin_update(&mut self, now: SystemTime) {
-        self.state = network_state::UPDATING.to_string();
-        self.active_due = now + TRANSIENT_STATE_SPAN;
-    }
-
-    /// Materialise the creation, the settings change or the deletion the clock
-    /// has already made due,
-    /// answering whether THIS call is the one that settled the deletion. Each is
-    /// owed at its stored instant whether or not anybody called, so applying it
-    /// in a reporting operation changes nothing a later caller would have seen.
+    /// Materialise the deletion the clock has already made due, answering
+    /// whether THIS call is the one that settled it. It is owed at its stored
+    /// instant whether or not anybody called, so applying it in a reporting
+    /// operation changes nothing a later caller would have seen.
     pub(super) fn settle(&mut self, now: SystemTime) -> bool {
         if self.deletion_due.is_some_and(|due| now >= due) {
             self.deletion_due = None;
             self.deleted = true;
-            self.state = network_state::DELETED.to_string();
             return true;
-        }
-        if (self.state == network_state::CREATING || self.state == network_state::UPDATING)
-            && now >= self.active_due
-        {
-            self.state = network_state::ACTIVE.to_string();
         }
         false
     }
@@ -145,11 +119,23 @@ pub struct NetworkChanges {
     pub routes: Option<Vec<Route>>,
 }
 
-/// The message a request whose `IpPools` are not all valid IPv4 CIDR blocks is
-/// refused with \u2014 the fixed sentence of that rejection class, which states the
-/// rule the whole list must meet and interpolates nothing, exactly as
-/// [`INVALID_WHITELIST_CIDR_MESSAGE`] does for a security group's rules.
-pub const INVALID_IP_POOL_CIDR_MESSAGE: &str = "Every IP pool needs to have a valid IPv4 CIDR.";
+/// The message an `IpPools` entry whose `Cidr` is not a valid IPv4 CIDR block is
+/// refused with: the fixed text of that rejection class around the OFFENDING
+/// value, taken verbatim from the request.
+///
+/// The refusal is per ENTRY rather than per list, because the value is the only
+/// thing that tells a caller which of several pools was rejected.
+pub fn invalid_ip_pool_cidr_message(cidr: &str) -> String {
+    format!("The IP Pool CIDR {cidr} needs to be a valid IPv4 CIDR.")
+}
+
+/// The message an `IpPools` entry that carries no `Cidr` at all is refused with.
+///
+/// `IpPoolCreateRequest$Cidr` and `IpPoolUpdateRequest$Cidr` are both optional in
+/// the model, so an entry can arrive naming nothing — and then there is no value
+/// to put in [`invalid_ip_pool_cidr_message`]'s template, so the refusal states
+/// the rule the entry failed instead of interpolating an empty string.
+pub const MISSING_IP_POOL_CIDR_MESSAGE: &str = "Every IP pool needs to have a valid IPv4 CIDR.";
 
 /// The message a request whose `Routes` are not all valid is refused with: a
 /// route's `Cidr` is "A CIDR block for one Route" and its optional `Gateway` is
@@ -182,10 +168,12 @@ pub fn network_ip_pools(
         if pools.len() >= MAX_NETWORK_CIDR_ENTRIES {
             return Err(too_many_network_entries_message("ipPools"));
         }
-        let cidr = cidr.filter(|cidr| is_ipv4_cidr(cidr));
         let Some(cidr) = cidr else {
-            return Err(INVALID_IP_POOL_CIDR_MESSAGE.to_string());
+            return Err(MISSING_IP_POOL_CIDR_MESSAGE.to_string());
         };
+        if !is_ipv4_cidr(&cidr) {
+            return Err(invalid_ip_pool_cidr_message(&cidr));
+        }
         pools.push(IpPool { cidr: Some(cidr) });
     }
     Ok(pools)
@@ -224,12 +212,13 @@ pub fn network_routes(
 
 /// Build a new network record from a `CreateNetwork` request's id and ARN.
 ///
-/// The network starts `CREATING` and owes `ACTIVE` once [`TRANSIENT_STATE_SPAN`]
-/// has passed: `State` is documented "The current state of the Network. Only
-/// MediaLive Anywhere can change the state", so creation is asynchronous and a
-/// caller waits on that member. The caller then stores the request's `Name`,
-/// `IpPools`, `Routes` and `Tags` on the record.
-pub fn new_network(id: String, arn: String, now: SystemTime) -> NetworkRecord {
+/// A created network is SETTLED: nothing is provisioned for it until a cluster
+/// maps one of its interfaces onto it, so the state every read reports for it is
+/// derived from whether anything is attached
+/// ([`ComAmazonawsMedialiveMedialiveState::network_description`]) and no
+/// transition is owed. The caller then stores the request's `Name`, `IpPools`,
+/// `Routes` and `Tags` on the record.
+pub fn new_network(id: String, arn: String) -> NetworkRecord {
     NetworkRecord {
         id,
         arn,
@@ -237,8 +226,6 @@ pub fn new_network(id: String, arn: String, now: SystemTime) -> NetworkRecord {
         ip_pools: Vec::new(),
         routes: Vec::new(),
         tags: HashMap::new(),
-        state: network_state::CREATING.to_string(),
-        active_due: now + TRANSIENT_STATE_SPAN,
         deletion_due: None,
         deleted: false,
     }
@@ -261,8 +248,16 @@ pub fn begin_delete_network(network: &mut NetworkRecord, now: SystemTime) {
         return;
     }
     network.deletion_due = Some(now + TRANSIENT_STATE_SPAN);
-    network.state = network_state::DELETING.to_string();
 }
+
+/// The message a `DeleteNetwork` on a network a cluster still references is
+/// refused with.
+///
+/// Entirely fixed text: it names neither the network, nor the clusters holding
+/// it, nor how many there are, so nothing in it comes from the request or from
+/// the store. What is still attached is what the network's own
+/// `AssociatedClusterIds` reports.
+pub const NETWORK_IN_USE_MESSAGE: &str = "network cannot be deleted because it is still in use";
 
 impl ComAmazonawsMedialiveMedialiveState {
     /// Whether the network store is full, so `CreateNetwork` must refuse rather
@@ -345,16 +340,15 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// a create could not, while re-sending the network's own name is not a
     /// clash with itself.
     ///
-    /// An accepted change puts the network in `UPDATING` and leaves the clock
-    /// owing it `ACTIVE` ([`NetworkRecord::begin_update`]), because `State` is
-    /// "The current state of the Network. Only MediaLive Anywhere can change the
-    /// state": the settings are applied to the stored record at once and the
-    /// lifecycle member a caller polls follows the clock.
+    /// An accepted change is applied to the stored record AT ONCE and leaves the
+    /// network settled: nothing is provisioned for a network, so there is no
+    /// transition for the clock to owe it afterwards and the state every read
+    /// reports goes on being derived from what is attached to it
+    /// ([`Self::network_description`]).
     pub fn apply_network_changes(
         &mut self,
         id: &str,
         changes: NetworkChanges,
-        now: SystemTime,
     ) -> Result<(), NetworkUpdateRefusal> {
         let Some(network) = self.networks.get(id) else {
             return Err(NetworkUpdateRefusal::NoSuchNetwork);
@@ -385,7 +379,6 @@ impl ComAmazonawsMedialiveMedialiveState {
         if let Some(routes) = changes.routes {
             network.routes = routes;
         }
-        network.begin_update(now);
         Ok(())
     }
 
@@ -447,16 +440,42 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// carries exactly the members the flat describe output does
     /// (`smithy_query(query="shape", shape="DescribeNetworkSummary")`), and
     /// [`network_description_output`] projects it onto those outputs.
+    ///
+    /// `State` is DERIVED from the one fact that moves it, so no two readers of
+    /// one network can disagree about it: whether a delete has been accepted
+    /// ([`network_state_of`]).
     pub fn network_description(&self, id: &str) -> Option<DescribeNetworkSummary> {
         let network = self.networks.get(id)?;
         Some(DescribeNetworkSummary {
             arn: Some(network.arn.clone()),
-            associated_cluster_ids: Some(self.clusters_using_network(id)),
             id: Some(network.id.clone()),
             ip_pools: Some(network.ip_pools.clone()),
             name: network.name.clone(),
             routes: Some(network.routes.clone()),
-            state: Some(network.state.clone()),
+            state: Some(network_state_of(network).to_string()),
+            associated_cluster_ids: Some(self.clusters_using_network(id)),
         })
+    }
+}
+
+/// The `NetworkState` a network is in: the state of its deletion while one is
+/// under way, and the settled `IDLE` until then.
+///
+/// A MediaLive Anywhere network is not provisioned — nothing is built for it —
+/// so a created or just-changed network is SETTLED the moment the call returns
+/// and reads `IDLE`, the state a caller waits for before deleting one. It reads
+/// `IDLE` whatever is attached to it: a network a cluster maps is reported there
+/// just the same (recorded behaviour), and what is attached is reported by the
+/// `AssociatedClusterIds` beside it — which is also what `DeleteNetwork` refuses
+/// a delete on, so `IN_USE` is a state nothing here claims. An accepted delete is
+/// the transient `DELETING` until the clock makes it due and the terminal
+/// `DELETED` from then on.
+pub(super) fn network_state_of(network: &NetworkRecord) -> &'static str {
+    if network.is_deleted() {
+        network_state::DELETED
+    } else if network.is_deleting() {
+        network_state::DELETING
+    } else {
+        network_state::IDLE
     }
 }

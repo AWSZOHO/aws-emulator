@@ -7,16 +7,17 @@
 //! with, and `ChannelEngineVersionResponse$ExpirationDate` is "The UTC time when
 //! the version expires" — one fact of the account's engine version catalogue — so
 //! every reader that reports an engine version reports the expiry THAT catalogue
-//! stores for that identifier, the same instant `ListVersions` reports for it, and
-//! reports no expiry only for an identifier the catalogue does not hold.
+//! stores for that identifier, the same instant `ListVersions` reports for it.
 //!
 //! The rows differ along what the rule generalises over: which catalogue entry the
-//! channel is pinned to (so a different stored expiry per row), whether that entry
-//! is still ahead of its expiry, whether the catalogue holds the identifier at all,
-//! and whether the channel is pinned at all — and each row is read back through
+//! channel is pinned to (so a different stored expiry per row) and whether the
+//! channel is pinned at all — and each row is read back through
 //! every projection a channel is reported by (the create's own reply and
 //! `DescribeChannel`, which answer the full description, and `ListChannels`, which
-//! answers the summary).
+//! answers the summary). Only an entry the catalogue still OFFERS can be pinned,
+//! since a pin is resolved against it
+//! ([`crate::channel_engine_version_refusal`] spans that half of the rule), so no
+//! row pins an expired or unlisted identifier.
 //!
 //! Nothing here invents an engine version: the catalogue the table installs is
 //! built through the store's own type, because no operation of this service models
@@ -156,16 +157,6 @@ async fn a_channel_reports_the_catalogue_expiry_of_the_version_it_is_pinned_to()
             case: "an older catalogue entry, which expires sooner",
             pinned: Some("9.0.0"),
             expires: Some(1_800),
-        },
-        Row {
-            case: "a catalogue entry already past its expiry",
-            pinned: Some("9.1.0"),
-            expires: Some(-60),
-        },
-        Row {
-            case: "an identifier the catalogue does not hold",
-            pinned: Some("7.5.0"),
-            expires: None,
         },
         Row {
             case: "a channel with no pin at all",

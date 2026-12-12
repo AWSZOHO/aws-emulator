@@ -198,6 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
 
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
         let mut state = state.lock();
@@ -228,6 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(|refusal| {
                 refused(
                     refusal,
+                    &region,
                     &input.cluster_id,
                     &input.channel_placement_group_id,
                 )
@@ -262,10 +264,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// own 422. A `Nodes` list past the documented single node is a request that
 /// cannot be processed: `UnprocessableEntityException` (422) naming the member it
 /// was found at, exactly as the create reports it. A `Nodes` entry that names no
-/// node of this cluster the group can be associated with is the same class of
-/// refusal, worded by the same helper the create uses.
+/// node of this cluster is a reference to a resource that does not exist, which
+/// is the same 404 the create answers it with, naming the node by its ARN.
 fn refused(
     refusal: crate::state::ChannelPlacementGroupUpdateRefusal,
+    region: &str,
     cluster_id: &str,
     group_id: &str,
 ) -> UpdateChannelPlacementGroupError {
@@ -287,11 +290,15 @@ fn refused(
             })
         }
         Refusal::UnassociableNode { node_id } => {
-            // The same class as the node bound, and the create's wording:
-            // `Nodes` names the Node to associate the group with, so an id that
-            // names no node of this cluster leaves nothing to associate and the
-            // request cannot be processed.
-            unprocessable_nodes(crate::state::unassociable_node_message(cluster_id, &node_id))
+            // `Nodes` names the Node to associate the group with, and the two
+            // must be in the same Cluster, so an id that names no node of this
+            // cluster names no node at all: the resource the request referenced
+            // does not exist, reported as the 404 that names it by its ARN.
+            UpdateChannelPlacementGroupErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::node_not_found_message(
+                    region, cluster_id, &node_id,
+                )),
+            })
         }
         Refusal::NameTaken => {
             UpdateChannelPlacementGroupErrorModeled::ConflictException(ConflictException {

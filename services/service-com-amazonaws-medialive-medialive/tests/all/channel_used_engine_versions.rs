@@ -15,11 +15,13 @@
 //!
 //! The rows differ along what the rule generalises over: how many pipelines the
 //! channel's class gives it, which catalogue entry it is pinned to (a different
-//! stored expiry per row, one of them already past its expiry), an identifier the
-//! catalogue does not hold, the documented reset value, no engine version member
+//! stored expiry per row), the documented reset value, no engine version member
 //! at all, and the lifecycle state the channel is read in (creating, idle,
 //! starting, running, stopping, recovering with a pipeline still up and
-//! recovering with none).
+//! recovering with none). Only an entry the catalogue still OFFERS can be pinned
+//! — a pin is resolved against it, which
+//! [`crate::channel_engine_version_refusal`] covers — so no row pins an expired
+//! or unlisted identifier.
 //!
 //! Nothing here invents an engine version: an engine version is published by the
 //! SERVICE and no operation of this one creates, changes or deletes one, so the
@@ -265,20 +267,6 @@ async fn a_running_channel_reports_the_engine_version_its_pipelines_run() {
             expires: Some(1_800),
         },
         Row {
-            case: "standard, pinned to an entry already past its expiry",
-            class: Some("STANDARD"),
-            pinned: Some("9.1.0"),
-            used: "9.1.0",
-            expires: Some(-60),
-        },
-        Row {
-            case: "single pipeline, pinned to an identifier the catalogue does not hold",
-            class: Some("SINGLE_PIPELINE"),
-            pinned: Some("7.5.0"),
-            used: "7.5.0",
-            expires: None,
-        },
-        Row {
             case: "standard, pinned with the documented reset value",
             class: Some("STANDARD"),
             pinned: Some(RESET),
@@ -435,30 +423,20 @@ async fn a_recovering_channel_uses_an_engine_version_only_while_a_pipeline_is_up
 
 /// Rule, on the account no test published an engine version to: the default
 /// version is the newest the account's catalogue offers, so an account with an
-/// EMPTY catalogue has no default version and a running channel pinned to none
-/// names no engine version — while a channel pinned to a build identifier reports
-/// that identifier, which is a fact of the channel rather than of the catalogue.
+/// EMPTY catalogue has no default version and a running channel names no engine
+/// version at all — and a channel cannot be pinned to one either, since a pin is
+/// resolved against that same catalogue (the refusal suite
+/// [`crate::channel_engine_version_refusal`] spans that half).
 #[tokio::test]
-async fn an_account_with_no_published_version_names_one_only_where_a_channel_pinned_it() {
+async fn an_account_with_no_published_version_names_no_engine_version() {
     let case = "an account with no published engine version";
     let router = medialive();
 
     let unpinned = create_channel(&router, case, json!({ "name": "unpinned" })).await;
     let unpinned_id = unpinned["id"].as_str().unwrap_or_default().to_string();
-    let pinned = create_channel(
-        &router,
-        case,
-        json!({
-            "name": "pinned",
-            "channelEngineVersion": { "version": "3.1.0" },
-        }),
-    )
-    .await;
-    let pinned_id = pinned["id"].as_str().unwrap_or_default().to_string();
 
     wait_for_the_clock();
     start_channel(&router, case, &unpinned_id).await;
-    start_channel(&router, case, &pinned_id).await;
     wait_for_the_clock();
 
     let unpinned = listed_channel(&router, case, &unpinned_id).await;
@@ -473,21 +451,5 @@ async fn an_account_with_no_published_version_names_one_only_where_a_channel_pin
         reported.is_empty(),
         "case {case:?}: expected no used engine version where the account publishes none and \
          the channel pinned none, got {reported:?}"
-    );
-
-    let pinned = listed_channel(&router, case, &pinned_id).await;
-    assert_eq!(
-        pinned["state"],
-        json!("RUNNING"),
-        "case {case:?}: the pinned channel did not reach RUNNING, it reached {:?}",
-        pinned["state"]
-    );
-    assert_uses(
-        case,
-        "pinned",
-        &pinned,
-        "3.1.0",
-        None,
-        SystemTime::now(),
     );
 }

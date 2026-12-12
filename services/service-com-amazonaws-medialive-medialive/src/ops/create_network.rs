@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         // `settle` materialises the transitions the clock had already made due —
-        // including the `CREATING` -> `ACTIVE` step an earlier network owes —
+        // an earlier accepted delete's `DELETING` -> `DELETED` step among them —
         // which were owed whether or not this create ran. It runs before the
         // name-uniqueness check, so that check sees the store a reader would.
         state.settle(now);
@@ -268,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the tail of that ARN.
         let id = state.mint_network_id();
         let arn = ::engine::emulator_arn("medialive", &region, &format!("network:{id}"));
-        let mut network = crate::state::new_network(id.clone(), arn, now);
+        let mut network = crate::state::new_network(id.clone(), arn);
 
         // Everything the request supplied is stored verbatim; the response is
         // then read back out of the stored record, never from `input`. `State`

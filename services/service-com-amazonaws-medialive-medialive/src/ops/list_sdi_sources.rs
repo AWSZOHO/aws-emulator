@@ -181,7 +181,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut remaining = state
             .sdi_sources
-            .range::<str, _>((first, ::std::ops::Bound::Unbounded));
+            .range::<str, _>((first, ::std::ops::Bound::Unbounded))
+            // A listing reports what the account HAS. `DeleteSdiSource` answers
+            // the deleted source's own final projection, and from then on the
+            // source is not one of "the SdiSources in the AWS account" this
+            // operation retrieves: its record stays readable through the id it
+            // was deleted by, so a sweep that lists and deletes terminates
+            // instead of being handed the source it has just removed.
+            .filter(|(_, source)| !source.is_deleted());
 
         let sdi_sources: Vec<SdiSourceSummary> = remaining
             .by_ref()

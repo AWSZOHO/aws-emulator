@@ -16,20 +16,21 @@
 //!
 //! Rule: `Nodes` on an update is a REFERENCE — "The Node and the
 //! ChannelPlacementGroup must be in the same Cluster" — so an id that names no
-//! node of the group's own cluster the account can still associate is refused
-//! with the operation's modelled client error naming the member, and the update
+//! node of the group's own cluster the account can still associate names no node
+//! at all and is refused 404, naming that node by its ARN, and the update
 //! writes NOTHING: neither the node set, nor another member the same request
 //! carried, nor the group's lifecycle, which goes on from where it already was
 //! instead of starting the association an accepted node set would have.
 
 use serde_json::json;
+use service_com_amazonaws_medialive_medialive::state::node_not_found_message;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::channel_placement_group_update::update_group;
 use crate::channel_placement_groups::{
     create_cluster, create_nodes, created, deregister_node, described, id_of, without_state,
 };
-use crate::wire::{error_code, medialive};
+use crate::wire::{error_code, medialive, DEFAULT_REGION};
 
 /// The name every group under test is created with, so a row can assert the
 /// refused update did not write the `Name` it carried alongside the bad node.
@@ -82,8 +83,9 @@ struct Row {
 }
 
 /// Rule: whatever lifecycle the group is in, an update whose `Nodes` names an id
-/// that is not a node of the group's own cluster is refused with
-/// `UnprocessableEntityException` (HTTP 422) naming the member, writes neither
+/// that is not a node of the group's own cluster names no node at all: it is
+/// refused with `NotFoundException` (HTTP 404) naming that node by its ARN,
+/// writes neither
 /// the node set nor any other member the same request carried, and starts no
 /// transition — so once the clock has run the group is in the state its own node
 /// set implies rather than in one the refused node set would have led to.
@@ -183,25 +185,23 @@ async fn a_refused_node_reference_starts_no_assignment() {
         let (status, body) = update_group(&router, &cluster, &id, request).await;
 
         assert_eq!(
-            status, 422,
-            "case {case:?}: expected 422 for node {unresolvable:?}, got {status}: {body}"
+            status, 404,
+            "case {case:?}: expected 404 for node {unresolvable:?}, got {status}: {body}"
         );
         assert_eq!(
             error_code(status, &body),
-            "UnprocessableEntityException",
-            "case {case:?}: expected UnprocessableEntityException, got {body}"
+            "NotFoundException",
+            "case {case:?}: expected NotFoundException, got {body}"
         );
         assert_eq!(
-            body["validationErrors"][0]["elementPath"],
-            json!("nodes"),
-            "case {case:?}: expected the validation error to name the member, got {body}"
-        );
-        let message = body["message"].as_str().unwrap_or_default().to_string();
-        assert!(
-            message.contains(&unresolvable) && message.contains(&cluster),
-            "case {case:?}: expected the refusal to name the id it could not resolve \
-             ({unresolvable:?}) and the cluster it was resolved against ({cluster:?}), \
-             got {message:?}"
+            body["message"],
+            json!(node_not_found_message(
+                DEFAULT_REGION,
+                &cluster,
+                &unresolvable
+            )),
+            "case {case:?}: expected the refusal to name the node it could not resolve by its \
+             ARN, got {body}"
         );
 
         // Nothing the request carried reached the store.
@@ -282,13 +282,13 @@ async fn re_sending_a_node_that_has_since_been_deregistered_is_refused() {
         update_group(&router, &cluster, &id, json!({ "nodes": [node.clone()] })).await;
 
     assert_eq!(
-        status, 422,
-        "case {case:?}: expected 422, got {status}: {body}"
+        status, 404,
+        "case {case:?}: expected 404, got {status}: {body}"
     );
     assert_eq!(
         error_code(status, &body),
-        "UnprocessableEntityException",
-        "case {case:?}: expected UnprocessableEntityException, got {body}"
+        "NotFoundException",
+        "case {case:?}: expected NotFoundException, got {body}"
     );
     let after = described(&router, case, &cluster, &id).await;
     assert_eq!(

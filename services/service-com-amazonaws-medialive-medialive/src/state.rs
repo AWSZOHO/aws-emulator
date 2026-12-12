@@ -346,7 +346,7 @@ pub(crate) use alarm_template_groups::alarm_template_group_output;
 pub mod channel_placement_groups;
 
 pub use channel_placement_groups::{
-    channel_placement_group_state, too_many_nodes_message, unassociable_node_message,
+    channel_placement_group_arn, channel_placement_group_state, too_many_nodes_message,
     ChannelPlacementGroupChanges, ChannelPlacementGroupDescription, ChannelPlacementGroupRecord,
     ChannelPlacementGroupRefusal, ChannelPlacementGroupUpdateRefusal,
     MAX_CHANNEL_PLACEMENT_GROUPS, MAX_CHANNEL_PLACEMENT_GROUP_NODES,
@@ -425,9 +425,9 @@ pub(crate) use multiplexes::{multiplex_description_output, multiplex_program_des
 pub mod nodes;
 
 pub use nodes::{
-    card_number_out_of_range_message, node_not_idle_message, node_state,
-    too_many_interface_mappings_message, too_many_sdi_source_mappings_message, NodeChanges,
-    NodeDeleteRefusal, NodeRecord, NodeRefusal, NodeStateRefusal, NodeUpdateRefusal,
+    card_number_out_of_range_message, node_arn, node_not_found_message, node_not_idle_message,
+    node_state, too_many_interface_mappings_message, too_many_sdi_source_mappings_message,
+    NodeChanges, NodeDeleteRefusal, NodeRecord, NodeRefusal, NodeStateRefusal, NodeUpdateRefusal,
     FIRST_SDI_CARD_NUMBER, MAX_NODES, MAX_NODE_INTERFACE_MAPPINGS, MAX_NODE_SDI_SOURCE_MAPPINGS,
     MAX_NODE_TOKENS, NODE_CONNECTION_STATE, SDI_SOURCE_MAPPING_MEMBERS_MESSAGE,
 };
@@ -574,9 +574,10 @@ pub use reservations::{
 pub mod engine_versions;
 
 pub use engine_versions::{
-    channel_engine_version_label, requested_engine_version_pin, ChannelEngineVersionCatalog,
-    ChannelEngineVersionRecord, CHANNEL_ENGINE_VERSION_COUNT, CHANNEL_ENGINE_VERSION_INTERVAL,
-    CHANNEL_ENGINE_VERSION_LIFETIME, DEFAULT_ENGINE_VERSION,
+    channel_engine_version_label, requested_engine_version_pin,
+    unoffered_engine_version_message, ChannelEngineVersionCatalog, ChannelEngineVersionRecord,
+    CHANNEL_ENGINE_VERSION_COUNT, CHANNEL_ENGINE_VERSION_INTERVAL, CHANNEL_ENGINE_VERSION_LIFETIME,
+    DEFAULT_ENGINE_VERSION,
 };
 
 /// The `ChannelState` enum values this slice uses, spelled exactly as the model
@@ -611,29 +612,22 @@ pub mod sdi_source_state {
 /// CREATE_FAILED | ACTIVE | DELETING | IDLE | IN_USE | UPDATING | DELETE_FAILED |
 /// DELETED).
 ///
-/// Only the states the create, the update and the delete lifecycles reach are
-/// named here.
-/// `CreateNetwork` is asynchronous — `State` is documented "The current state of
-/// the Network. Only MediaLive Anywhere can change the state" — so a network
-/// starts `CREATING` and the clock owes it `ACTIVE`, the one state the enum names
-/// for a network that exists, has not failed and nothing has deleted. Changing a
-/// network's settings is asynchronous for the same reason, so an accepted
-/// `UpdateNetwork` puts the network in `UPDATING` and the clock owes it `ACTIVE`
-/// again ([`NetworkRecord::begin_update`]). The delete is asynchronous too, so an
-/// accepted `DeleteNetwork` puts the network in `DELETING` and the clock owes it
-/// the terminal `DELETED` the record then keeps ([`begin_delete_network`]). The
-/// two `*_FAILED` states belong to failures this emulator does not inject.
-/// `IDLE` and `IN_USE` are the
-/// two the model documents nothing about for a network (`State` carries the one
-/// sentence above and no member says what puts a network in either), so this
-/// emulator never claims one: a network's attachments are reported through its
-/// `AssociatedClusterIds`
-/// ([`ComAmazonawsMedialiveMedialiveState::clusters_using_network`]) rather than
-/// guessed at through its state.
+/// Only the states a network of this store reaches are named here. Nothing is
+/// provisioned for a MediaLive Anywhere network, so a created or just-changed
+/// network is SETTLED when the call that wrote it returns and reads `IDLE` — the
+/// state a caller waits for before deleting one — whatever is attached to it: a
+/// network a cluster maps one of its interfaces onto reads `IDLE` just the same
+/// (recorded behaviour), and what is attached is reported by that network's
+/// `AssociatedClusterIds` and is what `DeleteNetwork` refuses a delete on.
+/// Deleting one IS asynchronous — the model answers `DeleteNetwork` with `202
+/// Accepted` — so an accepted delete is the transient `DELETING` until the clock
+/// makes it due and the terminal `DELETED` the record then keeps
+/// ([`begin_delete_network`]). The two `*_FAILED` states belong to failures this
+/// emulator does not inject, and nothing claims `IN_USE` or the provisioning
+/// states `CREATING`, `UPDATING` and `ACTIVE` for a resource that is provisioned
+/// nothing.
 pub mod network_state {
-    pub const CREATING: &str = "CREATING";
-    pub const ACTIVE: &str = "ACTIVE";
-    pub const UPDATING: &str = "UPDATING";
+    pub const IDLE: &str = "IDLE";
     pub const DELETING: &str = "DELETING";
     pub const DELETED: &str = "DELETED";
 }

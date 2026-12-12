@@ -24,11 +24,13 @@
 //! 3. A request the service cannot apply is refused with the modelled error for
 //!    its class and NOTHING is written: a pair naming no group of that cluster is
 //!    404 `NotFoundException`, a `Name` another group of the same cluster holds
-//!    is 409 `ConflictException`, and more nodes than the one `Nodes` documents —
-//!    or a node id that is not a node of the group's own cluster — is 422
-//!    `UnprocessableEntityException` naming the member.
+//!    is 409 `ConflictException`, more nodes than the one `Nodes` documents is
+//!    422 `UnprocessableEntityException` naming the member, and a node id that is
+//!    not a node of the group's own cluster is 404 `NotFoundException` naming
+//!    that node by its ARN.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_medialive_medialive::state::node_not_found_message;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
@@ -36,7 +38,7 @@ use crate::channel_placement_groups::{
     create_channel, create_cluster, create_nodes, created, described, deregister_node, group_uri,
     id_of, without_state,
 };
-use crate::wire::{call, error_code, medialive};
+use crate::wire::{call, error_code, medialive, DEFAULT_REGION};
 
 /// One `UpdateChannelPlacementGroup` call
 /// (`smithy_query(query="operation", operation="UpdateChannelPlacementGroup")`:
@@ -534,8 +536,8 @@ async fn an_update_is_held_to_the_documented_bounds() {
 /// Rule: `Nodes` is a REFERENCE — the Node it names and the
 /// ChannelPlacementGroup "must be in the same Cluster" — so an update naming an
 /// id that is not a node of the group's cluster the account can still associate
-/// is refused with `UnprocessableEntityException` (HTTP 422) naming the member,
-/// and the stored group keeps the nodes it had.
+/// names no node at all: it is refused with `NotFoundException` (HTTP 404)
+/// naming that node by its ARN, and the stored group keeps the nodes it had.
 ///
 /// The rows differ along the shape of the id that does not resolve (an id no
 /// node has, a node of another cluster, ids from two other resource id spaces, a
@@ -589,25 +591,22 @@ async fn an_update_only_assigns_a_node_of_the_groups_own_cluster() {
         )
         .await;
         assert_eq!(
-            status, 422,
-            "case {case:?}: expected 422 for node {unresolvable:?}, got {status}: {body}"
+            status, 404,
+            "case {case:?}: expected 404 for node {unresolvable:?}, got {status}: {body}"
         );
         assert_eq!(
             error_code(status, &body),
-            "UnprocessableEntityException",
-            "case {case:?}: expected UnprocessableEntityException, got {body}"
+            "NotFoundException",
+            "case {case:?}: expected NotFoundException, got {body}"
         );
         assert_eq!(
-            body["validationErrors"][0]["elementPath"],
-            json!("nodes"),
-            "case {case:?}: expected the validation error to name the member, got {body}"
-        );
-        assert!(
-            body["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains(&unresolvable),
-            "case {case:?}: expected the refusal to name the id it could not resolve, got {body}"
+            body["message"],
+            json!(node_not_found_message(
+                DEFAULT_REGION,
+                &cluster,
+                &unresolvable
+            )),
+            "case {case:?}: expected the refusal to name the node by its ARN, got {body}"
         );
         let after = described(&router, case, &cluster, &id).await;
         assert_eq!(

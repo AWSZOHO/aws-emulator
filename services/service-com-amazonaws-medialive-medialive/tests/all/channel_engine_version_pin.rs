@@ -19,13 +19,38 @@
 //! writer's own reply, `DescribeChannel`'s full description and `ListChannels`'
 //! summary.
 
+use std::time::SystemTime;
+
 use serde_json::{json, Value};
-use service_com_amazonaws_medialive_medialive::state::channel_engine_version_label;
+use service_com_amazonaws_medialive_medialive::state::{
+    channel_engine_version_label, ChannelEngineVersionCatalog, ChannelEngineVersionRecord,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
+use crate::engine_version_catalog::install;
 use crate::support::member;
-use crate::wire::{call, medialive};
+use crate::wire::{call, medialive_with_engine};
+
+/// A router whose account is OFFERED exactly `versions`, each released now and so
+/// still available.
+///
+/// A channel can only be pinned to a version the account is offered, so a suite
+/// about the pin publishes the identifiers it pins. Nothing here invents an
+/// engine version: the service is what publishes them and no operation of this
+/// one creates one, so the catalogue is installed through the store's own type,
+/// exactly as [`crate::engine_version_catalog`] does.
+fn router_offering(versions: &[&str]) -> MultiServiceRouter {
+    let (router, engine) = medialive_with_engine();
+    let now = SystemTime::now();
+    install(
+        &engine,
+        ChannelEngineVersionCatalog::of(versions.iter().map(|version| {
+            ChannelEngineVersionRecord::released((*version).to_string(), now)
+        })),
+    );
+    router
+}
 
 /// The one `Version` value that is a RESET rather than a build identifier, spelled
 /// as `ChannelEngineVersionRequest$Version` documents it: "Specify 'DEFAULT' to
@@ -103,11 +128,13 @@ async fn listed_channel(router: &MultiServiceRouter, case: &str, id: &str) -> Va
 }
 
 /// The `channelEngineVersion` a channel pinned to `expected` must report: the
-/// build identifier it was pinned with, or no member at all when it is un-pinned.
+/// build identifier it was pinned with, and the expiry the account's catalogue
+/// stores for it.
 ///
-/// The account's engine version catalogue is empty here — the service publishes
-/// engine versions and no operation of this one creates them — so a reported pin
-/// carries its identifier and no `expirationDate`, which the expiry suite covers.
+/// The versions this suite publishes are released at the instant the router comes
+/// up, so their expiry is a stored instant of its own; the expiry suite
+/// ([`crate::channel_engine_version_expiry`]) is what pins THAT value, so this
+/// one asserts the identifier alone.
 fn expected_engine_version(expected: Option<&str>) -> Value {
     expected.map_or(Value::Null, |version| json!({ "version": version }))
 }
@@ -116,9 +143,12 @@ fn expected_engine_version(expected: Option<&str>) -> Value {
 fn assert_pin(case: &str, reader: &str, expected: Option<&str>, channel: &Value) {
     let want = expected_engine_version(expected);
     let reported = member(channel, "channelEngineVersion");
+    let reported_version = member(&reported, "version");
+    let want_version = member(&want, "version");
     assert_eq!(
-        reported, want,
-        "case {case:?}/{reader}: expected channelEngineVersion {want:?}, got {reported:?}"
+        reported_version, want_version,
+        "case {case:?}/{reader}: expected channelEngineVersion.version {want_version:?}, got \
+         {reported:?}"
     );
 }
 
@@ -221,7 +251,7 @@ async fn the_engine_version_reset_value_un_pins_a_channel_on_either_writer() {
 
     for row in table {
         let case = row.case;
-        let router = medialive();
+        let router = router_offering(&[&first, &second, foreign]);
 
         let mut request = json!({ "name": "engine-version-pin" });
         if let Some(version) = row.created {
@@ -271,8 +301,8 @@ async fn the_engine_version_reset_value_un_pins_a_channel_on_either_writer() {
 #[tokio::test]
 async fn the_two_writers_of_the_pin_agree_about_the_reset_value() {
     let case = "reset through each writer";
-    let router = medialive();
     let pin = channel_engine_version_label(1);
+    let router = router_offering(&[&pin]);
 
     // Un-pinned because it named no engine version.
     let never = create_channel(&router, case, json!({ "name": "never-pinned" })).await;

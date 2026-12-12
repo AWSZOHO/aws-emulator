@@ -112,17 +112,19 @@ pub fn too_many_nodes_message(count: usize) -> String {
     format!("Nodes accepts at most {MAX_CHANNEL_PLACEMENT_GROUP_NODES} node id, but {count} were supplied")
 }
 
-/// The message a request that named a node this cluster has nothing to associate
-/// carries: the member, the id the request supplied and the cluster it was
-/// resolved against, all built from the request itself so the caller can fix it
-/// from that text alone.
+/// The ARN of the channel placement group `group_id` of the cluster
+/// `cluster_id`, in `region`.
 ///
-/// One helper, so the create and the update cannot word the one refusal two
-/// ways.
-pub fn unassociable_node_message(cluster_id: &str, node_id: &str) -> String {
-    format!(
-        "Nodes names {node_id}, which is not a Node of Cluster {cluster_id} that a \
-         ChannelPlacementGroup can be associated with"
+/// A placement group is scoped to its CLUSTER — every operation on one carries
+/// both ids as path labels — so the resource part names both, the cluster's id
+/// first: `channelPlacementGroup:<cluster id>/<group id>`. The ONE place a
+/// group's ARN is built, so every operation that reports a group reports the same
+/// string for it.
+pub fn channel_placement_group_arn(region: &str, cluster_id: &str, group_id: &str) -> String {
+    ::engine::emulator_arn(
+        "medialive",
+        region,
+        &format!("channelPlacementGroup:{cluster_id}/{group_id}"),
     )
 }
 
@@ -489,14 +491,10 @@ impl ComAmazonawsMedialiveMedialiveState {
         }
 
         let id = self.mint_channel_placement_group_id();
-        // `Id` is "the resource-id portion of the ARN", so the ARN is built from
-        // the region this request was signed for and the minted id, and the id
-        // is the tail of that ARN.
-        let arn = ::engine::emulator_arn(
-            "medialive",
-            region,
-            &format!("channelPlacementGroup:{id}"),
-        );
+        // `Id` is "the resource-id portion of the ARN", and a group is scoped to
+        // its cluster, so the ARN names the region this request was signed for,
+        // the cluster the group was created in and the minted id.
+        let arn = channel_placement_group_arn(region, cluster_id, &id);
         // A group created with no node has nothing in flight, so it starts in
         // the settled `UNASSIGNED` with nothing owed; one created with a node
         // starts the association, whose two states come from the one mapping

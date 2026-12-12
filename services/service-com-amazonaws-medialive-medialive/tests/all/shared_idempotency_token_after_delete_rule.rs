@@ -72,8 +72,9 @@ async fn update_source(router: &MultiServiceRouter, id: &str, body: Value) -> (u
     }
 }
 
-/// The source ids `ListSdiSources` reports, sorted — a deleted source's record
-/// included, since the delete keeps it in the account.
+/// The source ids `ListSdiSources` reports, sorted. A deleted source is NOT
+/// among them — a listing reports what the account has — while its record stays
+/// readable through `DescribeSdiSource`.
 async fn held_source_ids(router: &MultiServiceRouter, case: &str) -> Vec<String> {
     let (status, body) = call(router, "GET", SDI_SOURCES, None).await;
     assert_eq!(
@@ -252,7 +253,7 @@ async fn a_deleted_sdi_source_is_not_resurrected_by_its_idempotency_token() {
             "case {case:?}: expected the deleted source to stay as it was, got {tombstone}"
         );
 
-        let mut expected_held = vec![first_id.clone(), retried_id.clone()];
+        let mut expected_held = vec![retried_id.clone()];
         if let Some(bystander) = &bystander {
             expected_held.push(id_of(case, bystander));
         }
@@ -260,7 +261,8 @@ async fn a_deleted_sdi_source_is_not_resurrected_by_its_idempotency_token() {
         assert_eq!(
             held_source_ids(&router, case).await,
             expected_held,
-            "case {case:?}: expected the account to hold the deleted source and the retry's own"
+            "case {case:?}: expected the listing to report the retry's own source and not the \
+             deleted one"
         );
 
         // The source the retry answered with is one the caller may CHANGE, which

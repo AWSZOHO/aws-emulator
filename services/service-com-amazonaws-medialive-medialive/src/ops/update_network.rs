@@ -194,10 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         // Clock-owed work first, as every operation of this service does: it
-        // materialises only what the clock had already made due — an earlier
-        // create's `CREATING` -> `ACTIVE` step and an accepted delete's
-        // `DELETING` -> `DELETED` one among them — so the resolution below sees
-        // the store a reader would.
+        // materialises only what the clock had already made due — an accepted
+        // delete's `DELETING` -> `DELETED` step among them — so the resolution
+        // below sees the store a reader would.
         state.settle(now);
 
         let changes = crate::state::NetworkChanges {
@@ -208,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The slice checks every refusal BEFORE the first write, so a refused
         // update leaves the stored network exactly as it was.
         state
-            .apply_network_changes(&input.network_id, changes, now)
+            .apply_network_changes(&input.network_id, changes)
             .map_err(|refusal| refused(refusal, &input.network_id))?;
 
         // Read back out of the store, so the response reports what was written

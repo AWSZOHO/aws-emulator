@@ -310,6 +310,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // `ChannelEngineVersion` names "The desired engine version for this
+        // channel", and a channel can only run on a version the account is
+        // OFFERED — the set `ListVersions` publishes — so a build identifier that
+        // listing does not offer names no engine to create the channel on. The
+        // resolution is this operation's modelled `ConflictException`: the
+        // request asks for a version the account's state does not hold. It is
+        // asked BEFORE the inputs the request attaches are resolved, so a caller
+        // that pinned a version that does not exist is told about the version
+        // rather than about something else in its request, and nothing is minted
+        // for the refused request. Asked in a scope of its own, so the store is
+        // not held while the resolutions below run.
+        let unoffered_version = {
+            let mut state = state.lock();
+            state.settle(now);
+            state.channel_engine_versions.unoffered(
+                input
+                    .channel_engine_version
+                    .as_ref()
+                    .and_then(|requested| requested.version.as_deref()),
+                now,
+            )
+        };
+        if let Some(version) = unoffered_version {
+            return Err(CreateChannelErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::unoffered_engine_version_message(&version)),
+            })
+            .into());
+        }
+
         // The channel configuration this request WOULD store, assembled once:
         // every rule below is a refusal class over the same configuration, so
         // they are judged on one description of it rather than on several. A

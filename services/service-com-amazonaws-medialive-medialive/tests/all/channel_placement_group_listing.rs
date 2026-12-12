@@ -22,6 +22,9 @@
 //!    `BadRequestException` and changes nothing, a `NextToken` past the end of the
 //!    collection reports an empty last page, and the listing itself is a READ: two
 //!    consecutive walks report the same groups.
+//! 4. The listing reports the groups the cluster HAS, so a group whose delete has
+//!    been accepted is not among them, while its record stays readable through
+//!    `DescribeChannelPlacementGroup`.
 //!
 //! Every test drives the service the way a client does, through
 //! `MultiServiceRouter::dispatch` with real HTTP requests, so what is asserted is
@@ -629,4 +632,96 @@ async fn a_listing_request_the_service_cannot_satisfy_is_refused() {
         second, first,
         "expected a read not to change what a later caller sees"
     );
+}
+
+/// Rule 4: the listing reports the groups the cluster HAS, so a group whose
+/// delete has been accepted is not among them — on any page — while its record
+/// stays readable through `DescribeChannelPlacementGroup` and every untouched
+/// sibling goes on being listed in mint order.
+///
+/// The rows differ along what the rule generalises over: how many groups the
+/// cluster holds, WHERE in the mint order the deleted one sits, how many are
+/// deleted, whether the deletion has come due yet (the transient `DELETING` and
+/// the terminal `DELETED` are both accepted deletes), and the page size the walk
+/// uses.
+#[tokio::test]
+async fn a_deleted_group_leaves_the_listing() {
+    // (case, how many groups, which positions are deleted, whether the clock is
+    //  allowed to settle the deletions first)
+    let table: [(&str, usize, &[usize], bool); 6] = [
+        ("the only group, still DELETING", 1, &[0], false),
+        ("the only group, once DELETED", 1, &[0], true),
+        ("the first of three", 3, &[0], false),
+        ("the middle of three", 3, &[1], true),
+        ("the last of three", 3, &[2], false),
+        ("two of four", 4, &[0, 2], true),
+    ];
+
+    for (case, count, deleted, settle) in table {
+        let router = medialive();
+        let cluster = create_cluster(&router, case, "primary").await;
+
+        let mut ids: Vec<String> = Vec::new();
+        for index in 0..count {
+            let group = created(
+                &router,
+                case,
+                &cluster,
+                json!({ "name": format!("group-{index}") }),
+            )
+            .await;
+            ids.push(id_of(&group));
+        }
+        let (listed, _) = every_page(&router, case, &cluster, None).await;
+        assert_eq!(
+            listed, ids,
+            "case {case:?}: expected every created group to be listed first"
+        );
+
+        for position in deleted {
+            let (status, body) = call(
+                &router,
+                "DELETE",
+                &format!("{}/{}", groups_uri(&cluster), ids[*position]),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected DeleteChannelPlacementGroup to answer 200, \
+                 got {status}: {body}"
+            );
+        }
+        if settle {
+            wait_for_the_clock();
+        }
+
+        let survivors: Vec<String> = ids
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| !deleted.contains(position))
+            .map(|(_, id)| id.clone())
+            .collect();
+        for page_size in [None, Some(1), Some(2)] {
+            let (listed, _) = every_page(&router, case, &cluster, page_size).await;
+            assert_eq!(
+                listed, survivors,
+                "case {case:?}: with maxResults {page_size:?}: expected the surviving groups \
+                 {survivors:?}, got {listed:?}"
+            );
+        }
+
+        // The deleted records are not LOST: their own reader still reports each
+        // of them, in the state the delete left it.
+        for position in deleted {
+            let dead = described(&router, case, &cluster, &ids[*position]).await;
+            let expected = if settle { "DELETED" } else { "DELETING" };
+            assert_eq!(
+                dead["state"],
+                json!(expected),
+                "case {case:?}: expected the deleted record to read {expected}, got {:?}",
+                dead["state"]
+            );
+        }
+    }
 }

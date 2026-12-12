@@ -87,7 +87,14 @@ pub(crate) async fn delete_source(router: &MultiServiceRouter, id: &str) -> (u16
 }
 
 /// The sources `ListSdiSources` reports, walking every page it hands out.
-async fn listed_sources(router: &MultiServiceRouter, max_results: Option<i64>) -> Vec<Value> {
+///
+/// `pub(crate)` because the suite about what a DELETE does to the listing
+/// ([`crate::sdi_source_listing_after_delete`]) walks the same pages, so the two
+/// cannot disagree about how a page is asked for or resumed.
+pub(crate) async fn listed_sources(
+    router: &MultiServiceRouter,
+    max_results: Option<i64>,
+) -> Vec<Value> {
     let mut sources = Vec::new();
     let mut token: Option<String> = None;
     for _ in 0..32 {
@@ -128,7 +135,7 @@ async fn listed_sources(router: &MultiServiceRouter, max_results: Option<i64>) -
 }
 
 /// The ids `ListSdiSources` reports, in the order it reports them.
-async fn listed_ids(router: &MultiServiceRouter, max_results: Option<i64>) -> Vec<String> {
+pub(crate) async fn listed_ids(router: &MultiServiceRouter, max_results: Option<i64>) -> Vec<String> {
     listed_sources(router, max_results)
         .await
         .iter()
@@ -611,7 +618,8 @@ async fn a_deleted_source_settles_into_the_terminal_deleted_state() {
         "expected the refusal to name the deleted id, got {body}"
     );
 
-    // Both sources are still in the account, each reporting its own state.
+    // The deleted source has left the LISTING — a listing reports what the
+    // account has — while the untouched sibling stays listed with its own state.
     let listed = listed_sources(&router, None).await;
     let states: Vec<(String, String)> = listed
         .iter()
@@ -622,14 +630,10 @@ async fn a_deleted_source_settles_into_the_terminal_deleted_state() {
             )
         })
         .collect();
-    let mut expected = vec![
-        (kept.clone(), "IDLE".to_string()),
-        (removed.clone(), "DELETED".to_string()),
-    ];
-    expected.sort();
+    let expected = vec![(kept.clone(), "IDLE".to_string())];
     assert_eq!(
         states, expected,
-        "expected ListSdiSources to report both sources with their own states, got {states:?}"
+        "expected ListSdiSources to report only the surviving source, got {states:?}"
     );
 
     // An id no source has is a different answer from a deleted one.

@@ -70,6 +70,31 @@ use crate::ops::types::{
 
 use super::{ComAmazonawsMedialiveMedialiveState, SdiSourceRecord, TRANSIENT_STATE_SPAN};
 
+/// The ARN of the node `node_id` of the cluster `cluster_id`, in `region`.
+///
+/// A node is scoped to its CLUSTER — every operation on one carries both ids as
+/// path labels and `Id` is documented "Unique in the Cluster" — so the resource
+/// part names both, the cluster's id first: `node:<cluster id>/<node id>`. The id
+/// alone would not identify the node, since another cluster may hold one by the
+/// same name.
+///
+/// The ONE place a node's ARN is built, so the ARN a node REPORTS and the ARN a
+/// refusal about a node id NAMES are the same string for the same node — the
+/// refusal path composes it from the two ids the request carried, which is all
+/// there is to go on when the id resolves to no stored node.
+pub fn node_arn(region: &str, cluster_id: &str, node_id: &str) -> String {
+    ::engine::emulator_arn("medialive", region, &format!("node:{cluster_id}/{node_id}"))
+}
+
+/// The message a refusal about a node id that names no node of the cluster
+/// carries: the type word, the node's ARN ([`node_arn`]) and `not found`.
+///
+/// One helper, so every operation that resolves a `Nodes` entry or a node path
+/// label reports the same sentence for the same fact.
+pub fn node_not_found_message(region: &str, cluster_id: &str, node_id: &str) -> String {
+    super::not_found_message("Node", &node_arn(region, cluster_id, node_id))
+}
+
 /// The `NodeState` values this slice uses, spelled exactly as the model declares
 /// them (`smithy_query(query="shape", shape="NodeState")`: CREATED | REGISTERING
 /// | READY_TO_ACTIVATE | REGISTRATION_FAILED | ACTIVATION_FAILED | ACTIVE |
@@ -534,7 +559,7 @@ impl ComAmazonawsMedialiveMedialiveState {
         }
 
         let id = self.mint_node_id();
-        let arn = ::engine::emulator_arn("medialive", region, &format!("node:{id}"));
+        let arn = node_arn(region, cluster_id, &id);
         self.nodes.insert(
             id.clone(),
             NodeRecord {

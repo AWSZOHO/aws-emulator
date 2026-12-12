@@ -170,9 +170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut state = state.lock();
         // `settle` materialises the transitions the clock had already made due —
-        // a network's `CREATING` -> `ACTIVE` step and an earlier delete's
-        // `DELETING` -> `DELETED` one among them — which were owed whether or
-        // not this delete ran, so the checks below see the store a reader would.
+        // an earlier delete's `DELETING` -> `DELETED` step among them — which
+        // were owed whether or not this delete ran, so the checks below see the
+        // store a reader would.
         state.settle(now);
 
         if !state.networks.contains_key(&input.network_id) {
@@ -187,20 +187,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The Network must have no resources associated with it": the resources
         // this store associates with a network are the clusters mapped onto it —
-        // the same derivation its `AssociatedClusterIds` reports — so a network
-        // something is still attached to is the modelled conflict rather than a
-        // deletion. The refusal is taken before anything is written, so the
-        // network it names is left exactly as it was.
-        let associated = state.clusters_using_network(&input.network_id);
-        if !associated.is_empty() {
+        // the same derivation its `AssociatedClusterIds` reports, and what puts
+        // the network in `IN_USE` — so a network something is still attached to
+        // is the modelled conflict rather than a deletion, answered with the
+        // fixed sentence of that refusal class. The refusal is taken before
+        // anything is written, so the network it names is left exactly as it was.
+        if !state.clusters_using_network(&input.network_id).is_empty() {
             return Err(DeleteNetworkErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "Network {} still has {} associated resource(s) ({}); a network must have \
-                     no resources associated with it to be deleted",
-                    input.network_id,
-                    associated.len(),
-                    associated.join(", ")
-                )),
+                message: Some(crate::state::NETWORK_IN_USE_MESSAGE.to_string()),
             })
             .into());
         }

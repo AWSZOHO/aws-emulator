@@ -50,7 +50,9 @@ async fn delete_group(router: &MultiServiceRouter, case: &str, cluster: &str, id
 }
 
 /// Every group id one cluster holds, sorted, as `ListChannelPlacementGroups`
-/// reports them — a deleted group's record included, since the delete keeps it.
+/// reports them — a group whose delete has been accepted is NOT among them, since
+/// a listing reports what the cluster has; its record stays readable through
+/// `DescribeChannelPlacementGroup`.
 async fn held_ids(router: &MultiServiceRouter, case: &str, cluster: &str) -> Vec<String> {
     let (status, body) = call(router, "GET", &groups_uri(cluster), None).await;
     assert_eq!(
@@ -236,13 +238,12 @@ async fn a_deleted_group_is_not_resurrected_by_its_idempotency_token() {
             described(&router, case, &cluster, &first_id).await
         );
 
-        let mut expected_held = vec![first_id.clone(), retried_id.clone()];
-        expected_held.sort();
+        let expected_held = vec![retried_id.clone()];
         assert_eq!(
             held_ids(&router, case, &cluster).await,
             expected_held,
-            "case {case:?}: expected the cluster to hold the deleted group and the retry's own, \
-             got {:?}",
+            "case {case:?}: expected the cluster to list the retry's own group and not the \
+             deleted one, got {:?}",
             held_ids(&router, case, &cluster).await
         );
 

@@ -234,4 +234,38 @@ impl ChannelEngineVersionCatalog {
             .map(ChannelEngineVersionRecord::view)
             .collect()
     }
+
+    /// The build identifier a request asked for that this catalogue does not
+    /// OFFER at `now`, or `None` when the request may be served.
+    ///
+    /// A channel can only run on an engine version the account is offered — the
+    /// set `ListVersions` "retrieves … of all the encoder engine versions that
+    /// are available in this AWS account" and that [`Self::available_at`] reports
+    /// — so a `ChannelEngineVersionRequest$Version` the catalogue does not hold,
+    /// or holds past its `ExpirationDate`, names no version to pin. The ONE
+    /// resolution, so every writer of a channel's pin (`CreateChannel`,
+    /// `UpdateChannel`) accepts exactly the versions that one listing publishes.
+    ///
+    /// The documented reset value is not a build identifier but a request to go
+    /// back to the default ([`DEFAULT_ENGINE_VERSION`]), so it is never resolved
+    /// against the catalogue, and a request that names no version at all asks for
+    /// nothing to resolve.
+    pub fn unoffered(&self, requested: Option<&str>, now: SystemTime) -> Option<String> {
+        let version = requested.filter(|version| *version != DEFAULT_ENGINE_VERSION)?;
+        let offered = self
+            .versions
+            .get(version)
+            .is_some_and(|record| record.is_available_at(now));
+        (!offered).then(|| version.to_string())
+    }
+}
+
+/// The message a request that asked for an engine version the account is not
+/// offered is refused with: the fixed text of that rejection class around the
+/// build identifier the request named.
+///
+/// One wording for every writer of a channel's pin, so the two cannot word the
+/// one refusal two ways.
+pub fn unoffered_engine_version_message(version: &str) -> String {
+    format!("Version key {version} is invalid, expired, or doesn't exist.")
 }

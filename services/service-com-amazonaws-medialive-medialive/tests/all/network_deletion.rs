@@ -15,6 +15,7 @@
 //! on a created network — is ONE row of the first of them.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_medialive_medialive::state::NETWORK_IN_USE_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
@@ -93,8 +94,9 @@ struct Deletion {
     case: &'static str,
     /// The `CreateNetwork` body the row stores.
     body: fn() -> Value,
-    /// Whether the create's transient `CREATING` is allowed to settle into
-    /// `ACTIVE` before the delete is called.
+    /// Whether the row lets the clock run between the create and the delete.
+    /// A network is provisioned nothing, so it is settled either way — the row
+    /// varies the delay to assert exactly that.
     settle_before_delete: bool,
     /// How many `DeleteNetwork` calls the row makes inside the `DELETING`
     /// window. A row with more than one asserts the delete is idempotent.
@@ -110,25 +112,25 @@ struct Deletion {
 ///
 /// The rows differ along WHAT the create stored (nothing but a name, no name at
 /// all, pools and routes of several sizes), along WHEN the delete is called
-/// (inside the transient `CREATING` window and after it has settled) and along
+/// (straight after the create and after the clock has run) and along
 /// HOW MANY deletes are called, because that is what the rule generalises over.
 #[tokio::test]
 async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
     let table = [
         Deletion {
-            case: "nothing but a name, deleted while still creating",
+            case: "nothing but a name, deleted straight after the create",
             body: || json!({ "name": "doomed" }),
             settle_before_delete: false,
             calls: 1,
         },
         Deletion {
-            case: "no name at all, deleted once active",
+            case: "no name at all, deleted once the clock has run",
             body: || json!({}),
             settle_before_delete: true,
             calls: 1,
         },
         Deletion {
-            case: "one pool, deleted once active",
+            case: "one pool, deleted once the clock has run",
             body: || json!({ "name": "one-pool", "ipPools": [{ "cidr": "192.0.2.0/24" }] }),
             settle_before_delete: true,
             calls: 1,
@@ -152,7 +154,7 @@ async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
             calls: 3,
         },
         Deletion {
-            case: "empty lists, deleted twice while still creating",
+            case: "empty lists, deleted twice straight after the create",
             body: || json!({ "name": "empty-lists", "ipPools": [], "routes": [] }),
             settle_before_delete: false,
             calls: 2,
@@ -175,21 +177,17 @@ async fn a_deleted_network_moves_through_deleting_to_the_terminal_deleted() {
         }
 
         // What the network looks like one instant before the delete, read back
-        // out of the store through its own reader.
+        // out of the store through its own reader. Nothing is attached to it, so
+        // it reads `IDLE` however long the clock has run.
         let (status, before) = describe(&router, &id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected DescribeNetwork to answer 200, got {status}: {before}"
         );
-        let state_before = if settle_before_delete {
-            "ACTIVE"
-        } else {
-            "CREATING"
-        };
         assert_eq!(
             before["state"],
-            json!(state_before),
-            "case {case:?}: expected the network to be {state_before} before the delete, got {:?}",
+            json!("IDLE"),
+            "case {case:?}: expected the unattached network to be IDLE before the delete, got {:?}",
             before["state"]
         );
 
@@ -363,11 +361,22 @@ async fn a_network_an_associated_resource_still_uses_is_not_deleted() {
             "case {case:?}: expected DescribeNetwork to answer 200, got {status}: {before}"
         );
         // The association the delete is decided on is the one the read reports.
+        // The STATE is not that association: a network reads `IDLE` whether or
+        // not a cluster maps it, which is why the delete is decided on the
+        // association rather than on the state.
         assert_eq!(
             list_member(&before, "associatedClusterIds"),
             json!(attached),
             "case {case:?}: expected the clusters mapped onto the network, got {:?}",
             before["associatedClusterIds"]
+        );
+        assert_eq!(
+            before["state"],
+            json!("IDLE"),
+            "case {case:?}: expected a network with {} associated cluster(s) to still read IDLE, \
+             got {:?}",
+            attached.len(),
+            before["state"]
         );
 
         if attached.is_empty() {
@@ -388,9 +397,13 @@ async fn a_network_an_associated_resource_still_uses_is_not_deleted() {
             "ConflictException",
             "case {case:?}: expected ConflictException, got {refused}"
         );
-        assert!(
-            error_message(&refused).contains(&id),
-            "case {case:?}: expected the refusal to name the network, got {refused}"
+        // The refusal of this class is a FIXED sentence: it names neither the
+        // network, nor the clusters holding it, nor how many there are.
+        assert_eq!(
+            error_message(&refused),
+            NETWORK_IN_USE_MESSAGE,
+            "case {case:?}: expected the fixed in-use wording, got {:?}",
+            error_message(&refused)
         );
 
         // The refusal wrote nothing: the network is still exactly what it was,
