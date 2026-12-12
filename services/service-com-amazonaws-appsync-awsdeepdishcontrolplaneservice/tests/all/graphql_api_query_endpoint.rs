@@ -564,6 +564,27 @@ async fn the_endpoint_refuses_what_it_does_not_serve_or_authorize() {
             status: 400,
             error_type: "MalformedHttpRequestException",
         },
+        // And the two requests whose document IS a GraphQL document and still selects no
+        // operation to run: the front door refuses each of them as a bad request, under the
+        // class AppSync names one by.
+        Row {
+            case: "an operationName the document does not declare",
+            path: GRAPHQL_PATH,
+            method: "POST",
+            body: json!({"query": "query Named { ping }", "operationName": "Other"}),
+            api_key: Some(LIVE_KEY),
+            status: 400,
+            error_type: "BadRequestException",
+        },
+        Row {
+            case: "a document of two operations and no operationName",
+            path: GRAPHQL_PATH,
+            method: "POST",
+            body: json!({"query": "query First { ping }\nquery Second { ping }"}),
+            api_key: Some(LIVE_KEY),
+            status: 400,
+            error_type: "BadRequestException",
+        },
     ];
 
     for row in rows {
@@ -600,10 +621,6 @@ async fn the_endpoint_refuses_what_it_does_not_serve_or_authorize() {
     // each refused before any resolver runs.
     for (case, query) in [
         (
-            "an operation the document does not declare",
-            "query Named { ping }".to_string(),
-        ),
-        (
             "a subscription over the HTTP endpoint",
             "subscription { onAddPost { id } }".to_string(),
         ),
@@ -615,10 +632,7 @@ async fn the_endpoint_refuses_what_it_does_not_serve_or_authorize() {
         ),
         ("an expansion wider than one request selects", widely_spread()),
     ] {
-        let mut body = json!({"query": query});
-        if case.starts_with("an operation") {
-            body["operationName"] = json!("Other");
-        }
+        let body = json!({"query": query});
         let (status, answered) =
             post_graphql(case, &api, &body, &[("x-api-key", api.api_key.as_str())]).await;
         assert_eq!(

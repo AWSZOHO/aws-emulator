@@ -165,15 +165,15 @@ pub struct Answer {
     /// `extensions.evictFromApiCache` removed ([`super::api_cache`]). `None` for a request
     /// that asked for no eviction, which is answered with no such member at all.
     pub extensions: Option<Json>,
-    /// The sentence a body this endpoint could not turn into a GraphQL OPERATION at all is
-    /// refused with, and `None` for a request that became one.
+    /// The refusal a request that reached NO OPERATION of the API at all is answered with,
+    /// and `None` for a request that selected one.
     ///
-    /// Such a body is refused by the HTTP FRONT DOOR rather than answered as a GraphQL
+    /// Such a request is refused by the HTTP FRONT DOOR rather than answered as a GraphQL
     /// result ([`super::query`]): it reached no operation, so the answer carries the one
-    /// error naming that class and no `data` member at all — which is exactly what tells it
-    /// apart from a document that parsed and was refused BEFORE execution, whose `data` is
-    /// present and null ([`Answer::invalid`]).
-    pub malformed: Option<&'static str>,
+    /// error naming the class of that refusal and no `data` member at all — which is exactly
+    /// what tells it apart from a document that parsed, selected an operation and was refused
+    /// BEFORE execution, whose `data` is present and null ([`Answer::invalid`]).
+    pub front_door: Option<FrontDoorRefusal>,
     /// The fields this request's resolvers stated the HTTP response is to carry beside the
     /// result: what `util.http.addResponseHeader` asked for, in the order they were stated,
     /// which the endpoint writing that response stamps on it
@@ -231,6 +231,30 @@ pub struct GeneratedStep {
     pub response: Option<Json>,
 }
 
+/// A refusal AppSync's HTTP FRONT DOOR answers instead of a GraphQL result: the class it
+/// reports the fault under and the sentence it states.
+///
+/// Two classes reach it, both of requests that reached no operation of the API: a body this
+/// endpoint could not turn into a GraphQL document at all
+/// ([`MALFORMED_REQUEST_ERROR_TYPE`]), and a request whose document SELECTED no operation to
+/// run ([`BAD_REQUEST_ERROR_TYPE`]). Each is answered with the status of a refused request
+/// ([`super::query`]) rather than the 200 a result travels under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrontDoorRefusal {
+    pub error_type: &'static str,
+    pub message: String,
+}
+
+impl FrontDoorRefusal {
+    /// The refusal of a body that is no GraphQL operation at all.
+    fn malformed(message: &'static str) -> Self {
+        Self {
+            error_type: MALFORMED_REQUEST_ERROR_TYPE,
+            message: message.to_string(),
+        }
+    }
+}
+
 impl Answer {
     /// The answer that reports one request-level fault and no data.
     fn refused(message: String) -> Self {
@@ -257,15 +281,16 @@ impl Answer {
         }
     }
 
-    /// The answer a body that is no GraphQL operation at all is given ([`Self::malformed`]).
-    fn malformed(message: &'static str) -> Self {
+    /// The answer a request that reached no operation of the API is given
+    /// ([`Self::front_door`]).
+    fn front_door(refusal: FrontDoorRefusal) -> Self {
         Self {
             data: None,
             errors: vec![json!({
-                "errorType": MALFORMED_REQUEST_ERROR_TYPE,
-                "message": message,
+                "errorType": refusal.error_type,
+                "message": refusal.message,
             })],
-            malformed: Some(message),
+            front_door: Some(refusal),
             ..Self::default()
         }
     }
@@ -294,8 +319,15 @@ const EXTENSIONS_MEMBER: &str = "extensions";
 
 /// The `errorType` AppSync refuses a body it could not turn into a GraphQL operation with:
 /// the class of its HTTP front door's own refusals, which is what a client reads when the
-/// answer carries no `data` member at all ([`Answer::malformed`]).
+/// answer carries no `data` member at all ([`Answer::front_door`]).
 pub const MALFORMED_REQUEST_ERROR_TYPE: &str = "MalformedHttpRequestException";
+
+/// The `errorType` AppSync refuses a request whose document SELECTS NO OPERATION to run
+/// with: the request named no operation of a document that holds other than exactly one, or
+/// named one the document does not define. The document itself is a GraphQL document, so the
+/// fault is the REQUEST's choice of operation rather than the body being unreadable, and it
+/// is reported under the class AppSync names a bad request by.
+pub const BAD_REQUEST_ERROR_TYPE: &str = "BadRequestException";
 
 /// What joins the type and the field in the RESOLVER NAME an enhanced resolver-level series
 /// is dimensioned on: resolver metrics are "recorded by API ID and resolver name", and a
@@ -554,10 +586,10 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         &request.variables,
     ) {
         Ok(read) => read,
-        // A body that never became a GraphQL operation is refused by the HTTP front door,
-        // and one the request itself is at fault for is reported as a request-level error of
-        // the result ([`Answer::malformed`]).
-        Err(Refusal::Malformed(message)) => return Answer::malformed(message),
+        // A request that reached no operation of the API at all is refused by the HTTP front
+        // door, and one whose operation this endpoint will not execute is reported as a
+        // request-level error of the result ([`Answer::front_door`]).
+        Err(Refusal::FrontDoor(refusal)) => return Answer::front_door(refusal),
         Err(Refusal::Request(message)) => return Answer::refused(message),
     };
     let (kind, fields) = (read.kind, read.fields);
@@ -758,7 +790,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         errors: execution.errors,
         traces: execution.traces,
         extensions: api_cache::reported_eviction(deleted),
-        malformed: None,
+        front_door: None,
         response_headers: execution.response_headers,
     }
 }
@@ -841,9 +873,9 @@ struct ReadOperation {
 /// Why one request's document is not executed.
 #[derive(Debug, Clone)]
 enum Refusal {
-    /// The body is no GraphQL operation at all, so nothing of the GraphQL plane is reached:
-    /// AppSync's HTTP front door refuses it ([`Answer::malformed`]).
-    Malformed(&'static str),
+    /// The request reached no operation of the API at all, so nothing of the GraphQL plane
+    /// ran: AppSync's HTTP front door refuses it ([`Answer::front_door`]).
+    FrontDoor(FrontDoorRefusal),
     /// The document became an operation, and the REQUEST is at fault for something about it
     /// this endpoint reports as a request-level error of the result.
     Request(String),
@@ -871,18 +903,22 @@ fn read_operation(
     variables: &JsonMap<String, Json>,
 ) -> Result<ReadOperation, Refusal> {
     if query.trim().is_empty() {
-        return Err(Refusal::Malformed(QUERY_IS_EMPTY));
+        return Err(Refusal::FrontDoor(FrontDoorRefusal::malformed(
+            QUERY_IS_EMPTY,
+        )));
     }
     let parsed = ::apollo_parser::Parser::new(query)
         .recursion_limit(crate::state::DEFINITION_RECURSION_LIMIT)
         .token_limit(crate::state::DEFINITION_TOKEN_LIMIT)
         .parse();
     if parsed.errors().next().is_some() {
-        return Err(Refusal::Malformed(NOT_A_DOCUMENT));
+        return Err(Refusal::FrontDoor(FrontDoorRefusal::malformed(
+            NOT_A_DOCUMENT,
+        )));
     }
     let document = parsed.document();
     let operation = selected_operation(&document, operation_name)
-        .ok_or_else(|| Refusal::Request(no_such_operation(operation_name)))?;
+        .ok_or_else(|| Refusal::FrontDoor(no_operation_selected(operation_name)))?;
     let mut expansion = Expansion {
         document: &document,
         source: query,
@@ -2165,10 +2201,18 @@ impl Execution<'_> {
             code,
             function,
             context,
-            stash,
-            &mut self.appended,
-            &mut self.extensions,
-            &mut self.response_headers,
+            Writeback {
+                stash,
+                appended: &mut self.appended,
+                extensions: &mut self.extensions,
+                headers: &mut self.response_headers,
+            },
+            // WHICH of the API's authorization modes admitted this request, named as AppSync
+            // names it: what the run reads as `util.authType()`
+            // ([`super::field_auth::authorization_name_for`]). Taken from the decision the
+            // plane already made about this request, so a resolver cannot read a mode other
+            // than the one the call was admitted under.
+            super::field_auth::authorization_name_for(self.request.auth_mode.as_deref()),
         )
         .await;
         self.engine_spent = self.engine_spent.saturating_add(ran.elapsed());
@@ -4139,9 +4183,22 @@ impl Evaluated {
     }
 }
 
-/// Run `function` of `code` over `context` and answer what it returned, carrying the stash
-/// it left behind onto `stash`, the errors it APPENDED onto `appended` and the `extensions`
-/// calls it stated onto `extensions`.
+/// Where everything ONE evaluation leaves BESIDE its answer is written back to: the stash it
+/// left, the errors it appended, the `extensions` calls it stated and the response fields it
+/// asked for.
+///
+/// Each is a collection of the EXECUTION's, borrowed for the one run, so a definition's run
+/// writes to the request it is part of and to nothing else.
+struct Writeback<'a> {
+    stash: &'a mut Json,
+    appended: &'a mut Vec<Raised>,
+    extensions: &'a mut Vec<appsync_js::ExtensionCall>,
+    headers: &'a mut Vec<ResponseHeader>,
+}
+
+/// Run `function` of `code` over `context` and answer what it returned, carrying everything
+/// the run left BESIDE that answer onto `writeback` — the stash it left, the errors it
+/// APPENDED, the `extensions` calls it stated and the response fields it asked for.
 ///
 /// `Err` is a step that did not return: the code raised (`util.error` is how a resolver
 /// refuses), it defines no such function, or one of the engine's bounds stopped it. The text
@@ -4154,11 +4211,15 @@ async fn returned(
     code: &str,
     function: &str,
     context: &Json,
-    stash: &mut Json,
-    appended: &mut Vec<Raised>,
-    extensions: &mut Vec<appsync_js::ExtensionCall>,
-    headers: &mut Vec<ResponseHeader>,
+    writeback: Writeback<'_>,
+    auth_type: Option<String>,
 ) -> Result<Evaluated, Failure> {
+    let Writeback {
+        stash,
+        appended,
+        extensions,
+        headers,
+    } = writeback;
     let evaluation = appsync_js::evaluate(
         code.to_string(),
         function.to_string(),
@@ -4169,8 +4230,9 @@ async fn returned(
         Vec::new(),
         // A half SERVING a field answers this plane rather than a modelled output member, so
         // it is held to what a definition of this service may hold — which is what lets a
-        // request half build a call as large as the service it calls accepts.
-        appsync_js::MAX_FIELD_ANSWER_BYTES,
+        // request half build a call as large as the service it calls accepts — and it is told
+        // the mode that admitted this request, which it reads as `util.authType()`.
+        appsync_js::Told::admitted(appsync_js::MAX_FIELD_ANSWER_BYTES, auth_type),
     )
     .await;
     extensions.extend(evaluation.extensions.iter().cloned());
@@ -4411,24 +4473,37 @@ fn nests_deeper_than(value: &Json, depth: usize) -> bool {
     }
 }
 
-/// How an operation the document does not hold is stated.
-fn no_such_operation(operation_name: Option<&str>) -> String {
-    match operation_name {
-        Some(named) => format!("{NO_SUCH_OPERATION} {named}."),
-        None => ONE_OPERATION.to_string(),
+/// How a request that SELECTED no operation to run is refused.
+///
+/// A document is a GraphQL document and still selects no operation two ways, and AppSync
+/// states each of them: a request that NAMES an operation the document does not define is
+/// told so, naming the operation it asked for and nothing else of the request, while one that
+/// names NONE — which GraphQL leaves unambiguous only for a document holding exactly one
+/// operation — is told the name itself is missing. Neither reaches an operation of the API,
+/// so both are the front door's refusal ([`FrontDoorRefusal`]) under the class AppSync names
+/// a bad request by, rather than a result carrying an error.
+fn no_operation_selected(operation_name: Option<&str>) -> FrontDoorRefusal {
+    FrontDoorRefusal {
+        error_type: BAD_REQUEST_ERROR_TYPE,
+        message: match operation_name {
+            Some(named) => format!("{NO_SUCH_OPERATION} {named}."),
+            None => MISSING_OPERATION_NAME.to_string(),
+        },
     }
 }
 
 /// The sentences this module's own refusals state.
 ///
 /// The first two are the HTTP front door's own, for the two bodies that reach no operation at
-/// all ([`Answer::malformed`]): a `query` that is not a GraphQL document, and one that carries
-/// no document at all.
+/// all ([`Answer::front_door`]): a `query` that is not a GraphQL document, and one that
+/// carries no document at all.
 const NOT_A_DOCUMENT: &str = "Unable to parse GraphQL query.";
 const QUERY_IS_EMPTY: &str = "Invalid request, `query` can't be empty.";
-const NO_SUCH_OPERATION: &str = "This document declares no operation named";
-const ONE_OPERATION: &str =
-    "A request that names no operation must carry a document with exactly one operation.";
+/// The two sentences a request that selected no operation is refused with
+/// ([`no_operation_selected`]): the first names the operation the request asked for, and the
+/// second is wholly fixed text.
+const NO_SUCH_OPERATION: &str = "No operation matches the provided operation name";
+const MISSING_OPERATION_NAME: &str = "Missing operation name.";
 const SUBSCRIPTIONS_ARE_REALTIME: &str =
     "A subscription is served at this API's real-time endpoint.";
 const NO_SUCH_FRAGMENT: &str = "This document spreads a fragment it does not define:";

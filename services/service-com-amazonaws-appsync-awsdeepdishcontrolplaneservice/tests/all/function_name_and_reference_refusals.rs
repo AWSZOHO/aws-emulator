@@ -12,7 +12,9 @@
 //!    operation that carries a function's name (`CreateFunction`, `UpdateFunction`) with
 //!    the operation's own modelled client error, AppSync's `BadRequestException` at HTTP
 //!    400, carrying ONE sentence that names the RESOURCE whose name was refused and
-//!    neither the expression nor the submitted value. `ValidationException` is no
+//!    neither the expression nor the submitted value — while a name that arrived EMPTY
+//!    supplies no name at all and is stated as the member NOT SPECIFIED instead, which is
+//!    a refusal class of its own. `ValidationException` is no
 //!    operation's modelled error on this service
 //!    (`smithy_query(query="operation", operation="CreateFunction")` — `ApiKey`,
 //!    `BadRequestException` 400, `ConcurrentModificationException` 409,
@@ -25,9 +27,10 @@
 //!    the absent one.
 //!
 //! The rows differ along what the rules generalise over: the OPERATION, WHICH character
-//! outside the expression the name carries and WHERE it sits, the LENGTH (empty, one past
-//! the maximum), and — for the second rule — whether the named data source was never
-//! created or belongs to another API of the same account.
+//! outside the expression the name carries and WHERE it sits, the LENGTH (the maximum this
+//! service does not admit, one past it), whether the name was supplied at all, and — for the
+//! second rule — whether the named data source was never created or belongs to another API of
+//! the same account.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -49,6 +52,11 @@ const RESOURCE_NAME_MAX_LEN: usize = 65_536;
 /// The sentence the service refuses a FUNCTION's malformed name with.
 const INVALID_FUNCTION_NAME: &str =
     "The Function name is invalid. Please refer to the documentation for more details.";
+
+/// The sentence the service refuses a function name that was NOT SUPPLIED with: AppSync tells
+/// a missing value apart from a malformed one, so an empty name takes its own fixed text. The
+/// service's own copy is `state::name_not_specified_message(state::FUNCTION_NAME_SUBJECT)`.
+const FUNCTION_NAME_NOT_SPECIFIED: &str = "Function Name not specified.";
 
 /// The sentence a request that REFERENCES an absent data source is refused with.
 const DATA_SOURCE_NOT_FOUND: &str = "Data source not found.";
@@ -119,12 +127,12 @@ fn malformed_names() -> Vec<(&'static str, String)> {
         ("an emoji", "resolve🎉".to_string()),
         ("a newline inside the name", "resolve\norders".to_string()),
         (
-            "an empty name, short of the minimum length",
-            String::new(),
-        ),
-        (
             "one character past the maximum length",
             "f".repeat(RESOURCE_NAME_MAX_LEN + 1),
+        ),
+        (
+            "the maximum length itself, which this service does not admit",
+            "f".repeat(RESOURCE_NAME_MAX_LEN),
         ),
     ]
 }
@@ -174,7 +182,7 @@ async fn a_malformed_function_name_names_the_resource_under_the_services_own_cod
                 "case {case:?}: expected no constraint report, got {answer:?}"
             );
             assert!(
-                name.is_empty() || !answer.message.contains(name.as_str()),
+                !answer.message.contains(name.as_str()),
                 "case {case:?}: expected nothing of the submitted name quoted, got {answer:?}"
             );
         }
@@ -188,6 +196,63 @@ async fn a_malformed_function_name_names_the_resource_under_the_services_own_cod
             stored.body["functionConfiguration"]
         );
     }
+}
+
+/// RULE 1's third class: a function name the call REQUIRES that arrived EMPTY supplies no
+/// name at all, so it is stated as NOT SPECIFIED rather than as invalid — AppSync tells a
+/// missing value apart from a malformed one — under the operation's own modelled client error,
+/// and the refused call writes nothing.
+///
+/// The rows differ along the OPERATION that requires the name (the create and the update) and
+/// along what ELSE the request carries, which the rule does not read.
+#[tokio::test]
+async fn an_empty_function_name_is_stated_as_not_specified() {
+    let router = router();
+    let (api_id, data_source, function_id) =
+        fixture(&router, "Api_function_name_missing").await;
+    let stored = get_function(&router, &api_id, &function_id).await;
+
+    for (case, path, request) in [
+        (
+            "CreateFunction",
+            format!("/v1/apis/{api_id}/functions"),
+            function_body("", &data_source),
+        ),
+        (
+            "UpdateFunction",
+            format!("/v1/apis/{api_id}/functions/{function_id}"),
+            json!({
+                "name": "",
+                "dataSourceName": data_source,
+                "functionVersion": "2018-05-29",
+                "description": "renamed",
+            }),
+        ),
+    ] {
+        let answer = call(&router, "POST", &path, Some(request)).await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_type.as_str(),
+                answer.message.as_str()
+            ),
+            (BAD_REQUEST_STATUS, BAD_REQUEST, FUNCTION_NAME_NOT_SPECIFIED),
+            "case {case:?} with an empty name: expected {BAD_REQUEST_STATUS} {BAD_REQUEST} \
+             {FUNCTION_NAME_NOT_SPECIFIED:?}, got {answer:?}"
+        );
+        assert_ne!(
+            answer.message, INVALID_FUNCTION_NAME,
+            "case {case:?}: expected the missing-value sentence rather than the invalid one, \
+             got {answer:?}"
+        );
+    }
+
+    // Neither refusal touched the stored function.
+    let after = get_function(&router, &api_id, &function_id).await;
+    assert_eq!(
+        after.body["functionConfiguration"], stored.body["functionConfiguration"],
+        "case \"a refused write\": expected the function as it was, got {after:?}"
+    );
 }
 
 /// RULE 1's other half: a name INSIDE the declared form is served by both operations and

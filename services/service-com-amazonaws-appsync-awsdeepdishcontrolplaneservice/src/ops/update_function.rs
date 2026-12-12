@@ -191,11 +191,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `name` outside the form `ResourceName` declares is refused here rather than
         // at the boundary (`skip_validation` on `UpdateFunctionInput`), for the reason the
         // create's is: the service answers it with ONE sentence naming the resource whose
-        // name it is (`crate::state::resource_name_refusal`). The refusal comes before the
-        // stored record is touched, so it leaves the function as it was.
-        if let Some(message) =
-            crate::state::resource_name_refusal(crate::state::FUNCTION_RESOURCE, &input.name)
-        {
+        // name it is, and an EMPTY name as the member NOT SPECIFIED rather than as an
+        // invalid one (`crate::state::required_name_refusal`, the same split the create
+        // reads). The refusal comes before the stored record is touched, so it leaves the
+        // function as it was.
+        if let Some(message) = crate::state::required_name_refusal(
+            crate::state::FUNCTION_NAME_SUBJECT,
+            crate::state::FUNCTION_RESOURCE,
+            &input.name,
+        ) {
             return Err(UpdateFunctionErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

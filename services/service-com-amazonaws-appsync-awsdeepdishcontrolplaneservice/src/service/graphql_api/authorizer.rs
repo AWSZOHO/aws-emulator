@@ -287,20 +287,13 @@ fn authorizer_event(context: &PlaneContext, presented: &Presented<'_>) -> Json {
 /// Whether `token` satisfies the API's `identityValidationExpression`.
 ///
 /// The expression validates the token, so it has to describe the WHOLE of it rather than some
-/// part of it: a token is admitted only where the expression matches it end to end. The
-/// expression comes from a stored configuration rather than from this crate, so it is compiled
-/// under the explicit program budget this crate compiles every caller-supplied pattern under,
-/// and one past that budget — or one that is not a pattern at all — admits no token.
+/// part of it: a token is admitted only where the expression matches it end to end, which is
+/// the one reading of a caller-supplied expression this crate makes
+/// ([`super::mapping_template::utilities::whole_match`], where the anchoring and the compiled
+/// budget are explained). An expression past that budget — or one that is not a pattern at all
+/// — yields no verdict, and admits no token.
 fn validated(expression: &str, token: &str) -> bool {
-    let anchored = format!("^(?:{expression})$");
-    let compiled = ::regex::RegexBuilder::new(&anchored)
-        .size_limit(super::mapping_template::utilities::MAX_PATTERN_PROGRAM_BYTES)
-        .dfa_size_limit(super::mapping_template::utilities::MAX_PATTERN_DFA_BYTES)
-        .build();
-    match compiled {
-        Ok(pattern) => pattern.is_match(token),
-        Err(_) => false,
-    }
+    super::mapping_template::utilities::whole_match(expression, token).unwrap_or(false)
 }
 
 /// How long the decision `answer` may be REUSED: the window the function stated for itself

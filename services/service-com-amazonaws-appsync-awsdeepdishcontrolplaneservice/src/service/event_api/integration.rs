@@ -378,8 +378,10 @@ async fn evaluated(code: &str, half: &str, context: &Json) -> Mapped {
         context.clone(),
         Vec::new(),
         // A handler SERVING a channel answers this plane rather than a modelled output
-        // member, so it is held to what a definition of this service may hold.
-        appsync_js::MAX_FIELD_ANSWER_BYTES,
+        // member, so it is held to what a definition of this service may hold. This plane's
+        // own authorization is decided elsewhere and is not carried into the handler's run,
+        // so the handler is told no mode.
+        appsync_js::Told::answering(appsync_js::MAX_FIELD_ANSWER_BYTES),
     )
     .await;
     match evaluation.outcome {

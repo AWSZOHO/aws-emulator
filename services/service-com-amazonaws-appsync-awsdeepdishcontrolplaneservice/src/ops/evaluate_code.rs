@@ -294,8 +294,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 context,
                 sites,
                 // This call REPORTS the run under its own output member, so the run is held
-                // to that member's modelled length.
-                appsync_js::MAX_ANSWER_BYTES,
+                // to that member's modelled length; it serves no request of an API, so no
+                // authorization mode admitted it and `util.authType()` names none.
+                appsync_js::Told::answering(appsync_js::MAX_ANSWER_BYTES),
             )
             .await,
             &input.code,

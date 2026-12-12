@@ -73,6 +73,15 @@ pub const FUNCTION_RESOURCE: &str = "Function";
 /// operation ADDRESSES a function with, rather than the `name` the function carries.
 pub const FUNCTION_ID_SUBJECT: &str = "Function Id";
 
+/// The subject a refusal names an EMPTY function name by, as the service writes it at the
+/// start of the sentence ([`name_not_specified_message`]).
+///
+/// Each resource spells its own subject the way AWS writes it in that sentence — a data
+/// source's is "Data source name" and a resolver's field is "Field name" — so a function's
+/// is carried here rather than derived from the noun a malformed name is refused by
+/// ([`FUNCTION_RESOURCE`]).
+pub const FUNCTION_NAME_SUBJECT: &str = "Function Name";
+
 /// The resource a data source's name belongs to, as the service names it in a refusal of
 /// that name.
 ///
@@ -80,6 +89,12 @@ pub const FUNCTION_ID_SUBJECT: &str = "Function Id";
 /// for a `CreateDataSource` whose `name` breaks the expression — which is why each
 /// resource carries its own spelling rather than one derived from the shape's name.
 pub const DATA_SOURCE_RESOURCE: &str = "data source";
+
+/// The subject a refusal names an EMPTY data source name by, as the service writes it at the
+/// start of the sentence ([`name_not_specified_message`]) — which is
+/// `crate::state::DATA_SOURCE_NAME_MISSING_MESSAGE`, the sentence a resolver that names no
+/// data source takes as well; the test below holds the two to each other.
+pub const DATA_SOURCE_NAME_SUBJECT: &str = "Data source name";
 
 /// The resource a resolver's FIELD name belongs to, as the service names it in a refusal of
 /// that name — the subject [`invalid_field_name_message`] states, where the sentence it
@@ -161,6 +176,29 @@ pub fn name_not_specified_message(subject: &str) -> String {
 /// than stating which clause it broke.
 pub fn resource_name_refusal(resource: &str, name: &str) -> Option<String> {
     (!is_resource_name(name)).then(|| invalid_resource_name_message(resource))
+}
+
+/// The refusal text for a name the call REQUIRES, judged the way AppSync judges one: EMPTY
+/// first, then the form — or `None` for a name inside it.
+///
+/// AppSync tells a required name that is NOT SPECIFIED apart from one that is INVALID, so a
+/// value supplying no name at all is stated as the member missing
+/// ([`name_not_specified_message`], named by `missing_subject`) and a value that IS supplied
+/// is judged against the form `ResourceName` declares ([`resource_name_refusal`], naming
+/// `resource`). The empty case is read FIRST, because the empty string breaks the form as
+/// well and the two sentences would otherwise collapse into one.
+///
+/// The ONE reading of a required name, shared by every operation that NAMES a resource it
+/// writes, so no two of them split the two classes differently.
+pub fn required_name_refusal(
+    missing_subject: &str,
+    resource: &str,
+    name: &str,
+) -> Option<String> {
+    match name.is_empty() {
+        true => Some(name_not_specified_message(missing_subject)),
+        false => resource_name_refusal(resource, name),
+    }
 }
 
 /// The text `BadRequestException` (HTTP 400) carries for a RESOLVER's `fieldName` outside
@@ -359,10 +397,15 @@ mod tests {
         for (case, subject, expected) in [
             (
                 "a data source's name",
-                "Data source name",
+                DATA_SOURCE_NAME_SUBJECT,
                 super::super::DATA_SOURCE_NAME_MISSING_MESSAGE,
             ),
-            ("a resolver's field name", "Field name", "Field name not specified."),
+            ("a resolver's field name", FIELD_NAME_SUBJECT, "Field name not specified."),
+            (
+                "a function's name",
+                FUNCTION_NAME_SUBJECT,
+                "Function Name not specified.",
+            ),
         ] {
             let stated = name_not_specified_message(subject);
             assert_eq!(
@@ -374,6 +417,48 @@ mod tests {
                 "case {case:?}: expected the missing-value sentence rather than the invalid \
                  one, got {stated:?}"
             );
+        }
+    }
+
+    /// RULE: a name the call REQUIRES is judged as MISSING when it is empty and against the
+    /// declared form otherwise, whichever resource requires it.
+    ///
+    /// The rows differ along the resource the name belongs to (a function's and a data
+    /// source's, each with its own subject) and along what the value is: empty, outside the
+    /// form, and inside it at the shortest length the bound admits.
+    #[test]
+    fn a_required_name_tells_a_missing_value_from_an_invalid_one() {
+        for (case, subject, resource) in [
+            ("a function's name", FUNCTION_NAME_SUBJECT, FUNCTION_RESOURCE),
+            (
+                "a data source's name",
+                DATA_SOURCE_NAME_SUBJECT,
+                DATA_SOURCE_RESOURCE,
+            ),
+        ] {
+            let missing = required_name_refusal(subject, resource, "");
+            assert_eq!(
+                missing.as_deref(),
+                Some(name_not_specified_message(subject).as_str()),
+                "case {case:?} with an empty value: expected the not-specified sentence, got \
+                 {missing:?}"
+            );
+            for outside in ["bad-name", "1digit", "two words"] {
+                let refusal = required_name_refusal(subject, resource, outside);
+                assert_eq!(
+                    refusal.as_deref(),
+                    Some(invalid_resource_name_message(resource).as_str()),
+                    "case {case:?} with {outside:?}: expected the invalid-name sentence, got \
+                     {refusal:?}"
+                );
+            }
+            for inside in ["f", "_private", "Fn_0az"] {
+                let refusal = required_name_refusal(subject, resource, inside);
+                assert!(
+                    refusal.is_none(),
+                    "case {case:?} with {inside:?}: expected no refusal, got {refusal:?}"
+                );
+            }
         }
     }
 

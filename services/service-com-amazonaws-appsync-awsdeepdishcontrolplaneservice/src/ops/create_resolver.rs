@@ -205,21 +205,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `fieldName` NAMES the field this resolver is attached to, so its form is read here
         // rather than at the boundary (`skip_validation` on `CreateResolverInput`): the
         // service answers a value outside the form `ResourceName` declares with ONE sentence
-        // naming that member (`crate::state::resource_name_refusal`), which only the
-        // operation that names it can choose, and an EMPTY value as the member NOT SPECIFIED
-        // — it supplies no field name at all. `typeName` and `dataSourceName` are NOT read
-        // that way: each only addresses or references something that already exists, and is
-        // resolved below.
-        let field_name_refusal = if input.field_name.is_empty() {
-            Some(crate::state::name_not_specified_message(
-                crate::state::FIELD_NAME_SUBJECT,
-            ))
-        } else if crate::state::is_resource_name(&input.field_name) {
-            None
-        } else {
-            Some(crate::state::invalid_field_name_message())
-        };
-        if let Some(message) = field_name_refusal {
+        // naming that member, which only the operation that names it can choose, and an EMPTY
+        // value as the member NOT SPECIFIED — it supplies no field name at all
+        // (`crate::state::required_name_refusal`, the split every operation naming a resource
+        // it writes reads; the sentence for this member is
+        // `crate::state::invalid_field_name_message`). `typeName` and `dataSourceName` are NOT
+        // read that way: each only addresses or references something that already exists, and
+        // is resolved below.
+        if let Some(message) = crate::state::required_name_refusal(
+            crate::state::FIELD_NAME_SUBJECT,
+            crate::state::FIELD_NAME_RESOURCE,
+            &input.field_name,
+        ) {
             return Err(CreateResolverErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

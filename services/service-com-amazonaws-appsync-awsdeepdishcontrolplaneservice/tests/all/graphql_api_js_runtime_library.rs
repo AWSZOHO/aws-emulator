@@ -55,7 +55,7 @@ const DATA_SOURCE: &str = "local";
 /// The two halves of a unit resolver that computes its answer in the RESPONSE handler: the
 /// request half hands the local data source nothing, so what the field answers is what the
 /// expression under test produced.
-fn computed(expression: &str) -> String {
+pub(crate) fn computed(expression: &str) -> String {
     format!(
         "export function request(ctx) {{ return {{payload: null}}; }}\n\
          export function response(ctx) {{ return {expression}; }}\n"
@@ -917,16 +917,19 @@ async fn a_start_on_a_subscription_field_the_schema_does_not_declare_is_a_valida
 
 /// One created GraphQL API: its id, the addresses its two endpoints are served on, and a live
 /// API key.
-struct GraphqlApi {
-    api_id: String,
-    graphql: String,
+///
+/// `pub(crate)` with the harness below, so a suite driving the same runtime over an API of its
+/// own reuses this one rather than copying it ([`crate::graphql_api_js_util_matches`]).
+pub(crate) struct GraphqlApi {
+    pub(crate) api_id: String,
+    pub(crate) graphql: String,
     realtime: String,
-    api_key: String,
+    pub(crate) api_key: String,
 }
 
 /// Create one API with an API key, install `schema` and the local data source, and read the
 /// addresses the API publishes.
-async fn create_api(router: &MultiServiceRouter, name: &str, schema: &str) -> GraphqlApi {
+pub(crate) async fn create_api(router: &MultiServiceRouter, name: &str, schema: &str) -> GraphqlApi {
     let (status, created) = appsync(
         router,
         "POST",
@@ -968,7 +971,7 @@ async fn create_api(router: &MultiServiceRouter, name: &str, schema: &str) -> Gr
 }
 
 /// Attach one APPSYNC_JS unit resolver defined by `code` to `field` of `type_name`.
-async fn create_unit_resolver(
+pub(crate) async fn create_unit_resolver(
     router: &MultiServiceRouter,
     api_id: &str,
     type_name: &str,
@@ -1051,7 +1054,7 @@ async fn create_pipeline(
 }
 
 /// POST one GraphQL document to the address the API published, carrying its own key.
-async fn post_graphql(case: &str, api: &GraphqlApi, body: &Value) -> (u16, Value) {
+pub(crate) async fn post_graphql(case: &str, api: &GraphqlApi, body: &Value) -> (u16, Value) {
     let (status, _fields, document) = post_graphql_answer(case, api, body).await;
     (status, document)
 }

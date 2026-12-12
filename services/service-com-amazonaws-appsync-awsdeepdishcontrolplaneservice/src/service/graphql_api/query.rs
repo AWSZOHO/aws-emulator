@@ -685,12 +685,12 @@ async fn served_request(
         .await;
     }
     let answered = execution::execute(context, &request).await;
-    // A body that never became a GraphQL OPERATION is refused by the HTTP front door rather
+    // A request that reached no OPERATION of the API is refused by the HTTP front door rather
     // than answered as a GraphQL result: it carries the class of that refusal and no `data`
-    // member at all ([`execution::Answer::malformed`]), which is what tells it apart from a
-    // document that parsed and was refused before execution.
-    let status = match answered.malformed {
-        Some(_) => MALFORMED_REQUEST_STATUS,
+    // member at all ([`execution::Answer::front_door`]), which is what tells it apart from a
+    // document that selected an operation and was refused before execution.
+    let status = match answered.front_door {
+        Some(_) => REFUSED_REQUEST_STATUS,
         None => 200,
     };
     field_logs::delivered(
@@ -707,11 +707,11 @@ async fn served_request(
     // What the API publishes about having answered this request, which is the ONLY way a
     // client observes its request rate, its latency and its client-error rate.
     context.metrics.request_answered(status, clock.elapsed());
-    match answered.malformed {
-        Some(message) => error_response(
-            MALFORMED_REQUEST_STATUS,
-            execution::MALFORMED_REQUEST_ERROR_TYPE,
-            message,
+    match &answered.front_door {
+        Some(refusal) => error_response(
+            REFUSED_REQUEST_STATUS,
+            refusal.error_type,
+            &refusal.message,
         ),
         // The fields this request's resolvers STATED the response is to carry travel with it:
         // "adds a single custom header" is a resolver stating a field of the HTTP response
@@ -730,9 +730,11 @@ async fn served_request(
     }
 }
 
-/// The status AppSync's HTTP front door refuses a body it could not turn into a GraphQL
-/// operation with: the request itself is at fault, and no operation of the API was reached.
-const MALFORMED_REQUEST_STATUS: u16 = 400;
+/// The status AppSync's HTTP front door refuses a request that reached no operation of the
+/// API with — a body it could not turn into a GraphQL document, and a request whose document
+/// selected no operation to run: the request itself is at fault, and no operation of the API
+/// was reached.
+const REFUSED_REQUEST_STATUS: u16 = 400;
 
 /// One refusal the API's own logs report: the answer, and the record the API logs about
 /// having refused the request.

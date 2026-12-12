@@ -419,20 +419,59 @@ pub struct Evaluation {
 /// output member holds it to that member's own length ([`MAX_ANSWER_BYTES`]), while a run
 /// serving a field answers this service itself and is held to what a definition of it may hold
 /// ([`MAX_FIELD_ANSWER_BYTES`]).
+///
+/// `auth_type` is the authorization mode that admitted the REQUEST this run serves, which the
+/// caller states beside that ceiling ([`Told`]).
 pub async fn evaluate(
     code: String,
     function: String,
     context: Json,
     sites: Vec<CallSite>,
-    answer_bytes: usize,
+    told: Told,
 ) -> Evaluation {
     match in_sandbox(ENGINE_THREAD_STACK_BYTES, move || {
-        run(&code, &function, &context, sites, answer_bytes)
+        run(&code, &function, &context, sites, &told)
     })
     .await
     {
         Entered::Answered(evaluation) => evaluation,
         Entered::GaveUp(reason) => stopped(reason),
+    }
+}
+
+/// What one run is TOLD beside the code it runs and the context it runs over.
+///
+/// Both are the CALLER's to state, and neither is reachable from the evaluated code except
+/// through the runtime's own bindings.
+#[derive(Debug, Clone, Default)]
+pub struct Told {
+    /// The longest answer this run may hand back ([`evaluate`]).
+    pub answer_bytes: usize,
+    /// The authorization mode that admitted the REQUEST this run serves, named as AppSync
+    /// names it (`crate::service::graphql_api::field_auth::authorization_name`), which is what
+    /// the run reads as `util.authType()`. `None` for a run no request admitted — an
+    /// evaluation the control plane's own sandbox makes — which answers no mode at all.
+    pub auth_type: Option<String>,
+}
+
+impl Told {
+    /// A run told only how long an answer it may hand back, which is every run no request of
+    /// an API admitted.
+    #[must_use]
+    pub fn answering(answer_bytes: usize) -> Self {
+        Self {
+            answer_bytes,
+            auth_type: None,
+        }
+    }
+
+    /// A run SERVING a request, told the mode that admitted it as well.
+    #[must_use]
+    pub fn admitted(answer_bytes: usize, auth_type: Option<String>) -> Self {
+        Self {
+            answer_bytes,
+            auth_type,
+        }
     }
 }
 
@@ -688,7 +727,7 @@ fn run(
     function: &str,
     context: &Json,
     sites: Vec<CallSite>,
-    answer_bytes: usize,
+    told: &Told,
 ) -> Evaluation {
     let collected = Arc::new(Mutex::new(Collected::default()));
     let logged_at = Arc::new(LoggedAt {
@@ -738,7 +777,7 @@ fn run(
             &context_json,
             &Arc::clone(&collected),
             &logged_at,
-            answer_bytes,
+            told,
         )
     });
     // A breached bound is the run's answer, whatever the code then said or returned: the
@@ -784,9 +823,9 @@ fn evaluate_in(
     context_json: &str,
     collected: &Arc<Mutex<Collected>>,
     logged_at: &Arc<LoggedAt>,
-    answer_bytes: usize,
+    told: &Told,
 ) -> (Outcome, Option<String>) {
-    if let Err(error) = install_host(ctx, collected, logged_at) {
+    if let Err(error) = install_host(ctx, collected, logged_at, told.auth_type.as_deref()) {
         return (Outcome::Stopped(error), None);
     }
     if let Err(caught) = ctx.eval::<Value<'_>, _>(CONSOLE_SOURCE).catch(ctx) {
@@ -864,7 +903,7 @@ fn evaluate_in(
         // was interrupted out of it — which the latch has already recorded.
         Err(caught) => return (raised_outcome(&caught), None),
     };
-    read_answer(&answered, answer_bytes)
+    read_answer(&answered, told.answer_bytes)
 }
 
 /// The invoker's answer: what the run came to, and the stash it left.
@@ -1412,6 +1451,7 @@ fn install_host(
     ctx: &Ctx<'_>,
     collected: &Arc<Mutex<Collected>>,
     logged_at: &Arc<LoggedAt>,
+    auth_type: Option<&str>,
 ) -> Result<(), String> {
     let logged = Arc::clone(collected);
     let sited = Arc::clone(logged_at);
@@ -1456,6 +1496,18 @@ fn install_host(
     globals
         .set("__appsyncAutoId", Func::from(auto_id))
         .map_err(|error| format!("the sandbox id mint could not be installed: {error}"))?;
+    // The one fact about the REQUEST this run is told: which authorization mode admitted it,
+    // already named the way AppSync names it, which the runtime answers `util.authType()`
+    // with. A run no request admitted is told the empty name and answers nothing.
+    let admitted = auth_type.unwrap_or_default().to_string();
+    globals
+        .set(
+            AUTH_TYPE_HOST_FUNCTION,
+            Func::from(move || admitted.clone()),
+        )
+        .map_err(|error| {
+            format!("the sandbox authorization mode could not be installed: {error}")
+        })?;
     globals
         .set("__appsyncDynamoDb", Func::from(dynamodb_helper))
         .map_err(|error| {
@@ -1488,6 +1540,9 @@ fn install_host(
 /// through ([`util_helper`]).
 const UTIL_HOST_FUNCTION: &str = "__appsyncUtil";
 
+/// The global `util.authType()` reads the request's own authorization mode through.
+const AUTH_TYPE_HOST_FUNCTION: &str = "__appsyncAuthType";
+
 /// What one call of a `util.<family>.<helper>` the service's own `$util` registry serves came
 /// to, as the JSON document the sandbox reads back: `value` for what the helper answered,
 /// `raised` for the classified error it RAISED about the field, or `error` for the fault it
@@ -1511,7 +1566,10 @@ fn util_helper(path: &str, arguments: &str, collected: &Arc<Mutex<Collected>>) -
     let record = || collected.lock().unwrap_or_else(PoisonError::into_inner);
     let answered = match utilities::call(&named, &args) {
         Ok(Answer::Value(value)) => ::serde_json::json!({"value": value}),
-        Ok(Answer::Nothing) => ::serde_json::json!({"value": Json::Null}),
+        // A call that produces NO VALUE at all answers no `value` member, which the runtime's
+        // own binding hands back as `undefined` — what a helper whose comparison was not
+        // applicable returns, rather than a value it did not compute.
+        Ok(Answer::Nothing) => ::serde_json::json!({}),
         Ok(Answer::Raised(raised)) => ::serde_json::json!({"raised": raised.detail()}),
         Ok(Answer::Appended(appended)) => {
             record().append_error(&appended.detail().to_string());
@@ -1896,6 +1954,7 @@ const hostAutoId = __appsyncAutoId;
 const hostDynamoDb = __appsyncDynamoDb;
 const hostExtension = __appsyncExtension;
 const hostUtil = __appsyncUtil;
+const hostAuthType = __appsyncAuthType;
 // Every value a log line carries is rendered as the JSON of what it is, so a line reads as
 // the document the call was handed rather than as text the runtime wrote.
 const rendered = function (value) {
@@ -2096,6 +2155,14 @@ export const util = published("util", {
     },
     autoId: function () {
         return hostAutoId();
+    },
+    // The authorization mode that admitted the request this run is serving, named as AppSync
+    // names the modes of a multi-auth API. A run no request admitted — an evaluation made
+    // outside a request, through the sandbox the control plane publishes — is given no mode
+    // and answers nothing at all.
+    authType: function () {
+        const named = hostAuthType();
+        return named === "" ? undefined : named;
     },
     log: {
         info: function () { hostLog("INFO", joined(arguments), tracedAt()); },

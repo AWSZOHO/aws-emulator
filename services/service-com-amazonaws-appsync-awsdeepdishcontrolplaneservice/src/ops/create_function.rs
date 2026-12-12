@@ -190,11 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `name` outside the form `ResourceName` declares is refused here rather than
         // at the boundary (`skip_validation` on `CreateFunctionInput`): the service
         // answers it with ONE sentence naming the resource whose name it is, which only
-        // the operation that names that resource can choose (see
-        // `crate::state::resource_name_refusal`).
-        if let Some(message) =
-            crate::state::resource_name_refusal(crate::state::FUNCTION_RESOURCE, &input.name)
-        {
+        // the operation that names that resource can choose. An EMPTY name supplies no
+        // name at all, which the service states as the member NOT SPECIFIED rather than as
+        // an invalid one — the split `crate::state::required_name_refusal` reads, shared
+        // with every other operation that names a resource it writes.
+        if let Some(message) = crate::state::required_name_refusal(
+            crate::state::FUNCTION_NAME_SUBJECT,
+            crate::state::FUNCTION_RESOURCE,
+            &input.name,
+        ) {
             return Err(CreateFunctionErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

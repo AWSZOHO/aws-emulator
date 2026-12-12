@@ -251,5 +251,92 @@ fn named_modes(directives: &[DirectiveUse]) -> Vec<&'static str> {
 const API_KEY_MODE: &str = "API_KEY";
 const LAMBDA_MODE: &str = "AWS_LAMBDA";
 
+/// How AppSync NAMES the authorization mode that admitted a call, for the resolver that asks
+/// which one did (`util.authType()`): "a String describing the multi-auth type being used by
+/// a request", one name per mode.
+///
+/// The catalog, keyed by the `AuthenticationType` the mode is configured as
+/// (`smithy_query(query="shape",shape="AuthenticationType")` — `API_KEY`, `AWS_IAM`,
+/// `AMAZON_COGNITO_USER_POOLS`, `OPENID_CONNECT`, `AWS_LAMBDA`), and worded as the AppSync
+/// resolver-utility reference words each one: the mode's own prose name followed by
+/// "Authorization". A value that is no mode of this service names nothing.
+#[must_use]
+pub fn authorization_name(mode: &str) -> Option<&'static str> {
+    MODE_NAMES
+        .iter()
+        .find(|(authentication_type, _)| *authentication_type == mode)
+        .map(|(_, named)| *named)
+}
+
+/// The same name for the mode a CALL resolved to, owned for the run that reads it: `None`
+/// where the call resolved to no mode of the API, which names nothing to answer.
+#[must_use]
+pub fn authorization_name_for(mode: Option<&str>) -> Option<String> {
+    mode.and_then(authorization_name)
+        .map(::std::string::ToString::to_string)
+}
+
+/// See [`authorization_name`].
+const MODE_NAMES: [(&str, &str); 5] = [
+    (API_KEY_MODE, "API Key Authorization"),
+    ("AWS_IAM", "IAM Authorization"),
+    ("AMAZON_COGNITO_USER_POOLS", "User Pool Authorization"),
+    (OIDC_MODE, "Open ID Connect Authorization"),
+    (LAMBDA_MODE, "Lambda Authorization"),
+];
+
 // The OpenID Connect mode, named by the module that decides a call of it.
 use super::open_id_connect::OPEN_ID_CONNECT_AUTH_TYPE as OIDC_MODE;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: every authorization mode this service configures has the name AppSync answers a
+    /// resolver asking which mode admitted the call with, and a value that is no mode of this
+    /// service names nothing.
+    ///
+    /// The rows are `AuthenticationType`'s whole declared value set
+    /// (`smithy_query(query="shape",shape="AuthenticationType")`), the two the recorded case
+    /// names among them, plus values that name no mode at all.
+    #[test]
+    fn every_configured_mode_carries_the_name_appsync_answers_it_by() {
+        for (case, mode, expected) in [
+            ("an API key call", "API_KEY", Some("API Key Authorization")),
+            ("a SigV4-signed call", "AWS_IAM", Some("IAM Authorization")),
+            (
+                "a user pool token",
+                "AMAZON_COGNITO_USER_POOLS",
+                Some("User Pool Authorization"),
+            ),
+            (
+                "an OpenID Connect token",
+                "OPENID_CONNECT",
+                Some("Open ID Connect Authorization"),
+            ),
+            (
+                "a call a Lambda authorizer admitted",
+                "AWS_LAMBDA",
+                Some("Lambda Authorization"),
+            ),
+            ("a value of no mode at all", "SOMETHING_ELSE", None),
+            ("the empty value", "", None),
+            ("a mode named in the wrong case", "api_key", None),
+        ] {
+            let named = authorization_name(mode);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected {expected:?} for {mode:?}, got {named:?}"
+            );
+        }
+
+        // Every mode the schema's own directives may name is a mode this catalog names, so no
+        // call this service admits is left without a name.
+        for (_, mode) in MODE_DIRECTIVES {
+            assert!(
+                authorization_name(mode).is_some(),
+                "case \"a mode a schema directive names\": expected a name for {mode:?}"
+            );
+        }
+    }
+}

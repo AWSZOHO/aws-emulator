@@ -304,19 +304,14 @@ pub fn call(path: &[String], args: &[Json]) -> Result<Answer, String> {
             }
         }
         // "Returns true if the specified pattern in the first argument matches the supplied
-        // data in the second argument." The pattern comes from the TEMPLATE (or from the
-        // request, through a reference), so it is compiled under an explicit program budget
-        // rather than the engine's own defaults.
-        ["matches"] => {
-            let compiled = ::regex::RegexBuilder::new(&text(0))
-                .size_limit(MAX_PATTERN_PROGRAM_BYTES)
-                .dfa_size_limit(MAX_PATTERN_DFA_BYTES)
-                .build();
-            match compiled {
-                Ok(expression) => value(Json::Bool(expression.is_match(&text(1)))),
-                Err(_) => Err(NOT_A_PATTERN.to_string()),
-            }
-        }
+        // data in the second argument": the WHOLE of it, and no verdict at all for a pattern
+        // that is no regular expression ([`whole_match`]).
+        ["matches"] => match whole_match(&text(0), &text(1)) {
+            Some(verdict) => value(Json::Bool(verdict)),
+            // The comparison was not applicable, which is not a fault of the call: the helper
+            // produces no value, so a resolver reading it reads nothing and carries on.
+            None => Ok(Answer::Nothing),
+        },
         // The DynamoDB marshalling helpers: each renders a value as the attribute value
         // DynamoDB holds it as, and each has a sibling that answers the same representation
         // serialized ([`dynamodb`]).
@@ -427,6 +422,34 @@ fn escaped(subject: &str) -> String {
         .map_or(quoted.clone(), ToString::to_string)
 }
 
+/// Whether `pattern` matches the WHOLE of `subject`, or `None` for a value that is no
+/// regular expression this reader compiles.
+///
+/// A pattern of this service's `util` library describes the WHOLE subject rather than some
+/// part of it: `util.matches` answers "true if the specified pattern … matches the supplied
+/// data", which is the subject end to end — so the expression is anchored at both ends before
+/// it is read, and a pattern that anchors itself keeps the same verdict. Flags the pattern
+/// states inline are its own and are honoured, because the anchoring wraps the expression in a
+/// group rather than editing it.
+///
+/// A pattern that does not COMPILE, or that asks for more room than this crate compiles a
+/// caller's expression in ([`MAX_PATTERN_PROGRAM_BYTES`]), yields `None`: there is no verdict
+/// to report, which each caller answers in its own terms.
+///
+/// Shared by every reader of a caller-supplied expression that has to match end to end —
+/// `$util.matches` above, and the `identityValidationExpression` an API's Lambda authorizer
+/// gates a token by ([`crate::service::graphql_api::authorizer`]) — so one crate reads one
+/// pattern one way.
+pub fn whole_match(pattern: &str, subject: &str) -> Option<bool> {
+    let anchored = format!("^(?:{pattern})$");
+    ::regex::RegexBuilder::new(&anchored)
+        .size_limit(MAX_PATTERN_PROGRAM_BYTES)
+        .dfa_size_limit(MAX_PATTERN_DFA_BYTES)
+        .build()
+        .ok()
+        .map(|expression| expression.is_match(subject))
+}
+
 /// How much room a pattern this crate compiles from CALLER TEXT may take: an explicit budget,
 /// because the expression comes from a template or from a stored configuration rather than
 /// from this crate — a pattern past it is refused like one that does not parse. Well under the
@@ -486,5 +509,112 @@ pub const UNAUTHORIZED: &str = "Unauthorized";
 const NOT_JSON: &str = "This value is not a JSON document.";
 const NOT_TEXT: &str = "This value does not decode to text.";
 const NOT_BASE64: &str = "This value is not base64.";
-const NOT_A_PATTERN: &str = "This value is not a regular expression.";
 const NO_SUCH_HELPER: &str = "No such helper: ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a pattern of the `util` library is judged against the WHOLE subject — a pattern
+    /// matching only part of it does not match — and a value that is no regular expression
+    /// yields NO verdict rather than a fault.
+    ///
+    /// The rows differ along what the rule generalises over: whether the pattern describes the
+    /// whole subject or only part of it, where that part sits (the start, the middle, the end),
+    /// whether the pattern anchors itself, the quantifiers and alternations it uses, the case
+    /// it is written in and the flags it states inline.
+    #[test]
+    fn a_pattern_is_judged_against_the_whole_subject() {
+        for (case, pattern, subject, verdict) in [
+            ("a pattern describing the whole subject", "a.c", "abc", true),
+            ("a pattern matching one character of it", "b", "abc", false),
+            ("a pattern matching the start of it", "ab", "abc", false),
+            ("a pattern matching the end of it", "bc", "abc", false),
+            ("a quantified class over the whole subject", "[0-9]+", "2048", true),
+            (
+                "the same class where the subject carries something else as well",
+                "[0-9]+",
+                "20x48",
+                false,
+            ),
+            ("a pattern in another case", "Ab", "ab", false),
+            ("the same pattern stating the case-insensitive flag", "(?i)Ab", "ab", true),
+            (
+                "an alternation whose first branch matches only part of the subject",
+                "a|ab",
+                "ab",
+                true,
+            ),
+            ("a pattern that anchors itself", "^a.c$", "abc", true),
+            ("an anchored pattern the subject does not satisfy", "^a.c$", "xabc", false),
+            ("an empty pattern over an empty subject", "", "", true),
+            ("an empty pattern over a subject that carries text", "", "abc", false),
+            ("a pattern over a subject spanning lines", "a.c", "a\nc", false),
+        ] {
+            let answered = whole_match(pattern, subject);
+            assert_eq!(
+                answered,
+                Some(verdict),
+                "case {case:?}: expected {verdict} for {pattern:?} over {subject:?}, got \
+                 {answered:?}"
+            );
+        }
+    }
+
+    /// RULE's other half: a pattern that is not a regular expression answers no verdict, and
+    /// the helper produces no value for it.
+    #[test]
+    fn a_pattern_that_is_no_expression_answers_no_verdict() {
+        for (case, pattern) in [
+            ("a class that is never closed", "a[c"),
+            ("a group that is never closed", "(ab"),
+            ("a quantifier with nothing to quantify", "*ab"),
+            ("a trailing escape", r"ab\"),
+        ] {
+            let answered = whole_match(pattern, "abc");
+            assert!(
+                answered.is_none(),
+                "case {case:?}: expected no verdict for {pattern:?}, got {answered:?}"
+            );
+            let helper = call(
+                &["matches".to_string()],
+                &[
+                    Json::String(pattern.to_string()),
+                    Json::String("abc".to_string()),
+                ],
+            );
+            assert!(
+                matches!(helper, Ok(Answer::Nothing)),
+                "case {case:?}: expected the helper to produce no value, got {helper:?}"
+            );
+        }
+    }
+
+    /// RULE: the helper answers the verdict as a boolean where the pattern compiles, through
+    /// the same reading, so the library a template calls and the one the APPSYNC_JS runtime
+    /// calls cannot disagree.
+    #[test]
+    fn the_helper_answers_the_whole_string_verdict() {
+        for (case, pattern, subject, verdict) in [
+            ("a whole-subject match", "a.c", "abc", true),
+            ("a part-of-subject match", "b", "abc", false),
+        ] {
+            let helper = call(
+                &["matches".to_string()],
+                &[
+                    Json::String(pattern.to_string()),
+                    Json::String(subject.to_string()),
+                ],
+            );
+            let answered = match &helper {
+                Ok(Answer::Value(Json::Bool(answered))) => Some(*answered),
+                _ => None,
+            };
+            assert_eq!(
+                answered,
+                Some(verdict),
+                "case {case:?}: expected {verdict}, got {helper:?}"
+            );
+        }
+    }
+}

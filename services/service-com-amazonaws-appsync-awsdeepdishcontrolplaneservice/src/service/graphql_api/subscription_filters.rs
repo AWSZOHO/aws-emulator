@@ -180,6 +180,7 @@ pub async fn subscribe_time(
     root_type: &str,
     field: &str,
     arguments: &JsonMap<String, Json>,
+    auth_mode: Option<&str>,
 ) -> Result<Installed, Refused> {
     let code = {
         let store = context.state.lock();
@@ -201,8 +202,13 @@ pub async fn subscribe_time(
         context_document,
         Vec::new(),
         // A half SERVING a subscription answers this plane rather than a modelled output
-        // member, so it is held to what a definition of this service may hold.
-        appsync_js::MAX_FIELD_ANSWER_BYTES,
+        // member, so it is held to what a definition of this service may hold, and it is told
+        // the mode this `start` was admitted under — which it reads as `util.authType()`
+        // ([`super::field_auth::authorization_name_for`]).
+        appsync_js::Told::admitted(
+            appsync_js::MAX_FIELD_ANSWER_BYTES,
+            super::field_auth::authorization_name_for(auth_mode),
+        ),
     )
     .await;
     match evaluation.outcome {
