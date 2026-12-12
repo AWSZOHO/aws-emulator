@@ -1027,18 +1027,18 @@ async fn an_id_naming_no_component_is_reported_as_missing() {
         "a refused lookup must not touch the store"
     );
 
-    // A delete removes the record: the answer carries no members, and every later read of
-    // that id reports it missing.
+    // A delete removes the record: the answer names the id it removed, and every later read
+    // of that id reports it missing.
     let deleted = delete(&router, &id).await;
     assert_eq!(
         deleted.status, 200,
-        "DeleteComponent must answer an empty 2xx, got {} with {:?}",
+        "DeleteComponent must answer 200, got {} with {:?}",
         deleted.status, deleted.body
     );
     assert_eq!(
         deleted.body,
-        Value::Null,
-        "DeleteComponentResponse has no members, got {:?}",
+        json!({"id": id}),
+        "DeleteComponent answers the id it removed, got {:?}",
         deleted.body
     );
     assert_eq!(

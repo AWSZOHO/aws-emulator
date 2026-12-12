@@ -76,22 +76,20 @@ use super::types::*;
 // `PutMetadataFlagError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplifyuibuilder.json");
 
+/// `PutMetadataFlag` declares no output member, so there is nothing to serialize: its
+/// answer is the status alone ([`PutMetadataFlag::SUCCESS_STATUS`] below, which is where
+/// the framework reads every success status from — an output shape carries none).
 #[derive(Debug, Clone, Default)]
 pub struct PutMetadataFlagOutput;
 
 impl PutMetadataFlagOutput {
-    // `with_http` carries this operation's modelled response status. Remove it and
-    // the status falls back to the protocol default, so a modelled 204 answers 200.
+    /// The empty output shape the model gives this operation: `smithy.api#Unit`, the one
+    /// shape the renderers answer with no body at all.
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static("smithy.api#Unit", "smithy.api", "Unit"),
         ::aws_smithy_schema::ShapeType::Structure,
         &[],
-    )
-    .with_http(::aws_smithy_schema::traits::HttpTrait::new(
-        "PUT",
-        "/app/{appId}/environment/{environmentName}/metadata/features/{featureName}",
-        None,
-    ));
+    );
 }
 
 pub static PUT_METADATA_FLAG_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema = &PutMetadataFlagOutput::SCHEMA;
@@ -176,7 +174,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "PutMetadataFlag";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_METADATA_FLAG_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = PUT_METADATA_FLAG_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // The output declares no member, so a success has no document to carry: it is answered
+    // No Content rather than with the protocol default that promises a body (see
+    // [`crate::state::NO_CONTENT_SUCCESS_STATUS`]). How such an answer is FRAMED is
+    // `crate::service`'s, at the one place every response of this service passes through.
+    const SUCCESS_STATUS: u16 = crate::state::NO_CONTENT_SUCCESS_STATUS;
 
     async fn handle(
         &self,
@@ -238,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store.set_metadata_flag(key, input.feature_name, input.body.new_value);
-        // `PutMetadataFlag`'s response shape is `Unit`: the answer is the status
+        // `PutMetadataFlag`'s response declares no member: the answer is the status
         // alone, and the stored value is read back through `GetMetadata`.
         Ok(PutMetadataFlagOutput)
     }

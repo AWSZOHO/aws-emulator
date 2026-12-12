@@ -129,6 +129,23 @@ use crate::ops::types::{
     ThemeValue, ThemeValues,
 };
 
+/// The status a success of this service answers when it carries NOTHING for the
+/// caller to read: `TagResource`, `UntagResource` and `PutMetadataFlag`, whose
+/// outputs declare no member at all
+/// (`smithy_query(query="operation", operation="TagResource,UntagResource,PutMetadataFlag")`
+/// reports an empty output and `http.code: 200, codeDefaulted: true` for each, so
+/// 200 is the protocol's default rather than a modelled fact).
+///
+/// Such an answer has no document, so it is answered No Content: an operation
+/// states it on `Operation::SUCCESS_STATUS`, which is where the framework reads
+/// every success status from. How the answer is FRAMED — no body bytes, whatever
+/// a members-less output structure renders as — is `crate::service`'s, at the one
+/// place every response of this service passes through.
+///
+/// The deletes are NOT in this class: each of them answers a representation of
+/// the record it removed (`crate::ops::types::deleted_record_answers`).
+pub const NO_CONTENT_SUCCESS_STATUS: u16 = ::service_common::no_content_responses::NO_CONTENT_STATUS;
+
 /// The largest page an entity list serves, and the page size it uses when the
 /// request names no `maxResults`: that member targets `ListEntityLimit`, which
 /// the model constrains `@range(min: 1, max: 100)`, on every operation that

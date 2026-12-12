@@ -447,8 +447,9 @@ async fn a_tag_write_merges_and_a_removal_removes_exactly_the_named_keys() {
             let case = format!("{case} on a {collection} resource");
             let reply = tag(&router, &resource_arn, &written).await;
             assert_eq!(
-                reply.status, 200,
-                "case {case:?}: TagResource must answer HTTP 200, got {} with {:?}",
+                reply.status, 204,
+                "case {case:?}: TagResource carries nothing to read, so it must answer HTTP \
+                 204, got {} with {:?}",
                 reply.status, reply.body
             );
             for (key, value) in written.as_object().expect("the written tags are an object") {
@@ -483,9 +484,9 @@ async fn a_tag_write_merges_and_a_removal_removes_exactly_the_named_keys() {
             for round in 1..=2 {
                 let reply = untag(&router, &resource_arn, &keys).await;
                 assert_eq!(
-                    reply.status, 200,
-                    "case {case:?} (round {round}): UntagResource must answer HTTP 200, got {} \
-                     with {:?}",
+                    reply.status, 204,
+                    "case {case:?} (round {round}): UntagResource carries nothing to read, so \
+                     it must answer HTTP 204, got {} with {:?}",
                     reply.status, reply.body
                 );
                 assert_tags(
@@ -824,8 +825,8 @@ async fn the_partition_region_and_account_elements_do_not_decide_the_resource() 
         // all of them name the one record.
         let written = tag(&router, &spellings[0].1, &json!({"team": "ui"})).await;
         assert_eq!(
-            written.status, 200,
-            "the write through another partition must succeed, got {} with {:?}",
+            written.status, 204,
+            "the write through another partition must succeed with HTTP 204, got {} with {:?}",
             written.status, written.body
         );
         assert_tags(

@@ -381,8 +381,9 @@ async fn the_tagging_surface_reaches_a_resource_of_every_kind_the_table_names() 
         let written = json!({"env": "test", "owner": "studio"});
         let tagged = tag(&router, &resource_arn, &written).await;
         assert_eq!(
-            tagged.status, 200,
-            "case {collection:?}: TagResource must answer HTTP 200, got {} with {:?}",
+            tagged.status, 204,
+            "case {collection:?}: TagResource carries nothing to read, so it must answer HTTP \
+             204, got {} with {:?}",
             tagged.status, tagged.body
         );
 
@@ -415,8 +416,9 @@ async fn the_tagging_surface_reaches_a_resource_of_every_kind_the_table_names() 
 
         let untagged = untag(&router, &resource_arn, &["env", "owner"]).await;
         assert_eq!(
-            untagged.status, 200,
-            "case {collection:?}: UntagResource must answer HTTP 200, got {} with {:?}",
+            untagged.status, 204,
+            "case {collection:?}: UntagResource carries nothing to read, so it must answer HTTP \
+             204, got {} with {:?}",
             untagged.status, untagged.body
         );
         let emptied = list_tags(&router, &resource_arn).await;

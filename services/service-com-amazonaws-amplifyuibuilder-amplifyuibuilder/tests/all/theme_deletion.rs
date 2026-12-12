@@ -227,13 +227,14 @@ async fn delete_theme_removes_the_theme_it_names() {
             "case {case:?}: expected HTTP 200 from DeleteTheme, got {} with {:?}",
             deleted.status, deleted.body
         );
-        // `DeleteThemeResponse` is `Unit` (`smithy_query(query="operation",
-        // operation="DeleteTheme")` reports the output shape `Unit`): the answer is the
-        // status alone, with no body.
+        // The model gives `DeleteTheme` the empty output `Unit`
+        // (`smithy_query(query="operation", operation="DeleteTheme")` reports the output
+        // shape `Unit` with a defaulted code), so what the answer carries is recorded
+        // behaviour: the id of the theme the call removed.
         assert_eq!(
             deleted.body,
-            Value::Null,
-            "case {case:?}: DeleteTheme answers Unit, so it must carry no body, got {:?}",
+            json!({"id": &id}),
+            "case {case:?}: DeleteTheme answers the id it removed, got {:?}",
             deleted.body
         );
 

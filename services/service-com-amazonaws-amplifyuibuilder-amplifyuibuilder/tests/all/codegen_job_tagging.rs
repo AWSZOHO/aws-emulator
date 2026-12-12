@@ -79,8 +79,8 @@ const NOT_FOUND_MESSAGE: &str = "The item specified was not found";
 const TAG_KEY_MAX_LENGTH: usize = 128;
 const TAG_VALUE_MAX_LENGTH: usize = 256;
 
-/// A wait longer than the span the emulator takes to make a started job's terminal status
-/// due, so a job read after it reports a status that then never moves again.
+/// How far into the past a case carries the instant a job owes its transition from, so the
+/// next call that reaches the record finds that transition already due.
 const PAST_THE_DUE_INSTANT: Duration = Duration::from_millis(800);
 
 /// A one-entry tag set, for a case whose key is computed rather than written out.
@@ -386,8 +386,9 @@ async fn a_tag_write_on_a_codegen_job_merges_and_a_removal_removes_the_named_key
     for (case, written) in writes {
         let reply = tag(&router, &resource_arn, &written).await;
         assert_eq!(
-            reply.status, 200,
-            "case {case:?}: TagResource must answer HTTP 200, got {} with {:?}",
+            reply.status, 204,
+            "case {case:?}: TagResource carries nothing to read, so it must answer HTTP 204, \
+             got {} with {:?}",
             reply.status, reply.body
         );
         for (key, value) in written.as_object().expect("the written tags are an object") {
@@ -421,9 +422,9 @@ async fn a_tag_write_on_a_codegen_job_merges_and_a_removal_removes_the_named_key
         for round in 1..=2 {
             let reply = untag(&router, &resource_arn, &keys).await;
             assert_eq!(
-                reply.status, 200,
-                "case {case:?} (round {round}): UntagResource must answer HTTP 200, got {} with \
-                 {:?}",
+                reply.status, 204,
+                "case {case:?} (round {round}): UntagResource carries nothing to read, so it \
+                 must answer HTTP 204, got {} with {:?}",
                 reply.status, reply.body
             );
             assert_tags(
@@ -447,9 +448,16 @@ async fn a_tag_write_on_a_codegen_job_merges_and_a_removal_removes_the_named_key
 /// frozen and a difference can only come from the tag write.
 #[tokio::test]
 async fn tagging_a_codegen_job_changes_nothing_but_its_tag_set() {
-    let router = emulator();
+    let probed = probed_emulator();
+    let case_name = "the tagged job";
 
-    let started = start_job(&router, APP_ID, ENVIRONMENT, Some(&json!({"team": "ui"}))).await;
+    let started = start_job(
+        &probed.router,
+        APP_ID,
+        ENVIRONMENT,
+        Some(&json!({"team": "ui"})),
+    )
+    .await;
     assert_eq!(
         started.status, 200,
         "the start must succeed, got {} with {:?}",
@@ -458,12 +466,22 @@ async fn tagging_a_codegen_job_changes_nothing_but_its_tag_set() {
     let id = started.id();
     let resource_arn = arn(CODEGEN_JOBS, APP_ID, ENVIRONMENT, &id);
 
-    tokio::time::sleep(PAST_THE_DUE_INSTANT).await;
-    let settled = get_job(&router, APP_ID, ENVIRONMENT, &id).await;
+    // The clock is DRIVEN rather than waited for: the instant the job owes its terminal
+    // status from is carried into the past in the store, so the read below materialises
+    // the transition and the job then carries the status it never leaves. Nothing here
+    // depends on how fast the host runs.
+    make_the_transition_due(&probed, case_name, &id);
+    let settled = get_job(&probed.router, APP_ID, ENVIRONMENT, &id).await;
     assert_eq!(
         settled.status, 200,
         "the settled job must read back, got {} with {:?}",
         settled.status, settled.body
+    );
+    let settled_status = settled.body["status"].as_str().unwrap_or_default();
+    assert!(
+        CODEGEN_JOB_TERMINAL_STATUSES.contains(&settled_status),
+        "the read must leave the job in one of {CODEGEN_JOB_TERMINAL_STATUSES:?}, got \
+         {settled_status:?}"
     );
 
     // Each row writes the tag set and then checks the rest of the record against the
@@ -473,13 +491,14 @@ async fn tagging_a_codegen_job_changes_nothing_but_its_tag_set() {
         ("a second tag write", json!({"env": "prod", "tier": "free"})),
     ];
     for (case, written) in changes {
-        let reply = tag(&router, &resource_arn, &written).await;
+        let reply = tag(&probed.router, &resource_arn, &written).await;
         assert_eq!(
-            reply.status, 200,
-            "case {case:?}: TagResource must answer HTTP 200, got {} with {:?}",
+            reply.status, 204,
+            "case {case:?}: TagResource carries nothing to read, so it must answer HTTP 204, \
+             got {} with {:?}",
             reply.status, reply.body
         );
-        let read = get_job(&router, APP_ID, ENVIRONMENT, &id).await;
+        let read = get_job(&probed.router, APP_ID, ENVIRONMENT, &id).await;
         assert_eq!(
             read.status, 200,
             "case {case:?}: the job must read back, got {} with {:?}",
@@ -493,13 +512,13 @@ async fn tagging_a_codegen_job_changes_nothing_but_its_tag_set() {
         );
     }
 
-    let removed = untag(&router, &resource_arn, &["env".to_string()]).await;
+    let removed = untag(&probed.router, &resource_arn, &["env".to_string()]).await;
     assert_eq!(
-        removed.status, 200,
-        "UntagResource must answer HTTP 200, got {} with {:?}",
+        removed.status, 204,
+        "UntagResource carries nothing to read, so it must answer HTTP 204, got {} with {:?}",
         removed.status, removed.body
     );
-    let read = get_job(&router, APP_ID, ENVIRONMENT, &id).await;
+    let read = get_job(&probed.router, APP_ID, ENVIRONMENT, &id).await;
     assert_eq!(
         read.without_tags(),
         settled.without_tags(),
@@ -508,7 +527,7 @@ async fn tagging_a_codegen_job_changes_nothing_but_its_tag_set() {
     );
     assert_tags(
         "after a removal",
-        &router,
+        &probed.router,
         &id,
         &json!({"team": "ui", "tier": "free"}),
     )
@@ -720,6 +739,23 @@ impl StoredJob {
     }
 }
 
+/// Carry into the past the instant the clock owes this job its terminal status from, in the
+/// store, so the next call that reaches the record materialises that transition. The clock
+/// is DRIVEN here rather than waited for, which is what keeps a case about what a call
+/// materialises independent of how fast the host runs.
+fn make_the_transition_due(probed: &Probed, case: &str, id: &str) {
+    let state =
+        service_state(&*probed.engine).expect("the in-memory engine carries this service's store");
+    let mut store = state.lock();
+    let job = store
+        .codegen_job_mut(APP_ID, ENVIRONMENT, id)
+        .unwrap_or_else(|| panic!("case {case:?}: the store holds codegen job {id}"));
+    let (_, next) = job.next_status_due.unwrap_or_else(|| {
+        panic!("case {case:?}: a started job owes a transition, got {:?}", job.status)
+    });
+    job.next_status_due = Some((SystemTime::now() - PAST_THE_DUE_INSTANT, next));
+}
+
 /// The job's record as the store holds it. Reading it here settles nothing, which is what
 /// lets a case tell what the call under test materialised from what it did not.
 fn stored_job(probed: &Probed, case: &str, environment: &str, id: &str) -> StoredJob {
@@ -786,6 +822,16 @@ impl Tagging {
             Tagging::Untag => "UntagResource",
         }
     }
+
+    /// The status this operation answers a success with: the reader reports a tag set, so
+    /// it carries a representation (HTTP 200); the two writes carry nothing for the caller
+    /// to read, so they are No Content (HTTP 204).
+    fn success_status(self) -> u16 {
+        match self {
+            Tagging::List => 200,
+            Tagging::Tag | Tagging::Untag => 204,
+        }
+    }
 }
 
 async fn issue(router: &MultiServiceRouter, operation: Tagging, resource_arn: &str) -> Answer {
@@ -821,10 +867,11 @@ impl Target {
     }
 
     /// The status the call under test answers: a refused ARN is absent (HTTP 404), the
-    /// same class every other tagging refusal of an unknown id answers.
-    fn expected_status(self) -> u16 {
+    /// same class every other tagging refusal of an unknown id answers, and an ARN that
+    /// resolves answers whatever that tagging operation answers on success.
+    fn expected_status(self, operation: Tagging) -> u16 {
         match self {
-            Target::TheJob | Target::AnotherKind => 200,
+            Target::TheJob | Target::AnotherKind => operation.success_status(),
             Target::NoJob => 404,
         }
     }
@@ -934,9 +981,9 @@ async fn a_tagging_call_materialises_the_transition_the_clock_already_owed_a_cod
             let answer = issue(&probed.router, operation, &resource_arn).await;
             assert_eq!(
                 answer.status,
-                target.expected_status(),
+                target.expected_status(operation),
                 "case {case:?}: expected HTTP {}, got {} with {:?}",
-                target.expected_status(),
+                target.expected_status(operation),
                 answer.status,
                 answer.body
             );
@@ -1025,9 +1072,12 @@ async fn a_tagging_call_moves_no_codegen_job_whose_transition_is_not_due_yet() {
         )
         .await;
         assert_eq!(
-            answer.status, 200,
-            "case {case:?}: expected HTTP 200, got {} with {:?}",
-            answer.status, answer.body
+            answer.status,
+            operation.success_status(),
+            "case {case:?}: expected HTTP {}, got {} with {:?}",
+            operation.success_status(),
+            answer.status,
+            answer.body
         );
 
         let after = stored_job(&probed, &case, ENVIRONMENT, &id);

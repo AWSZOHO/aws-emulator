@@ -11,8 +11,8 @@
 //!
 //! 1. `DeleteForm` removes the ONE record (appId, environmentName, id) addresses and
 //!    nothing else: the deleted form stops being readable, every other form of that app
-//!    environment and of every other one still reads back unchanged, and the answer is an
-//!    empty 200 (`DeleteFormResponse` targets `Unit`, so the status is the whole answer).
+//!    environment and of every other one still reads back unchanged, and the answer is a
+//!    200 naming the id it removed.
 //! 2. A delete that resolves no form in the addressed app environment is refused and
 //!    changes nothing: an id that names no form anywhere answers the modelled
 //!    `ResourceNotFoundException` (404) with the DELETE path's own message, and an id a
@@ -404,8 +404,8 @@ async fn deleting_a_form_removes_that_record_and_leaves_every_other_form() {
         );
         assert_eq!(
             deleted.body,
-            Value::Null,
-            "case {case:?}: DeleteForm answers Unit, so the body must be empty, got {:?}",
+            json!({"id": &victim_id}),
+            "case {case:?}: DeleteForm answers the id it removed, got {:?}",
             deleted.body
         );
 

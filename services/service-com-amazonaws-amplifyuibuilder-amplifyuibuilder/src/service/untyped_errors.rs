@@ -221,9 +221,10 @@ impl ErasedOperation for UntypedErrorOperation {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            // The front door is applied LAST, after the discriminator strip: its `ETag` is
-            // a function of the bytes the client receives, so it has to be computed over
-            // the final body rather than over one a later step rewrites.
+            // The front door is applied LAST, after the discriminator strip and the
+            // no-content framing: its `ETag` is a function of the bytes the client
+            // receives, so it has to be computed over the final body rather than over one
+            // a later step rewrites.
             let answered = match modeled_operation(&self.behind, svc, req) {
                 Some(op) => untyped(op.run(svc, req, ctx).await),
                 // Unreachable through `Service::override_operation`, which claims a
@@ -231,6 +232,13 @@ impl ErasedOperation for UntypedErrorOperation {
                 // framework answers an unroutable request rather than guessed at.
                 None => svc.definition().routing_error_response(req),
             };
+            // An answer at the no-content status carries no body, whatever its renderer
+            // wrote for it: the operations of this service whose output declares no member
+            // answer that status (`crate::state::NO_CONTENT_SUCCESS_STATUS`), and a
+            // members-less output STRUCTURE renders as the empty JSON object — content on
+            // a response that declares it has none. Every other answer passes through
+            // untouched.
+            let answered = ::service_common::no_content_responses::without_content(answered);
             crate::service::front_door::served(answered)
         })
     }

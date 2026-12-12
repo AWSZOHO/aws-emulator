@@ -182,9 +182,9 @@ async fn a_written_feature_is_read_back_through_get_metadata() {
         for value in values {
             let written = put_flag(&router, APP_ID, ENVIRONMENT, feature, value).await;
             assert_eq!(
-                written.status, 200,
-                "case {feature:?}={value:?}: PutMetadataFlag must answer HTTP 200, got {} with \
-                 {:?}",
+                written.status, 204,
+                "case {feature:?}={value:?}: PutMetadataFlag carries nothing to read, so it \
+                 must answer HTTP 204, got {} with {:?}",
                 written.status, written.body
             );
             expected.insert(feature, value.to_string());
@@ -302,9 +302,9 @@ async fn the_metadata_store_is_bounded_by_its_quota() {
     for index in 0..METADATA_ENVIRONMENT_QUOTA {
         let answer = put_flag(&router, &format!("app{index}"), ENVIRONMENT, feature, "true").await;
         assert_eq!(
-            answer.status, 200,
-            "case app environment {index}: a write within the bound must succeed, got {} with \
-             {:?}",
+            answer.status, 204,
+            "case app environment {index}: a write within the bound must succeed with HTTP 204, \
+             got {} with {:?}",
             answer.status, answer.body
         );
     }
@@ -340,9 +340,9 @@ async fn the_metadata_store_is_bounded_by_its_quota() {
     for held in METADATA_FEATURES {
         let answer = put_flag(&router, "app0", ENVIRONMENT, held, "false").await;
         assert_eq!(
-            answer.status, 200,
-            "case {held:?}: a write to an app environment already held must succeed, got {} \
-             with {:?}",
+            answer.status, 204,
+            "case {held:?}: a write to an app environment already held must succeed with HTTP \
+             204, got {} with {:?}",
             answer.status, answer.body
         );
         assert_eq!(
@@ -384,8 +384,8 @@ async fn one_answer_mixes_written_values_with_the_starting_value() {
             let value = values[index % values.len()];
             let written = put_flag(&router, &app_id, ENVIRONMENT, feature, value).await;
             assert_eq!(
-                written.status, 200,
-                "case {case:?}: writing {feature:?}={value:?} must answer HTTP 200, got {} with \
+                written.status, 204,
+                "case {case:?}: writing {feature:?}={value:?} must answer HTTP 204, got {} with \
                  {:?}",
                 written.status, written.body
             );

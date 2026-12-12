@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTheme
-//! Removes the stored theme the request names and answers an empty 2xx. An id it cannot
+//! Removes the stored theme the request names and answers the id it removed. An id it cannot
 //! resolve is refused the way its class calls for: the modelled
 //! `InvalidParameterException` (HTTP 400) for an id another app environment owns, and the
 //! modelled `ResourceNotFoundException` (HTTP 404), carrying the delete path's own
@@ -74,29 +74,13 @@ use super::types::*;
 // `DeleteThemeError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplifyuibuilder.json");
 
-#[derive(Debug, Clone, Default)]
-pub struct DeleteThemeOutput;
-
-impl DeleteThemeOutput {
-    // `with_http` carries this operation's modelled response status. Remove it and
-    // the status falls back to the protocol default, so a modelled 204 answers 200.
-    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
-        ::aws_smithy_schema::ShapeId::from_static("smithy.api#Unit", "smithy.api", "Unit"),
-        ::aws_smithy_schema::ShapeType::Structure,
-        &[],
-    )
-    .with_http(::aws_smithy_schema::traits::HttpTrait::new(
-        "DELETE",
-        "/app/{appId}/environment/{environmentName}/themes/{id}",
-        None,
-    ));
-}
-
-pub static DELETE_THEME_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema = &DeleteThemeOutput::SCHEMA;
-
-impl ::aws_smithy_schema::serde::SerializableStruct for DeleteThemeOutput {
-    fn serialize_members(&self, _s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer) -> Result<(), ::aws_smithy_schema::serde::SerdeError> { Ok(()) }
-}
+/// What a successful `DeleteTheme` answers: the id of the theme it removed, the shape
+/// every delete of this service answers (see [`super::types::deleted_record_answers`]).
+/// The model declares this operation's output `smithy.api#Unit` and leaves its success
+/// code defaulted, so neither the body nor the status comes from the model; the status this
+/// operation answers is [`DeleteTheme::SUCCESS_STATUS`] below, which is where the framework
+/// reads it from for every operation.
+pub type DeleteThemeOutput = DeletedRecord;
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -154,7 +138,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "DeleteTheme";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_THEME_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = DELETE_THEME_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETED_RECORD_SCHEMA;
+    // A delete that removed the theme answers a representation of what it removed, so this
+    // is the status of an answer that HAS content, not the no-content status the
+    // member-less writes of this service answer (`crate::state::NO_CONTENT_SUCCESS_STATUS`).
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -173,10 +160,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        if store
-            .remove_theme(&input.app_id, &input.environment_name, &input.id)
-            .is_none()
-        {
+        let Some(removed) = store.remove_theme(&input.app_id, &input.environment_name, &input.id)
+        else {
             // The same two failures the component and form deletes tell apart: a
             // theme is addressed by (appId, environmentName, id), so an id a
             // DIFFERENT app environment owns is a wrong-scope request (the modelled
@@ -197,9 +182,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::item_to_delete_not_found,
                 )
                 .into());
-        }
+        };
 
-        // `DeleteThemeResponse` is `Unit`: the answer is the status alone.
-        Ok(DeleteThemeOutput)
+        // The answer names the record this call removed, read off that record rather than
+        // echoed from the path.
+        Ok(DeleteThemeOutput { id: removed.id })
     }
 }

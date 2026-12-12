@@ -420,8 +420,8 @@ async fn a_removal_that_empties_a_tag_set_leaves_the_empty_map() {
 
         let written = tag(&router, kind, &id, &json!({"env": "test", "team": "ui"})).await;
         assert_eq!(
-            written.status, 200,
-            "the {} write must succeed, got {} with {:?}",
+            written.status, 204,
+            "the {} write carries nothing to read, so it must answer HTTP 204, got {} with {:?}",
             kind.collection, written.status, written.body
         );
         assert_every_reader_reports(
@@ -442,8 +442,9 @@ async fn a_removal_that_empties_a_tag_set_leaves_the_empty_map() {
             let case = format!("{case} of a {} record", kind.collection);
             let removed = untag(&router, kind, &id, &keys).await;
             assert_eq!(
-                removed.status, 200,
-                "case {case:?}: UntagResource must answer HTTP 200, got {} with {:?}",
+                removed.status, 204,
+                "case {case:?}: UntagResource carries nothing to read, so it must answer HTTP \
+                 204, got {} with {:?}",
                 removed.status, removed.body
             );
             assert_every_reader_reports(&case, &router, kind, &id, &expected).await;

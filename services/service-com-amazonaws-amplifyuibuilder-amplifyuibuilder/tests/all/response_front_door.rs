@@ -11,11 +11,11 @@
 //! with rather than from any operation's model (no operation of this service binds an
 //! `@httpHeader` output member:
 //! `smithy_query(query="operation", operation="GetComponent,GetTheme,UpdateTheme")`).
-//! A response with no representation (an operation whose output is `Unit`) has no entity
-//! to tag, so it carries no validator.
+//! A response with no representation (one whose output declares no member, answered No
+//! Content) has no entity to tag, so it carries no validator.
 //!
 //! The rows below span the kinds of response the framework renders — an `@httpPayload`
-//! structure on a read and on a write, a document output, an empty (`Unit`) output, a
+//! structure on a read and on a write, a document output, a members-less output, a
 //! modelled refusal, a refusal the framework makes before any handler runs, a required
 //! list output and a request that names no operation at all — because the rule is a
 //! property of this service's response path, not of one operation. Every case goes
@@ -322,20 +322,20 @@ async fn every_response_carries_the_front_doors_media_type_and_validator() {
             carries_a_representation: true,
         },
         Case {
-            about: "PutMetadataFlag: a Unit output on a write",
+            about: "PutMetadataFlag: a members-less output on a write",
             method: "PUT",
             uri: format!("/app/{APP_ID}/environment/{ENVIRONMENT}/metadata/features/isRelationshipSupported"),
             body: Some(json!({"newValue": "true"})),
-            status: 200,
+            status: 204,
             carries_a_representation: false,
         },
         Case {
-            about: "DeleteComponent: a Unit output",
+            about: "DeleteComponent: the id the delete removed",
             method: "DELETE",
             uri: format!("{}/{doomed}", components_uri()),
             body: None,
             status: 200,
-            carries_a_representation: false,
+            carries_a_representation: true,
         },
         Case {
             about: "GetComponent: the modelled 404 refusal",

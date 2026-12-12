@@ -98,13 +98,18 @@ struct Created {
     name_prefix: &'static str,
 }
 
-/// One bound: the operation whose request reaches it, the status the rule predicts for the
-/// refusal, how many records the store holds once it is at the bound, and — for a create —
-/// how its records are named and read back. The statuses that operation's model declares are
-/// read off the model by `declared_statuses(site.operation)`.
+/// One bound: the operation whose request reaches it, the status it answers a SERVED
+/// request with, the status the rule predicts for the refusal, how many records the store
+/// holds once it is at the bound, and — for a create — how its records are named and read
+/// back. The statuses that operation's model declares are read off the model by
+/// `declared_statuses(site.operation)`.
 struct Site {
     operation: &'static str,
     store: Bounded,
+    /// The status a request this operation SERVES answers with: an operation whose output
+    /// declares no member carries nothing for the caller to read, so it answers No Content
+    /// (HTTP 204); every other one answers its representation at HTTP 200.
+    success: u16,
     refusal: u16,
     bound: usize,
     creates: Option<Created>,
@@ -132,6 +137,7 @@ const SITES: [Site; 7] = [
     Site {
         operation: "PutMetadataFlag",
         store: Bounded::Metadata,
+        success: 204,
         refusal: 400,
         bound: METADATA_ENVIRONMENT_QUOTA,
         creates: None,
@@ -139,6 +145,7 @@ const SITES: [Site; 7] = [
     Site {
         operation: "RefreshToken",
         store: Bounded::TokenRefresh,
+        success: 200,
         refusal: 400,
         bound: PROVIDER_TOKEN_SESSION_QUOTA,
         creates: None,
@@ -146,6 +153,7 @@ const SITES: [Site; 7] = [
     Site {
         operation: "ExchangeCodeForToken",
         store: Bounded::TokenExchange,
+        success: 200,
         refusal: 400,
         bound: PROVIDER_TOKEN_SESSION_QUOTA,
         creates: None,
@@ -153,6 +161,7 @@ const SITES: [Site; 7] = [
     Site {
         operation: "StartCodegenJob",
         store: Bounded::CodegenJob,
+        success: 200,
         refusal: 429,
         bound: CODEGEN_JOB_QUOTA,
         creates: None,
@@ -160,6 +169,7 @@ const SITES: [Site; 7] = [
     Site {
         operation: "CreateComponent",
         store: Bounded::Component,
+        success: 200,
         refusal: 402,
         bound: COMPONENT_QUOTA,
         creates: Some(Created {
@@ -170,6 +180,7 @@ const SITES: [Site; 7] = [
     Site {
         operation: "CreateForm",
         store: Bounded::Form,
+        success: 200,
         refusal: 402,
         bound: FORM_QUOTA,
         creates: Some(Created {
@@ -180,6 +191,7 @@ const SITES: [Site; 7] = [
     Site {
         operation: "CreateTheme",
         store: Bounded::Theme,
+        success: 200,
         refusal: 402,
         bound: THEME_QUOTA,
         creates: Some(Created {
@@ -486,9 +498,10 @@ async fn fill_to_bound(router: &MultiServiceRouter, site: &Site) -> Answer {
             }
         };
         assert_eq!(
-            answer.status, 200,
-            "case {:?} record {index}: a request within the bound must succeed, got {} with {:?}",
-            site.operation, answer.status, answer.body
+            answer.status, site.success,
+            "case {:?} record {index}: a request within the bound must succeed with HTTP {}, got \
+             {} with {:?}",
+            site.operation, site.success, answer.status, answer.body
         );
         last = Some(answer);
     }
@@ -646,9 +659,10 @@ async fn an_emulator_store_bound_is_refused_with_a_status_the_operation_declares
         let router = emulator();
         let admitted = fill_to_bound(&router, site).await;
         assert_eq!(
-            admitted.status, 200,
-            "case {:?}: the last request within the bound must be served, got {} with {:?}",
-            site.operation, admitted.status, admitted.body
+            admitted.status, site.success,
+            "case {:?}: the last request within the bound must be served with HTTP {}, got {} \
+             with {:?}",
+            site.operation, site.success, admitted.status, admitted.body
         );
 
         let past = requests_past_bound(&router, site).await;
@@ -702,10 +716,10 @@ async fn an_emulator_store_bound_is_refused_with_a_status_the_operation_declares
         if let Some((case, answer)) = still_admitted_at_bound(&router, site).await {
             let case = format!("{} at its bound: {case}", site.operation);
             assert_eq!(
-                answer.status, 200,
-                "case {case:?}: a request that grows the store by nothing must still be served, \
-                 got {} with {:?}",
-                answer.status, answer.body
+                answer.status, site.success,
+                "case {case:?}: a request that grows the store by nothing must still be served \
+                 with HTTP {}, got {} with {:?}",
+                site.success, answer.status, answer.body
             );
         }
     }

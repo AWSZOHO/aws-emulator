@@ -20,6 +20,8 @@ pub mod create_theme_types;
 pub mod delete_component_types;
 pub mod delete_form_types;
 pub mod delete_theme_types;
+// Hand-written, not generated: the answer the three deletes share (see the module docs).
+pub mod deleted_record_answers;
 pub mod exchange_code_for_token_types;
 pub mod export_components_types;
 pub mod export_forms_types;
@@ -56,6 +58,8 @@ pub use delete_component_types::*;
 pub use delete_form_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_theme_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use deleted_record_answers::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use exchange_code_for_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
