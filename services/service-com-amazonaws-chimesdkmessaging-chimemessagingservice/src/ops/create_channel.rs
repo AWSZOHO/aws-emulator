@@ -9,6 +9,13 @@
 //! first call minted, and presenting it with a request asking for a DIFFERENT channel is
 //! the modelled conflict rather than either a second channel or that first ARN.
 //!
+//! A channel is minted only under an app instance that EXISTS: the `AppInstanceArn` is
+//! resolved against the app instances the family holds — the directory the service that
+//! owns them publishes ([`crate::state::published_app_instances`]) — and a scope this
+//! emulator holds no app instance in is refused
+//! ([`crate::state::unserved_app_instance_scope`]) rather than used as the parent of a
+//! channel nothing owns.
+//!
 //! The caller is the channel's first member and its first moderator, and `MemberArns` /
 //! `ModeratorArns` add the members and moderators the channel starts with — the same
 //! records `CreateChannelMembership` / `CreateChannelModerator` create, read back by
@@ -239,13 +246,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The channel's ARN is derived from the `AppInstanceArn` it is created under, so
-        // the ARN has to name an app instance: an ARN that satisfies `ChimeArn`'s modelled
-        // pattern but names no app instance is refused on its input rather than used as
-        // the parent of a channel nothing owns.
-        if !crate::state::names_app_instance(&input.app_instance_arn) {
-            return Err(bad_request(
-                crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
-            ));
+        // the scope that ARN names has to resolve to an app instance the family HOLDS: an
+        // ARN that satisfies `ChimeArn`'s modelled pattern but names no app instance, and an
+        // app-instance ARN the family holds nothing under, are both refused rather than used
+        // as the parent of a channel nothing owns
+        // ([`crate::state::unserved_app_instance_scope`], the one decision every operation
+        // addressed in an app instance's scope asks).
+        if let Some(refusal) =
+            crate::state::unserved_app_instance_scope(&*self.engine, &input.app_instance_arn)
+        {
+            return Err(app_instance_scope_refused(refusal));
         }
 
         // `Mode` and `Privacy` default to what the Chime SDK Messaging model documents
@@ -526,6 +536,31 @@ fn bad_request(message: String) -> CreateChannelError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse a request whose `AppInstanceArn` names a scope this service cannot serve, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::unserved_app_instance_scope`]).
+fn app_instance_scope_refused(refusal: crate::state::AppInstanceScopeRefusal) -> CreateChannelError {
+    match refusal {
+        crate::state::AppInstanceScopeRefusal::BadRequest(message) => {
+            bad_request(message.to_string())
+        }
+        crate::state::AppInstanceScopeRefusal::Forbidden(message) => {
+            CreateChannelErrorModeled::ForbiddenException(ForbiddenException {
+                code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+        crate::state::AppInstanceScopeRefusal::Unavailable(message) => {
+            CreateChannelErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+    }
 }
 
 /// Refuse an input ARN that cannot name the resource KIND its member addresses, with the

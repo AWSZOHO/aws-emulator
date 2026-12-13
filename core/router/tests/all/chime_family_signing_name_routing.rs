@@ -143,6 +143,18 @@ fn router_with_the_family(with_lambda: bool) -> MultiServiceRouter {
     router.register_service(Meetings::new(Arc::clone(&engine)));
     router.register_service(Messaging::new(Arc::clone(&engine)));
     router.register_service(Voice::new(Arc::clone(&engine)));
+    // The app instance the messaging rows are addressed in the scope of exists: an operation
+    // addressed in an app instance's scope is answered only against the app instance the
+    // family holds, which the service that OWNS app instances publishes in the family's
+    // shared directory. These rows are about ROUTING rather than about that hand-off, so the
+    // entry is seeded the way that service writes it, reached through the messaging crate's
+    // own accessor for that directory.
+    service_com_amazonaws_chimesdkmessaging_chimemessagingservice::state::published_app_instances(
+        &*engine,
+    )
+    .expect("the shared engine holds the family's app-instance directory")
+    .lock()
+    .publish(APP_INSTANCE);
     if with_lambda {
         router.register_service(Lambda::new(engine));
     }

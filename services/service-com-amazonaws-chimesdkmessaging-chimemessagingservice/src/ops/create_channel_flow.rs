@@ -9,6 +9,13 @@
 //! is written; see [`crate::state::unresolvable_processor_lambda`] for what that check
 //! can and cannot ground a refusal on.
 //!
+//! A channel flow is minted only under an app instance that EXISTS: the `AppInstanceArn` is
+//! resolved against the app instances the family holds — the directory the service that
+//! owns them publishes ([`crate::state::published_app_instances`]) — and a scope this
+//! emulator holds no app instance in is refused
+//! ([`crate::state::unserved_app_instance_scope`]) rather than used as the parent of a
+//! channel flow nothing owns.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -187,13 +194,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // The flow's ARN is derived from the `AppInstanceArn` it is created under, so the
-        // ARN has to name an app instance: an ARN that satisfies `ChimeArn`'s modelled
-        // pattern but names no app instance is refused on its input rather than used as
-        // the parent of a channel flow nothing owns.
-        if !crate::state::names_app_instance(&input.app_instance_arn) {
-            return Err(bad_request(
-                crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
-            ));
+        // scope that ARN names has to resolve to an app instance the family HOLDS: an ARN
+        // that satisfies `ChimeArn`'s modelled pattern but names no app instance, and an
+        // app-instance ARN the family holds nothing under, are both refused rather than used
+        // as the parent of a channel flow nothing owns
+        // ([`crate::state::unserved_app_instance_scope`], the one decision every operation
+        // addressed in an app instance's scope asks).
+        if let Some(refusal) =
+            crate::state::unserved_app_instance_scope(&*self.engine, &input.app_instance_arn)
+        {
+            return Err(app_instance_scope_refused(refusal));
         }
 
         // `FallbackAction` and `InvocationType` are modelled as enums but arrive as
@@ -359,4 +369,31 @@ fn bad_request(message: String) -> CreateChannelFlowError {
         message: Some(message),
     })
     .into()
+}
+
+/// Refuse a request whose `AppInstanceArn` names a scope this service cannot serve, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::unserved_app_instance_scope`]).
+fn app_instance_scope_refused(
+    refusal: crate::state::AppInstanceScopeRefusal,
+) -> CreateChannelFlowError {
+    match refusal {
+        crate::state::AppInstanceScopeRefusal::BadRequest(message) => {
+            bad_request(message.to_string())
+        }
+        crate::state::AppInstanceScopeRefusal::Forbidden(message) => {
+            CreateChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
+                code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+        crate::state::AppInstanceScopeRefusal::Unavailable(message) => {
+            CreateChannelFlowErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+    }
 }

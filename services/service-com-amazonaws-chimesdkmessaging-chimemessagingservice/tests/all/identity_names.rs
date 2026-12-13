@@ -76,6 +76,10 @@ struct Emulator {
 impl Emulator {
     fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        // The app instance these cases address exists, because an operation addressed in an
+        // app instance's scope is answered only against the app instance the family holds
+        // ([`crate::channel_messaging::publish_app_instance`]).
+        crate::channel_messaging::publish_app_instance(&engine, APP_INSTANCE);
         let mut router = MultiServiceRouter::new();
         router
             .set_request_authentication(false)

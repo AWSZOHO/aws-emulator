@@ -6,6 +6,12 @@
 //! request names, ordered by their ARN so successive pages agree, paginated the way
 //! `ListChannels` paginates channels. Reporting only — it writes nothing.
 //!
+//! The page is only for an app instance that EXISTS: the `AppInstanceArn` is resolved
+//! against the app instances the family holds — the directory the service that owns them
+//! publishes ([`crate::state::published_app_instances`]) — and a scope this emulator holds
+//! no app instance in is refused ([`crate::state::unserved_app_instance_scope`]) rather than
+//! answered with the empty page an existing-but-empty app instance earns.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -158,14 +164,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The `AppInstanceArn` is the owner this listing pages: an ARN that satisfies
-        // `ChimeArn`'s modelled pattern but names no app instance resolves to no owner at
-        // all, so the request is refused on its input rather than answered with the empty
-        // page an existing-but-empty app instance would answer with.
-        if !crate::state::names_app_instance(&input.app_instance_arn) {
-            return Err(bad_request(
-                crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
-            ));
+        // The `AppInstanceArn` is the owner this listing pages, so the scope it names has
+        // to resolve to an app instance the family HOLDS: an ARN that satisfies `ChimeArn`'s
+        // modelled pattern but names no app instance resolves to no owner at all, and an
+        // app-instance ARN the family holds nothing under names a scope this emulator does
+        // not serve. Either way the request is refused rather than answered with the empty
+        // page an existing-but-empty app instance would answer with
+        // ([`crate::state::unserved_app_instance_scope`], the one decision every operation
+        // addressed in an app instance's scope asks).
+        if let Some(refusal) =
+            crate::state::unserved_app_instance_scope(&*self.engine, &input.app_instance_arn)
+        {
+            return Err(app_instance_scope_refused(refusal));
         }
 
         // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
@@ -238,6 +248,33 @@ fn unresolvable_next_token(
     crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
         operation, refusal,
     ))
+}
+
+/// Refuse a request whose `AppInstanceArn` names a scope this service cannot serve, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::unserved_app_instance_scope`]).
+fn app_instance_scope_refused(
+    refusal: crate::state::AppInstanceScopeRefusal,
+) -> ListChannelFlowsError {
+    match refusal {
+        crate::state::AppInstanceScopeRefusal::BadRequest(message) => {
+            bad_request(message.to_string())
+        }
+        crate::state::AppInstanceScopeRefusal::Forbidden(message) => {
+            ListChannelFlowsErrorModeled::ForbiddenException(ForbiddenException {
+                code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+        crate::state::AppInstanceScopeRefusal::Unavailable(message) => {
+            ListChannelFlowsErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
+    }
 }
 
 /// Refuse the request with this service's own client-input error, HTTP 400.

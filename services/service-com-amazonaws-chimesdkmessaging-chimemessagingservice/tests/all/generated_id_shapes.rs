@@ -34,6 +34,18 @@ const APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/3c
 /// ARN form only.
 const SHORT_APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai2";
 
+/// The emulator with the app instances THIS suite addresses already published — an
+/// operation addressed in an app instance's scope is answered only against the app instance
+/// the family holds, so the ARN forms these rows vary over have to be app instances of the
+/// emulator ([`Emulator::publish_app_instance`]).
+fn emulator() -> Emulator {
+    let emulator = Emulator::new();
+    for app_instance in [APP_INSTANCE, SHORT_APP_INSTANCE] {
+        emulator.publish_app_instance(app_instance);
+    }
+    emulator
+}
+
 /// How many characters a generated `MessageId` carries.
 ///
 /// The id shape Amazon Chime SDK Messaging's recorded message ids have: an opaque,
@@ -141,7 +153,7 @@ struct ChannelCase {
 /// ARN reads back by; a `ChannelId` the caller supplies is carried through unchanged.
 #[tokio::test]
 async fn a_generated_channel_id_is_a_hyphenated_uuid() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
 
     let mut rows = vec![
         ChannelCase {
@@ -279,7 +291,7 @@ async fn a_generated_channel_id_is_a_hyphenated_uuid() {
 /// flow, and it is the id the flow reads back by.
 #[tokio::test]
 async fn a_generated_channel_flow_id_is_a_hyphenated_uuid() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
 
     // (case, the app instance the flow is created under, how many processors it declares)
     //
@@ -362,7 +374,7 @@ async fn a_generated_channel_flow_id_is_a_hyphenated_uuid() {
 /// a hyphenated UUID — unique per message, and it is the id the message reads back by.
 #[tokio::test]
 async fn a_generated_message_id_is_an_opaque_undelimited_id() {
-    let emulator = Emulator::new();
+    let emulator = emulator();
     let channel = emulator
         .channel(APP_INSTANCE, "message-ids", "message-ids-token")
         .await;

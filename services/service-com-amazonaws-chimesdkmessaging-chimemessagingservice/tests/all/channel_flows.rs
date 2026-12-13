@@ -166,6 +166,12 @@ impl Emulator {
         // ONE shared engine, exactly as `router/src/lib.rs` builds it, so every request
         // in a case observes the same store.
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        // The app instances these cases address exist, because an operation addressed in an
+        // app instance's scope is answered only against the app instance the family holds
+        // ([`crate::channel_messaging::publish_app_instance`]).
+        for app_instance in [APP_INSTANCE, OTHER_APP_INSTANCE] {
+            crate::channel_messaging::publish_app_instance(&engine, app_instance);
+        }
         let mut router = MultiServiceRouter::new();
         // Signature verification is the emulator's own concern and is exercised
         // elsewhere; these cases are about the service's behaviour.

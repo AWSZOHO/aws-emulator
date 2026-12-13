@@ -58,6 +58,10 @@ impl Emulator {
         // an identity its caller created
         // ([`crate::channel_membership::publish_identities`]).
         crate::channel_membership::publish_identities(&engine, &[CREATOR, MEMBER]);
+        // The app instance these cases address exists, because an operation addressed in an
+        // app instance's scope is answered only against the app instance the family holds
+        // ([`crate::channel_messaging::publish_app_instance`]).
+        crate::channel_messaging::publish_app_instance(&engine, APP_INSTANCE);
         Self { router }
     }
 

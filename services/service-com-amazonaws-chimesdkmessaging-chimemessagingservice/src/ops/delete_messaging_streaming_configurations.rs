@@ -187,33 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The `AppInstanceArn` is the app instance whose setting this removes: an ARN that
-        // satisfies `ChimeArn`'s modelled pattern but names no app instance resolves to no
-        // scope at all, so the request is refused on its input rather than acted on for an
-        // app instance it never named.
-        if !crate::state::names_app_instance(&input.app_instance_arn) {
-            return Err(bad_request(
-                crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
-            ));
-        }
-        // And an ARN that IS an app-instance ARN is resolved against the app instances the
-        // family holds, which the service that owns them publishes: a scope this emulator
-        // holds no app instance in has no setting to remove, so the request is refused
-        // permanently with the sentence its standing earns.
-        let instances = crate::state::published_app_instances(&*self.engine).ok_or_else(|| {
-            DeleteMessagingStreamingConfigurationsErrorModeled::ServiceFailureException(
-                ServiceFailureException {
-                    code: Some("ServiceFailure".to_string()),
-                    message: Some("the AppInstance directory is unavailable".to_string()),
-                },
-            )
-        })?;
-        let unreadable = {
-            let directory = instances.lock();
-            crate::state::unreadable_app_instance(&directory, &input.app_instance_arn)
-        };
-        if let Some(message) = unreadable {
-            return Err(forbidden(message));
+        // The `AppInstanceArn` is the app instance whose setting this removes, so the scope
+        // it names has to resolve to an app instance the family HOLDS: an ARN that satisfies
+        // `ChimeArn`'s modelled pattern but names no app instance resolves to no scope at
+        // all, and an app-instance ARN the family holds nothing under has no setting to
+        // remove ([`crate::state::unserved_app_instance_scope`], the one decision every
+        // operation addressed in an app instance's scope asks).
+        if let Some(refusal) =
+            crate::state::unserved_app_instance_scope(&*self.engine, &input.app_instance_arn)
+        {
+            return Err(app_instance_scope_refused(refusal));
         }
 
         let removed = state
@@ -247,4 +230,27 @@ fn forbidden(message: &str) -> DeleteMessagingStreamingConfigurationsError {
         message: Some(message.to_string()),
     })
     .into()
+}
+
+/// Refuse a request whose `AppInstanceArn` names a scope this service cannot serve, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::unserved_app_instance_scope`]).
+fn app_instance_scope_refused(
+    refusal: crate::state::AppInstanceScopeRefusal,
+) -> DeleteMessagingStreamingConfigurationsError {
+    match refusal {
+        crate::state::AppInstanceScopeRefusal::BadRequest(message) => {
+            bad_request(message.to_string())
+        }
+        crate::state::AppInstanceScopeRefusal::Forbidden(message) => forbidden(message),
+        crate::state::AppInstanceScopeRefusal::Unavailable(message) => {
+            DeleteMessagingStreamingConfigurationsErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+            .into()
+        }
+    }
 }

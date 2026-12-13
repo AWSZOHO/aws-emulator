@@ -67,6 +67,20 @@ const THREE_BYTE_CHAR: &str = "€";
 use crate::absent_channel_message::MESSAGE_NOT_FOUND;
 use crate::channel_membership::INSUFFICIENT_ACCESS;
 
+/// Publish `app_instance_arn` as an app instance the family HOLDS — what Chime SDK Identity
+/// does when a caller creates one, written here the way that service writes it.
+///
+/// Every operation of this service that takes an `AppInstanceArn` is answered only against
+/// an app instance the family holds, so a suite whose cases address one seeds it here.
+/// `pub(crate)` for the reason [`encode`] is: one copy for the whole test target, so two
+/// suites cannot publish an app instance differently.
+pub(crate) fn publish_app_instance(engine: &engine::InMemoryEngine, app_instance_arn: &str) {
+    engine
+        .state::<service_common::chime_app_instances::ChimeAppInstanceDirectory>()
+        .lock()
+        .publish(app_instance_arn);
+}
+
 /// One response, reduced to the two things the wire contract pins: the HTTP status and
 /// the JSON body.
 ///
@@ -106,6 +120,9 @@ impl Reply {
 /// `pub(crate)` for the reason [`encode`] is.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    /// The engine the service was mounted on, kept so a case can publish an app instance
+    /// the way Chime SDK Identity publishes one it creates.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -118,8 +135,20 @@ impl Emulator {
         // elsewhere; these cases are about the service's behaviour.
         router
             .set_request_authentication(false)
-            .register_service(EmulatedService::new(engine));
-        Self { router }
+            .register_service(EmulatedService::new(Arc::clone(&engine)));
+        let emulator = Self { router, engine };
+        // The app instances these cases address exist, because an operation addressed in an
+        // app instance's scope is answered only against the app instance the family holds.
+        for app_instance in [APP_INSTANCE, OTHER_APP_INSTANCE] {
+            emulator.publish_app_instance(app_instance);
+        }
+        emulator
+    }
+
+    /// Publish `app_instance_arn` the way [`publish_app_instance`] does, for a suite driving
+    /// this harness whose cases address an app instance of their own.
+    pub(crate) fn publish_app_instance(&self, app_instance_arn: &str) {
+        publish_app_instance(&self.engine, app_instance_arn);
     }
 
     pub(crate) async fn call(&self, method: &str, uri: &str, body: Option<&Value>) -> Reply {

@@ -124,6 +124,10 @@ impl Emulator {
             .set_request_authentication(false)
             .register_service(EmulatedService::new(Arc::clone(&engine)));
         let emulator = Self { router, engine };
+        // The app instance these suites address exists, because an operation addressed in an
+        // app instance's scope is answered only against the app instance the family holds —
+        // published here the way Chime SDK Identity publishes one it creates.
+        emulator.publish_app_instance(APP_INSTANCE);
         // The identities the suites that drive this harness name ([`publish_identities`]).
         // The numbered members are the ones the sub-channel and batch suites name, up to
         // the largest roster they build.
@@ -138,6 +142,13 @@ impl Emulator {
     /// Register `identity_arn` the way [`publish_identities`] does.
     pub(crate) fn publish_identity(&self, identity_arn: &str) {
         publish_identities(&self.engine, &[identity_arn]);
+    }
+
+    /// Publish `app_instance_arn` as an app instance the family HOLDS, the way
+    /// [`crate::channel_messaging::publish_app_instance`] does, for a case that addresses an
+    /// app instance of its own.
+    pub(crate) fn publish_app_instance(&self, app_instance_arn: &str) {
+        crate::channel_messaging::publish_app_instance(&self.engine, app_instance_arn);
     }
 
     /// Drop `identity_arn` from the family's shared identity directory — what Chime SDK

@@ -106,6 +106,12 @@ impl Emulator {
                 CREATOR, MEMBER, OUTSIDER, BOT, PROMOTED, BANNED, ADMIN, STRANGER,
             ],
         );
+        // The app instances these cases address exist, because an operation addressed in an
+        // app instance's scope is answered only against the app instance the family holds
+        // ([`crate::channel_messaging::publish_app_instance`]).
+        for app_instance in [APP_INSTANCE, OTHER_APP_INSTANCE] {
+            crate::channel_messaging::publish_app_instance(&engine, app_instance);
+        }
         Self { router, engine }
     }
 

@@ -94,8 +94,8 @@ pub const MAX_TAGS_PER_RESOURCE: usize = ::service_common::chime_tags::MAX_TAGS_
 /// the AWS wire recordings this behaviour was implemented against). It names no value from
 /// the request, so it is the same sentence for every caller.
 ///
-/// Read by `ListChannels`, `ListChannelFlows`, `CreateChannel` and `CreateChannelFlow`, so
-/// no two sides of one rule can drift.
+/// Read through [`unserved_app_instance_scope`], the one decision every operation that takes
+/// an `AppInstanceArn` member asks, so no two sides of one rule can drift.
 pub const UNRESOLVABLE_APP_INSTANCE: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
 
@@ -131,7 +131,8 @@ pub const FORBIDDEN_CODE: &str = "Forbidden";
 /// ([`SUSPENDED_OR_DELETED_APP_INSTANCE`]).
 ///
 /// Stated once here so the operations addressed in an app instance's scope cannot word one
-/// standing two ways.
+/// standing two ways; [`unserved_app_instance_scope`] is where every such operation reaches
+/// it.
 #[must_use]
 pub fn unreadable_app_instance(
     directory: &::service_common::chime_app_instances::ChimeAppInstanceDirectory,
@@ -146,6 +147,70 @@ pub fn unreadable_app_instance(
             Some(UNRESOLVABLE_APP_INSTANCE)
         }
     }
+}
+
+/// What the service states when the family's shared app-instance directory cannot be
+/// reached at all — the modelled `ServiceFailureException` (HTTP 500), which is this
+/// service's own failure rather than anything about the request.
+pub const APP_INSTANCE_DIRECTORY_UNAVAILABLE: &str = "the AppInstance directory is unavailable";
+
+/// Why a request addressed in the scope of an `AppInstanceArn` MEMBER cannot be served, as
+/// the error CLASS that refusal owes and the sentence it states
+/// ([`unserved_app_instance_scope`]).
+///
+/// Which wire shape each class is answered with is the handler's to name, out of the errors
+/// its own operation declares — the same hand-off [`InputArnRefusal`] makes for an input ARN
+/// that names the wrong resource kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppInstanceScopeRefusal {
+    /// The member cannot be read as an app-instance ARN at all, so the request names no
+    /// scope: the modelled `BadRequestException` (HTTP 400).
+    BadRequest(&'static str),
+    /// It names an app instance the family does not hold — never held, or held and
+    /// withdrawn — so the scope is one this emulator does not serve: the modelled
+    /// `ForbiddenException` (HTTP 403, `Code` [`FORBIDDEN_CODE`]).
+    Forbidden(&'static str),
+    /// The shared directory could not be reached, so the scope could not be resolved
+    /// either way: the modelled `ServiceFailureException` (HTTP 500).
+    Unavailable(&'static str),
+}
+
+/// Why this service cannot serve a request addressed in the scope of `app_instance_arn`, or
+/// `None` when the family holds an app instance under that ARN and the request is answered
+/// against it.
+///
+/// EVERY operation of this service that takes an `AppInstanceArn` member asks this one
+/// question, so the whole standing of such a member is decided here: the ARN has to read as
+/// an app instance at all ([`names_app_instance`]), and the app instance it names has to be
+/// one the family holds ([`unreadable_app_instance`]), which only the directory the owning
+/// service publishes can say ([`published_app_instances`]). A listing that answered the
+/// empty page for a scope holding no app instance, or a create that minted a resource under
+/// one, would be stating that the app instance exists and is empty — which is a different
+/// fact from its not being there.
+///
+/// Call it BEFORE taking this service's own store lock: it takes the directory's lock for
+/// the lookup alone, which keeps the crate's lock order (store first, directory second)
+/// whatever the caller does afterwards.
+#[must_use]
+pub fn unserved_app_instance_scope<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    app_instance_arn: &str,
+) -> Option<AppInstanceScopeRefusal> {
+    if !names_app_instance(app_instance_arn) {
+        return Some(AppInstanceScopeRefusal::BadRequest(
+            UNRESOLVABLE_APP_INSTANCE,
+        ));
+    }
+    let Some(directory) = published_app_instances(engine) else {
+        return Some(AppInstanceScopeRefusal::Unavailable(
+            APP_INSTANCE_DIRECTORY_UNAVAILABLE,
+        ));
+    };
+    let unreadable = {
+        let published = directory.lock();
+        unreadable_app_instance(&published, app_instance_arn)
+    };
+    unreadable.map(AppInstanceScopeRefusal::Forbidden)
 }
 
 /// How many bytes the digest every id this service mints is laid out from carries:
