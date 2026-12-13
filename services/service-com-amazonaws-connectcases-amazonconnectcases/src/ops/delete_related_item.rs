@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteRelatedItem
                 crate::state::not_found_worded(
                     crate::state::ResourceKind::Case,
                     &input.case_id,
-                    crate::state::NotFoundWording::AddressedCase,
+                    crate::state::NotFoundWording::AddressedResource,
                 ),
             )
             .into());
@@ -204,12 +204,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteRelatedItem
         if let Some(conflict) = merge_conflict {
             return Err(DeleteRelatedItemErrorModeled::ConflictException(conflict).into());
         }
+        // The item this request ADDRESSES by its `relatedItemId` path label, so
+        // the refusal for one the case does not hold names the kind and quotes
+        // that identifier, exactly as a refusal about an addressed case does
+        // ([`crate::state::NotFoundWording::AddressedResource`]) — the id a
+        // caller matches on comes from the request, never from the store.
         let Some(removed) = case.related_items.remove(&input.related_item_id) else {
             return Err(DeleteRelatedItemErrorModeled::ResourceNotFoundException(
                 crate::state::not_found_worded(
                     crate::state::ResourceKind::RelatedItem,
                     &input.related_item_id,
-                    crate::state::NotFoundWording::Generic,
+                    crate::state::NotFoundWording::AddressedResource,
                 ),
             )
             .into());

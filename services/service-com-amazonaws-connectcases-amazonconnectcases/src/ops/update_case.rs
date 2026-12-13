@@ -239,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
                 crate::state::not_found_worded(
                     crate::state::ResourceKind::Case,
                     &input.case_id,
-                    crate::state::NotFoundWording::AddressedCase,
+                    crate::state::NotFoundWording::AddressedResource,
                 ),
             )
             .into());

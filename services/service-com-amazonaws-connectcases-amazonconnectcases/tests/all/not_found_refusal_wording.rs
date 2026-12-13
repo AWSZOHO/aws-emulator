@@ -22,8 +22,8 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    domain, field_of_type, fields_of_every_type, refused_as, string_at, template, title_value,
-    Emulator, Refusal,
+    create_case, domain, field_of_type, fields_of_every_type, refused_as, string_at, template,
+    title_value, Emulator, Refusal,
 };
 
 /// The service's generic not-found sentence, written out here rather than taken
@@ -39,6 +39,12 @@ const RELATED_ITEM_CASE_SENTENCE: &str = "A case with the specified ID was not f
 /// `OPERATIONS.md`).
 const DOMAIN_ID_MIN_LENGTH: usize = 1;
 const DOMAIN_ID_MAX_LENGTH: usize = 500;
+
+/// The published bounds of the `relatedItemId` path label: `@length 1..500`
+/// (`smithy_query(query="shape",shape="RelatedItemId")`, also this crate's
+/// `OPERATIONS.md`).
+const RELATED_ITEM_ID_MIN_LENGTH: usize = 1;
+const RELATED_ITEM_ID_MAX_LENGTH: usize = 500;
 
 /// One row of the refusal table: what it is a case of, the method, the path, the
 /// body, the lowercase token the refusal must report, the identifier it must
@@ -402,4 +408,155 @@ async fn a_case_refusal_is_worded_by_the_operation_that_raises_it() {
             "case {associate:?}: the two operations must word the same class differently"
         );
     }
+}
+
+/// The sentence a refusal about a resource the request ADDRESSES by an
+/// identifier carries: it names the KIND with the same lowercase token the
+/// refusal reports in `resourceType`, and quotes the identifier the request
+/// carried, so one template serves every kind addressed that way.
+fn addressed_resource_sentence(resource_type: &str, resource_id: &str) -> String {
+    format!("A {resource_type} with id '{resource_id}' could not be found.")
+}
+
+/// One template, every kind this service addresses by an identifier: the rows
+/// differ along the KIND that could not be resolved (and so the operation that
+/// could not resolve it) and along the FORM and LENGTH of the identifier,
+/// including each published bound of the modelled label and one past it.
+#[tokio::test]
+async fn an_addressed_resource_refusal_names_its_kind_and_quotes_the_identifier() {
+    let emulator = Emulator::new();
+    let domain_id = domain(&emulator, "addressed-resource-wording").await;
+    let fields = fields_of_every_type(&emulator, &domain_id).await;
+    let text = field_of_type(&fields, "Text");
+    let template_id = template(
+        &emulator,
+        &domain_id,
+        "addressed-resource-template",
+        std::slice::from_ref(&text),
+    )
+    .await;
+    // A case that DOES resolve, so a refusal below is about the related item its
+    // path addresses and not about the case holding it.
+    let case_id = create_case(
+        &emulator,
+        "a case to address related items under",
+        &domain_id,
+        &template_id,
+        &text,
+    )
+    .await;
+
+    // The identifiers differ in form and in length, including both published
+    // bounds of the labels under test. The `CaseId` pattern
+    // (`^[A-Za-z0-9\-._/:#=+-]*$`) admits every form below; `RelatedItemId`
+    // carries no pattern at all.
+    let identifiers: Vec<(&'static str, String)> = vec![
+        (
+            "an identifier of the minted 8-4-4-4-12 form",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+        ),
+        (
+            "the shortest identifier the model allows",
+            "r".repeat(RELATED_ITEM_ID_MIN_LENGTH),
+        ),
+        (
+            "the longest identifier the model allows",
+            "r".repeat(RELATED_ITEM_ID_MAX_LENGTH),
+        ),
+        (
+            "an identifier that is of no minted form at all",
+            "Not-A_Resource.Id:0".to_string(),
+        ),
+    ];
+
+    for (identifier_case, missing) in &identifiers {
+        // The related item of a case that resolves: the refusal is about the
+        // item the `relatedItemId` label addressed.
+        let delete = format!("DeleteRelatedItem with {identifier_case}");
+        refused_as(
+            &emulator,
+            &delete,
+            "DELETE",
+            &format!("/domains/{domain_id}/cases/{case_id}/related-items/{missing}"),
+            None,
+            &Refusal {
+                resource_type: "related-item",
+                resource_id: missing,
+                sentence: &addressed_resource_sentence("related-item", missing),
+            },
+        )
+        .await;
+
+        // The other kind addressed by an identifier, through an operation of its
+        // own: the same template, each kind naming itself.
+        let read = format!("GetCase with {identifier_case}");
+        refused_as(
+            &emulator,
+            &read,
+            "POST",
+            &format!("/domains/{domain_id}/cases/{missing}"),
+            Some(json!({ "fields": [{ "id": text }] })),
+            &Refusal {
+                resource_type: "case",
+                resource_id: missing,
+                sentence: &addressed_resource_sentence("case", missing),
+            },
+        )
+        .await;
+    }
+
+    // One character past the published bound is not this refusal at all: the
+    // request is rejected for the length of its label before any item is
+    // resolved.
+    let case = "DeleteRelatedItem one character past the longest identifier the model allows";
+    let too_long = "r".repeat(RELATED_ITEM_ID_MAX_LENGTH + 1);
+    let (status, code) = emulator
+        .failure(
+            case,
+            "DELETE",
+            &format!("/domains/{domain_id}/cases/{case_id}/related-items/{too_long}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, code.as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: an identifier past the modelled bound must be refused as invalid, \
+         got {status} {code}"
+    );
+
+    // The identifier is the only variable part: nothing else of the request
+    // reaches the sentence.
+    let case = "DeleteRelatedItem for an item the case does not hold";
+    let missing = "33333333-4444-5555-6666-777777777777";
+    let (_, response) = emulator
+        .send(
+            "DELETE",
+            &format!("/domains/{domain_id}/cases/{case_id}/related-items/{missing}"),
+            None,
+        )
+        .await;
+    let message = string_at(&response, "message", case);
+    for (member, value) in [("domainId", &domain_id), ("caseId", &case_id)] {
+        assert!(
+            !message.contains(value.as_str()),
+            "case {case:?}: the sentence must carry no {member}, got {message:?}"
+        );
+    }
+    // What the service ANSWERED is not its generic sentence, and it names the
+    // kind that could not be resolved rather than the container's kind.
+    assert_ne!(
+        message, GENERIC_SENTENCE,
+        "case {case:?}: the refusal must name the resource, not answer the generic sentence"
+    );
+    assert_ne!(
+        message,
+        addressed_resource_sentence("case", missing),
+        "case {case:?}: the refusal must name the related item's own kind, got {message:?}"
+    );
+    assert!(
+        message.contains("related-item") && message.contains(missing),
+        "case {case:?}: expected the kind token and the requested identifier in the sentence, \
+         got {message:?}"
+    );
 }

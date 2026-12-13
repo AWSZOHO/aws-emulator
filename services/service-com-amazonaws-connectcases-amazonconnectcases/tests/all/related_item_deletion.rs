@@ -33,10 +33,12 @@ const FILE_ARN: &str = "arn:aws:connect:us-east-1:000000000000:instance/i-1/file
 /// enumeration (`smithy_query(query="shape",shape="AuditEventType")`).
 const RELATED_ITEM_DELETED: &str = "RelatedItem.Deleted";
 
-/// The service's generic not-found sentence, which a refusal that reports the resource through
-/// its own `resourceId`/`resourceType` members carries — the wording
-/// `not_found_refusal_wording.rs` pins for this service.
-const RESOURCE_NOT_FOUND_SENTENCE: &str = "Requested resource not found.";
+/// The sentence a call that ADDRESSES a related item by its path label answers for an item the
+/// case does not hold: it names the kind with the same lowercase token the refusal reports in
+/// `resourceType` and quotes the identifier the request carried.
+fn addressed_related_item_sentence(related_item_id: &str) -> String {
+    format!("A related-item with id '{related_item_id}' could not be found.")
+}
 
 /// The sentence a call that ADDRESSES a case by its path label answers for a case the domain
 /// does not hold.
@@ -279,6 +281,7 @@ async fn deleting_a_related_item_removes_only_that_item() {
 
         // The delete is of ONE item: asking again is the modelled not-found, since the item is
         // no longer there to remove.
+        let gone = addressed_related_item_sentence(&removed_id);
         refused_as(
             &emulator,
             case,
@@ -288,7 +291,7 @@ async fn deleting_a_related_item_removes_only_that_item() {
             &Refusal {
                 resource_type: "related-item",
                 resource_id: &removed_id,
-                sentence: RESOURCE_NOT_FOUND_SENTENCE,
+                sentence: &gone,
             },
         )
         .await;
@@ -306,6 +309,7 @@ async fn deleting_a_related_item_the_service_does_not_hold_is_refused() {
 
     let missing_id = "11111111-2222-3333-4444-555555555555";
     // The item: the domain and the case resolve, the item does not.
+    let missing_item = addressed_related_item_sentence(missing_id);
     refused_as(
         &emulator,
         "an item the case does not hold",
@@ -315,7 +319,7 @@ async fn deleting_a_related_item_the_service_does_not_hold_is_refused() {
         &Refusal {
             resource_type: "related-item",
             resource_id: missing_id,
-            sentence: RESOURCE_NOT_FOUND_SENTENCE,
+            sentence: &missing_item,
         },
     )
     .await;

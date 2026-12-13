@@ -423,7 +423,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The case `case_id` names, or the modelled 404 this operation answers for one
 /// the domain does not hold, worded as every call that ADDRESSES a case words it
-/// ([`crate::state::NotFoundWording::AddressedCase`]) — both the primary case of
+/// ([`crate::state::NotFoundWording::AddressedResource`]) — both the primary case of
 /// the request's own URI and the secondary case its body names, since each is a
 /// case the request addressed.
 fn case_of<'a>(

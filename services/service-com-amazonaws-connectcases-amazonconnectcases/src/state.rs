@@ -766,10 +766,15 @@ impl ComAmazonawsConnectcasesAmazonconnectcasesState {
 
 impl Domain {
     /// The case `case_id` names, or the modelled 404 for it, worded as a call
-    /// that ADDRESSES a case words it ([`NotFoundWording::AddressedCase`]).
+    /// that ADDRESSES a resource by an identifier it carried words it
+    /// ([`NotFoundWording::AddressedResource`]).
     pub fn case(&self, case_id: &str) -> Result<&Case, ResourceNotFoundException> {
         self.cases.get(case_id).ok_or_else(|| {
-            not_found_worded(ResourceKind::Case, case_id, NotFoundWording::AddressedCase)
+            not_found_worded(
+                ResourceKind::Case,
+                case_id,
+                NotFoundWording::AddressedResource,
+            )
         })
     }
 
@@ -2072,10 +2077,10 @@ impl ResourceKind {
 /// Which sentence a [`not_found`] refusal carries.
 ///
 /// The service does not word every not-found refusal alike, and the wording is
-/// not a function of the resource class alone: a call that ADDRESSES a case
-/// quotes the case id it was given, while the association of a related item
-/// answers a fixed sentence about the same class, so the sentence belongs to
-/// the refusal — the class, and the operation raising it where that operation
+/// not a function of the resource class alone: a call that ADDRESSES a resource
+/// by an identifier quotes that identifier, while the association of a related
+/// item answers a fixed sentence about the same class, so the sentence belongs
+/// to the refusal — the class, and the operation raising it where that operation
 /// words the class differently. A raising site therefore names its wording, and
 /// [`ResourceKind`] decides the `resourceType` token only. The refusals this
 /// service words no sentence of its own for carry [`Self::Generic`], which the
@@ -2086,10 +2091,13 @@ pub enum NotFoundWording {
     /// ([`RESOURCE_NOT_FOUND_MESSAGE`]): the resource is reported through the
     /// error's own `resourceId`/`resourceType` members instead.
     Generic,
-    /// What a call that addresses a case by its `caseId` path label, or by a
-    /// case reference in its body, answers for a case the domain does not hold:
-    /// the sentence quotes that id.
-    AddressedCase,
+    /// What a call that addresses a resource of a kind by an identifier it
+    /// carried — a `caseId` or a `relatedItemId` path label, or a case
+    /// reference in a body — answers for a resource of that kind the container
+    /// does not hold: the sentence names the KIND, through the same lowercase
+    /// token the refusal reports in `resourceType`
+    /// ([`ResourceKind::resource_type`]), and quotes the identifier.
+    AddressedResource,
     /// What the association of a related item answers for the case it is about:
     /// entirely fixed text, quoting no id.
     RelatedItemCase,
@@ -2104,12 +2112,17 @@ pub enum NotFoundWording {
 }
 
 impl NotFoundWording {
-    /// This wording's sentence for a refusal about `resource_id`, the only
-    /// value a sentence of this service ever interpolates.
-    pub fn sentence(self, resource_id: &str) -> String {
+    /// This wording's sentence for a refusal about `resource_id` of
+    /// `resource_kind`: the identifier is the only value of the REQUEST a
+    /// sentence of this service ever interpolates, and the kind is named by the
+    /// same token the refusal reports in `resourceType`.
+    pub fn sentence(self, resource_kind: ResourceKind, resource_id: &str) -> String {
         match self {
             Self::Generic => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-            Self::AddressedCase => format!("A case with id '{resource_id}' could not be found."),
+            Self::AddressedResource => format!(
+                "A {} with id '{resource_id}' could not be found.",
+                resource_kind.resource_type()
+            ),
             Self::RelatedItemCase => RELATED_ITEM_CASE_NOT_FOUND_MESSAGE.to_string(),
             Self::CaseNotMerged => {
                 format!("Case '{resource_id}' does not take part in a merge.")
@@ -2163,7 +2176,7 @@ pub fn not_found_worded(
     wording: NotFoundWording,
 ) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: wording.sentence(resource_id),
+        message: wording.sentence(resource_kind, resource_id),
         resource_id: resource_id.to_string(),
         resource_type: resource_kind.resource_type().to_string(),
     }
