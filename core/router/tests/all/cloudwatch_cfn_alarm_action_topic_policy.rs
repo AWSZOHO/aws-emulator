@@ -23,8 +23,16 @@
 //! The rows differ along the grant the declared document makes: the publish granted to this
 //! service principal, granted to it only for another topic, granted to another principal, and a
 //! stack declaring no topic policy at all (so the policy the topic came up with stands).
+//!
+//! Nothing here waits out a span of the clock, and nothing asserts on one: every wait looks
+//! again for the CONDITION it is about — the stack resting in a terminal status, the alarm
+//! having recorded the action it executed, the notification waiting on the queue — and gives up
+//! after a number of LOOKS ([`poll_until`]), so a loaded host only takes longer over the same
+//! looks instead of deciding a row. The alarm's own record of the action is read BEFORE the
+//! queue, because it is what makes a row expecting NOTHING an absence rather than a delivery
+//! still in flight.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -47,11 +55,34 @@ const CLOUDWATCH_PRINCIPAL: &str = "cloudwatch.amazonaws.com";
 /// queue's own policy has to allow.
 const SNS_PRINCIPAL: &str = "sns.amazonaws.com";
 
-/// How long a row waits for the stack to settle and for an asynchronous delivery, and how often
-/// it looks again. Generous only so a failure is a failure rather than a hang: every row waits
-/// for the CONDITION it is about rather than for a span of the clock.
-const DEADLINE: Duration = Duration::from_secs(30);
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
+/// How many times one wait of this suite LOOKS for the condition it is about before giving up,
+/// and how long it sleeps between looks.
+///
+/// The bound is on LOOKS rather than on a span of the wall clock: each condition waited for
+/// here is one the emulator itself owes, so a slow or loaded host makes the same looks take
+/// longer rather than failing a row that a faster host passes. Generously past what any of
+/// those conditions needs, so this bounds only one that cannot arrive at all.
+const POLL_LOOKS: usize = 2_000;
+/// See [`POLL_LOOKS`].
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Look again until `look` answers the value the wait is for, or [`POLL_LOOKS`] looks have gone
+/// by — panicking with the case, what was waited for and what the last look saw.
+async fn poll_until<T, F, Fut>(case: &str, waiting_for: &str, mut look: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last = String::new();
+    for _ in 0..POLL_LOOKS {
+        match look().await {
+            Ok(found) => return found,
+            Err(seen) => last = seen,
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: looked {POLL_LOOKS} times for {waiting_for}; last saw {last}");
+}
 
 /// The whole emulator over one engine, exactly as the binary assembles it.
 fn router() -> MultiServiceRouter {
@@ -266,7 +297,7 @@ impl Names {
     }
 }
 
-/// Deploy the stack and wait until it reports a terminal status, which must be
+/// Deploy the stack and look again until it reports a terminal status, which must be
 /// `CREATE_COMPLETE`.
 async fn deploy(router: &MultiServiceRouter, case: &str, names: &Names, template: &str) {
     cfn(
@@ -276,16 +307,15 @@ async fn deploy(router: &MultiServiceRouter, case: &str, names: &Names, template
         &[("StackName", &names.stack), ("TemplateBody", template)],
     )
     .await;
-    let deadline = Instant::now() + DEADLINE;
-    let mut status = String::new();
-    while Instant::now() < deadline {
+    let status = poll_until(case, "the stack to rest in a terminal status", || async {
         let described = cfn(router, case, "DescribeStacks", &[("StackName", &names.stack)]).await;
-        status = opt_element(&described, "StackStatus").unwrap_or_default();
-        if status != "CREATE_IN_PROGRESS" {
-            break;
+        let status = opt_element(&described, "StackStatus").unwrap_or_default();
+        if status == "CREATE_IN_PROGRESS" {
+            return Err(format!("{status:?}"));
         }
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
+        Ok(status)
+    })
+    .await;
     assert_eq!(
         status, "CREATE_COMPLETE",
         "case {case:?}: the stack must reach CREATE_COMPLETE, got {status:?}"
@@ -334,26 +364,58 @@ async fn arrived(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Valu
         .collect()
 }
 
-/// Poll the queue until `wanted` notifications have arrived or the deadline passes, reading it
-/// at least once — so a row expecting NOTHING reads the queue rather than asserting about a
-/// queue nobody looked at.
+/// Look for the notifications on the queue at `url` until `wanted` of them have arrived or
+/// [`POLL_LOOKS`] looks have gone by, reading it at least once — so a row expecting NOTHING
+/// reads the queue rather than asserting about a queue nobody looked at.
+///
+/// A read takes what it finds off the queue, so what the looks find is ACCUMULATED rather than
+/// re-read.
 async fn arrived_until(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,
     wanted: usize,
 ) -> Vec<Value> {
-    let deadline = Instant::now() + DEADLINE;
-    let mut held: Vec<Value> = Vec::new();
-    held.extend(arrived(router, case, url).await);
-    while held.len() < wanted && Instant::now() < deadline {
-        held.extend(arrived(router, case, url).await);
+    let mut held: Vec<Value> = arrived(router, case, url).await;
+    for _ in 0..POLL_LOOKS {
         if held.len() >= wanted {
             break;
         }
-        tokio::time::sleep(LOOK_AGAIN).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
+        held.extend(arrived(router, case, url).await);
     }
     held
+}
+
+/// The newest `Action` item the alarm `name` has recorded, once it has recorded one, as the
+/// parsed `HistoryData` document it carries ("Data about the alarm, in JSON format.",
+/// `AlarmHistoryItem$HistoryData`).
+///
+/// Read BEFORE the queue, and looked for again rather than read once: the record is written as
+/// the action completes, so by the time an item exists this alarm's publish has been made or
+/// refused — which is what makes a row expecting NOTHING an absence rather than a delivery
+/// still in flight. `Action` is one of the modelled `HistoryItemType` values
+/// (`smithy_query(query="shape", shape="HistoryItemType")`).
+async fn settled_action_item(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+    poll_until(case, "the alarm to record the action it executed", || async {
+        let history = cw(
+            router,
+            case,
+            "DescribeAlarmHistory",
+            &json!({"AlarmName": name, "HistoryItemType": "Action"}),
+        )
+        .await;
+        let data = history["AlarmHistoryItems"][0]["HistoryData"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if data.is_empty() {
+            return Err(format!("{history}"));
+        }
+        serde_json::from_str(&data)
+            .map_err(|error| format!("HistoryData is not JSON ({error}): {data}"))
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -434,6 +496,10 @@ async fn a_deployed_alarms_action_is_decided_by_the_topic_policy_the_stack_decla
         )
         .await;
 
+        // The alarm's own account of the action comes FIRST: the dispatcher has executed — or
+        // refused — this action by the time the item exists, so the queue read below is a
+        // reading of what arrived rather than of what is still on its way.
+        let recorded = settled_action_item(&router, case, &names.alarm).await;
         let notifications = arrived_until(&router, case, &url, wanted).await;
         assert_eq!(
             notifications.len(),
@@ -454,25 +520,19 @@ async fn a_deployed_alarms_action_is_decided_by_the_topic_policy_the_stack_decla
                 "case {case:?}: the notification must carry the state moved to, got {}",
                 notifications[0]
             );
+            assert_eq!(
+                recorded["actionState"].as_str(),
+                Some("Succeeded"),
+                "case {case:?}: an executed action must be recorded as Succeeded, got {recorded}"
+            );
             continue;
         }
         // The alarm's own history accounts for the publish that was withheld, which is where a
         // client sees WHY nothing arrived.
-        let history = cw(
-            &router,
-            case,
-            "DescribeAlarmHistory",
-            &json!({"AlarmName": names.alarm, "HistoryItemType": "Action"}),
-        )
-        .await;
-        let data = history["AlarmHistoryItems"][0]["HistoryData"]
-            .as_str()
-            .unwrap_or_default();
-        let recorded: Value = serde_json::from_str(data).unwrap_or(Value::Null);
         assert_eq!(
             recorded["actionState"].as_str(),
             Some("Failed"),
-            "case {case:?}: the withheld action must be recorded as Failed, got {history}"
+            "case {case:?}: the withheld action must be recorded as Failed, got {recorded}"
         );
         let error = recorded["error"].as_str().unwrap_or_default();
         assert!(
