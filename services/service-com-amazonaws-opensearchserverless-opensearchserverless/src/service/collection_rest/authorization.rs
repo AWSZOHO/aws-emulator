@@ -86,6 +86,18 @@
 //!
 //! None of them is an error of the ENGINE: the request is refused before an index, a document
 //! or a query is read.
+//!
+//! # The request that presents no credential at all
+//!
+//! Ahead of the three decisions above sits AUTHENTICATION, which this surface does not take
+//! at the emulator's front door: a request that reaches [`super::serve`] was named as a
+//! modelled operation, so the router verified the credential it carried and refused the one
+//! that carried none. The LISTENER a collection publishes ([`crate::state::collection_plane`])
+//! is not behind that authenticator, so the handler is what answers an anonymous caller there
+//! ([`missing_credential`], read by [`super::serve_published`]): a request presenting neither
+//! of SigV4's two presentations named no caller at all, and is refused before any policy of
+//! the collection is read. What a caller that DID present a credential may do stays the three
+//! decisions' question.
 
 use ::aws_smithy_runtime_api::http::Response as RtResponse;
 
@@ -107,6 +119,18 @@ const NETWORK_REFUSAL_STATUS: u16 = 401;
 /// text the endpoint's own authorization layer answers a denial with ([`forbidden`]).
 const FORBIDDEN: &str = "forbidden";
 
+/// The status a request presenting NO credential is refused with, and the fixed sentence that
+/// refusal carries: what an AWS endpoint answers a call that presents no SigV4 credential at
+/// all. It names no key and no principal, because nothing was presented to name — it sends a
+/// client to its own credential discovery rather than to this endpoint's authorization.
+const MISSING_CREDENTIAL_STATUS: u16 = 403;
+const MISSING_CREDENTIAL_MESSAGE: &str = "Missing Authentication Token";
+
+/// The code the emulator's own authenticator refuses a SIGNATURE with, as against a credential
+/// it holds no secret for or will not act on: the one class whose sentence names the secret
+/// half of the credential pair ([`unaccepted_credential`]).
+const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
+
 /// The reason that refusal states: the status line of the answer it carries, which is what
 /// an authorization layer that has not asked the engine anything can say about it.
 const FORBIDDEN_REASON: &str = "403 Forbidden";
@@ -125,6 +149,39 @@ fn forbidden() -> RtResponse {
             "error": { "type": FORBIDDEN, "reason": FORBIDDEN_REASON },
             "status": 403,
         }),
+    )
+}
+
+/// What a request presenting no credential is answered with: the status and the fixed
+/// sentence an unauthenticated call to an AWS endpoint carries.
+pub(super) fn missing_credential() -> RtResponse {
+    super::rendered(
+        MISSING_CREDENTIAL_STATUS,
+        &::serde_json::json!({ "message": MISSING_CREDENTIAL_MESSAGE }),
+    )
+}
+
+/// What a request presenting credential material this emulator does NOT accept is answered
+/// with: the authentication layer's own verdict, stated in the sentences AWS's SigV4 layer
+/// produces for those two classes (`service_common::authentication_refusal`) — a signature the
+/// credential's secret did not produce names the secret half of the pair, and everything else
+/// the layer refuses is a credential it will not act on.
+///
+/// Refused with the same status as a denial of this endpoint: an unaccepted credential is not
+/// a caller the collection's own policies were asked about.
+pub(super) fn unaccepted_credential(denied: &::emulator_server::Denied) -> RtResponse {
+    use ::service_common::authentication_refusal::{
+        SIGNATURE_MISMATCH_MESSAGE, UNRESOLVED_CREDENTIAL_MESSAGE,
+    };
+
+    let message = if denied.code == SIGNATURE_MISMATCH_CODE {
+        SIGNATURE_MISMATCH_MESSAGE
+    } else {
+        UNRESOLVED_CREDENTIAL_MESSAGE
+    };
+    super::rendered(
+        MISSING_CREDENTIAL_STATUS,
+        &::serde_json::json!({ "message": message }),
     )
 }
 
@@ -211,6 +268,37 @@ fn access_key_id(authorization: Option<&str>) -> Option<String> {
     Some(::engine::extract_akid(&headers))
 }
 
+/// The access key id the request presents in EITHER of SigV4's two presentations: the
+/// `Authorization` header, or the credential scope a PRESIGNED request carries in its query.
+///
+/// Both presentations name a principal, so both are resolved to one: a presigned request read
+/// as presenting no key id would be resolved to no principal and so held to no data access
+/// policy, which is the opposite of what presenting a credential means.
+fn presented_access_key_id(authorization: Option<&str>, query: &str) -> Option<String> {
+    if let Some(key_id) = access_key_id(authorization).filter(|key_id| !key_id.is_empty()) {
+        return Some(key_id);
+    }
+    presigned_access_key_id(query)
+}
+
+/// The access key id the credential scope of a presigned request names: the first field of
+/// `X-Amz-Credential`, whose `/` separators arrive percent-encoded (AWS General Reference,
+/// *Authenticating requests: using query parameters*).
+///
+/// The parameter is read through this tree's one reader of a raw query string
+/// (`service_common::query_parameter`), which compares the name as written — a SigV4 signer
+/// spells it literally, because it is part of the string it signed.
+fn presigned_access_key_id(query: &str) -> Option<String> {
+    /// The query field a presigned request states its credential scope in (AWS General
+    /// Reference, *Authenticating requests: using query parameters*).
+    const PRESIGNED_CREDENTIAL: &str = "X-Amz-Credential";
+
+    let credential = ::service_common::query_parameter(query, PRESIGNED_CREDENTIAL)?;
+    let scope = credential.replace("%2F", "/").replace("%2f", "/");
+    let (key_id, _) = scope.split_once('/')?;
+    (!key_id.is_empty()).then(|| key_id.to_string())
+}
+
 /// Who the request signed with `authorization` speaks for, and which signing name its
 /// credential is scoped to — resolved against the account's own identity records in the
 /// SAME shared engine.
@@ -225,13 +313,17 @@ pub(super) fn caller<Eng: Send + Sync + 'static>(
 ) -> Caller {
     Caller {
         scoped_for: scoped_for(authorization, query),
-        ..identity(engine, authorization)
+        ..identity(engine, authorization, query)
     }
 }
 
 /// Who the request signed with `authorization` speaks for, which is every part of a
 /// [`Caller`] but the signing name its credential was scoped to ([`caller`]).
-fn identity<Eng: Send + Sync + 'static>(engine: &Eng, authorization: Option<&str>) -> Caller {
+fn identity<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    authorization: Option<&str>,
+    query: &str,
+) -> Caller {
     use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 
     let unbounded = Caller {
@@ -239,8 +331,8 @@ fn identity<Eng: Send + Sync + 'static>(engine: &Eng, authorization: Option<&str
         unbounded: true,
         scoped_for: None,
     };
-    let Some(access_key_id) = access_key_id(authorization) else {
-        // An unsigned request presents no credential to resolve.
+    let Some(access_key_id) = presented_access_key_id(authorization, query) else {
+        // A request presenting no credential presents none to resolve.
         return unbounded;
     };
     let Some(iam) = sts_store::iam_state(engine) else {

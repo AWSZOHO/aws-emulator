@@ -214,16 +214,16 @@ async fn an_index_created_at_the_published_endpoint_is_held_by_the_collection() 
 
         // The data plane reports the index it created: its mappings are the ones the body
         // carried, and the settings carry the three the service owns.
-        let (status, answer) = send(&router, &host, "GET", &format!("/{index}"), None).await;
+        let (status, metadata) = send(&router, &host, "GET", &format!("/{index}"), None).await;
         assert_eq!(
             status, 200,
-            "case GET /{index} ({case}): expected 200, got {status} with {answer}"
+            "case GET /{index} ({case}): expected 200, got {status} with {metadata}"
         );
         let expected_mappings = body
             .as_ref()
             .and_then(|body| body.get("mappings").cloned())
             .unwrap_or_else(|| json!({}));
-        let reported = answer
+        let reported = metadata
             .get(index)
             .and_then(|view| view.get("mappings"))
             .cloned()
@@ -233,7 +233,7 @@ async fn an_index_created_at_the_published_endpoint_is_held_by_the_collection() 
             "case GET /{index} ({case}): expected the stored mappings {expected_mappings}, got \
              {reported}"
         );
-        let settings = answer
+        let settings = metadata
             .get(index)
             .and_then(|view| view.get("settings"))
             .and_then(|settings| settings.get("index"))
@@ -259,7 +259,9 @@ async fn an_index_created_at_the_published_endpoint_is_held_by_the_collection() 
             "case HEAD /{index} ({case}): expected 200, got {status} with {answer}"
         );
 
-        // And the CONTROL plane reports the same index: one index store per collection.
+        // And the CONTROL plane reports the same index: one index store per collection, and
+        // one rendering of an index, so the envelope `GetIndex` answers is the one this
+        // plane's own read answers.
         let (status, code, control) = call(
             &router,
             "GetIndex",
@@ -270,12 +272,11 @@ async fn an_index_created_at_the_published_endpoint_is_held_by_the_collection() 
             status, 200,
             "case GetIndex({index}) ({case}): expected 200, got {status} {code} with {control}"
         );
-        let stored = control.get("indexSchema").cloned();
-        let expected = body.clone();
+        let reported = control.get("indexSchema").cloned().unwrap_or(Value::Null);
         assert_eq!(
-            stored, expected,
-            "case GetIndex({index}) ({case}): expected the body the create carried \
-             {expected:?}, got {stored:?}"
+            reported, metadata,
+            "case GetIndex({index}) ({case}): expected the metadata this plane reports, \
+             {metadata}, got {reported}"
         );
     }
 

@@ -57,6 +57,9 @@ pub mod ingestion;
 /// The work an accepted ingestion OWES: the Amazon S3 objects it lists, reads and indexes,
 /// and the Amazon SQS notifications a stream keeps taking in.
 pub mod ingestion_worker;
+/// What a READ of one index reports: the index metadata, keyed by the index's own name —
+/// the ONE rendering both planes that report an index go through.
+pub mod index_metadata;
 /// What an index's stored schema becomes when a writer submits another one: the ONE merge
 /// both planes that write a schema go through.
 pub mod index_schema;
@@ -66,6 +69,10 @@ pub mod network_access;
 
 pub use announced_endpoints::AnnouncedEndpoints;
 pub use collection_plane::CollectionPlane;
+pub use index_metadata::{
+    index_aliases, index_mappings, index_metadata, index_metadata_body, index_settings,
+    index_uuid, stable_uuid, ENGINE_VERSION,
+};
 pub use index_schema::merged_index_schema;
 pub use ingestion::{IngestionCounters, IngestionJobRecord, IngestionStreamRecord};
 
@@ -2884,6 +2891,13 @@ pub fn index_collection_not_found_message(id: &str) -> String {
 /// about it.
 pub fn index_not_found_message(index_name: &str) -> String {
     format!("Index not found: {index_name}")
+}
+
+/// How `CreateIndex` words a name the collection's index store already holds: the fixed
+/// text below with the `indexName` the request carried in square brackets, and nothing
+/// else — the collection is not named, because the name is what is already taken.
+pub fn index_already_exists_message(index_name: &str) -> String {
+    format!("Index [{index_name}] already exists")
 }
 
 /// How the index operations word an `indexSchema` past the bounds this emulator stores a

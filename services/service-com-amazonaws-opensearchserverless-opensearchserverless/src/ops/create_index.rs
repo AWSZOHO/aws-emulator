@@ -2,11 +2,10 @@
 
 //! @op CreateIndex
 //! IMPLEMENTED: stores an `IndexRecord` on the `CollectionRecord` the requested
-//! collection id names, so `GetIndex` reports the schema back. `@idempotent`: a repeat of
-//! an accepted create answers the index it already made. Refuses an id that names
+//! collection id names, so `GetIndex` reports the index back. Refuses an id that names
 //! no collection (`ResourceNotFoundException`), an index name the service's own documented
-//! rule rejects (`ValidationException`), a name already taken by an index with a different
-//! schema (`ConflictException`), and — only where a NEW index would be added — a
+//! rule rejects (`ValidationException`), a name the collection's index store already holds
+//! (`ConflictException`), and — only where a NEW index would be added — a
 //! collection that is not `ACTIVE` (`ConflictException`) and a create past
 //! [`crate::state::MAX_INDEXES_PER_COLLECTION`] (`ValidationException`).
 //!
@@ -196,24 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // The name this request addresses is resolved FIRST, before any guard that
-        // constrains adding one: `CreateIndex` is `@idempotent`, so a repeat of a create
-        // this service already accepted is answered with the index that create made, and
-        // only a request that would add a NEW index is held to the conditions for adding
-        // one. A request whose name is already taken adds nothing, so neither the
-        // collection's status nor the per-collection cap below can refuse it.
-        if let Some(existing) = collection.indexes.get(&input.index_name) {
-            // A repeat of the SAME create answers the index it already made rather than
-            // conflicting with it; a different schema under a name already taken is a
-            // genuinely different request, which is the conflict `ConflictException`
-            // describes.
-            if existing.index_schema == input.index_schema {
-                return Ok(CreateIndexOutput {});
-            }
+        // constrains adding one: a create whose `indexName` the collection's index store
+        // already holds adds nothing, so what it is answered with is that the name is
+        // taken, not that the collection cannot take another index or that the store is
+        // full. A create CLAIMS a name, so a second create of a name this collection
+        // already holds is refused however the schema it carries compares with the stored
+        // one: `@idempotent` says a retry is safe to send, not that it succeeds.
+        if collection.indexes.contains_key(&input.index_name) {
             return Err(CreateIndexErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "An index with name '{}' already exists in the collection with ID {}.",
-                    input.index_name, input.id
-                )),
+                message: Some(crate::state::index_already_exists_message(&input.index_name)),
             })
             .into());
         }
@@ -237,8 +227,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The per-collection index store is BOUNDED: `CreateIndex` adds one caller-named
         // entry per request to a collection that may live indefinitely, and nothing
         // reclaims an index until its collection is purged, so the cap is what keeps that
-        // store finite. Checked AFTER the idempotent short-circuit above, so a retry of an
-        // accepted create is never refused by it.
+        // store finite. Checked AFTER the name is resolved above, so a create that adds
+        // nothing is never refused by it.
         if collection.indexes.len() >= crate::state::MAX_INDEXES_PER_COLLECTION {
             return Err(
                 CreateIndexErrorModeled::ValidationException(ValidationException {

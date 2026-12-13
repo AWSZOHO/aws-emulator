@@ -23,6 +23,7 @@ use service_com_amazonaws_opensearchserverless_opensearchserverless::EmulatedSer
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::collection_lifecycle::CLIENT_ERROR;
+use crate::index_metadata_envelope::assert_metadata_of;
 
 /// The account every ARN this emulator mints carries (`engine::emulator_account_id`).
 const ACCOUNT: &str = "000000000000";
@@ -578,8 +579,9 @@ async fn a_constraint_clause_reports_the_pattern_without_the_model_anchors() {
 }
 
 // ---------------------------------------------------------------------------
-// CreateIndex / GetIndex: the schema round-trips through the store, and each
-// refusal is the modelled one.
+// CreateIndex / GetIndex: the index a create makes is the index a read reports,
+// a name the collection already holds is refused, and each other refusal is the
+// modelled one.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -636,17 +638,16 @@ async fn an_index_schema_round_trips_through_get_index() {
             status, 200,
             "case GetIndex({case}): expected 200, got {status} {code} with {read}"
         );
-        assert_eq!(
-            read.get("indexSchema"),
-            schema.as_ref(),
-            "case GetIndex({case}): the schema must be the one the create stored, got {read}"
-        );
+        assert_metadata_of(&read, index_name, schema.as_ref(), case);
 
-        // `CreateIndex` is `@idempotent`: the same create again answers the index it made.
+        // A create of a name the collection already holds is refused however its schema
+        // compares with the stored one: a create CLAIMS a name.
         let (status, code, answer) = call(&router, "CreateIndex", request).await;
         assert_eq!(
-            status, 200,
-            "case CreateIndex({case}, replayed): expected 200, got {status} {code} with {answer}"
+            (status, code.as_str()),
+            (CLIENT_ERROR, "ConflictException"),
+            "case CreateIndex({case}, replayed): expected {CLIENT_ERROR} ConflictException, got \
+             {status} {code} with {answer}"
         );
     }
 
@@ -790,8 +791,9 @@ async fn the_index_store_of_one_collection_stays_bounded() {
         "case CreateIndex(one past the cap): the refusal states the bound, got {answer}"
     );
 
-    // And a RETRY of an index already stored still succeeds at the cap: the idempotent
-    // short-circuit comes before the bound, so a retry is never refused by it.
+    // And a create of a name already stored is refused at the cap too: the name is
+    // resolved before the bound, so the answer is that the name is taken rather than that
+    // the store is full.
     let (status, code, answer) = call(
         &router,
         "CreateIndex",
@@ -799,8 +801,10 @@ async fn the_index_store_of_one_collection_stays_bounded() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case CreateIndex(retry at the cap): expected 200, got {status} {code} with {answer}"
+        (status, code.as_str()),
+        (CLIENT_ERROR, "ConflictException"),
+        "case CreateIndex(a name already held, at the cap): expected {CLIENT_ERROR} \
+         ConflictException, got {status} {code} with {answer}"
     );
 }
 

@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 use crate::collection_lifecycle::{call, emulator, text, CLIENT_ERROR};
 use crate::encryption_indexes_and_tagging::active_collection;
 use crate::index_delete::create_index;
+use crate::index_metadata_envelope::assert_metadata_of;
 
 /// The error code an index the store does not hold carries
 /// (`smithy_query(query="operation", operation="GetIndex")` -> errors).
@@ -149,7 +150,7 @@ async fn an_absent_index_is_worded_from_the_requested_name_alone() {
         }
 
         // The refusal is about the index being absent, not a blanket answer for the name:
-        // once created, the same request reports the stored schema.
+        // once created, the same request reports the index the create made.
         create_index(&router, &first_id, &name, Some(&schema()), case).await;
         let (status, code, answer) = call(
             &router,
@@ -161,12 +162,11 @@ async fn an_absent_index_is_worded_from_the_requested_name_alone() {
             status, 200,
             "case GetIndex({case}, created again): expected 200, got {status} {code} with {answer}"
         );
-        let got = answer.get("indexSchema").cloned();
-        assert_eq!(
-            got.as_ref(),
+        assert_metadata_of(
+            &answer,
+            &name,
             Some(&schema()),
-            "case GetIndex({case}, created again): expected the stored schema {}, got {got:?}",
-            schema()
+            &format!("{case}, created again"),
         );
     }
 }

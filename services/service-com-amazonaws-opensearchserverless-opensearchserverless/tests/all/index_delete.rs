@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::collection_lifecycle::{call, emulator, text, CLIENT_ERROR};
 use crate::encryption_indexes_and_tagging::active_collection;
+use crate::index_metadata_envelope::assert_reports_index;
 use crate::index_not_found_wording::index_not_found_message;
 
 /// The error code a collection or index the store does not hold carries
@@ -163,22 +164,16 @@ async fn a_delete_removes_only_the_index_it_addresses() {
              {got_message:?}"
         );
 
-        // Every sibling still reports the schema its own create stored.
+        // Every sibling still reports the index its own create made.
         for sibling in names.iter().filter(|name| **name != target) {
-            let (status, code, answer) = read_index(&router, &id, sibling).await;
-            assert_eq!(
-                status, 200,
-                "case GetIndex({case}, sibling {sibling}): expected 200, got {status} {code} \
-                 with {answer}"
-            );
-            let got = answer.get("indexSchema").cloned();
-            assert_eq!(
-                got.as_ref(),
+            assert_reports_index(
+                &router,
+                &id,
+                sibling,
                 Some(&schema_for(sibling)),
-                "case GetIndex({case}, sibling {sibling}): expected the stored schema {:?}, got \
-                 {got:?}",
-                schema_for(sibling)
-            );
+                &format!("{case}, sibling {sibling}"),
+            )
+            .await;
         }
 
         // A second delete of the same name addresses an index the store no longer holds:
@@ -206,17 +201,14 @@ async fn a_delete_removes_only_the_index_it_addresses() {
         // read reports — so the delete removed the record rather than hiding it.
         let recreated = json!({ "mappings": { "properties": { "recreated": { "type": "keyword" } } } });
         create_index(&router, &id, target, Some(&recreated), case).await;
-        let (status, code, answer) = read_index(&router, &id, target).await;
-        assert_eq!(
-            status, 200,
-            "case GetIndex({case}, recreated): expected 200, got {status} {code} with {answer}"
-        );
-        let got = answer.get("indexSchema").cloned();
-        assert_eq!(
-            got.as_ref(),
+        assert_reports_index(
+            &router,
+            &id,
+            target,
             Some(&recreated),
-            "case GetIndex({case}, recreated): expected {recreated}, got {got:?}"
-        );
+            &format!("{case}, recreated"),
+        )
+        .await;
     }
 }
 
@@ -268,12 +260,14 @@ async fn a_delete_reaches_only_the_collection_its_id_names() {
         status, 200,
         "case GetIndex(the other collection): expected 200, got {status} {code} with {answer}"
     );
-    let got = answer.get("indexSchema").cloned();
-    assert_eq!(
-        got.as_ref(),
+    assert_reports_index(
+        &router,
+        &second_id,
+        shared_name,
         Some(&second_schema),
-        "case GetIndex(the other collection): expected {second_schema}, got {got:?}"
-    );
+        "the other collection",
+    )
+    .await;
 }
 
 /// What the delete refuses, and that a refused delete removes nothing.
@@ -349,21 +343,16 @@ async fn a_delete_that_addresses_nothing_is_refused_and_removes_nothing() {
             );
         }
 
-        // The index the store does hold is still there with the schema its create stored,
+        // The index the store does hold is still there with the index its create made,
         // so no refused delete removed anything.
-        let (status, code, answer) = read_index(&router, &id, "present").await;
-        assert_eq!(
-            status, 200,
-            "case GetIndex({case}, the present index): expected 200, got {status} {code} with \
-             {answer}"
-        );
-        let got = answer.get("indexSchema").cloned();
-        assert_eq!(
-            got.as_ref(),
+        assert_reports_index(
+            &router,
+            &id,
+            "present",
             Some(&kept),
-            "case GetIndex({case}, the present index): expected the stored schema {kept}, got \
-             {got:?}"
-        );
+            &format!("{case}, the present index"),
+        )
+        .await;
     }
 }
 

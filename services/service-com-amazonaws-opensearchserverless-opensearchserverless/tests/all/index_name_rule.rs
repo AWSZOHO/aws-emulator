@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 
 use crate::collection_lifecycle::{call, emulator, text, CLIENT_ERROR};
 use crate::encryption_indexes_and_tagging::active_collection;
+use crate::index_metadata_envelope::assert_metadata_of;
 use crate::index_not_found_wording::index_not_found_message;
 
 /// The error code a value the rule refuses carries
@@ -184,10 +185,11 @@ async fn a_name_the_rule_admits_is_absent_until_created_and_then_round_trips() {
             status, 200,
             "case GetIndex({case}, after the create): expected 200, got {status} {code} with {read}"
         );
-        assert_eq!(
-            read.get("indexSchema"),
+        assert_metadata_of(
+            &read,
+            &name,
             Some(&schema),
-            "case GetIndex({case}, after the create): expected the stored schema {schema}, got {read}"
+            &format!("{case}, after the create"),
         );
     }
 }

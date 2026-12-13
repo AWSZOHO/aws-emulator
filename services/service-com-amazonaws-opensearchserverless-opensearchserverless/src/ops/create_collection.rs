@@ -266,6 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::sync::Arc::clone(&self.engine),
                 &state,
                 &stored.id,
+                ctx.callback().clone(),
             )
             .await;
         }

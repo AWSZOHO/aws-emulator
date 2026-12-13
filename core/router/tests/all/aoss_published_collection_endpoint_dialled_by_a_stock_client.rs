@@ -292,8 +292,10 @@ async fn a_stock_client_dialling_the_published_endpoint_is_served_the_rest_surfa
             path: format!("/{INDEX}/_settings"),
             body: None,
             status: 200,
+            // An index setting is reported as a STRING whatever JSON type the create wrote
+            // it as, which is how OpenSearch reports one.
             expected: vec![
-                (format!("{INDEX}.settings.index.knn"), json!(true)),
+                (format!("{INDEX}.settings.index.knn"), json!("true")),
                 (
                     format!("{INDEX}.settings.index.provided_name"),
                     json!(INDEX),

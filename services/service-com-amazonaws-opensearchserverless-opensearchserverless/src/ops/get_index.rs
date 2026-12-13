@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIndex
-//! IMPLEMENTED: reports the `indexSchema` stored on the `IndexRecord` the requested
-//! collection id and index name name. Refuses an index name the `IndexName` rule rejects
-//! with `ValidationException`, and an id that names no collection, or an index name that
-//! names no index in it, with `ResourceNotFoundException`.
+//! IMPLEMENTED: reports the index the requested collection id and index name name, as the
+//! index METADATA a read of an index answers ([`crate::state::index_metadata`]). Refuses an
+//! index name the `IndexName` rule rejects with `ValidationException`, and an id that names
+//! no collection, or an index name that names no index in it, with
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -189,10 +190,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Answered from the STORED record: the schema a read reports is the one the create
-        // carried, not a rendering of this request.
+        // Answered from the STORED record, rendered as the index METADATA a read of an
+        // index reports — the index's settings, mappings and aliases, keyed by the index's
+        // own name (`crate::state::index_metadata`, the one rendering the collection's own
+        // REST surface reports an index through too). The document the writer submitted is
+        // what the record keeps; what a read reports is the INDEX that document made.
         Ok(GetIndexOutput {
-            index_schema: index.index_schema.clone(),
+            index_schema: Some(crate::state::index_metadata(
+                collection,
+                &input.index_name,
+                index,
+            )),
         })
     }
 }

@@ -131,18 +131,17 @@ pub(super) fn refused_for_index_count(collection: &CollectionRecord) -> Option<R
     })
 }
 
-/// `GET /{index}` — the index's aliases, mappings and settings, keyed by its own name.
+/// `GET /{index}` — the index's metadata, keyed by its own name.
+///
+/// The rendering is [`state::index_metadata`], the one the control plane's `GetIndex`
+/// reports an index through, so the two planes cannot describe one index two ways.
 fn read(collection: &CollectionRecord, index_name: &str) -> RtResponse {
     let Some(index) = collection.indexes.get(index_name) else {
         return index_not_found(index_name);
     };
-    ok(&json!({
-        index_name: {
-            "aliases": json!({}),
-            "mappings": mappings(index),
-            "settings": settings(collection, index_name, index),
-        }
-    }))
+    ok(&json_from_document(&state::index_metadata(
+        collection, index_name, index,
+    )))
 }
 
 /// `HEAD /{index}` — whether the collection holds the index, with no body either way.
@@ -256,54 +255,17 @@ pub(super) fn settings_request(
     }))
 }
 
-/// The index's field mappings: the `mappings` member of the schema its create carried, or
-/// `{}` for an index whose create carried none.
+/// The index's field mappings, as [`state::index_mappings`] renders them.
 pub(super) fn mappings(index: &state::IndexRecord) -> Value {
-    index
-        .index_schema
-        .as_ref()
-        .map(json_from_document)
-        .and_then(|schema| schema.get("mappings").cloned())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+    json_from_document(&state::index_mappings(index))
 }
 
-/// The index's settings: the `settings` member of the schema its create carried, plus the
-/// three the SERVICE owns — the name the index was created under, the instant it was
-/// created at, and its uuid.
-///
-/// Every one of them is read off the stored record, so two reads of one index report one
-/// set of settings.
+/// The index's settings, as [`state::index_settings`] renders them: the ones the writer
+/// submitted plus the ones the SERVICE owns.
 fn settings(
     collection: &CollectionRecord,
     index_name: &str,
     index: &state::IndexRecord,
 ) -> Value {
-    let mut settings = index
-        .index_schema
-        .as_ref()
-        .map(json_from_document)
-        .and_then(|schema| schema.get("settings").cloned())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    let Some(members) = settings.as_object_mut() else {
-        return settings;
-    };
-    let service_owned = json!({
-        "provided_name": index_name,
-        "creation_date": index.created_date.to_string(),
-        "uuid": index_uuid(collection, index_name),
-    });
-    // A caller that wrote a non-object at `index` has its own value reported back as it
-    // was stored: the service-owned settings cannot be merged into it.
-    if let Some(held) = members
-        .entry("index")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-    {
-        if let Value::Object(service_owned) = service_owned {
-            held.extend(service_owned);
-        }
-    }
-    settings
+    json_from_document(&state::index_settings(collection, index_name, index))
 }

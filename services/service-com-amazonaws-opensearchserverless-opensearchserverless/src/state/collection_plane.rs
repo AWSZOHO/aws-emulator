@@ -118,11 +118,12 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     engine: ::std::sync::Arc<Eng>,
     state: &::engine::ServiceState<ServiceState>,
     collection_id: &str,
+    served_through: ::smithy_server_runtime::EmbeddedEmulator,
 ) {
     if state.lock().collection_planes.contains_key(collection_id) {
         return;
     }
-    let Some(plane) = open(engine, state, collection_id).await else {
+    let Some(plane) = open(engine, state, collection_id, served_through).await else {
         return;
     };
     let base = plane.base_url().to_string();
@@ -153,6 +154,7 @@ async fn open<Eng: Send + Sync + 'static>(
     engine: ::std::sync::Arc<Eng>,
     state: &::engine::ServiceState<ServiceState>,
     collection_id: &str,
+    served_through: ::smithy_server_runtime::EmbeddedEmulator,
 ) -> Option<CollectionPlane> {
     let listeners = shared_engine(&*engine)?.listeners();
     // Where the address this listener is opened at is recorded, read before the engine is
@@ -163,6 +165,7 @@ async fn open<Eng: Send + Sync + 'static>(
         engine,
         state: state.clone(),
         collection_id: collection_id.to_string(),
+        served_through,
     };
     // The runtime is asked for rather than assumed, and the bind runs on a task of its OWN:
     // a host driving this emulator in process may poll a request on another executor, or on
@@ -222,11 +225,16 @@ fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::
 /// The shared engine is held beside the store because the collection's own policies decide
 /// what this address answers: WHO a request speaks for is a question about the account's
 /// identity records, which live in that engine beside this service's own store
-/// (`crate::service::collection_rest::serve_published`).
+/// (`crate::service::collection_rest::serve_published`). The HANDLE onto the emulator serving
+/// these requests is held beside both, because this socket is not behind the front door's
+/// authenticator: the credentials a request's signature is verified against are the ones that
+/// emulator holds, reached through this handle
+/// (`crate::service::collection_rest::published_credential`).
 struct CollectionRestServer<Eng> {
     engine: ::std::sync::Arc<Eng>,
     state: ::engine::ServiceState<ServiceState>,
     collection_id: String,
+    served_through: ::smithy_server_runtime::EmbeddedEmulator,
 }
 
 impl<Eng: Send + Sync + 'static> ::emulator_server::HttpHandler for CollectionRestServer<Eng> {
@@ -237,12 +245,14 @@ impl<Eng: Send + Sync + 'static> ::emulator_server::HttpHandler for CollectionRe
         let engine = ::std::sync::Arc::clone(&self.engine);
         let state = self.state.clone();
         let collection_id = self.collection_id.clone();
+        let served_through = self.served_through.clone();
         Box::pin(async move {
             crate::service::collection_rest::serve_published(
                 &*engine,
                 &state,
                 &collection_id,
                 &req,
+                Some(&served_through),
             )
         })
     }

@@ -338,6 +338,11 @@ pub(crate) fn socket_addr_of(url: &str) -> std::net::SocketAddr {
 /// One OpenSearch REST request a client sends to a published endpoint: `method path` with
 /// `body`, answered by the listener that endpoint is published on
 /// (`state::collection_plane` hands every request there to this one function).
+///
+/// It carries a SigV4 `Authorization` header, as a client of a collection endpoint does: that
+/// listener is the service's own socket rather than the emulator's front door, so the handler
+/// authenticates its caller there and a request presenting no credential at all is refused
+/// (`published_endpoint_authentication` pins that refusal).
 pub(crate) fn through_endpoint(
     engine: &Arc<engine::InMemoryEngine>,
     collection_id: &str,
@@ -352,15 +357,26 @@ pub(crate) fn through_endpoint(
         .uri(format!("{endpoint}{path}"))
         .header("host", authority_of(endpoint))
         .header("content-type", "application/json")
+        .header("authorization", data_plane_authorization())
         .body(
             body.map(|body| body.to_string().into_bytes())
                 .unwrap_or_default(),
         )
         .expect("a well-formed request to a collection endpoint");
-    let response = serve_published(&**engine, &state, collection_id, &request);
+    let response = serve_published(&**engine, &state, collection_id, &request, None);
     let status = response.status().as_u16();
     let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     (status, parsed)
+}
+
+/// The SigV4 `Authorization` header a client of a collection endpoint sends: the credential
+/// SCOPE names this service's own signing name, which is what the endpoint reads off it. The
+/// signature value is not what this surface decides anything by.
+pub(crate) fn data_plane_authorization() -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDDATAPLANE/20260101/{REGION}/{SIGNING_NAME}/aws4_request, \
+         SignedHeaders=host, Signature=deadbeef"
+    )
 }
 
 /// One OpenSearch REST request sent to the emulator's own FRONT DOOR addressed to `host`,
@@ -379,10 +395,7 @@ pub(crate) async fn rest_at_front_door(
         .header("content-type", "application/json")
         .header(
             "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDDATAPLANE/20260101/{REGION}/{SIGNING_NAME}/aws4_request, \
-                 SignedHeaders=host, Signature=deadbeef"
-            ),
+            data_plane_authorization(),
         )
         .body(bytes::Bytes::new())
         .expect("a well-formed request");

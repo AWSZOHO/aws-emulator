@@ -18,12 +18,15 @@
 //! document takes and the directions one shape is written over another, rather than the one
 //! request the issue quoted. A request naming no `indexSchema` names no schema change at
 //! all, and one addressing a resource the store does not hold is the modelled not-found and
-//! writes nothing.
+//! writes nothing. What a write LEFT is observed the way a client observes it — through the
+//! index a read reports (`crate::index_metadata_envelope`): its mappings, its aliases and
+//! the settings the merged schema names.
 
 use serde_json::{json, Value};
 
 use crate::collection_lifecycle::{call, emulator, text, CLIENT_ERROR};
 use crate::encryption_indexes_and_tagging::active_collection;
+use crate::index_metadata_envelope::assert_reports_index;
 use crate::index_not_found_wording::index_not_found_message;
 
 /// The error code an index or collection the store does not hold carries
@@ -36,26 +39,6 @@ const VALIDATION: &str = "ValidationException";
 /// How this service words a collection id that names no collection, on an index request.
 fn collection_not_found_message(id: &str) -> String {
     format!("The Collection with Id '{id}' does not exist.")
-}
-
-/// The `indexSchema` `GetIndex` reports for `index_name`, asserting the read succeeded.
-pub(crate) async fn stored_schema(
-    router: &smithy_server_runtime::MultiServiceRouter,
-    id: &str,
-    index_name: &str,
-    case: &str,
-) -> Option<Value> {
-    let (status, code, read) = call(
-        router,
-        "GetIndex",
-        json!({ "id": id, "indexName": index_name }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case GetIndex({case}): expected 200, got {status} {code} with {read}"
-    );
-    read.get("indexSchema").cloned()
 }
 
 /// A schema nesting `levels` deep under one member per level, so a row can sit at a chosen
@@ -270,13 +253,16 @@ async fn an_update_merges_the_submitted_schema_into_the_stored_one() {
             "case UpdateIndex({case}): expected 200, got {status} {code} with {answer}"
         );
 
-        let got = stored_schema(&router, &id, &index_name, case).await;
-        assert_eq!(
-            got.as_ref(),
+        // The read reports the INDEX the merged schema made: its mappings, its aliases and
+        // the settings that schema names (`crate::index_metadata_envelope`).
+        assert_reports_index(
+            &router,
+            &id,
+            &index_name,
             Some(&expected),
-            "case GetIndex({case}, after the update): expected the merged schema {expected}, \
-             got {got:?}"
-        );
+            &format!("{case}, after the update"),
+        )
+        .await;
 
         // `UpdateIndex` is `@idempotent`: the same write again lands the same state.
         let (status, code, answer) = call(
@@ -289,12 +275,14 @@ async fn an_update_merges_the_submitted_schema_into_the_stored_one() {
             status, 200,
             "case UpdateIndex({case}, replayed): expected 200, got {status} {code} with {answer}"
         );
-        let got = stored_schema(&router, &id, &index_name, case).await;
-        assert_eq!(
-            got.as_ref(),
+        assert_reports_index(
+            &router,
+            &id,
+            &index_name,
             Some(&expected),
-            "case GetIndex({case}, after the replay): expected {expected}, got {got:?}"
-        );
+            &format!("{case}, after the replay"),
+        )
+        .await;
 
         // A request naming NO `indexSchema` names no schema change, so it leaves the one
         // the update wrote exactly as it was.
@@ -308,13 +296,14 @@ async fn an_update_merges_the_submitted_schema_into_the_stored_one() {
             status, 200,
             "case UpdateIndex({case}, no indexSchema): expected 200, got {status} {code} with {answer}"
         );
-        let got = stored_schema(&router, &id, &index_name, case).await;
-        assert_eq!(
-            got.as_ref(),
+        assert_reports_index(
+            &router,
+            &id,
+            &index_name,
             Some(&expected),
-            "case GetIndex({case}, after an update naming no schema): expected the schema left \
-             untouched, {expected}, got {got:?}"
-        );
+            &format!("{case}, after an update naming no schema"),
+        )
+        .await;
 
         // The update writes only the index it addresses: a SIBLING index in the same
         // collection keeps its own schema.
@@ -340,12 +329,14 @@ async fn an_update_merges_the_submitted_schema_into_the_stored_one() {
             status, 200,
             "case UpdateIndex({case}, sibling present): expected 200, got {status} {code} with {answer}"
         );
-        let got = stored_schema(&router, &id, &sibling, case).await;
-        assert_eq!(
-            got.as_ref(),
+        assert_reports_index(
+            &router,
+            &id,
+            &sibling,
             Some(&sibling_schema),
-            "case GetIndex({case}, sibling after the update): expected {sibling_schema}, got {got:?}"
-        );
+            &format!("{case}, sibling after the update"),
+        )
+        .await;
     }
 }
 
@@ -420,12 +411,7 @@ async fn successive_updates_accumulate_into_one_schema() {
             status, 200,
             "case UpdateIndex({case}): expected 200, got {status} {code} with {answer}"
         );
-        let got = stored_schema(&router, &id, index_name, &case).await;
-        assert_eq!(
-            got.as_ref(),
-            Some(expected),
-            "case GetIndex({case}): expected the merged schema {expected}, got {got:?}"
-        );
+        assert_reports_index(&router, &id, index_name, Some(expected), &case).await;
     }
 }
 
@@ -549,13 +535,14 @@ async fn an_update_that_addresses_no_index_is_refused_and_writes_nothing() {
              {status} {code} with {read}"
         );
         // ...and the index that does keeps the schema the create stored.
-        let got = stored_schema(&router, &id, "present", case).await;
-        assert_eq!(
-            got.as_ref(),
+        assert_reports_index(
+            &router,
+            &id,
+            "present",
             Some(&kept),
-            "case GetIndex({case}, the present index): expected the stored schema {kept}, got \
-             {got:?}"
-        );
+            &format!("{case}, the present index"),
+        )
+        .await;
     }
 
     // A schema AT each bound is admitted, so the refusals above narrow nothing the update
@@ -589,12 +576,14 @@ async fn an_update_that_addresses_no_index_is_refused_and_writes_nothing() {
             status, 200,
             "case UpdateIndex(a schema {case}): expected 200, got {status} {code} with {answer}"
         );
-        let got = stored_schema(&router, &id, &index_name, case).await;
-        assert_eq!(
-            got.as_ref(),
+        assert_reports_index(
+            &router,
+            &id,
+            &index_name,
             Some(&schema),
-            "case GetIndex(a schema {case}): expected the schema the update named, got {got:?}"
-        );
+            &format!("a schema {case}"),
+        )
+        .await;
     }
 
     // And a write whose MERGED result would be past the value bound is refused too: the
@@ -628,10 +617,12 @@ async fn an_update_that_addresses_no_index_is_refused_and_writes_nothing() {
         "case UpdateIndex(a merge one value past the value bound): expected {CLIENT_ERROR} \
          {VALIDATION}, got {status} {code} with {answer}"
     );
-    let got = stored_schema(&router, &id, filled, "after the refused merge").await;
-    assert_eq!(
-        got.as_ref(),
+    assert_reports_index(
+        &router,
+        &id,
+        filled,
         Some(&at_the_bound),
-        "case GetIndex(after the refused merge): expected the stored schema to be untouched"
-    );
+        "after the refused merge",
+    )
+    .await;
 }

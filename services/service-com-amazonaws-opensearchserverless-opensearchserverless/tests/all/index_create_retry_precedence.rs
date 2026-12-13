@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `CreateIndex` retried while its collection is mid-transition, end to end over the wire.
+//! `CreateIndex` against a name already taken while its collection is mid-transition, end
+//! to end over the wire.
 //!
 //! Every case drives the real request path — `MultiServiceRouter::dispatch` with `POST /`,
 //! `X-Amz-Target: OpenSearchServerless.<Operation>` and an `awsJson1_0` body (the wire
 //! contract in this crate's `OPERATIONS.md`) — so the boundary validator, the protocol
 //! codec and the handler all take part, exactly as they do for an SDK client.
 //!
-//! The rule under test: an `@idempotent` create resolves the resource its request names
-//! BEFORE any condition that constrains adding a new one, so a repeat of a create this
-//! service already accepted is answered with the resource that create made, and the
-//! conditions for adding one — here the collection's status and the per-collection index
-//! cap — are applied only to a request that would actually add one. The tables below span
-//! the transient statuses a collection reaches on its own and the document shapes an
-//! `indexSchema` takes, rather than the one request the issue quoted.
+//! The rule under test: a create resolves the resource its request NAMES before any
+//! condition that constrains adding a new one, so a create whose name the store already
+//! holds is answered that the name is taken — not that the collection cannot take another
+//! index and not that the store is full — while the conditions for adding one, here the
+//! collection's status and the per-collection index cap, are applied only to a request that
+//! would actually add one. The tables below span the transient statuses a collection reaches
+//! on its own and the document shapes an `indexSchema` takes, rather than the one request the
+//! issue quoted.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -21,7 +23,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::collection_lifecycle::{call, emulator, text, CLIENT_ERROR};
 use crate::encryption_indexes_and_tagging::{active_collection, read_collection};
 use crate::index_delete::create_index;
-use crate::index_schema_update::stored_schema;
+use crate::index_metadata_envelope::{
+    already_exists_message, assert_metadata_of, assert_reports_index,
+};
 
 /// The error code a state conflict and a name already taken both carry
 /// (`smithy_query(query="operation", operation="CreateIndex")` -> errors).
@@ -46,11 +50,6 @@ const DELETING: &str = "DELETING";
 /// row proved nothing, not that the service is wrong, so it is set up again rather than
 /// failed. Exhausting the attempts fails loudly.
 const WINDOW_ATTEMPTS: usize = 5;
-
-/// How this service words a name already taken by an index with another schema.
-fn name_taken_message(index_name: &str, id: &str) -> String {
-    format!("An index with name '{index_name}' already exists in the collection with ID {id}.")
-}
 
 /// How this service words a collection that cannot take a NEW index yet.
 fn status_conflict_message(id: &str, status: &str) -> String {
@@ -157,14 +156,16 @@ async fn attempt_row(
     let index_name = format!("retried-{suffix}");
     let added = format!("added-{suffix}");
 
-    // The create whose retry the row is about, made while the collection is usable.
+    // The create whose repeat the row is about, made while the collection is usable.
     create_index(router, &id, &index_name, stored.as_ref(), case).await;
-    let read_back = stored_schema(router, &id, &index_name, case).await;
-    assert_eq!(
-        &read_back, stored,
-        "case GetIndex({case}, after the create): expected the schema the create stored, \
-         {stored:?}, got {read_back:?}"
-    );
+    assert_reports_index(
+        router,
+        &id,
+        &index_name,
+        stored.as_ref(),
+        &format!("{case}, after the create"),
+    )
+    .await;
 
     if !drive_into(router, &id, status, case).await {
         return false;
@@ -210,54 +211,43 @@ async fn attempt_row(
         return false;
     }
 
-    // The rule: the IDENTICAL create again is answered with the index it already made.
-    let (http_status, code, answer) = &retry;
-    assert_eq!(
-        *http_status, 200,
-        "case CreateIndex({case}, retried in {status}): expected 200, got {http_status} {code} \
-         with {answer}"
-    );
-    let (http_status, code, answer) = &read_after_retry;
-    assert_eq!(
-        *http_status, 200,
-        "case GetIndex({case}, after the retry): expected 200, got {http_status} {code} with \
-         {answer}"
-    );
-    let read_back = answer.get("indexSchema").cloned();
-    assert_eq!(
-        &read_back, stored,
-        "case GetIndex({case}, after the retry): expected the stored schema untouched, \
-         {stored:?}, got {read_back:?}"
-    );
+    // The rule: a create of a name this collection already holds is answered that the name
+    // is taken, whatever schema it carries — the same document again or another one — and
+    // whatever status the collection is in.
+    for (what, (http_status, code, answer)) in [
+        ("the same schema again", &retry),
+        ("another schema under the same name", &other),
+    ] {
+        assert_eq!(
+            (*http_status, code.as_str()),
+            (CLIENT_ERROR, CONFLICT),
+            "case CreateIndex({case}, {what} in {status}): expected {CLIENT_ERROR} {CONFLICT}, \
+             got {http_status} {code} with {answer}"
+        );
+        let got = text(answer, "message");
+        let expected = already_exists_message(&index_name);
+        assert_eq!(
+            got, expected,
+            "case CreateIndex({case}, {what} in {status}): expected {expected:?}, got {got:?}"
+        );
+    }
 
-    // The same name carrying ANOTHER schema is a different request, so it is still the
-    // name-taken conflict rather than a success or the status refusal.
-    let (http_status, code, answer) = &other;
-    assert_eq!(
-        (*http_status, code.as_str()),
-        (CLIENT_ERROR, CONFLICT),
-        "case CreateIndex({case}, another schema under the same name): expected {CLIENT_ERROR} \
-         {CONFLICT}, got {http_status} {code} with {answer}"
-    );
-    let got = text(answer, "message");
-    let expected = name_taken_message(&index_name, &id);
-    assert_eq!(
-        got, expected,
-        "case CreateIndex({case}, another schema under the same name): expected {expected:?}, \
-         got {got:?}"
-    );
-    let (http_status, code, answer) = &read_after_refusal;
-    assert_eq!(
-        *http_status, 200,
-        "case GetIndex({case}, after the refused create): expected 200, got {http_status} {code} \
-         with {answer}"
-    );
-    let read_back = answer.get("indexSchema").cloned();
-    assert_eq!(
-        &read_back, stored,
-        "case GetIndex({case}, after the refused create): expected the stored schema untouched, \
-         {stored:?}, got {read_back:?}"
-    );
+    // Neither refused create wrote: the index still reports what the first create stored.
+    for (what, (http_status, code, answer)) in [
+        ("after the repeat", &read_after_retry),
+        ("after the refused create", &read_after_refusal),
+    ] {
+        assert_eq!(
+            *http_status, 200,
+            "case GetIndex({case}, {what}): expected 200, got {http_status} {code} with {answer}"
+        );
+        assert_metadata_of(
+            answer,
+            &index_name,
+            stored.as_ref(),
+            &format!("{case}, {what}"),
+        );
+    }
 
     // A NEW index WOULD be added, so the collection's status still refuses it...
     let (http_status, code, answer) = &new_name;
@@ -284,10 +274,10 @@ async fn attempt_row(
     true
 }
 
-/// The retry of an accepted create is answered, whatever status the collection is in, while
-/// a request that would add a NEW index is still held to that status.
+/// A create of a name the store already holds is answered the name conflict whatever status
+/// the collection is in, while a request that would add a NEW index is held to that status.
 #[tokio::test]
-async fn a_retried_create_is_answered_while_its_collection_is_mid_transition() {
+async fn a_repeated_create_is_refused_while_its_collection_is_mid_transition() {
     let router = emulator();
 
     for (position, (case, status, stored, other_schema)) in rows().into_iter().enumerate() {
@@ -307,11 +297,10 @@ async fn a_retried_create_is_answered_while_its_collection_is_mid_transition() {
     }
 }
 
-/// The same retry is answered the same way on either side of the transition: the status the
-/// collection happens to be in is not part of what makes a repeat of an accepted create a
-/// repeat.
+/// The same repeat is answered the same way on either side of the transition: the status the
+/// collection happens to be in is not part of what makes a name already taken.
 #[tokio::test]
-async fn the_answer_to_a_retried_create_does_not_depend_on_the_collections_status() {
+async fn the_answer_to_a_repeated_create_does_not_depend_on_the_collections_status() {
     let router = emulator();
     let collection = active_collection(&router, "retry-across-statuses").await;
     let id = text(&collection, "id");
@@ -321,22 +310,22 @@ async fn the_answer_to_a_retried_create_does_not_depend_on_the_collections_statu
     create_index(&router, &id, index_name, Some(&schema), "the first create").await;
 
     // Before the transition, while the collection is usable.
-    create_index(&router, &id, index_name, Some(&schema), "retried while ACTIVE").await;
+    assert_name_taken(&router, &id, index_name, &schema, "repeated while ACTIVE").await;
 
     // And inside the `UPDATING` window the update opens.
     let mut held = false;
     for _ in 0..WINDOW_ATTEMPTS {
-        if drive_into(&router, &id, UPDATING, "retried while UPDATING").await {
+        if drive_into(&router, &id, UPDATING, "repeated while UPDATING").await {
             held = true;
             break;
         }
     }
     assert!(
         held,
-        "case retried while UPDATING: the collection never stayed in {UPDATING} long enough to \
+        "case repeated while UPDATING: the collection never stayed in {UPDATING} long enough to \
          read an answer in it, on all {WINDOW_ATTEMPTS} attempts"
     );
-    create_index(&router, &id, index_name, Some(&schema), "retried while UPDATING").await;
+    assert_name_taken(&router, &id, index_name, &schema, "repeated while UPDATING").await;
 
     // The `UPDATING -> ACTIVE` move is owed by the clock, so this waits for the wall clock
     // rather than for a call. The bound is many times the emulator's own span, so a loaded
@@ -353,24 +342,26 @@ async fn the_answer_to_a_retried_create_does_not_depend_on_the_collections_statu
         "case await(UPDATING -> ACTIVE): expected the collection back in {ACTIVE}, got {settled:?}"
     );
 
-    create_index(
+    assert_name_taken(
+        &router,
+        &id,
+        index_name,
+        &schema,
+        "repeated once the update settled",
+    )
+    .await;
+    // Every refused repeat left the index the first create made exactly as it was.
+    assert_reports_index(
         &router,
         &id,
         index_name,
         Some(&schema),
-        "retried once the update settled",
+        "after every repeat",
     )
     .await;
-    let read_back = stored_schema(&router, &id, index_name, "after every retry").await;
-    assert_eq!(
-        read_back.as_ref(),
-        Some(&schema),
-        "case GetIndex(after every retry): expected the schema the first create stored, \
-         {schema}, got {read_back:?}"
-    );
 
     // A NEW index is admitted again now the collection is usable, so the status guard the
-    // retries bypassed is still in force where it applies.
+    // name conflict comes before is still in force where it applies.
     create_index(
         &router,
         &id,
@@ -379,16 +370,40 @@ async fn the_answer_to_a_retried_create_does_not_depend_on_the_collections_statu
         "a new index once the update settled",
     )
     .await;
-    let read_back = stored_schema(
+    assert_reports_index(
         &router,
         &id,
         "added-once-active",
+        Some(&schema),
         "the new index once active",
     )
     .await;
+}
+
+/// Assert a create of `index_name` carrying `schema` is answered that the name is taken.
+async fn assert_name_taken(
+    router: &MultiServiceRouter,
+    id: &str,
+    index_name: &str,
+    schema: &Value,
+    case: &str,
+) {
+    let (status, code, answer) = call(
+        router,
+        "CreateIndex",
+        json!({ "id": id, "indexName": index_name, "indexSchema": schema }),
+    )
+    .await;
     assert_eq!(
-        read_back.as_ref(),
-        Some(&schema),
-        "case GetIndex(the new index once active): expected {schema}, got {read_back:?}"
+        (status, code.as_str()),
+        (CLIENT_ERROR, CONFLICT),
+        "case CreateIndex({case}): expected {CLIENT_ERROR} {CONFLICT}, got {status} {code} with \
+         {answer}"
+    );
+    let got = text(&answer, "message");
+    let expected = already_exists_message(index_name);
+    assert_eq!(
+        got, expected,
+        "case CreateIndex({case}): expected {expected:?}, got {got:?}"
     );
 }

@@ -23,10 +23,11 @@
 //! `Service::override_routing_error`, the seam the router reaches BEFORE it authenticates.
 //! It is also what the
 //! collection's OWN published address answers with ([`serve_published`], the one decision
-//! behind the listener [`crate::state::collection_plane`] opens, where the credential a
-//! client presents is the collection's own `data` access policies' question rather than the
-//! router's — that listener is not behind the front door's authenticator): every addressing
-//! goes through [`serve_collection`], so none of them can answer a different thing.
+//! behind the listener [`crate::state::collection_plane`] opens, which is not behind the front
+//! door's authenticator: that path therefore authenticates its caller itself, refusing a
+//! request that presents no credential at all, and the credential one does present is then
+//! the collection's own `data` access policies' question rather than the router's): every
+//! addressing goes through [`serve_collection`], so none of them can answer a different thing.
 //!
 //! # What a request addresses
 //!
@@ -81,11 +82,12 @@ use ::service_common::data_plane_addressing::{
     EMULATOR_PATH_NAMESPACE,
 };
 
-use crate::state::{self, CollectionRecord};
+use crate::state::{self, index_uuid, stable_uuid, CollectionRecord, ENGINE_VERSION};
 
 mod authorization;
 mod documents;
 mod indexes;
+mod published_credential;
 mod search;
 
 /// The segments that name THIS plane under
@@ -139,11 +141,6 @@ const INVALID_INDEX_NAME_EXCEPTION: &str = "invalid_index_name_exception";
 /// The OpenSearch distribution this surface answers as, which is the engine an OpenSearch
 /// Serverless collection runs.
 const ENGINE_DISTRIBUTION: &str = "opensearch";
-
-/// The engine version this plane implements the REST surface of. A collection is
-/// serverless, so no caller chooses it and nothing in the control plane reports one: it is
-/// stated once here, and is what `GET /` announces.
-const ENGINE_VERSION: &str = "2.13.0";
 
 /// The tagline every OpenSearch cluster banner carries.
 const TAGLINE: &str = "The OpenSearch Project: https://opensearch.org/";
@@ -399,7 +396,14 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
 ///
 /// The same function serves it as serves the front door's path-style addressing
 /// ([`serve_collection`]), so the two addressings of one collection cannot diverge in what
-/// they answer.
+/// they answer. What is this path's ALONE is authentication: this listener is the service's
+/// own socket rather than the front door, so the credential a request presents is verified
+/// here ([`published_credential`]) rather than by the router, and one that presents none is
+/// refused outright ([`authorization::missing_credential`]).
+///
+/// `served_through` is the handle onto the emulator serving this request, the one the listener
+/// was opened with: it is what the credentials a signature is verified against are reached
+/// through.
 pub fn serve_published<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<
@@ -407,21 +411,35 @@ pub fn serve_published<Eng: Send + Sync + 'static>(
     >,
     collection_id: &str,
     req: &::http::Request<Vec<u8>>,
+    served_through: Option<&::smithy_server_runtime::EmbeddedEmulator>,
 ) -> ::http::Response<Vec<u8>> {
     let received = Instant::now();
+    let authorization = req
+        .headers()
+        .get("authorization")
+        .and_then(|value| value.to_str().ok());
+    let query = req.uri().query().unwrap_or_default();
+    // This socket is the collection's OWN listener, which is not behind the emulator's
+    // authenticator: the handler is what authenticates its caller here, so the credential the
+    // request presents is VERIFIED against the credentials the emulator serving it holds
+    // ([`published_credential`]) before any record of the collection is read. The front door's
+    // path takes no such check because the router already made it ([`serve`]).
+    let presented = published_credential::presented(req, state::ARN_NAMESPACE, served_through);
+    if !presented.admitted() {
+        // A credential this emulator does not accept is refused as that class; a request that
+        // presented none at all named no caller to refuse, which is the other class.
+        return as_http(match presented.refusal() {
+            Some(denied) => authorization::unaccepted_credential(denied),
+            None => authorization::missing_credential(),
+        });
+    }
     // As at the front door: resolved BEFORE this service's store is locked.
-    let caller = authorization::caller(
-        engine,
-        req.headers()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok()),
-        req.uri().query().unwrap_or_default(),
-    );
+    let caller = authorization::caller(engine, authorization, query);
     let method = req.method().as_str().to_ascii_uppercase();
     let request = Request {
         method: &method,
         path: req.uri().path(),
-        query: req.uri().query().unwrap_or_default(),
+        query,
         body: req.body(),
         received,
     };
@@ -664,21 +682,6 @@ fn banner(collection: &CollectionRecord) -> Value {
         },
         "tagline": TAGLINE,
     })
-}
-
-/// The `uuid` an index of `collection` carries: a stable function of the collection's own
-/// ARN and the index name, so every read of one index reports one uuid, two indexes never
-/// share one, and nothing has to be remembered for it.
-fn index_uuid(collection: &CollectionRecord, index_name: &str) -> String {
-    stable_uuid(&format!("{}/index/{index_name}", collection.arn))
-}
-
-/// A hyphenated UUID derived from `seed`: a version-5 (name-based) UUID in the OID
-/// namespace, so the id of a thing is a function of the thing — stable across reads,
-/// distinct per seed, and written in the form a UUID is written in, without anything
-/// having to be remembered for it.
-fn stable_uuid(seed: &str) -> String {
-    ::uuid::Uuid::new_v5(&::uuid::Uuid::NAMESPACE_OID, seed.as_bytes()).to_string()
 }
 
 /// The `_shards` summary a write, a refresh, a count and a search carry.
