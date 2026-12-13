@@ -89,7 +89,11 @@
 //! event categories for a source type that you want to subscribe to" — so the modify reads
 //! the categories the call LEAVES the subscription with against the source type it leaves it
 //! with, whichever of the two the call named. That is the one rule a modify can break that a
-//! create cannot: changing either member alone can put the pair out of step.
+//! create cannot: changing either member alone can put the pair out of step. A category that
+//! source type does not publish is a category that does not exist for it, which is the
+//! modelled `ResourceNotFoundFault`
+//! ([`crate::state::event_category_absent_message`]), and the subscription is left as it
+//! stood.
 //!
 //! The subscription is answered in its `modifying` status and is owed `active` a span later
 //! ([`crate::state::TRANSITION_DELAY`]), which is the transition DMS makes on its own.
@@ -242,9 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(outside) =
                 crate::state::category_outside_source_type(source_type, &event_categories)
             {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                    crate::state::invalid_event_category_message(outside, source_type),
-                ));
+                return Err(ModifyEventSubscriptionErrorModeled::ResourceNotFoundFault(
+                    ResourceNotFoundFault {
+                        message: Some(crate::state::event_category_absent_message(
+                            outside,
+                            source_type,
+                        )),
+                    },
+                )
+                .into());
             }
         }
 

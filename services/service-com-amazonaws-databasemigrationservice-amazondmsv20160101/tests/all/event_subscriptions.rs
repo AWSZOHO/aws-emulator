@@ -25,9 +25,11 @@
 //! 4. A modify applies every member the request NAMES and leaves every member it does not
 //!    name as the subscription holds it.
 //! 5. A subscription's event categories belong to its source type: a category the effective
-//!    source type does not publish is refused — by the create and by the modify, whichever
-//!    member the call changes — and every category the type DOES publish is accepted. A
-//!    source type outside the pair DMS announces is refused with DMS's own sentence.
+//!    source type does not publish names no category that exists for that type, so it is the
+//!    modelled fault for a resource that cannot be found — by the create and by the modify,
+//!    whichever member the call changes, and nothing is persisted or changed by the refusal —
+//!    and every category the type DOES publish is accepted. A source type outside the pair DMS
+//!    announces is refused with DMS's own sentence.
 //! 6. A delete takes the subscription off the account: the answer is the record it removed in
 //!    its `deleting` status, and from that call on the name is unreadable, unmodifiable and
 //!    free to be taken again.
@@ -190,6 +192,72 @@ async fn poll_until_status(emulator: &Emulator, case: &str, name: &str, status: 
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// A category no source type this service publishes lists, as a request that names one that
+/// exists for nothing at all carries it.
+const UNPUBLISHED_CATEGORY: &str = "not-a-category";
+
+/// The sentence DMS answers an `EventCategories` entry the effective source type does not
+/// publish: the fixed text "Category : " and " not found for source type ", with the offending
+/// entry and that source type as the only variable parts.
+fn category_absent(category: &str, source_type: &str) -> String {
+    format!("Category : {category} not found for source type {source_type}")
+}
+
+/// A category `source_type` DOES publish, read from the catalog the service publishes
+/// ([`EVENT_CATEGORY_GROUPS`], which is what `DescribeEventCategories` reports) rather than
+/// named again here.
+fn published_category(source_type: &str) -> String {
+    EVENT_CATEGORY_GROUPS
+        .iter()
+        .find(|(name, _)| *name == source_type)
+        .and_then(|(_, categories)| categories.first())
+        .map(|category| (*category).to_string())
+        .expect("every announced source type publishes at least one category")
+}
+
+/// The rows the category-outside-the-source-type rule is asserted over, derived from the
+/// catalog the service publishes rather than listed again here: for every announced source
+/// type, EACH category another announced type publishes and it does not, a category no type
+/// publishes at all, and a list whose offending entry is not the first one.
+///
+/// Each row is the case name, the source type the call leaves the subscription with, the
+/// `EventCategories` the request carries, and the entry the refusal has to name.
+fn category_mismatch_rows() -> Vec<(String, String, Vec<String>, String)> {
+    let mut rows = Vec::new();
+    for (source_type, published) in EVENT_CATEGORY_GROUPS {
+        for (_, others) in EVENT_CATEGORY_GROUPS {
+            for category in *others {
+                if published.contains(category) {
+                    continue;
+                }
+                rows.push((
+                    format!("{source_type}-{}", category.replace(' ', "-")),
+                    (*source_type).to_string(),
+                    vec![(*category).to_string()],
+                    (*category).to_string(),
+                ));
+            }
+        }
+        rows.push((
+            format!("{source_type}-unpublished"),
+            (*source_type).to_string(),
+            vec![UNPUBLISHED_CATEGORY.to_string()],
+            UNPUBLISHED_CATEGORY.to_string(),
+        ));
+        // The refusal names the offending ENTRY, which is not always the first of the list.
+        rows.push((
+            format!("{source_type}-a-later-entry"),
+            (*source_type).to_string(),
+            vec![
+                published_category(source_type),
+                UNPUBLISHED_CATEGORY.to_string(),
+            ],
+            UNPUBLISHED_CATEGORY.to_string(),
+        ));
+    }
+    rows
 }
 
 /// One create the first rule is asserted over: what the request names beside the required
@@ -711,26 +779,22 @@ async fn a_category_belongs_to_the_source_type_the_subscription_carries() {
         }
     }
 
-    // A category one type publishes and the other does not is refused, whichever call puts
-    // the pair out of step: the create that asks for both, the modify that changes the
-    // categories, and the modify that changes the source type under the categories the
-    // subscription already holds.
-    let refusal = |category: &str, source_type: &str| {
-        format!("Invalid event category: {category} for source type: {source_type}")
-    };
-    for (source_type, category) in [
-        ("replication-task", "low storage"),
-        ("replication-task", "failover"),
-        ("replication-instance", "state change"),
-    ] {
+    // A category the effective source type does not publish names a category that does not
+    // exist FOR THAT TYPE, which is the modelled fault both operations declare for a resource
+    // DMS cannot find — whichever call puts the pair out of step: the create that asks for
+    // both, the modify that changes the categories, and the modify that changes the source
+    // type under the categories the subscription already holds.
+    for (case, source_type, categories, offending) in category_mismatch_rows() {
+        // The create is refused and leaves NO subscription behind for a later read to find.
+        let name = format!("es-mismatched-{case}");
         let (status, response) = emulator
             .call(
                 "CreateEventSubscription",
                 &json!({
-                    "SubscriptionName": "es-mismatched",
+                    "SubscriptionName": name,
                     "SnsTopicArn": topic_arn("es-topic"),
                     "SourceType": source_type,
-                    "EventCategories": [category],
+                    "EventCategories": categories,
                 }),
             )
             .await;
@@ -738,39 +802,65 @@ async fn a_category_belongs_to_the_source_type_the_subscription_carries() {
             (status, error_code(&response), text(&response, "/message")),
             (
                 400,
-                INVALID_PARAMETER_VALUE.to_string(),
-                refusal(category, source_type)
+                RESOURCE_NOT_FOUND.to_string(),
+                category_absent(&offending, &source_type)
             ),
-            "case {source_type} {category:?}: expected the create to be refused, got {status} \
-             {response}"
+            "case {case:?}: expected the create to be refused, got {status} {response}"
         );
-
-        let held = format!("es-held-{}", category.replace(' ', "-"));
-        create(
-            &emulator,
-            category,
-            &json!({
-                "SubscriptionName": held,
-                "SnsTopicArn": topic_arn("es-topic"),
-                "SourceType": source_type,
-            }),
-        )
-        .await;
         let (status, response) = emulator
             .call(
-                "ModifyEventSubscription",
-                &json!({ "SubscriptionName": held, "EventCategories": [category] }),
+                "DescribeEventSubscriptions",
+                &json!({ "SubscriptionName": name }),
             )
             .await;
         assert_eq!(
             (status, error_code(&response), text(&response, "/message")),
             (
                 400,
-                INVALID_PARAMETER_VALUE.to_string(),
-                refusal(category, source_type)
+                RESOURCE_NOT_FOUND.to_string(),
+                NO_EVENT_SUBSCRIPTION_MATCHES_MESSAGE.to_string()
             ),
-            "case {source_type} {category:?}: expected the modify to be refused, got {status} \
+            "case {case:?}: expected the refused create to have persisted nothing, got {status} \
              {response}"
+        );
+
+        // The modify is refused the same way and leaves the categories the subscription holds
+        // exactly as they stood.
+        let held = format!("es-held-{case}");
+        let held_categories = list(
+            &create(
+                &emulator,
+                &case,
+                &json!({
+                    "SubscriptionName": held,
+                    "SnsTopicArn": topic_arn("es-topic"),
+                    "SourceType": source_type,
+                    "EventCategories": [published_category(&source_type)],
+                }),
+            )
+            .await,
+            "/EventCategoriesList",
+        );
+        let (status, response) = emulator
+            .call(
+                "ModifyEventSubscription",
+                &json!({ "SubscriptionName": held, "EventCategories": categories }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&response), text(&response, "/message")),
+            (
+                400,
+                RESOURCE_NOT_FOUND.to_string(),
+                category_absent(&offending, &source_type)
+            ),
+            "case {case:?}: expected the modify to be refused, got {status} {response}"
+        );
+        let after = described(&emulator, &case, &held).await;
+        assert_eq!(
+            list(&after, "/EventCategoriesList"),
+            held_categories,
+            "case {case:?}: expected the refused modify to have left the categories, got {after}"
         );
     }
 
@@ -797,8 +887,8 @@ async fn a_category_belongs_to_the_source_type_the_subscription_carries() {
         (status, error_code(&response), text(&response, "/message")),
         (
             400,
-            INVALID_PARAMETER_VALUE.to_string(),
-            refusal("low storage", "replication-task")
+            RESOURCE_NOT_FOUND.to_string(),
+            category_absent("low storage", "replication-task")
         ),
         "case \"a retargeted subscription\": expected the modify to be refused, got {status} \
          {response}"

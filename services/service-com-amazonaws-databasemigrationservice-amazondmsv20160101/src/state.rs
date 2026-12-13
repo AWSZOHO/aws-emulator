@@ -126,8 +126,8 @@ pub use endpoint_types::{
     ENDPOINT_TYPE_TARGET,
 };
 pub use event_subscriptions::{
-    category_outside_source_type, event_categories_of, event_category_groups,
-    invalid_event_category_message, sns_topic_arn_refusal, subscription_creation_time,
+    category_outside_source_type, event_categories_of, event_category_absent_message,
+    event_category_groups, sns_topic_arn_refusal, subscription_creation_time,
     subscription_name_in_use_message, subscription_name_refusal, subscription_not_found_message,
     EventSubscriptionRecord,
     DEFAULT_EVENT_SUBSCRIPTION_ENABLED, EVENT_CATEGORY_GROUPS, EVENT_SOURCE_TYPES,

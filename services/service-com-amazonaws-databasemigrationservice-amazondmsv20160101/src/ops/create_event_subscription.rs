@@ -108,9 +108,10 @@
 //! [`crate::state::event_subscriptions`] — the model types both as plain strings, so neither
 //! the request boundary nor the shapes express the two rules DMS enforces: a source type is
 //! one of the ones DMS announces, and a category belongs to the source type it was asked for.
-//! The model binds no error for either, so the first travels this service's validation
-//! channel (the sentence DMS states that rule with) and the second its parameter-value
-//! channel, which is the code DMS answers a member value it will not accept with.
+//! The first travels this service's validation channel (the sentence DMS states that rule
+//! with). The second is a category that does not exist FOR THAT SOURCE TYPE, which is the
+//! modelled `ResourceNotFoundFault` — the code a client's generated catch around this
+//! operation can classify.
 //!
 //! The subscription is answered in its `creating` status and is owed `active` a span later
 //! ([`crate::state::TRANSITION_DELAY`]), which is the transition DMS makes on its own, so a
@@ -244,15 +245,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "A list of event categories FOR A SOURCE TYPE that you want to subscribe to": a
         // category the request's source type does not publish names no event that source
-        // could generate. A request that names no source type subscribes to every DMS source
-        // of the account, so there is no one type to read its categories against.
+        // could generate, so it names no category that exists for that type — the resource
+        // the operation models as not found. A request that names no source type subscribes
+        // to every DMS source of the account, so there is no one type to read its categories
+        // against.
         if let Some(source_type) = &source_type {
             if let Some(outside) =
                 crate::state::category_outside_source_type(source_type, &event_categories)
             {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                    crate::state::invalid_event_category_message(outside, source_type),
-                ));
+                return Err(CreateEventSubscriptionErrorModeled::ResourceNotFoundFault(
+                    ResourceNotFoundFault {
+                        message: Some(crate::state::event_category_absent_message(
+                            outside,
+                            source_type,
+                        )),
+                    },
+                )
+                .into());
             }
         }
 

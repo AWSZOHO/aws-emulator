@@ -169,14 +169,20 @@ pub fn category_outside_source_type<'a>(
         .find(|category| !published.contains(&category.as_str()))
 }
 
-/// What DMS answers an `EventCategories` entry the request's `SourceType` does not publish.
+/// What DMS answers an `EventCategories` entry the effective `SourceType` does not publish.
 ///
 /// "A list of event categories for a source type that you want to subscribe to"
-/// (`CreateEventSubscription$EventCategories`): a category belongs to one source type, so the
-/// sentence names the category the request carried and the source type it was asked for,
-/// which is the pair the caller has to fix one of.
-pub fn invalid_event_category_message(category: &str, source_type: &str) -> String {
-    format!("Invalid event category: {category} for source type: {source_type}")
+/// (`CreateEventSubscription$EventCategories`): a category belongs to one source type, so an
+/// entry absent from that type's group names a category that does not exist for it — the
+/// resource DMS cannot find, which is why both operations that read the pair answer it with
+/// their modelled `ResourceNotFoundFault` rather than through a parameter-value channel
+/// neither declares.
+///
+/// Recorded behaviour for the wording: fixed text "Category : " and " not found for source
+/// type ", with the offending entry of the request's `EventCategories` and the source type the
+/// call leaves the subscription with as its only variable parts.
+pub fn event_category_absent_message(category: &str, source_type: &str) -> String {
+    format!("Category : {category} not found for source type {source_type}")
 }
 
 /// What an `SnsTopicArn` has to name: a topic in Amazon SNS — "the Amazon Resource Name (ARN)
