@@ -14,18 +14,27 @@
 //! reports one at — millisecond, the granularity its recorded answers carry — and never
 //! at the finer resolution the host clock reads. Asserted over every epoch-second
 //! number in the whole answer of seven operations spanning the package, the association
-//! and the domain surfaces, and of the three the OpenSearch UI application surface
-//! publishes an instant through, because one encoder writes them all.
+//! and the domain surfaces, of the three the OpenSearch UI application surface publishes
+//! an instant through, and of the listing and the saved-object-migration reads beside
+//! them, because one encoder writes them all — the `Timestamp` members of the application
+//! surface and the `UpdateTimestamp` ones of the migration surface alike — and over an
+//! instant the CLOCK owed (the one a settled status move stamps) as well as one a call
+//! minted.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::MIGRATION_STATUS_PENDING;
 
 use super::application_updates::{create_application, get_application, update_application};
-use super::domain_lifecycle::{create_baseline, string_member, Answer, Emulator, PREFIX};
+use super::domain_lifecycle::{
+    create_baseline, poll_until, string_member, Answer, Emulator, PREFIX,
+};
+use super::migration_listing::list_migrations;
 use super::package_association_state::{content_in_place, in_place};
 use super::package_associations::{
     create_package, package_key, PACKAGE_BUCKET, PACKAGE_CONTENT, PACKAGE_TYPES,
 };
 use super::package_dissociation::{dissociate_one, domains_of_package, packages_of_domain};
+use super::saved_object_migrations::{application_with_source, get_migration, start_migration};
 
 /// Above this many seconds since the epoch a number in one of these answers is an
 /// instant: 2001-09-09, long before any instant this emulator can report, and far above
@@ -257,4 +266,101 @@ async fn every_reported_application_instant_sits_on_a_whole_millisecond() {
         reports_whole_milliseconds(&updated.body, row.case);
         reports_whole_milliseconds(&get_application(&emulator, &id).await.body, row.case);
     }
+
+    // And the LISTING of the applications this account holds, whose rows carry the same
+    // two instants the single read above reports them by.
+    let listing = emulator
+        .call(
+            "GET",
+            &format!("{PREFIX}/opensearch/list-applications"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        listing.status, 200,
+        "case ListApplications: expected 200, got {} with {:?}",
+        listing.status, listing.body
+    );
+    reports_whole_milliseconds(&listing.body, "ListApplications");
+}
+
+/// The data source the migrations below export their saved objects from: the search
+/// COLLECTION shape `StartMigration` validates a source ARN against, held by the account
+/// this emulator serves.
+const MIGRATION_SOURCE: &str = "arn:aws:aoss:us-east-1:000000000000:collection/instantobjects";
+
+/// The same rule on the saved-object-migration surface, whose instants the model types
+/// `UpdateTimestamp` where the application surface above types them `Timestamp`: one
+/// encoder writes both, so neither carries the host clock's finer precision.
+///
+/// The last two reads are taken once the clock has moved the job off the status the start
+/// left it in, so the rule is asserted over an instant this service COMPUTED (the one a
+/// status move fell due at) as well as over one it read off the clock.
+#[tokio::test]
+async fn every_reported_migration_instant_sits_on_a_whole_millisecond() {
+    let emulator = Emulator::new();
+
+    // An ACTIVE application holding the source the start below exports from: a job is
+    // started INTO an application's workspace, out of a data source that application
+    // holds.
+    let application =
+        application_with_source(&emulator, "instant-migrations", MIGRATION_SOURCE).await;
+
+    let started = start_migration(
+        &emulator,
+        json!({
+            "applicationId": application,
+            "migrationOptions": {
+                "source": { "datasourceArn": MIGRATION_SOURCE },
+                "workspace": { "workspaceId": "ws-instants" },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        started.status, 200,
+        "case StartMigration: expected 200, got {} with {:?}",
+        started.status, started.body
+    );
+    let migration = string_member(&started.body, "migrationId", "StartMigration");
+
+    // The job as it stands the instant the start returned, read on its own and as a row
+    // of the listing of its application's jobs.
+    let job = get_migration(&emulator, &migration).await;
+    assert_eq!(
+        job.status, 200,
+        "case GetMigration: expected 200, got {} with {:?}",
+        job.status, job.body
+    );
+    reports_whole_milliseconds(&job.body, "GetMigration");
+
+    let jobs = list_migrations(&emulator, &application, "").await;
+    assert_eq!(
+        jobs.status, 200,
+        "case ListMigrations: expected 200, got {} with {:?}",
+        jobs.status, jobs.body
+    );
+    reports_whole_milliseconds(&jobs.body, "ListMigrations");
+
+    // Once the clock has moved the job OFF the status it was started in, `updatedAt` is the
+    // instant that move FELL DUE rather than one a reader read off the clock — an instant
+    // this service computed, published at the same resolution as one it took from the clock.
+    // The condition is "no longer the status the start left it in" rather than the one step
+    // that follows: the job walks a chain of moves, so waiting for one named step would race
+    // the window that step is held for on a loaded host.
+    let waiting = format!("the job {migration} moving off {MIGRATION_STATUS_PENDING}");
+    poll_until(&waiting, || async {
+        get_migration(&emulator, &migration).await.body["status"].as_str()
+            != Some(MIGRATION_STATUS_PENDING)
+    })
+    .await;
+
+    let moved = get_migration(&emulator, &migration).await;
+    reports_whole_milliseconds(&moved.body, "GetMigration once the clock had moved the job on");
+
+    let moved_rows = list_migrations(&emulator, &application, "").await;
+    reports_whole_milliseconds(
+        &moved_rows.body,
+        "ListMigrations once the clock had moved the job on",
+    );
 }

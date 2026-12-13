@@ -845,7 +845,7 @@ async fn an_id_naming_no_job_is_refused() {
             continue;
         }
         let expected = match held_by {
-            Some(_) => format!("Migration not found: {case}"),
+            Some(_) => format!("Migration {case} not found"),
             None => format!(
                 "Application {} not found",
                 case.split_once('-').map_or(case.as_str(), |(head, _)| head)

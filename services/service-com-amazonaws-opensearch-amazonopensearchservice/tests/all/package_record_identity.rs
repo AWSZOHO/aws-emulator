@@ -309,7 +309,11 @@ async fn a_delete_answers_the_terminal_status_and_releases_the_package_at_once()
 /// the leading-letter alternative of the model's pattern
 /// (`^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`) — an `F` followed by
 /// [`ACCOUNT_PACKAGE_ID_DIGITS`] decimal digits.
-fn assert_account_package_id_shape(value: &str, case: &str) {
+///
+/// Shared with the sibling suite that reads a minted id BACK
+/// ([`super::minted_package_id_form`]), so the form a minted id is held to is stated
+/// once rather than spelled a second time there.
+pub(crate) fn assert_account_package_id_shape(value: &str, case: &str) {
     let body = value
         .strip_prefix('F')
         .unwrap_or_else(|| panic!("case {case}: expected an id behind the F prefix, got {value:?}"));

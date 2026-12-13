@@ -2427,9 +2427,14 @@ impl Migration {
 /// The `ResourceNotFoundException` payload for an id that addresses no migration job of
 /// an application this account DOES hold — the migration mirror of
 /// [`application_not_found`].
+///
+/// Worded the way this service states a resource it cannot resolve: the resource KIND,
+/// the identifier the request carried, then `not found`
+/// ([`application_not_found_message`] states the application the same way), so the two
+/// sub-APIs of an application spell one miss in one form. The id is the request's own.
 pub fn migration_not_found(migration_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(format!("Migration not found: {migration_id}")),
+        message: Some(format!("Migration {migration_id} not found")),
     }
 }
 
