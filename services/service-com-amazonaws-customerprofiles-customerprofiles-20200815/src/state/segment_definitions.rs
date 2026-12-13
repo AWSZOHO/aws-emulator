@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use crate::ops::types::{SegmentGroup, SegmentSort};
+use crate::ops::types::{SegmentDefinitionItem, SegmentGroup, SegmentSort};
 
 /// Emulator resource guard, NOT an AWS quota: the most segment definitions this emulator
 /// stores for one domain. Set well above any realistic emulator workload, and checked
@@ -84,6 +84,25 @@ impl StoredSegmentDefinition {
     /// tell "this definition carries no tags" from "tags were not reported".
     pub fn reported_tags(&self) -> Option<HashMap<String, String>> {
         Some(self.tags.clone().unwrap_or_default())
+    }
+
+    /// This definition as one item of a listing: every member of the stored record that
+    /// `SegmentDefinitionItem` declares, taken from the same record and through the same
+    /// projections the single-definition reads answer with, so a listing and a read cannot
+    /// disagree about one definition. The criteria themselves (`SegmentGroups`,
+    /// `SegmentSqlQuery`) and `SegmentSort` are not among them — the item shape declares no
+    /// such member — but `SegmentType`, which follows from WHICH criteria the definition
+    /// carries, is ([`Self::segment_type`]).
+    pub fn item(&self) -> SegmentDefinitionItem {
+        SegmentDefinitionItem {
+            segment_definition_name: Some(self.name.clone()),
+            segment_definition_arn: Some(self.arn.clone()),
+            display_name: Some(self.display_name.clone()),
+            description: self.description.clone(),
+            segment_type: Some(self.segment_type()),
+            created_at: Some(super::to_date_time(self.created_at)),
+            tags: self.reported_tags(),
+        }
     }
 }
 
