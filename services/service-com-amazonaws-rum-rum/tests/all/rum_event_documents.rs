@@ -52,7 +52,7 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_rum_rum::state::rum_event::MAX_SHARED_ATTRIBUTE_BYTES_PER_BATCH;
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use crate::support::{call, create, emulator, ACCOUNT};
+use crate::support::{call, call_in, create, emulator, ACCOUNT, REGION};
 
 /// How many milliseconds one second is: `RumEvent$timestamp` travels as the epoch seconds
 /// restJson1 carries a `Timestamp` as, while the document and the query window are in epoch
@@ -960,6 +960,265 @@ async fn the_caller_location_is_added_to_every_event_and_can_be_filtered_on() {
         "case {case:?}: a Country filter naming {elsewhere:?} matches no event delivered \
          from {country:?}, got {selected_elsewhere:?}"
     );
+}
+
+/// The place a batch delivered to a RUM ingestion endpoint is observed arriving from, as
+/// the three members RUM sets on an event's metadata spell it: an ISO 3166-1 alpha-2
+/// country code, the ISO 3166-2 subdivision code within that country without its country
+/// prefix, and the locality's name.
+///
+/// Source: the enriched document a read reports for a delivered batch, whose location
+/// members carry the geolocation of the ADDRESS the batch arrived from — the address space
+/// a RUM ingestion endpoint is served from, which is ONE place for every delivery, whatever
+/// the client sent and whichever endpoint it sent it to.
+const OBSERVED_CALLER_LOCATION: [(&str, &str); 3] = [
+    ("countryCode", "US"),
+    ("subdivisionCode", "OR"),
+    ("localityName", "Boardman"),
+];
+
+/// The instant every delivery of the table below carries, in epoch SECONDS as
+/// `RumEvent$timestamp` travels.
+const LOCATED_INSTANT: i64 = 1_704_067_200;
+
+/// One delivery, and the location members its client serialized for itself.
+struct Located {
+    case: &'static str,
+    /// The region the endpoint the batch is delivered to is signed for. Where the caller is
+    /// is not where the endpoint is, so this moves without the reported location moving.
+    region: &'static str,
+    /// `RumEvent$metadata`, for the events that carry one.
+    metadata: Option<&'static str>,
+    /// `PutRumEventsRequest$SessionMetadata`, for the batches that declare attributes.
+    session_metadata: Option<&'static str>,
+    /// The location members this delivery reported ITSELF, with the value it sent: each of
+    /// those keeps the client's value, and every other one carries the observed place.
+    client_location: &'static [(&'static str, &'static str)],
+}
+
+/// The deliveries the rule below is asserted over.
+///
+/// The rows span what the rule generalises over: whether the event carries metadata at all,
+/// whether it carries members of other names and other TYPES, which of the three location
+/// members the client reported itself (none, one, all three), whether a location member was
+/// reported by the EVENT or declared once for the BATCH, and which region's endpoint the
+/// batch was delivered at.
+fn located_deliveries() -> Vec<Located> {
+    vec![
+        Located {
+            case: "an event carrying no metadata at all",
+            region: REGION,
+            metadata: None,
+            session_metadata: None,
+            client_location: &[],
+        },
+        Located {
+            case: "an event whose metadata names only its page",
+            region: REGION,
+            metadata: Some("{\"version\":\"1.0.0\",\"pageId\":\"/checkout\"}"),
+            session_metadata: None,
+            client_location: &[],
+        },
+        Located {
+            case: "metadata whose members are not all texts",
+            region: REGION,
+            metadata: Some(
+                "{\"pageId\":\"/specs\",\"deviceMemory\":8,\"touch\":true,\
+                 \"screen\":{\"width\":1280,\"height\":720}}",
+            ),
+            session_metadata: None,
+            client_location: &[],
+        },
+        Located {
+            case: "an event that reported a country of its own",
+            region: REGION,
+            metadata: Some("{\"countryCode\":\"ZW\",\"pageId\":\"/home\"}"),
+            session_metadata: None,
+            client_location: &[("countryCode", "ZW")],
+        },
+        Located {
+            case: "an event that reported all three members itself",
+            region: REGION,
+            metadata: Some(
+                "{\"countryCode\":\"JP\",\"subdivisionCode\":\"13\",\
+                 \"localityName\":\"Tokyo\"}",
+            ),
+            session_metadata: None,
+            client_location: &[
+                ("countryCode", "JP"),
+                ("subdivisionCode", "13"),
+                ("localityName", "Tokyo"),
+            ],
+        },
+        Located {
+            case: "a batch that declared a locality for every event it carries",
+            region: REGION,
+            metadata: Some("{\"pageId\":\"/home\"}"),
+            session_metadata: Some("{\"localityName\":\"Nowhere\"}"),
+            client_location: &[("localityName", "Nowhere")],
+        },
+        Located {
+            case: "a batch delivered at another region's endpoint",
+            region: "eu-west-1",
+            metadata: Some("{\"pageId\":\"/home\"}"),
+            session_metadata: None,
+            client_location: &[],
+        },
+        Located {
+            case: "a batch delivered at a third region's endpoint",
+            region: "ap-southeast-2",
+            metadata: None,
+            session_metadata: Some("{\"browserName\":\"Chrome\"}"),
+            client_location: &[],
+        },
+    ]
+}
+
+/// One row's batch delivered at its own region's endpoint, to a monitor of that region, and
+/// the documents the read then reports for it: create, deliver, read back, all three signed
+/// for `row.region`.
+async fn located_documents(
+    router: &MultiServiceRouter,
+    row: &Located,
+    monitor: &str,
+) -> Vec<Value> {
+    let created = call_in(
+        router,
+        row.region,
+        "POST",
+        "/appmonitor",
+        Some(json!({"Name": monitor, "Domain": MONITOR_DOMAIN})),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        200,
+        "case {:?}: expected CreateAppMonitor to answer 200, got {} {:?}",
+        row.case,
+        created.status,
+        String::from_utf8_lossy(&created.body)
+    );
+    let answered = created.json(row.case);
+    let monitor_id = answered["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {:?}: the create reports no Id, got {answered}", row.case));
+
+    let mut event = json!({
+        "id": "eeee1111-1234-4234-8234-123456789012",
+        "timestamp": LOCATED_INSTANT,
+        "type": "com.amazon.rum.page_view_event",
+        "details": "{}",
+    });
+    if let Some(metadata) = row.metadata {
+        event["metadata"] = json!(metadata);
+    }
+    let mut body = json!({
+        "BatchId": "eeeeeeee-2222-4333-8444-555555555555",
+        "AppMonitorDetails": {"name": monitor, "id": monitor_id},
+        "UserDetails": {},
+        "RumEvents": [event],
+    });
+    if let Some(declared) = row.session_metadata {
+        body["SessionMetadata"] = json!(declared);
+    }
+    let delivered = call_in(
+        router,
+        row.region,
+        "POST",
+        &format!("/appmonitors/{monitor_id}/"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        delivered.status,
+        200,
+        "case {:?}: expected PutRumEvents to answer 200, got {} {:?}",
+        row.case,
+        delivered.status,
+        String::from_utf8_lossy(&delivered.body)
+    );
+
+    let window = LOCATED_INSTANT * MILLIS_PER_SECOND;
+    let read = call_in(
+        router,
+        row.region,
+        "POST",
+        &format!("/appmonitor/{monitor}/data"),
+        Some(json!({"TimeRange": {"After": window, "Before": window}})),
+    )
+    .await;
+    assert_eq!(
+        read.status,
+        200,
+        "case {:?}: expected GetAppMonitorData to answer 200, got {} {:?}",
+        row.case,
+        read.status,
+        String::from_utf8_lossy(&read.body)
+    );
+    read.json(row.case)["Events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            let text = entry.as_str().unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: a reported event must be a JSON string, got {entry}",
+                    row.case
+                )
+            });
+            serde_json::from_str(text).unwrap_or_else(|error| {
+                panic!(
+                    "case {:?}: a reported event must be a document, got {text:?} ({error})",
+                    row.case
+                )
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_event_reports_the_place_its_batch_was_observed_arriving_from() {
+    // The members RUM sets for where the caller is report the geolocation of the address
+    // the batch arrived from — ONE place for every delivery, since every batch reaches this
+    // emulator's ingestion point from one address — so the same three values are reported
+    // whatever the client serialized beside them and whichever region's endpoint it
+    // delivered to. Only a member the delivery reported ITSELF keeps the client's value.
+    for (index, row) in located_deliveries().iter().enumerate() {
+        let (router, _engine) = emulator();
+        let monitor = format!("observed-{index}");
+        let documents = located_documents(&router, row, &monitor).await;
+        assert_eq!(
+            documents.len(),
+            1,
+            "case {:?}: expected the delivered event to be reported, got {documents:?}",
+            row.case
+        );
+        let document = &documents[0];
+        for (member, observed) in OBSERVED_CALLER_LOCATION {
+            let expected = row
+                .client_location
+                .iter()
+                .find(|(reported, _)| *reported == member)
+                .map_or(observed, |(_, sent)| *sent);
+            assert_eq!(
+                document["metadata"][member].as_str(),
+                Some(expected),
+                "case {:?}: expected {member:?} to be {expected:?}, got {document}",
+                row.case
+            );
+            // The projections are of the same document, so a consumer reading `Country` or a
+            // region out of them reads the same place.
+            let pair = json!(format!("{member}={expected}"));
+            assert!(
+                document["metadata_values"]
+                    .as_array()
+                    .is_some_and(|values| values.contains(&pair)),
+                "case {:?}: expected {pair} among the projected members, got {document}",
+                row.case
+            );
+        }
+    }
 }
 
 #[tokio::test]

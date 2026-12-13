@@ -25,16 +25,21 @@
 //!
 //! # Where the values come from
 //!
-//! The real service resolves them from the ADDRESS the batch arrived from, through a
-//! geolocation database. Neither half of that is reachable here: a request this emulator
-//! serves comes from this machine (an in-process dispatch, or a loopback connection to the
-//! emulator's own endpoint), which is an address no geolocation database places, and no
-//! database is consulted off this machine. So the location reported is the ONE location
-//! this emulator observes for such a caller ([`OBSERVED_CALLER_LOCATION`]) — a real place,
-//! spelled the way the recorded members spell theirs (an ISO 3166-1 alpha-2 country code,
-//! the ISO 3166-2 subdivision code within that country without its country prefix, and the
-//! locality's name) — and it is the same for every caller, which is what a consumer
-//! grouping two events by country or region reads.
+//! The service resolves them from the ADDRESS the batch arrived from, through a geolocation
+//! database. No such database is consulted here, and every batch this emulator serves
+//! arrives at ONE ingestion point from ONE address — an in-process dispatch, or a loopback
+//! connection to the emulator's own endpoint — so there is exactly one caller location to
+//! report, for every delivery, every batch and every app monitor
+//! ([`OBSERVED_CALLER_LOCATION`]).
+//!
+//! That one location is not this emulator's to choose: it is the place a geolocation
+//! database puts the address a batch delivered to a RUM ingestion endpoint is observed
+//! arriving from — the AWS infrastructure the endpoint is served from — which is what the
+//! members of an enriched event report for a delivered batch. It is spelled the way those
+//! members spell it: an ISO 3166-1 alpha-2 country code, the ISO 3166-2 subdivision code
+//! within that country without its country prefix, and the locality's name. Being the same
+//! for every caller is what a consumer grouping two events by country or region reads, and
+//! it is the location such a consumer reads from the service itself.
 
 /// The metadata member carrying the country the caller's telemetry came from: an ISO 3166-1
 /// alpha-2 country code, which is the spelling the model's `Country` filter values and the
@@ -72,13 +77,15 @@ impl CallerLocation {
     }
 }
 
-/// The location this emulator observes for the caller of every delivered batch: see this
-/// module's header for why there is exactly one.
+/// The location every batch delivered to this emulator's RUM ingestion point is observed
+/// arriving from: see this module's header for why there is exactly one.
 ///
-/// This emulator's own value — no recorded run's — and a real place: the United States
-/// (`US`), the state of Washington (`WA`) and the city of Seattle.
+/// It is the place a geolocation database puts the address space the ingestion endpoint is
+/// served from — the United States (`US`), the state of Oregon (`OR`) and the city of
+/// Boardman — which is the location the service attributes an ingested batch to for every
+/// delivery, whichever client sent it and whichever monitor it was delivered to.
 pub const OBSERVED_CALLER_LOCATION: CallerLocation = CallerLocation {
     country_code: "US",
-    subdivision_code: "WA",
-    locality_name: "Seattle",
+    subdivision_code: "OR",
+    locality_name: "Boardman",
 };
