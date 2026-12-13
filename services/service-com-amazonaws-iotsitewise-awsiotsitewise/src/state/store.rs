@@ -251,8 +251,14 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                 if let Some(series) = self.disassociated_time_series.remove(&alias) {
                     // The stream the alias names becomes this property's own, so
                     // the property owns one from here on even when that stream
-                    // holds no samples to carry over.
-                    self.ensure_property_series(asset_id, &resolved_property_id);
+                    // holds no samples to carry over — and it owns THAT stream:
+                    // the `TimeSeriesId` the stream already had travels with it,
+                    // so a series detached from one asset property and attached
+                    // to another is still the one time series, with the one id
+                    // and the one ARN, for every client holding it.
+                    if let Some(asset) = self.assets.get_mut(asset_id) {
+                        asset.attach_series(&resolved_property_id, series.time_series_id);
+                    }
                     for value in series.values {
                         self.record_property_value(asset_id, &resolved_property_id, value);
                     }
@@ -315,8 +321,9 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// associated with, so a property the stream has left reports no history until
     /// a stream is associated with it again. They are not dropped — re-binding the
     /// alias to an asset property brings them back ([`Self::set_property_alias`]).
-    /// The detached stream gets its own `TimeSeriesId`, since the property's ids
-    /// still name a series of their own.
+    /// The detached stream KEEPS its `TimeSeriesId`: the id identifies the
+    /// stream rather than the pair it was attached to, so it travels with the
+    /// stream, and the property it left owns no time series at all afterwards.
     ///
     /// `asset_id` is a stored id, not a label: resolve it with
     /// [`Self::resolve_asset_id`] first. `property_id` takes either `CustomID`
@@ -349,9 +356,18 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
         {
             return false;
         }
+        // The stream keeps the identity it had while it was attached: it is the
+        // same time series, now attached to nothing. Read from the asset before
+        // the detach below takes it off the property.
+        let time_series_id = self
+            .assets
+            .get(asset_id)
+            .and_then(|asset| asset.series_id(property_id))
+            .map(ToString::to_string)
+            .unwrap_or_else(new_id);
         let record = DisassociatedTimeSeriesRecord {
             alias,
-            time_series_id: new_id(),
+            time_series_id,
             data_type: property.data_type.clone(),
             data_type_spec: property.data_type_spec.clone(),
             creation_date: asset.creation_date,
@@ -363,6 +379,12 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
                 .unwrap_or_default(),
         };
         self.set_property_alias(asset_id, property_id, None, now);
+        // The property the stream left owns no time series until one is attached
+        // to it again, which is what a read or a delete addressed by its
+        // `(assetId, propertyId)` pair reports.
+        if let Some(asset) = self.assets.get_mut(asset_id) {
+            asset.detach_series(&resolved_property_id);
+        }
         self.keep_disassociated_time_series(record);
         true
     }
@@ -814,7 +836,7 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
         let Some(resolved) = asset.property(property_id).map(|property| property.id.clone()) else {
             return;
         };
-        asset.series_ids.remove(&resolved);
+        asset.detach_series(&resolved);
         if let Some(properties) = self.property_values.get_mut(asset_id) {
             properties.remove(&resolved);
         }
@@ -1372,7 +1394,7 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             asset
                 .series_ids
                 .iter()
-                .find(|(_, held)| *held == time_series_id)
+                .find(|(_, held)| held.as_str() == time_series_id)
                 .map(|(property_id, _)| {
                     SeriesKey::Property(asset.id.clone(), property_id.clone())
                 })

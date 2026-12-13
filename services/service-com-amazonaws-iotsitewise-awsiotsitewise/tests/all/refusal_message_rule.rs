@@ -1050,6 +1050,13 @@ async fn a_collection_length_refusal_names_the_member_and_quotes_no_value() {
 /// stop.
 const IDENTIFY_TIME_SERIES_REFUSAL: &str = "Please provide either alias or assetId and propertyId";
 
+/// The sentence those same operations refuse a request carrying BOTH forms with,
+/// written out by hand as the oracle: a different fault — one identifier too many
+/// rather than none — so a different fixed sentence, which is the only thing a
+/// client has to tell the two apart by.
+const ONE_TIME_SERIES_IDENTIFIER_REFUSAL: &str =
+    "Only one of alias or assetId and propertyId is allowed";
+
 #[tokio::test]
 async fn a_request_identifying_no_time_series_states_the_services_sentence() {
     let router = router();
@@ -1059,22 +1066,39 @@ async fn a_request_identifying_no_time_series_states_the_services_sentence() {
     // `…="DescribeTimeSeries"`), so the shape admits every combination and the
     // handler enforces the rule. The rows differ along WHICH of them the request
     // carries: none, either half of the pair alone, both forms at once, and a
-    // scope named with no identifier at all.
-    let forms: Vec<(&str, String)> = vec![
-        ("no identifier at all", String::new()),
-        ("only the assetId", format!("assetId={UNKNOWN_ID}")),
-        ("only the propertyId", format!("propertyId={OTHER_UNKNOWN_ID}")),
+    // scope named with no identifier at all — each with the sentence its own
+    // fault is stated in.
+    let forms: Vec<(&str, String, &str)> = vec![
+        ("no identifier at all", String::new(), IDENTIFY_TIME_SERIES_REFUSAL),
+        (
+            "only the assetId",
+            format!("assetId={UNKNOWN_ID}"),
+            IDENTIFY_TIME_SERIES_REFUSAL,
+        ),
+        (
+            "only the propertyId",
+            format!("propertyId={OTHER_UNKNOWN_ID}"),
+            IDENTIFY_TIME_SERIES_REFUSAL,
+        ),
         (
             "the alias and half the pair",
             format!("alias={UNKNOWN_ALIAS}&assetId={UNKNOWN_ID}"),
+            ONE_TIME_SERIES_IDENTIFIER_REFUSAL,
+        ),
+        (
+            "the alias and the other half of the pair",
+            format!("alias={UNKNOWN_ALIAS}&propertyId={OTHER_UNKNOWN_ID}"),
+            ONE_TIME_SERIES_IDENTIFIER_REFUSAL,
         ),
         (
             "both forms at once",
             format!("alias={UNKNOWN_ALIAS}&assetId={UNKNOWN_ID}&propertyId={OTHER_UNKNOWN_ID}"),
+            ONE_TIME_SERIES_IDENTIFIER_REFUSAL,
         ),
         (
             "a workspace scope and no identifier",
             format!("workspaceName={UNKNOWN_WORKSPACE}"),
+            IDENTIFY_TIME_SERIES_REFUSAL,
         ),
     ];
 
@@ -1082,7 +1106,7 @@ async fn a_request_identifying_no_time_series_states_the_services_sentence() {
         ("DeleteTimeSeries", "POST", "/timeseries/delete"),
         ("DescribeTimeSeries", "GET", "/timeseries/describe"),
     ] {
-        for (case, carried) in &forms {
+        for (case, carried, expected) in &forms {
             let uri = if carried.is_empty() {
                 path.to_string()
             } else {
@@ -1092,16 +1116,19 @@ async fn a_request_identifying_no_time_series_states_the_services_sentence() {
             assert_eq!(
                 (status, code.as_str()),
                 (400, INVALID_REQUEST),
-                "case {operation} with {case:?}: a request identifying no series is a 400 \
-                 {INVALID_REQUEST}, got {status} {code} {message:?}"
+                "case {operation} with {case:?}: a request that identifies no one series is a \
+                 400 {INVALID_REQUEST}, got {status} {code} {message:?}"
             );
             assert_eq!(
-                message, IDENTIFY_TIME_SERIES_REFUSAL,
-                "case {operation} with {case:?}: expected \
-                 {IDENTIFY_TIME_SERIES_REFUSAL:?}, got {message:?}"
+                &message, expected,
+                "case {operation} with {case:?}: expected {expected:?}, got {message:?}"
             );
         }
     }
+    assert_ne!(
+        IDENTIFY_TIME_SERIES_REFUSAL, ONE_TIME_SERIES_IDENTIFIER_REFUSAL,
+        "too many identifiers and none are two distinct sentences"
+    );
 }
 
 /// The workspace the asynchronous rows below start their statements in.

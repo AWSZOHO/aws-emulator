@@ -628,6 +628,11 @@ async fn delete_time_series_identifies_one_series_and_then_the_alias_names_nothi
         status, 404,
         "the property owns no stream once the delete removed it, got {status} {by_pair}"
     );
+    assert_eq!(
+        by_pair["message"].as_str().unwrap_or(""),
+        format!("Provided assetId {asset_id} propertyId {force} didn't contain timeSeries"),
+        "unexpected refusal in {by_pair}"
+    );
     let (status, described) = call(&router, "GET", &format!("/assets/{asset_id}"), None).await;
     assert_eq!(status, 200, "the asset must survive, got {status} {described}");
     assert_eq!(

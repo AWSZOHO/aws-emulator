@@ -15,7 +15,10 @@
 //! ([`crate::state::AliasedTimeSeries`]) rather than as an alias nothing answers to.
 //! A series `DisassociateTimeSeriesFromAssetProperty` detached owns no property any more,
 //! so that one is read from the record that call left standing
-//! ([`crate::state::DisassociatedTimeSeriesRecord`]) and reports no `assetId`/`propertyId`.
+//! ([`crate::state::DisassociatedTimeSeriesRecord`]) and reports no `assetId`/`propertyId`
+//! — and it keeps the identity it had while it was attached, because the id names the
+//! stream and not the pair; the asset property it left owns no stream either, so that pair
+//! is answered as one that contains no time series too.
 //! A lookup carrying a `workspaceName` is answered from the series stored under THAT
 //! workspace instead ([`crate::state::CaptureSourceRecord`]).
 //!
@@ -215,7 +218,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // series. The assetId and propertyId that identifies the asset property." — so
         // EXACTLY one of the two identifying forms names the series, and either half of
         // the pair on its own names nothing. A request that identifies no series is
-        // invalid whatever scope it names, so the form is settled before the scope is.
+        // invalid whatever scope it names, so the form is settled before the scope is,
+        // and one that identifies a series TWICE — the alias beside the pair — is
+        // refused as the over-specified request it is rather than as an empty one.
         let form = match (
             input.asset_id.as_deref(),
             input.property_id.as_deref(),
@@ -225,6 +230,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::SeriesLookup::Pair(asset_label, property_label)
             }
             (None, None, Some(alias)) => crate::state::SeriesLookup::Alias(alias),
+            (asset_label, property_label, Some(_))
+                if asset_label.is_some() || property_label.is_some() =>
+            {
+                return Err(invalid_request(
+                    crate::state::ONE_TIME_SERIES_IDENTIFIER_MESSAGE.to_string(),
+                ))
+            }
             _ => {
                 return Err(invalid_request(
                     crate::state::IDENTIFY_TIME_SERIES_MESSAGE.to_string(),
@@ -339,13 +351,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // The series is the property's own: its identity is the `TimeSeriesId`
-        // minted with the property, its data type is the property's, its alias is
+        // of the stream attached to it, its data type is the property's, its alias is
         // whatever alias the property is bound to (none, for a property no alias
         // names), and it has existed since the asset materialised the property.
         //
         // A property that owns NO stream — the one `DeleteTimeSeries` removed, which
-        // left the property and its alias standing — contains no time series to
-        // report, which is the absence the pair form states for itself.
+        // left the property and its alias standing, or the one a caller detached from
+        // it — contains no time series to report, which is the absence the pair form
+        // states for itself.
         let time_series_id = asset.series_id(&property.id).map(str::to_string).ok_or_else(|| {
             not_found(crate::state::pair_without_time_series_message(
                 &asset_label,

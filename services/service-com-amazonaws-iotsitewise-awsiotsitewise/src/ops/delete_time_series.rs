@@ -232,9 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // series. If the time series is associated with an asset property, specify
         // one of the following: The alias of the time series. The assetId and
         // propertyId that identifies the asset property." — so the request must carry
-        // EXACTLY one of the two identifying forms. Neither form, half of the pair, or
-        // both at once identifies no one series, which is a request error and not a
-        // missing resource, whatever scope the request names.
+        // EXACTLY one of the two identifying forms. Neither form, or half of the pair,
+        // identifies no one series; both forms at once identifies one twice over,
+        // which is a different fault and is stated as the one it is. Either way it is
+        // a request error and not a missing resource, whatever scope the request
+        // names.
         let form = match (
             input.alias.as_deref(),
             input.asset_id.as_deref(),
@@ -243,6 +245,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(alias), None, None) => crate::state::SeriesLookup::Alias(alias),
             (None, Some(asset_label), Some(property_label)) => {
                 crate::state::SeriesLookup::Pair(asset_label, property_label)
+            }
+            (Some(_), asset_label, property_label)
+                if asset_label.is_some() || property_label.is_some() =>
+            {
+                return Err(invalid_request(
+                    crate::state::ONE_TIME_SERIES_IDENTIFIER_MESSAGE.to_string(),
+                ))
             }
             _ => {
                 return Err(invalid_request(

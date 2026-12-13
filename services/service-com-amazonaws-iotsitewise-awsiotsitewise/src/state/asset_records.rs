@@ -27,11 +27,13 @@ pub struct DisassociatedTimeSeriesRecord {
     /// The stream's own `TimeSeriesId`: a fresh `ID`-shaped value, inside the
     /// modelled `TimeSeriesId` bound of 36..73 characters.
     ///
-    /// Minted rather than carried over from the pair that owned it, because the
-    /// asset property the stream left still has a series of its own that its ids
-    /// name ([`time_series_id`]): two series are two ids, so a detached stream
-    /// cannot keep reporting the pair-derived one. Stored, so it is stable across
-    /// every read of this stream.
+    /// CARRIED OVER from the asset property the stream was detached from, which
+    /// keeps no stream of its own afterwards ([`AssetRecord::detach_series`]):
+    /// the id identifies the stream, not the pair it happens to be attached to,
+    /// so detaching one and attaching it to another asset property leaves it the
+    /// same time series. Minted here only for a stream that never was attached
+    /// to one — the stream alias-addressed ingestion creates. Stored either way,
+    /// so it is stable across every read of this stream.
     pub time_series_id: String,
     /// A `PropertyDataType` value: the data type of the stream's samples.
     pub data_type: String,
@@ -696,7 +698,11 @@ pub struct AssetRecord {
     /// removes the entry and leaves the property — alias binding included —
     /// standing, so a property can carry an alias and own no stream, and a later
     /// write puts another one there
-    /// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ensure_property_series`]).
+    /// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ensure_property_series`]);
+    /// detaching a stream from the property removes the entry too and carries the
+    /// id with the stream ([`Self::detach_series`]), because the id names the
+    /// STREAM and not the pair it is attached to — which is why attaching one
+    /// writes that stream's own id back here ([`Self::attach_series`]).
     pub series_ids: HashMap<String, String>,
     pub tags: HashMap<String, String>,
 }
@@ -800,10 +806,33 @@ impl AssetRecord {
 
     /// The `TimeSeriesId` of the stream the property `label` names owns, resolved
     /// through the same `CustomID` lookup as [`Self::property`]. `None` when this
-    /// asset carries no such property.
+    /// asset carries no such property, and when the property owns no stream.
     pub fn series_id(&self, label: &str) -> Option<&str> {
         let property = self.property(label)?;
         self.series_ids.get(&property.id).map(String::as_str)
+    }
+
+    /// Make `time_series_id` the id of the stream the property `property_id`
+    /// names owns — the write that attaches a stream to an asset property.
+    ///
+    /// `property_id` is a property's own id, as the keys of [`Self::series_ids`]
+    /// are. The id is the STREAM's, so a stream attached to a property reports
+    /// the identity it already had rather than one minted for the pair it is now
+    /// attached to.
+    pub fn attach_series(&mut self, property_id: &str, time_series_id: String) {
+        self.series_ids
+            .insert(property_id.to_string(), time_series_id);
+    }
+
+    /// Detach the stream the property `property_id` names owns, answering its
+    /// `TimeSeriesId` when it owned one.
+    ///
+    /// The property stays, owning no stream — which is what every operation that
+    /// addresses a time series by an `(assetId, propertyId)` pair reports as a
+    /// pair that contains no time series — and the id leaves WITH the stream, to
+    /// be reported by it wherever it stands next.
+    pub fn detach_series(&mut self, property_id: &str) -> Option<String> {
+        self.series_ids.remove(property_id)
     }
 
     /// Mint a `TimeSeriesId` for every property this asset carries that has none
@@ -817,9 +846,10 @@ impl AssetRecord {
     ///
     /// This mints for every property that owns no stream, which is what the
     /// create wants; the propagation, where a property can own none because
-    /// `DeleteTimeSeries` removed its stream, keeps that absence by forgetting
-    /// again the ids this minted for the properties it already carried. A stream
-    /// removed by that delete comes back only through the calls that create one
+    /// `DeleteTimeSeries` removed its stream or a caller detached it, keeps that
+    /// absence by forgetting again the ids this minted for the properties it
+    /// already carried. A stream removed that way comes back only through the
+    /// calls that create or attach one
     /// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ensure_property_series`]).
     pub fn settle_series_ids(&mut self) {
         for property in &self.properties {

@@ -193,13 +193,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The label is either the raw UUID or the `externalId:<externalId>` alias form.
-        let asset_id = match input.asset_id.as_deref() {
-            Some(label) => Some(store.resolve_asset_id(label).ok_or_else(|| {
-                not_found(crate::state::asset_not_found_message(label))
-            })?),
-            None => None,
-        };
+        // `assetId` is a FILTER over the series this scope holds, not a resource
+        // this listing reads: "the filter matched nothing" is an empty page and not
+        // an absence, so a label that names no stored asset selects no series rather
+        // than refusing the listing. `Some(None)` is exactly that label — present and
+        // naming nothing — while `None` is the unfiltered listing. The label itself is
+        // either the raw UUID or the `externalId:<externalId>` form.
+        let asset_filter: Option<Option<String>> = input
+            .asset_id
+            .as_deref()
+            .map(|label| store.resolve_asset_id(label));
 
         // Every time series the scope holds. For a workspace that is the series
         // stored under it, each reported through the one summary every operation of
@@ -223,7 +226,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect();
                 for asset in store.assets.values() {
                     for property in asset.time_series_properties() {
-                        summaries.push(property_summary(asset, property, &region));
+                        // Only a property a stream is attached to is a time
+                        // series of the account: one a caller detached its
+                        // stream from is listed as the DISASSOCIATED stream it
+                        // became, above, and not twice.
+                        if let Some(summary) = property_summary(asset, property, &region) {
+                            summaries.push(summary);
+                        }
                     }
                 }
                 summaries
@@ -235,9 +244,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // property. DISASSOCIATED – The time series isn't associated with any asset
         // property."
         summaries.retain(|summary| {
-            asset_id
-                .as_deref()
-                .is_none_or(|id| summary.asset_id.as_deref() == Some(id))
+            asset_filter.as_ref().is_none_or(|resolved| {
+                resolved
+                    .as_deref()
+                    .is_some_and(|id| summary.asset_id.as_deref() == Some(id))
+            })
                 && input.alias_prefix.as_deref().is_none_or(|prefix| {
                     summary
                         .alias
@@ -322,14 +333,15 @@ fn disassociated_summary(
 
 /// The series an asset property owns, as a summary: the same stream identity
 /// `DescribeTimeSeries` reports for a pair, so the listing and the describe cannot
-/// disagree about one property's series.
+/// disagree about one property's series. `None` for a property NO stream is
+/// attached to, which is no time series of this account at all.
 fn property_summary(
     asset: &crate::state::AssetRecord,
     property: &AssetProperty,
     region: &str,
-) -> TimeSeriesSummary {
-    let time_series_id = asset.series_id(&property.id).unwrap_or_default().to_string();
-    TimeSeriesSummary {
+) -> Option<TimeSeriesSummary> {
+    let time_series_id = asset.series_id(&property.id)?.to_string();
+    Some(TimeSeriesSummary {
         asset_id: Some(asset.id.clone()),
         property_id: Some(property.id.clone()),
         alias: property.alias.clone(),
@@ -339,7 +351,7 @@ fn property_summary(
         time_series_last_update_date: crate::state::to_resource_date(asset.last_update_date),
         time_series_arn: crate::state::time_series_arn(region, &time_series_id),
         time_series_id,
-    }
+    })
 }
 
 /// HTTP 400 `InvalidRequestException` for a `nextToken` this operation never issued.

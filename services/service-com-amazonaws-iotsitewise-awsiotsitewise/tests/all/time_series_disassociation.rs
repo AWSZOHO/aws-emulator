@@ -220,9 +220,10 @@ async fn disassociating_detaches_the_alias_and_leaves_the_stream_standing() {
             "case {case:?}: DisassociateTimeSeriesFromAssetProperty got {status} {answer}"
         );
 
-        // The asset property survives and carries no alias: neither its own view
-        // nor the series addressed by its ids reports one, and the alias now stands
-        // for the detached stream rather than for the property.
+        // The asset property survives and carries no alias: its own view reports
+        // none, the alias now stands for the detached stream rather than for the
+        // property, and the pair that used to name a series names none — a
+        // property no stream is attached to has no time series.
         let (status, reread) = call(&router, "GET", &format!("/assets/{asset_id}"), None).await;
         assert_eq!(
             status, 200,
@@ -236,17 +237,18 @@ async fn disassociating_detaches_the_alias_and_leaves_the_stream_standing() {
         let (status, by_pair) =
             describe_time_series(&router, &format!("assetId={asset_id}&propertyId={pid}")).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DescribeTimeSeries by pair got {status} {by_pair}"
-        );
-        assert!(
-            by_pair.get("alias").is_none_or(Value::is_null),
-            "case {case:?}: the pair's series must report no alias, got {by_pair}"
+            status, 404,
+            "case {case:?}: the detached pair must contain no time series, got {status} {by_pair}"
         );
         assert_eq!(
-            by_pair["timeSeriesId"].as_str().unwrap_or(""),
-            time_series_id_of(&router, &asset_id, &pid).await,
-            "case {case:?}: the pair must still name its own series, got {by_pair}"
+            error_code(&by_pair),
+            "ResourceNotFoundException",
+            "case {case:?}: unexpected error code in {by_pair}"
+        );
+        assert_eq!(
+            by_pair["message"].as_str().unwrap_or(""),
+            format!("Provided assetId {asset_id} propertyId {pid} didn't contain timeSeries"),
+            "case {case:?}: unexpected refusal in {by_pair}"
         );
         let (status, latest) = latest_by_alias(&router, alias).await;
         assert_eq!(
@@ -262,8 +264,8 @@ async fn disassociating_detaches_the_alias_and_leaves_the_stream_standing() {
         // disassociated time series under its alias, keeping the data type and
         // creation date it had while associated, reporting no asset property, and
         // with a last-update instant no earlier than the one it carried before the
-        // call. Its `timeSeriesId` is its OWN: the asset property's ids still name
-        // a series of theirs, and two series are two ids.
+        // call. Its `timeSeriesId` is the one it ALREADY had: the id names the
+        // stream, so it travels with it rather than staying with the pair.
         let (status, standing) = describe_time_series(&router, &format!("alias={alias}")).await;
         assert_eq!(
             status, 200,
@@ -280,10 +282,10 @@ async fn disassociating_detaches_the_alias_and_leaves_the_stream_standing() {
             "case {case:?}: a disassociated stream names no asset property, got {standing}"
         );
         let detached_id = standing["timeSeriesId"].as_str().unwrap_or("").to_string();
-        assert_ne!(
+        assert_eq!(
             detached_id,
-            time_series_id_of(&router, &asset_id, &pid).await,
-            "case {case:?}: the detached stream must not report the pair's id, got {standing}"
+            before["timeSeriesId"].as_str().unwrap_or(""),
+            "case {case:?}: the stream must keep the id it had while attached, got {standing}"
         );
         // The modelled `TimeSeriesId` bound, from
         // `smithy_query(query="shape", shape="TimeSeriesSummary")`: length 36..73.

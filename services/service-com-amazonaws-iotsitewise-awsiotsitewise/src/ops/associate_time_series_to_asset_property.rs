@@ -188,8 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
-        // Read only for the ARN the conflict a reused `clientToken` carries names;
-        // no member of this operation's answer is region-scoped.
+        // Read only for the ARNs the modelled conflicts name — the asset a reused
+        // `clientToken` was spent on, and the time series an alias is already
+        // attached to; no member of this operation's answer is region-scoped.
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
@@ -263,14 +264,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => {
                 // An alias an asset property already carries names an ASSOCIATED
                 // stream: it has to be disassociated before it can be bound again,
-                // which is a terminal request error — unless it is already bound to
+                // which is the modelled conflict — unless it is already bound to
                 // the very property the request names, which is the state the caller
-                // asked for.
-                let resolved = store.resolve_alias_series(&input.alias);
+                // asked for. The binding and the stream are two different things, so
+                // the alias resolves in two steps through the shared resolution every
+                // operation that addresses a time series as a RESOURCE uses: an alias
+                // a property carries with no stream behind it names no stream to
+                // attach, which is the absence the read of that alias states too.
+                let resolved = store.aliased_time_series(&input.alias);
                 return match resolved {
-                    Some(crate::state::SeriesKey::Property(bound_asset, bound_property))
-                        if bound_asset == asset_id && bound_property == property_id =>
-                    {
+                    crate::state::AliasedTimeSeries::Stream(
+                        crate::state::SeriesKey::Property(bound_asset, bound_property),
+                    ) if bound_asset == asset_id && bound_property == property_id => {
                         // Served, so the token it carried is spent on this request.
                         store.record_idempotent_call(
                             Self::NAME,
@@ -281,17 +286,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         );
                         Ok(AssociateTimeSeriesToAssetPropertyOutput)
                     }
-                    Some(crate::state::SeriesKey::Property(bound_asset, bound_property)) => {
-                        Err(invalid_request(format!(
-                            "The time series {} is already associated with the asset \
-                             property ({bound_asset}, {bound_property}). Disassociate it \
-                             first.",
-                            input.alias
-                        )))
+                    crate::state::AliasedTimeSeries::Stream(stream) => {
+                        // The alias names a stream ALREADY attached to another
+                        // asset property: this binding conflicts with the
+                        // attachment that exists, which is the modelled conflict
+                        // (409) and not a malformed request — a client resolves
+                        // it by detaching that attachment and retrying. The
+                        // conflicting resource is the attached time series, named
+                        // by the identity it carries in the store, which is what
+                        // the resolution above answered `Stream` for.
+                        let (bound_asset, bound_property) = match &stream {
+                            crate::state::SeriesKey::Property(asset, property) => {
+                                (asset.clone(), property.clone())
+                            }
+                            // An alias standing for a stream no property owns is
+                            // the case this arm is not reached for: the `Some`
+                            // branch above handles it.
+                            crate::state::SeriesKey::Disassociated(_) => {
+                                return Err(not_found(crate::state::alias_not_found_message(
+                                    &input.alias,
+                                )))
+                            }
+                        };
+                        match store.series_time_series_id(&stream) {
+                            Some(conflicting_id) => Err(alias_already_attached(
+                                &region,
+                                &input.alias,
+                                &bound_asset,
+                                &bound_property,
+                                &conflicting_id,
+                            )),
+                            None => Err(not_found(
+                                crate::state::alias_without_time_series_message(&input.alias),
+                            )),
+                        }
                     }
-                    _ => Err(not_found(crate::state::alias_not_found_message(
-                        &input.alias,
-                    ))),
+                    crate::state::AliasedTimeSeries::WithoutStream => Err(not_found(
+                        crate::state::alias_without_time_series_message(&input.alias),
+                    )),
+                    crate::state::AliasedTimeSeries::Unbound => Err(not_found(
+                        crate::state::alias_not_found_message(&input.alias),
+                    )),
                 };
             }
         };
@@ -359,6 +394,33 @@ fn token_spent(asset_id: &str, resource_arn: String) -> AssociateTimeSeriesToAss
                 message: crate::state::already_using_message("asset", "clientToken"),
                 resource_id: asset_id.to_string(),
                 resource_arn,
+            },
+        ),
+    )
+}
+
+/// HTTP 409 `ConflictingOperationException` for an alias whose stream is ALREADY
+/// attached to an asset property: the conflict is with that attachment, so the
+/// message names the alias the request carried and the `assetId`/`propertyId` of
+/// the attachment the store holds, and `resourceId`/`resourceArn` name the
+/// attached time series — the resource this binding conflicts with.
+fn alias_already_attached(
+    region: &str,
+    alias: &str,
+    bound_asset: &str,
+    bound_property: &str,
+    time_series_id: &str,
+) -> AssociateTimeSeriesToAssetPropertyError {
+    AssociateTimeSeriesToAssetPropertyError::Modeled(
+        AssociateTimeSeriesToAssetPropertyErrorModeled::ConflictingOperationException(
+            ConflictingOperationException {
+                message: crate::state::alias_already_attached_message(
+                    alias,
+                    bound_asset,
+                    bound_property,
+                ),
+                resource_id: time_series_id.to_string(),
+                resource_arn: crate::state::time_series_arn(region, time_series_id),
             },
         ),
     )

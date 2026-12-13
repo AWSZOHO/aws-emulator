@@ -193,6 +193,7 @@ mod property_formulas;
 mod storage_configuration;
 mod store;
 mod time_series_identity;
+mod time_series_refusals;
 mod workspace_records;
 
 pub use asset_model_settle::*;
@@ -215,6 +216,7 @@ pub use property_computation::*;
 pub use property_formulas::*;
 pub use storage_configuration::*;
 pub use time_series_identity::*;
+pub use time_series_refusals::*;
 pub use workspace_records::*;
 
 /// The `iotsitewise` ARN service namespace, as `OPERATIONS.md` reports it.
@@ -2509,8 +2511,8 @@ pub fn property_not_found_message(asset_id: &str, property_id: &str) -> String {
 /// addressed it by — the alias, echoed exactly as sent.
 ///
 /// The control plane addresses a data stream as a resource of its own, by the
-/// same alias, and states ITS absence as a `dataAlias` of the account the lookup
-/// ran in ([`alias_not_found_message`]); the two stay the two sentences they are,
+/// same alias, and states ITS absence as an alias that holds no time series
+/// ([`alias_not_found_message`]); the two stay the two sentences they are,
 /// because what a data read failed to find is the PROPERTY the alias stands for.
 ///
 /// One place, so the single data-plane reads and the per-entry refusals of the
@@ -2539,6 +2541,9 @@ pub const MAX_RESULTS_PARAMETER: &str = "maxResults";
 /// One place, so every operation that resolves the `alias` of a time series —
 /// the read, the delete and the binding of one to an asset property — words that
 /// absence identically.
+///
+/// A DIFFERENT absence from [`alias_without_time_series_message`], which is the
+/// alias an asset property still carries with no data stream behind it.
 pub fn alias_not_found_message(alias: &str) -> String {
     let account = ::engine::EMULATOR_ACCOUNT_ID;
     format!(
@@ -2547,18 +2552,11 @@ pub fn alias_not_found_message(alias: &str) -> String {
     )
 }
 
-/// The message a request that identifies NO time series is refused with.
-///
-/// A time series is addressed either by its `alias` or by the
-/// `(assetId, propertyId)` pair, so a call carrying neither form — or only half of
-/// the pair, or both forms at once — names no one series. The sentence is entirely
-/// fixed: it names the three members the model declares for the two forms and
-/// nothing of the request.
-///
-/// One place, so every operation that addresses a time series by that trio — the
-/// read and the delete — words the rule identically.
-pub const IDENTIFY_TIME_SERIES_MESSAGE: &str =
-    "Please provide either alias or assetId and propertyId";
+// Which identifiers name ONE time series, and the sentences a request that
+// breaks that rule — or an attach of an alias already attached — is refused
+// with, live in `time_series_refusals`; what an identifier resolved to, and the
+// absence a property owning no stream reports, in `time_series_identity`. Both
+// are re-exported above.
 
 /// The message a READ of an absent gateway is refused with: the id that resolved
 /// to nothing, and the service's guidance to check it.

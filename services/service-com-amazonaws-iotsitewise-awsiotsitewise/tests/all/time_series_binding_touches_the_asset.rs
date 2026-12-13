@@ -93,13 +93,14 @@ pub(crate) fn bound_alias(asset: &Value, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The `timeSeriesLastUpdateDate` `ListTimeSeries` reports for the series of the
-/// `(asset_id, property_id)` pair.
-async fn listed_last_update(
+/// The summary `ListTimeSeries` reports for the series of the
+/// `(asset_id, property_id)` pair, or `None` when the pair owns no series the
+/// listing holds.
+async fn listed_series(
     router: &MultiServiceRouter,
     asset_id: &str,
     property_id: &str,
-) -> Value {
+) -> Option<Value> {
     let (status, body) = call(
         router,
         "GET",
@@ -113,7 +114,19 @@ async fn listed_last_update(
         .unwrap_or_else(|| panic!("no TimeSeriesSummaries in {body}"))
         .iter()
         .find(|summary| summary["propertyId"].as_str() == Some(property_id))
-        .unwrap_or_else(|| panic!("the pair's series is not listed in {body}"))
+        .cloned()
+}
+
+/// The `timeSeriesLastUpdateDate` `ListTimeSeries` reports for the series of the
+/// `(asset_id, property_id)` pair, which the listing must hold.
+async fn listed_last_update(
+    router: &MultiServiceRouter,
+    asset_id: &str,
+    property_id: &str,
+) -> Value {
+    listed_series(router, asset_id, property_id)
+        .await
+        .unwrap_or_else(|| panic!("the series of ({asset_id}, {property_id}) is not listed"))
         ["timeSeriesLastUpdateDate"]
         .clone()
 }
@@ -213,6 +226,18 @@ impl Rebind {
     /// The alias the property must carry AFTER the call.
     fn leaves_bound(self) -> bool {
         matches!(self, Rebind::Associate | Rebind::UpdateBinds)
+    }
+
+    /// Whether the property still owns a TIME SERIES after the call.
+    ///
+    /// Detaching the stream takes it off the property — the stream is the
+    /// series, and it left with its identity — while clearing the alias leaves
+    /// the property's own stream where it is, addressable by the pair.
+    fn leaves_a_series(self) -> bool {
+        matches!(
+            self,
+            Rebind::Associate | Rebind::UpdateBinds | Rebind::UpdateClears
+        )
     }
 }
 
@@ -358,22 +383,41 @@ async fn every_accepted_change_to_a_property_alias_moves_the_asset_last_update_d
             "case {case:?}: assetCreationDate must not move, got {after}"
         );
 
-        // Every reader derived from the record reports the ONE moved instant.
+        // Every reader derived from the record reports the ONE moved instant —
+        // for as long as the pair still owns a series to report it through. A
+        // call that took the stream away leaves the pair naming no time series,
+        // which both readers state as the absence it is.
         let (status, series_after) =
             describe_time_series(&router, &format!("assetId={asset_id}&propertyId={pid}")).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DescribeTimeSeries after got {status} {series_after}"
-        );
-        assert_eq!(
-            series_after["timeSeriesLastUpdateDate"], after["assetLastUpdateDate"],
-            "case {case:?}: DescribeTimeSeries reports a stale instant in {series_after}"
-        );
-        let listed = listed_last_update(&router, &asset_id, &pid).await;
-        assert_eq!(
-            listed, after["assetLastUpdateDate"],
-            "case {case:?}: ListTimeSeries reports a stale instant: {listed}"
-        );
+        if form.leaves_a_series() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: DescribeTimeSeries after got {status} {series_after}"
+            );
+            assert_eq!(
+                series_after["timeSeriesLastUpdateDate"], after["assetLastUpdateDate"],
+                "case {case:?}: DescribeTimeSeries reports a stale instant in {series_after}"
+            );
+            let listed = listed_last_update(&router, &asset_id, &pid).await;
+            assert_eq!(
+                listed, after["assetLastUpdateDate"],
+                "case {case:?}: ListTimeSeries reports a stale instant: {listed}"
+            );
+        } else {
+            assert_eq!(
+                status, 404,
+                "case {case:?}: the pair owns no series any more, got {status} {series_after}"
+            );
+            assert_eq!(
+                series_after["message"].as_str().unwrap_or(""),
+                format!("Provided assetId {asset_id} propertyId {pid} didn't contain timeSeries"),
+                "case {case:?}: unexpected refusal in {series_after}"
+            );
+            assert!(
+                listed_series(&router, &asset_id, &pid).await.is_none(),
+                "case {case:?}: ListTimeSeries still lists a series for the pair"
+            );
+        }
 
         // A read settles nothing: the instant stands where the write left it.
         let reread = describe_asset(&router, &asset_id).await;
