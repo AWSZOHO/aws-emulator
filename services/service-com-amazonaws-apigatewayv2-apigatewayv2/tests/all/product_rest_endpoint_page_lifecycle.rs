@@ -15,9 +15,13 @@
 //!   REST endpoint, with each member the request overrode replacing its default**: the
 //!   `Endpoint` defaults to the invoke URL of that endpoint's STAGE
 //!   (`https://{restApiId}.execute-api.{region}.amazonaws.com/{stage}`, with neither the
-//!   method nor the endpoint's own path appended), while `Body` and `OperationName` are
-//!   reported only where the request supplied them, since their defaults live in the REST
-//!   API this emulator does not hold.
+//!   method nor the endpoint's own path appended), while `Body` and `OperationName` default
+//!   to what the REST API holds for the identified method — its operation name wherever the
+//!   API's resource tree holds that method, and the documentation of the method as its body.
+//!   The endpoints of this suite are created with no documentation, so a page over one
+//!   reports a `Body` only where the request supplied it. WHICH documentation a documented
+//!   endpoint yields is `product_rest_endpoint_page_documentation`'s subject, and the readers
+//!   that report it are `product_rest_endpoint_page_documentation_readers`'.
 //! * **A request that identifies no REST endpoint, or whose `DisplayContent` names
 //!   neither or both of its alternatives, is refused 400** and persists nothing.
 //! * **A page is addressed under its own product**: a product nothing minted is 404, and
