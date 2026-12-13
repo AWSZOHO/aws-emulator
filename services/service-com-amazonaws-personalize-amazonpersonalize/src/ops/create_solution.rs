@@ -324,7 +324,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 recipe_arn,
                 auto_ml_result,
                 event_type: input.event_type.clone(),
-                solution_config: input.solution_config.clone(),
+                // "Describes the configuration properties for the solution": a solution
+                // always carries a configuration object, so a create that named none
+                // stores an empty one rather than leaving the member unset.
+                solution_config: input.solution_config.clone().unwrap_or_default(),
                 creation_date_time: now,
                 last_updated_date_time: now,
                 // The solution's own creation work is this insert, so its terminal status

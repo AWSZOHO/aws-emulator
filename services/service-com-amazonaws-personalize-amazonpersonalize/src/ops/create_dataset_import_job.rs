@@ -317,7 +317,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 data_location: Some(path),
                 role_arn: input.role_arn,
                 import_mode,
-                publish_attribution_metrics_to_s3: input.publish_attribution_metrics_to_s3,
+                // "Whether the job publishes metrics to Amazon S3 for a metric
+                // attribution": a request that does not ask for publication gets the
+                // feature's off default, which the job then reports.
+                publish_attribution_metrics_to_s3: input
+                    .publish_attribution_metrics_to_s3
+                    .unwrap_or(false),
                 imported_rows,
                 creation_date_time: now,
                 last_updated_date_time: now,

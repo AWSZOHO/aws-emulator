@@ -459,21 +459,21 @@ pub fn solution_arn(region: &str, name: &str) -> String {
 /// A solution version's ARN:
 /// `arn:aws:personalize:<region>:<account>:solution/<solution name>/<version id>`.
 ///
-/// A solution version has no name of its own that identifies it — `name` is optional and
-/// not unique — so its identity inside the solution is the ORDINAL of its create, which
-/// [`version_id`] renders as the fixed-width hexadecimal id Amazon Personalize appends to
-/// the solution's own ARN.
-pub fn solution_version_arn(region: &str, solution_name: &str, ordinal: u32) -> String {
+/// `version_id` is the version's identity INSIDE its solution: the `name` the create
+/// supplied ("The name of the solution version", `CreateSolutionVersion$name`), or
+/// [`version_id`] of the create's ordinal when it supplied none — a name the caller chose
+/// is what it addresses the version by, so it is never replaced by a generated id.
+pub fn solution_version_arn(region: &str, solution_name: &str, version_id: &str) -> String {
     ::emulator_server::emulator_arn(
         "personalize",
         region,
-        &format!("solution/{solution_name}/{}", version_id(ordinal)),
+        &format!("solution/{solution_name}/{version_id}"),
     )
 }
 
-/// The id of the `ordinal`-th solution version of one solution, as the last segment of
-/// its ARN: eight hexadecimal digits, so it is unique per solution and reproducible
-/// rather than per run.
+/// The id of the `ordinal`-th solution version of one solution, for a create that named
+/// none: eight hexadecimal digits, so it is unique per solution and reproducible rather
+/// than per run.
 pub fn version_id(ordinal: u32) -> String {
     format!("{ordinal:08x}")
 }
@@ -521,7 +521,11 @@ pub struct DatasetImportJobRecord {
     pub data_location: Option<String>,
     pub role_arn: Option<String>,
     pub import_mode: String,
-    pub publish_attribution_metrics_to_s3: Option<bool>,
+    /// "Whether the job publishes metrics to Amazon S3 for a metric attribution"
+    /// (`DatasetImportJob$publishAttributionMetricsToS3`): what the create asked for, or
+    /// the feature's off default when it asked for nothing — so the job always reports
+    /// whether it publishes, and never leaves the caller unable to tell off from unknown.
+    pub publish_attribution_metrics_to_s3: bool,
     /// How many records the job actually imported into its dataset.
     pub imported_rows: usize,
     pub creation_date_time: SystemTime,
@@ -554,7 +558,11 @@ pub struct SolutionRecord {
     /// `autoMLResult` a describe reports.
     pub auto_ml_result: bool,
     pub event_type: Option<String>,
-    pub solution_config: Option<SolutionConfig>,
+    /// "Describes the configuration properties for the solution"
+    /// (`Solution$solutionConfig`): the configuration the create supplied, or an empty one
+    /// when it supplied none. A solution ALWAYS has a configuration object, so every read
+    /// of it reports a traversable object rather than nothing.
+    pub solution_config: SolutionConfig,
     pub creation_date_time: SystemTime,
     pub last_updated_date_time: SystemTime,
     pub active_at: SystemTime,
@@ -581,7 +589,10 @@ pub struct SolutionVersionRecord {
     pub perform_auto_ml: bool,
     pub perform_incremental_update: Option<bool>,
     pub event_type: Option<String>,
-    pub solution_config: Option<SolutionConfig>,
+    /// The configuration of the solution this version was trained from
+    /// ([`SolutionRecord::solution_config`]), which is what
+    /// `SolutionVersion$solutionConfig` reports.
+    pub solution_config: SolutionConfig,
     pub training_mode: String,
     pub training_type: String,
     pub creation_date_time: SystemTime,
@@ -691,7 +702,7 @@ pub fn dataset_import_job_of(record: &DatasetImportJobRecord) -> DatasetImportJo
             .clone()
             .filter(|_| status == crate::state::STATUS_CREATE_FAILED),
         import_mode: Some(record.import_mode.clone()),
-        publish_attribution_metrics_to_s3: record.publish_attribution_metrics_to_s3,
+        publish_attribution_metrics_to_s3: Some(record.publish_attribution_metrics_to_s3),
     }
 }
 
@@ -715,7 +726,7 @@ pub fn solution_of(record: &SolutionRecord, versions: &[&SolutionVersionRecord])
         recipe_arn: Some(record.recipe_arn.clone()),
         dataset_group_arn: Some(record.dataset_group_arn.clone()),
         event_type: record.event_type.clone(),
-        solution_config: record.solution_config.clone(),
+        solution_config: Some(record.solution_config.clone()),
         // "When performAutoML is true, specifies the best recipe found" — so the member
         // is present only for a solution whose recipe AutoML chose.
         auto_ml_result: record.auto_ml_result.then(|| crate::ops::types::AutoMLResult {
@@ -761,7 +772,7 @@ pub fn solution_version_of(record: &SolutionVersionRecord) -> SolutionVersion {
         recipe_arn: Some(record.recipe_arn.clone()),
         event_type: record.event_type.clone(),
         dataset_group_arn: Some(record.dataset_group_arn.clone()),
-        solution_config: record.solution_config.clone(),
+        solution_config: Some(record.solution_config.clone()),
         // "The time used to train the model [...] visible only after Amazon Personalize
         // successfully trains a model": this emulator fits its model from the stored
         // records in the create itself, so there are no billed training hours to report

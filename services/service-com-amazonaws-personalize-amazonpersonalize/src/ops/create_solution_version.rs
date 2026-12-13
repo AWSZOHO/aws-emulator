@@ -104,8 +104,8 @@ use std::time::SystemTime;
 
 use crate::state::pipeline::{
     already_exists_message, catalog_limit_reached_message, due_after, limit_reached_message, recipe,
-    solution_version_arn, SolutionVersionRecord, DEFAULT_TRAINING_MODE, MANUAL_TRAINING_TYPE,
-    MAX_RETAINED_CATALOG_ENTRIES, UPDATE_TRAINING_MODE,
+    solution_version_arn, version_id, SolutionVersionRecord, DEFAULT_TRAINING_MODE,
+    MANUAL_TRAINING_TYPE, MAX_RETAINED_CATALOG_ENTRIES, UPDATE_TRAINING_MODE,
 };
 use crate::state::{
     resource_not_found_message, training, MissingResource, MAX_SOLUTION_VERSIONS,
@@ -233,7 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        let arn = solution_version_arn(&region, &solution_name, ordinal);
+        // The version's identity inside its solution, which is the last segment of its
+        // ARN: "The name of the solution version" the request supplied, or a generated id
+        // minted from the create's ordinal when it supplied none.
+        let version_segment = input.name.clone().unwrap_or_else(|| version_id(ordinal));
+        let arn = solution_version_arn(&region, &solution_name, &version_segment);
         if state.solution_versions.contains_key(&arn) {
             return Err(
                 CreateSolutionVersionErrorModeled::ResourceAlreadyExistsException(

@@ -2616,3 +2616,349 @@ async fn list_recipes_resumes_only_from_a_token_it_issued() {
         "case \"its own token\": expected the listing to resume after the first recipe"
     );
 }
+
+// ---------------------------------------------------------------------------
+// What a read reports of a resource's own stored properties
+// ---------------------------------------------------------------------------
+
+/// A solution carries a configuration OBJECT whether or not its create supplied one, so
+/// `DescribeSolution` and `DescribeSolutionVersion` always report a traversable
+/// `solutionConfig` — the configuration submitted, or an empty one.
+///
+/// The rows differ in the configuration the create supplies: none at all, an empty one,
+/// and ones naming members the configuration shape declares (source:
+/// `smithy_query(query="shape", shape="SolutionConfig")`, whose members include
+/// `eventValueThreshold`, `algorithmHyperParameters`, `featureTransformationParameters`
+/// and `trainingDataConfig`).
+#[tokio::test]
+async fn a_solution_reports_a_configuration_object_whatever_its_create_supplied() {
+    let emulator = Pipeline::new();
+    let suffix = "solution-config";
+    let group = emulator.active_group("solution configurations", suffix).await;
+    // A solution trains on a dataset group holding interactions, so the versions below
+    // are real trained versions rather than failed ones.
+    emulator
+        .import_dataset(
+            "solution configurations",
+            suffix,
+            &group,
+            "Interactions",
+            &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
+            &interactions_csv(3),
+        )
+        .await;
+
+    let rows: Vec<(&str, Option<Value>)> = vec![
+        ("no solutionConfig member", None),
+        ("an empty solutionConfig", Some(json!({}))),
+        (
+            "an event value threshold",
+            Some(json!({"eventValueThreshold": "0.5"})),
+        ),
+        (
+            "algorithm hyperparameters",
+            Some(json!({"algorithmHyperParameters": {"hidden_dimension": "55"}})),
+        ),
+        (
+            "a training data configuration",
+            Some(json!({
+                "trainingDataConfig": {"excludedDatasetColumns": {"Interactions": ["EVENT_TYPE"]}}
+            })),
+        ),
+        (
+            "a configuration naming two members",
+            Some(json!({
+                "eventValueThreshold": "1.25",
+                "featureTransformationParameters": {"max_hist_length": "20"},
+            })),
+        ),
+    ];
+
+    for (index, (case, config)) in rows.iter().enumerate() {
+        let mut body = json!({
+            "name": format!("solution-config-{index}"),
+            "datasetGroupArn": group,
+            "recipeArn": RANKING_RECIPE,
+        });
+        if let Some(config) = config {
+            body["solutionConfig"] = config.clone();
+        }
+        let solution = emulator.control_ok("CreateSolution", &body, case).await["solutionArn"]
+            .as_str()
+            .expect("a solutionArn")
+            .to_string();
+
+        // A create that named no configuration left an EMPTY one, which is what the read
+        // reports: a client reading `solutionConfig` gets an object either way.
+        let expected = config.clone().unwrap_or_else(|| json!({}));
+
+        let reported = emulator
+            .describe_once("DescribeSolution", "solutionArn", "solution", &solution, case)
+            .await;
+        assert_eq!(
+            reported["solutionConfig"], expected,
+            "case {case:?}: expected DescribeSolution to report solutionConfig {expected}, got \
+             {reported}"
+        );
+
+        // The version trains with its solution's configuration, and reports the same one.
+        let version = emulator
+            .control_ok(
+                "CreateSolutionVersion",
+                &json!({"solutionArn": solution}),
+                case,
+            )
+            .await["solutionVersionArn"]
+            .as_str()
+            .expect("a solutionVersionArn")
+            .to_string();
+        let reported = emulator
+            .describe_once(
+                "DescribeSolutionVersion",
+                "solutionVersionArn",
+                "solutionVersion",
+                &version,
+                case,
+            )
+            .await;
+        assert_eq!(
+            reported["solutionConfig"], expected,
+            "case {case:?}: expected DescribeSolutionVersion to report solutionConfig \
+             {expected}, got {reported}"
+        );
+    }
+}
+
+/// A created solution version is addressed by the name its create supplied: the last
+/// segment of `solutionVersionArn` is that name, and a generated id is minted only for a
+/// create that supplied none.
+///
+/// The rows span the modelled `Name` (source: `CreateSolutionVersion$name`, pattern
+/// `^[a-zA-Z0-9][a-zA-Z0-9\-_]*$`, length 1..63): the shortest name, the longest, one
+/// starting with a digit, and ones carrying the separators the pattern admits.
+#[tokio::test]
+async fn a_solution_version_is_addressed_by_the_name_its_create_supplied() {
+    let emulator = Pipeline::new();
+    let suffix = "version-naming";
+    let case = "named solution versions";
+    let group = emulator.active_group(case, suffix).await;
+    emulator
+        .import_dataset(
+            case,
+            suffix,
+            &group,
+            "Interactions",
+            &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
+            &interactions_csv(3),
+        )
+        .await;
+    let solution_name = format!("solution-{suffix}");
+    let solution = emulator
+        .control_ok(
+            "CreateSolution",
+            &json!({
+                "name": solution_name,
+                "datasetGroupArn": group,
+                "recipeArn": RANKING_RECIPE,
+            }),
+            case,
+        )
+        .await["solutionArn"]
+        .as_str()
+        .expect("a solutionArn")
+        .to_string();
+
+    // The longest name the model admits: 63 characters, the first of which the pattern
+    // requires to be alphanumeric.
+    let longest = format!("v{}", "x".repeat(62));
+    let rows: Vec<(&str, String)> = vec![
+        ("a plain name", "rerun".to_string()),
+        ("the shortest name", "A".to_string()),
+        (
+            "a name carrying a hyphen and an underscore",
+            "v2-2026_build".to_string(),
+        ),
+        ("a name starting with a digit", "2026rebuild".to_string()),
+        ("the longest name", longest),
+    ];
+
+    for (case, name) in &rows {
+        let created = emulator
+            .control_ok(
+                "CreateSolutionVersion",
+                &json!({"solutionArn": solution, "name": name}),
+                case,
+            )
+            .await;
+        // Predicted rather than echoed: the solution's own ARN followed by the name the
+        // request supplied.
+        let expected =
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:solution/{solution_name}/{name}");
+        assert_eq!(
+            created["solutionVersionArn"].as_str().unwrap_or_default(),
+            expected,
+            "case {case:?}: expected the create to mint {expected}, got {created}"
+        );
+
+        // And the version answers to the ARN the caller's own name composed.
+        let reported = emulator
+            .describe_once(
+                "DescribeSolutionVersion",
+                "solutionVersionArn",
+                "solutionVersion",
+                &expected,
+                case,
+            )
+            .await;
+        assert_eq!(
+            reported["solutionVersionArn"].as_str().unwrap_or_default(),
+            expected,
+            "case {case:?}: expected the version at {expected} to report that ARN, got {reported}"
+        );
+    }
+
+    // A create that supplies NO name falls back to a generated id, which is still unique
+    // per create — the name is used where the request gives one, never invented over one.
+    let mut generated: Vec<String> = Vec::new();
+    for case in ["the first unnamed create", "the second unnamed create"] {
+        let arn = emulator
+            .control_ok(
+                "CreateSolutionVersion",
+                &json!({"solutionArn": solution}),
+                case,
+            )
+            .await["solutionVersionArn"]
+            .as_str()
+            .expect("a solutionVersionArn")
+            .to_string();
+        let segment = arn.rsplit('/').next().unwrap_or_default().to_string();
+        assert!(
+            arn.starts_with(&format!("{solution}/")) && !segment.is_empty(),
+            "case {case:?}: expected a generated id under {solution}, got {arn:?}"
+        );
+        assert!(
+            !rows.iter().any(|(_, name)| *name == segment),
+            "case {case:?}: expected an id no request supplied, got {segment:?}"
+        );
+        emulator
+            .describe_once(
+                "DescribeSolutionVersion",
+                "solutionVersionArn",
+                "solutionVersion",
+                &arn,
+                case,
+            )
+            .await;
+        generated.push(arn);
+    }
+    assert_ne!(
+        generated[0], generated[1],
+        "case \"two unnamed creates\": expected two distinguishable solution versions"
+    );
+}
+
+/// A dataset import job reports whether it publishes attribution metrics: the flag the
+/// create asked for, or the feature's off default when it asked for nothing — never an
+/// absent member a caller cannot tell from publication being off.
+///
+/// The rows differ in the flag the create supplies (absent, set, cleared) and in the
+/// dataset the job imports into, so the rule is not keyed to one request shape.
+#[tokio::test]
+async fn a_dataset_import_job_reports_whether_it_publishes_attribution_metrics() {
+    let emulator = Pipeline::new();
+    let suffix = "attribution-metrics";
+    let case = "attribution metrics";
+    let group = emulator.active_group(case, suffix).await;
+    let interactions = emulator
+        .import_dataset(
+            case,
+            suffix,
+            &group,
+            "Interactions",
+            &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
+            &interactions_csv(3),
+        )
+        .await;
+    let items = emulator
+        .import_dataset(
+            case,
+            &format!("{suffix}-items"),
+            &group,
+            "Items",
+            &["ITEM_ID", "GENRE"],
+            &items_csv(3),
+        )
+        .await;
+
+    let interactions_key = format!("{suffix}/more-interactions.csv");
+    emulator
+        .upload(&interactions_key, &interactions_csv(2))
+        .await;
+    let items_key = format!("{suffix}/more-items.csv");
+    emulator.upload(&items_key, &items_csv(2)).await;
+
+    let rows: Vec<(&str, Option<bool>, bool, &String, &String)> = vec![
+        (
+            "no publishAttributionMetricsToS3 member",
+            None,
+            false,
+            &interactions,
+            &interactions_key,
+        ),
+        (
+            "publication requested",
+            Some(true),
+            true,
+            &interactions,
+            &interactions_key,
+        ),
+        (
+            "publication declined",
+            Some(false),
+            false,
+            &interactions,
+            &interactions_key,
+        ),
+        (
+            "an items dataset, no member",
+            None,
+            false,
+            &items,
+            &items_key,
+        ),
+    ];
+
+    for (index, (case, requested, expected, dataset, key)) in rows.iter().enumerate() {
+        let mut body = json!({
+            "jobName": format!("attribution-{suffix}-{index}"),
+            "datasetArn": dataset,
+            "dataSource": {"dataLocation": format!("s3://{BUCKET}/{key}")},
+            "roleArn": format!("arn:aws:iam::{ACCOUNT}:role/PersonalizeImport"),
+        });
+        if let Some(requested) = requested {
+            body["publishAttributionMetricsToS3"] = json!(requested);
+        }
+        let job = emulator.control_ok("CreateDatasetImportJob", &body, case).await
+            ["datasetImportJobArn"]
+            .as_str()
+            .expect("a datasetImportJobArn")
+            .to_string();
+
+        let reported = emulator
+            .await_active(
+                "DescribeDatasetImportJob",
+                "datasetImportJobArn",
+                "datasetImportJob",
+                &job,
+                case,
+            )
+            .await;
+        // Compared against the BOOLEAN, so an absent member or a member of another type
+        // fails the case rather than reading as publication-off.
+        assert_eq!(
+            reported["publishAttributionMetricsToS3"],
+            Value::Bool(*expected),
+            "case {case:?}: expected publishAttributionMetricsToS3 {expected}, got {reported}"
+        );
+    }
+}
