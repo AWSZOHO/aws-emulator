@@ -217,8 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // What the response reports is the PERSISTED policy, projected out of the record
-        // the write produced — never the request's own shape.
-        group.attach_auto_scaling_policy(input.auto_scaling_policy, now);
+        // the write produced — never the request's own shape. The policy is stored as THIS
+        // cluster means it: a dimension value naming the cluster by the substitution token
+        // names the cluster the policy is attached to
+        // ([`crate::state::stored_auto_scaling_policy`]), so the echo and every later read of
+        // the group carry the resolved id.
+        group.attach_auto_scaling_policy(input.auto_scaling_policy, &input.cluster_id, now);
         let auto_scaling_policy = group.to_auto_scaling_policy();
         drop(store);
 

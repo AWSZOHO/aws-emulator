@@ -24,6 +24,11 @@
 //!   service answers an unresolved cluster id with;
 //! * a cluster that resolved while carrying no group under that id is refused in terms of
 //!   the group again, because the group the call names is no part of the cluster it names.
+//!
+//! Beside the target sits the one reading of what the SUBMITTED policy means on the cluster it
+//! is attached to ([`stored_auto_scaling_policy`]): a dimension value naming the cluster by the
+//! substitution token names this cluster, so the token is resolved where the policy is stored
+//! and every path that attaches one goes through it.
 
 use super::*;
 
@@ -79,5 +84,171 @@ impl ComAmazonawsEmrElasticmapreduceState {
             Some(group) => Ok(AutoScalingTarget { cluster_arn, group }),
             None => Err(unknown_instance_group_message(instance_group_id)),
         }
+    }
+}
+
+/// The substitution token an automatic scaling policy writes the cluster's OWN id as.
+///
+/// "You can use the `${emr.clusterId}` substitution for the cluster ID" in the dimension value
+/// of an automatic scaling rule's CloudWatch alarm (Amazon EMR Management Guide, "Using
+/// automatic scaling with a custom policy for instance groups"): the policy is written before
+/// the cluster it will run on is known, and Amazon EMR resolves the token when it STORES the
+/// policy — so the dimension really names this cluster's metrics and every later read of the
+/// policy reports the id rather than the token.
+pub const CLUSTER_ID_SUBSTITUTION_TOKEN: &str = "${emr.clusterId}";
+
+/// The automatic scaling policy `policy` as the cluster `cluster_id` stores it: every
+/// CloudWatch alarm dimension value with [`CLUSTER_ID_SUBSTITUTION_TOKEN`] resolved to that
+/// cluster's id.
+///
+/// Applied by EVERY path that attaches a policy to a group of a cluster — the launch that
+/// configures one, the addition of a group that carries one, and `PutAutoScalingPolicy` — so
+/// what is PERSISTED carries the resolved value and no read has to resolve anything. The token
+/// is replaced wherever it occurs inside a value, the rest of the value standing as written,
+/// because the substitution names a part of the dimension rather than the whole of it;
+/// everything else of the policy passes through exactly as submitted.
+pub fn stored_auto_scaling_policy(
+    mut policy: AutoScalingPolicy,
+    cluster_id: &str,
+) -> AutoScalingPolicy {
+    for rule in &mut policy.rules {
+        for dimension in rule
+            .trigger
+            .cloud_watch_alarm_definition
+            .dimensions
+            .iter_mut()
+            .flatten()
+        {
+            if let Some(value) = dimension.value.as_mut() {
+                *value = value.replace(CLUSTER_ID_SUBSTITUTION_TOKEN, cluster_id);
+            }
+        }
+    }
+    policy
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::ops::types::{
+        CloudWatchAlarmDefinition, MetricDimension, ScalingAction, ScalingConstraints, ScalingRule,
+        ScalingTrigger,
+    };
+
+    /// A policy carrying one rule whose alarm names the dimensions `dimensions`.
+    fn policy_with(dimensions: Vec<MetricDimension>) -> AutoScalingPolicy {
+        AutoScalingPolicy {
+            constraints: ScalingConstraints {
+                min_capacity: 1,
+                max_capacity: 4,
+            },
+            rules: vec![ScalingRule {
+                name: "scale-out".to_string(),
+                description: None,
+                action: ScalingAction::default(),
+                trigger: ScalingTrigger {
+                    cloud_watch_alarm_definition: CloudWatchAlarmDefinition {
+                        comparison_operator: "LESS_THAN".to_string(),
+                        metric_name: "YARNMemoryAvailablePercentage".to_string(),
+                        period: 300,
+                        threshold: 15.0,
+                        dimensions: Some(dimensions),
+                        ..CloudWatchAlarmDefinition::default()
+                    },
+                },
+            }],
+        }
+    }
+
+    /// RULE: the cluster-id substitution token is resolved to the cluster's own id in every
+    /// CloudWatch alarm dimension value a stored policy carries, wherever it occurs in the
+    /// value, and nothing else of the value is touched.
+    #[test]
+    fn the_cluster_id_token_is_resolved_where_a_dimension_value_carries_it() {
+        let rows: [(&str, &str, &str); 5] = [
+            ("the token alone", CLUSTER_ID_SUBSTITUTION_TOKEN, "j-ABC123"),
+            (
+                "the token inside a longer value",
+                "cluster-${emr.clusterId}-metrics",
+                "cluster-j-ABC123-metrics",
+            ),
+            (
+                "the token twice",
+                "${emr.clusterId}/${emr.clusterId}",
+                "j-ABC123/j-ABC123",
+            ),
+            ("a value naming the cluster itself", "j-ABC123", "j-ABC123"),
+            (
+                "a value carrying no token",
+                "JobFlowId-not-a-token",
+                "JobFlowId-not-a-token",
+            ),
+        ];
+        for (case, submitted, expected) in rows {
+            let stored = stored_auto_scaling_policy(
+                policy_with(vec![MetricDimension {
+                    key: Some("JobFlowId".to_string()),
+                    value: Some(submitted.to_string()),
+                }]),
+                "j-ABC123",
+            );
+            let actual = stored.rules[0]
+                .trigger
+                .cloud_watch_alarm_definition
+                .dimensions
+                .as_ref()
+                .and_then(|dimensions| dimensions.first())
+                .and_then(|dimension| dimension.value.clone());
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: every dimension of every rule is resolved, and a policy naming no dimension at
+    /// all is stored exactly as submitted.
+    #[test]
+    fn every_dimension_of_the_policy_is_resolved() {
+        let stored = stored_auto_scaling_policy(
+            policy_with(vec![
+                MetricDimension {
+                    key: Some("JobFlowId".to_string()),
+                    value: Some(CLUSTER_ID_SUBSTITUTION_TOKEN.to_string()),
+                },
+                MetricDimension {
+                    key: Some("Other".to_string()),
+                    value: Some(CLUSTER_ID_SUBSTITUTION_TOKEN.to_string()),
+                },
+            ]),
+            "j-9",
+        );
+        let values: Vec<Option<String>> = stored.rules[0]
+            .trigger
+            .cloud_watch_alarm_definition
+            .dimensions
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|dimension| dimension.value)
+            .collect();
+        assert_eq!(
+            values,
+            vec![Some("j-9".to_string()), Some("j-9".to_string())],
+            "case \"two dimensions\": both are resolved, got {values:?}"
+        );
+        let none = stored_auto_scaling_policy(policy_with(Vec::new()), "j-9");
+        assert!(
+            none.rules[0]
+                .trigger
+                .cloud_watch_alarm_definition
+                .dimensions
+                .as_ref()
+                .is_some_and(Vec::is_empty),
+            "case \"no dimension\": the policy is stored as submitted, got {:?}",
+            none.rules[0].trigger.cloud_watch_alarm_definition.dimensions
+        );
     }
 }

@@ -17,7 +17,7 @@
 //! of that cluster carries, are refused with the modelled 400 `InvalidRequestException`.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -27,6 +27,12 @@ use crate::job_flow_lifecycle::{assert_minted_id, assert_refused, at, Emr};
 /// `PROVISIONING`, and a cluster that was `TERMINATING`, has reached its next state by
 /// the time we look.
 const PAST_TRANSITION: Duration = Duration::from_millis(900);
+
+/// How long a wait for a clock-owed move LOOKS for it before giving up, and one look inside
+/// that deadline. Generous: the move is already due in well under a second, so a loaded host
+/// cannot fail a wait that looks again.
+const WAIT_DEADLINE: Duration = Duration::from_secs(90);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The chosen bounds this suite takes against the fleet store (`crate::state`'s
 /// `LIST_INSTANCE_FLEETS_PAGE_SIZE` and `MAX_INSTANCE_FLEETS_PER_CLUSTER`).
@@ -103,6 +109,28 @@ async fn list_all_fleets(emr: &Emr, case: &str, cluster_id: &str) -> Vec<Value> 
         }
     }
     all
+}
+
+/// The fleets of `cluster_id` once every one of them reports `state`, looked for until the
+/// deadline passes rather than waited out: a fleet's move to its next state is a stored due
+/// instant, so what this waits for is the CONDITION and not a span of time.
+async fn fleets_in_state(emr: &Emr, case: &str, cluster_id: &str, state: &str) -> Vec<Value> {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
+        let fleets = list_all_fleets(emr, case, cluster_id).await;
+        let settled = !fleets.is_empty()
+            && fleets
+                .iter()
+                .all(|fleet| at(fleet, &["Status", "State"]).as_str() == Some(state));
+        if settled {
+            return fleets;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: every fleet must reach {state}, got {fleets:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Assert one reported fleet is the projection of what the request configured.
@@ -395,15 +423,23 @@ async fn a_provisioning_fleet_reaches_running_when_the_clock_makes_it_due() {
                 && !at(got, &["Status", "Timeline", "CreationDateTime"]).is_null(),
             "case \"provisioning\": only the creation instant is recorded yet, got {got}"
         );
+        // "Provides status change reason details for the instance fleet": the member is
+        // reported for every fleet, and while nothing has moved this one's state it carries
+        // the empty explanation and no code at all.
+        assert_eq!(
+            at(got, &["Status", "StateChangeReason", "Message"]).as_str(),
+            Some(""),
+            "case \"provisioning\": nothing moved this fleet's state, got {got}"
+        );
         assert!(
-            at(got, &["Status", "StateChangeReason"]).is_null(),
+            at(got, &["Status", "StateChangeReason", "Code"]).is_null(),
             "case \"provisioning\": nothing moved this fleet's state, got {got}"
         );
     }
 
-    tokio::time::sleep(PAST_TRANSITION).await;
-
-    let running = list_all_fleets(&emr, "running", &id).await;
+    // The move to RUNNING is a stored due instant, so this LOOKS AGAIN for it rather than
+    // waiting a fixed time.
+    let running = fleets_in_state(&emr, "running", &id, "RUNNING").await;
     for got in &running {
         assert_eq!(
             at(got, &["Status", "State"]).as_str(),
@@ -429,8 +465,7 @@ async fn a_provisioning_fleet_reaches_running_when_the_clock_makes_it_due() {
     // Terminating the cluster ends its fleets, at the instant the termination came due.
     emr.ok("TerminateJobFlows", json!({ "JobFlowIds": [id.clone()] }))
         .await;
-    tokio::time::sleep(PAST_TRANSITION).await;
-    let ended = list_all_fleets(&emr, "terminated", &id).await;
+    let ended = fleets_in_state(&emr, "terminated", &id, "TERMINATED").await;
     assert_eq!(
         ended.len(),
         running.len(),

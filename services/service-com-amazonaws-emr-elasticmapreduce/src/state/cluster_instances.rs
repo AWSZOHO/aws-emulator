@@ -103,6 +103,16 @@ pub struct ClusterInstanceRecord {
     /// launch Amazon EC2 reported without one leaves the member absent.
     pub private_ip_address: Option<String>,
     pub private_dns_name: Option<String>,
+    /// `Instance$PublicIpAddress`: the public address Amazon EC2 gave it, read off Amazon
+    /// EC2's own answer exactly as the private one is — an instance Amazon EC2 placed where it
+    /// receives no public address holds none, and nothing here invents one.
+    pub public_ip_address: Option<String>,
+    /// `Instance$PublicDnsName`: the public hostname of that address, read off Amazon EC2 too.
+    /// `None` says Amazon EC2 has not named one YET — a launch that is still running has
+    /// assigned no public hostname, and the one it assigns when the launch completes is
+    /// materialised by [`settle_node_public_endpoints`] — and the EMPTY name says Amazon EC2
+    /// reports the instance has none at all.
+    pub public_dns_name: Option<String>,
     /// `InstanceTimeline$CreationDateTime`.
     pub creation_date_time: SystemTime,
     /// When the `PROVISIONING` -> `RUNNING` transition the clock owes comes due, and `None`
@@ -147,6 +157,8 @@ impl ClusterInstanceRecord {
             market: launched.market,
             private_ip_address: launched.private_ip_address,
             private_dns_name: launched.private_dns_name,
+            public_ip_address: launched.public_ip_address,
+            public_dns_name: launched.public_dns_name,
             creation_date_time: now,
             ready_due_at: Some(now + TRANSITION_SPAN),
             ready_date_time: None,
@@ -216,14 +228,24 @@ impl ClusterInstanceRecord {
     }
 
     /// The wire `InstanceStatus` for this record.
+    ///
+    /// "The details of the status change reason for the instance" (`InstanceStatus$StateChangeReason`
+    /// doc) is reported for EVERY instance: the structure carries the code and the message of
+    /// whatever moved the instance's state, and is reported EMPTY — present with neither — while
+    /// nothing has moved it, rather than being left out. So a client reading the explanation of
+    /// an instance's state always has the member to read.
     pub fn to_status(&self) -> InstanceStatus {
         InstanceStatus {
             state: Some(self.state.clone()),
-            state_change_reason: self.state_change_reason.as_ref().map(|reason| {
-                InstanceStateChangeReason {
-                    code: Some(reason.code.clone()),
-                    message: reason.message.clone(),
-                }
+            state_change_reason: Some(InstanceStateChangeReason {
+                code: self
+                    .state_change_reason
+                    .as_ref()
+                    .map(|reason| reason.code.clone()),
+                message: self
+                    .state_change_reason
+                    .as_ref()
+                    .and_then(|reason| reason.message.clone()),
             }),
             timeline: Some(InstanceTimeline {
                 creation_date_time: Some(timestamp(self.creation_date_time)),
@@ -235,9 +257,14 @@ impl ClusterInstanceRecord {
 
     /// The wire `Instance` for this record — what `ListInstances` reports.
     ///
-    /// No public address is reported for an instance of this emulator: no address of this
-    /// process is reachable from outside it, so none is announced as one — the same reading
-    /// a cluster's own master node address is given ([`super::master_node`]).
+    /// "The public DNS name of the instance" and "the public IP address of the instance"
+    /// (`Instance$PublicDnsName`, `Instance$PublicIpAddress` docs) are facts of the Amazon EC2
+    /// instance this record names, so both are reported exactly as Amazon EC2 reports them for
+    /// it: the public address an instance HOLDS, and the hostname naming that address. The
+    /// hostname member is reported whether or not there is one — the EMPTY name is what names
+    /// no public hostname, and an absent member would say the service does not know — while the
+    /// address member is reported only for an instance that holds one, there being no address
+    /// to name for one that does not.
     ///
     /// "The list of Amazon EBS volumes that are attached to this instance"
     /// (`Instance$EbsVolumes` doc) is one entry per volume this instance was given
@@ -248,8 +275,8 @@ impl ClusterInstanceRecord {
         Instance {
             id: Some(self.id.clone()),
             ec2_instance_id: Some(self.ec2_instance_id.clone()),
-            public_dns_name: None,
-            public_ip_address: None,
+            public_dns_name: Some(self.public_dns_name.clone().unwrap_or_default()),
+            public_ip_address: self.public_ip_address.clone(),
             private_dns_name: self.private_dns_name.clone(),
             private_ip_address: self.private_ip_address.clone(),
             status: Some(self.to_status()),
@@ -304,6 +331,11 @@ pub struct LaunchedInstance {
     pub market: String,
     pub private_ip_address: Option<String>,
     pub private_dns_name: Option<String>,
+    /// The PUBLIC address Amazon EC2 gave it, read off its own answer, and the public hostname
+    /// of that address where the launch had already named one — `None` where it had not, which
+    /// [`settle_node_public_endpoints`] resolves once the launch has completed.
+    pub public_ip_address: Option<String>,
+    pub public_dns_name: Option<String>,
     /// The Availability Zone Amazon EC2 launched it in, read off its own answer — which is
     /// where the Amazon EBS volumes this instance is given have to be created, since "the
     /// volume and instance must be within the same Availability Zone"
@@ -1052,6 +1084,17 @@ pub async fn launch_cluster_instances(
                 market: launch.market.clone(),
                 private_ip_address: instance.private_ip_address().map(str::to_string),
                 private_dns_name: instance.private_dns_name().map(str::to_string),
+                // The PUBLIC endpoint of the node, read off the same answer: the address
+                // Amazon EC2 gave it where the placement it was launched into receives one,
+                // and the hostname of that address where the launch has already named one —
+                // "the public DNS name assigned to the instance" is assigned BY the launch, so
+                // a launch that is still running has named none and the empty name it answers
+                // with is kept as "not named yet" ([`settle_node_public_endpoints`]).
+                public_ip_address: instance.public_ip_address().map(str::to_string),
+                public_dns_name: instance
+                    .public_dns_name()
+                    .filter(|hostname| !hostname.is_empty())
+                    .map(str::to_string),
                 availability_zone: instance
                     .placement()
                     .and_then(|placement| placement.availability_zone())
@@ -1169,3 +1212,168 @@ async fn launch_ebs_volumes(
 /// "attachment.instance-id - The ID of the instance the volume is attached to"
 /// (`DescribeVolumes$Filters` doc, Amazon EC2 model).
 const VOLUME_ATTACHMENT_INSTANCE_FILTER: &str = "attachment.instance-id";
+
+/// How many of a cluster's nodes ONE call resolves the public hostname of, leaving the rest to
+/// the next call that reports the cluster's instances.
+///
+/// CHOSEN, like [`super::MAX_NODE_LOG_DELIVERIES_PER_CALL`]: the ceiling on what one REQUEST
+/// spends asking Amazon EC2 about them, well above the nodes a realistic cluster carries.
+pub const MAX_PUBLIC_HOSTNAME_LOOKUPS_PER_CALL: usize = 64;
+
+/// The public endpoint Amazon EC2 reports for ONE node: the address it holds and the hostname
+/// naming that address.
+#[derive(Debug, Clone, Default)]
+pub struct NodePublicEndpoint {
+    pub public_ip_address: Option<String>,
+    pub public_dns_name: Option<String>,
+}
+
+impl ComAmazonawsEmrElasticmapreduceState {
+    /// The Amazon EC2 instances of the cluster `cluster_id` whose public hostname this service
+    /// does not hold yet.
+    ///
+    /// A node qualifies when it is one the cluster still holds, it HOLDS a public address and no
+    /// hostname has been resolved for it yet. Those are exactly the nodes Amazon EC2 names a
+    /// hostname for once the launch that gave them the address completes; the list is empty for
+    /// every other cluster — a node Amazon EC2 gave no public address has no hostname to name
+    /// and is never asked about — which is what makes the settling below cost a settled cluster
+    /// nothing.
+    pub fn nodes_awaiting_public_hostname(&self, cluster_id: &str) -> Vec<String> {
+        let Some(cluster) = self.clusters.get(cluster_id) else {
+            return Vec::new();
+        };
+        cluster
+            .ec2_instances
+            .iter()
+            .filter(|instance| node_awaits_public_hostname(instance))
+            .map(|instance| instance.ec2_instance_id.clone())
+            .take(MAX_PUBLIC_HOSTNAME_LOOKUPS_PER_CALL)
+            .collect()
+    }
+
+    /// Record the public endpoint Amazon EC2 reports for each node of `cluster_id` that
+    /// `named` carries one for.
+    ///
+    /// Both members are Amazon EC2's own answer, so a node whose address Amazon EC2 has since
+    /// taken away reports none either. A node Amazon EC2 answered nothing for is left exactly
+    /// as it stands, so nothing is invented for one it does not hold.
+    pub fn record_node_public_endpoints(
+        &mut self,
+        cluster_id: &str,
+        named: &BTreeMap<String, NodePublicEndpoint>,
+    ) {
+        let Some(cluster) = self.clusters.get_mut(cluster_id) else {
+            return;
+        };
+        for instance in &mut cluster.ec2_instances {
+            if let Some(endpoint) = named.get(&instance.ec2_instance_id) {
+                instance.public_ip_address = endpoint.public_ip_address.clone();
+                instance.public_dns_name = endpoint.public_dns_name.clone();
+            }
+        }
+    }
+}
+
+/// Whether this node is still owed the hostname of the public address it holds: it is one its
+/// cluster still holds, Amazon EC2 gave it a public address, and nothing has resolved the
+/// hostname of that address yet ([`settle_node_public_endpoints`], which is what clears it).
+///
+/// `pub(super)` because it is also what makes a cluster OWE that work to the clock
+/// ([`super::node_work`]), so the pump and the reporting operations ask one question.
+pub(super) fn node_awaits_public_hostname(instance: &ClusterInstanceRecord) -> bool {
+    instance.is_live() && instance.public_ip_address.is_some() && instance.public_dns_name.is_none()
+}
+
+/// `com.amazonaws.ec2#InstanceStateName` for an instance whose LAUNCH is still running, which is
+/// the one state in which Amazon EC2 has not yet named the hostname of the address it assigned
+/// ("the public DNS name assigned to the instance", `Instance$PublicDnsName`).
+const EC2_INSTANCE_PENDING: &str = "pending";
+
+/// Resolve the public hostname Amazon EC2 named for every node of the cluster `cluster_id` that
+/// holds a public address and has no hostname resolved yet.
+///
+/// REPORTING only, and the same kind of clock-owed work the node's own log files are
+/// ([`super::deliver_due_node_logs`]): the public hostname is assigned by the LAUNCH, so a node
+/// is owed the hostname of the address it holds from the instant that launch completed, whoever
+/// asks about it next — which is why the clock's own pump drives this beside the rest of a
+/// cluster's bring-up ([`super::node_work`]) rather than leaving it to the next reader.
+///
+/// What is recorded is Amazon EC2's own answer — the service that owns the instance — so this
+/// service cannot report a public endpoint Amazon EC2 does not. An instance whose launch is
+/// still running has no hostname yet and is asked about again; one Amazon EC2 has finished
+/// launching and still names no hostname for is recorded as having NONE, the empty name it
+/// reports, which is what stops the question being asked again. A node whose hostname is already
+/// resolved is never asked about, so a settled cluster costs one read of this store and no call
+/// at all, and the read is made with the store released: a call into another service may not
+/// happen under this service's lock.
+pub async fn settle_node_public_endpoints<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    cluster_id: &str,
+    now: SystemTime,
+) {
+    let Some(state) = service_state(engine) else {
+        return;
+    };
+    let awaiting = {
+        let mut store = state.lock();
+        // The transitions the clock owes are applied first, so a node whose span has just
+        // passed is UP and is among the ones owed their hostname.
+        if store.cluster_mut(cluster_id, now).is_none() {
+            return;
+        }
+        store.nodes_awaiting_public_hostname(cluster_id)
+    };
+    if awaiting.is_empty() {
+        return;
+    }
+    let client = studio_network::ec2_client(ctx, region);
+    let answer = client
+        .describe_instances()
+        .set_instance_ids(Some(awaiting))
+        .send()
+        .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(error) => {
+            ::tracing::debug!(
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                cluster_id = %cluster_id,
+                "Amazon EC2 reported no public endpoint for this cluster's nodes"
+            );
+            return;
+        }
+    };
+    let mut named: BTreeMap<String, NodePublicEndpoint> = BTreeMap::new();
+    for reservation in answer.reservations() {
+        for instance in reservation.instances() {
+            let Some(ec2_instance_id) = instance.instance_id() else {
+                continue;
+            };
+            // Only an answer Amazon EC2 has finished launching the instance in is recorded: one
+            // whose launch is still running has no hostname yet, so the node is owed it again
+            // rather than recorded as having none.
+            let hostname = instance.public_dns_name().unwrap_or_default();
+            let launching = instance
+                .state()
+                .and_then(::aws_sdk_ec2::types::InstanceState::name)
+                .is_some_and(|name| name.as_str() == EC2_INSTANCE_PENDING);
+            if hostname.is_empty() && launching {
+                continue;
+            }
+            named.insert(
+                ec2_instance_id.to_string(),
+                NodePublicEndpoint {
+                    public_ip_address: instance.public_ip_address().map(str::to_string),
+                    public_dns_name: Some(hostname.to_string()),
+                },
+            );
+        }
+    }
+    if named.is_empty() {
+        return;
+    }
+    let mut store = state.lock();
+    store.record_node_public_endpoints(cluster_id, &named);
+}

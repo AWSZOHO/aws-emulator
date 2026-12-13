@@ -22,7 +22,7 @@
 //! A managed scaling policy's compute limits bound what the CLUSTER scales itself to, not
 //! what a caller asks a group for, so a target outside them is applied like any other.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -32,6 +32,12 @@ use crate::job_flow_lifecycle::{assert_refused, at, Emr};
 /// `PROVISIONING`, `RESIZING` or `RECONFIGURING` has reached its next state by the time
 /// we look.
 const PAST_TRANSITION: Duration = Duration::from_millis(900);
+
+/// How long a wait for a clock-owed move LOOKS for it before giving up, and one look inside
+/// that deadline. Generous: the move is already due in well under a second, so a loaded host
+/// cannot fail a wait that looks again.
+const WAIT_DEADLINE: Duration = Duration::from_secs(90);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The bounds this suite takes against the group store (`crate::state`'s
 /// `MAX_INSTANCE_GROUPS_PER_CLUSTER` and `MAX_INSTANCE_GROUP_CONFIGURATIONS`).
@@ -69,11 +75,28 @@ fn launch_request(name: &str) -> Value {
 
 /// A cluster launched from [`launch_request`], with its groups already up: the cluster
 /// id and the ids of its MASTER, CORE and TASK groups, in creation order.
+///
+/// The bring-up is a stored due instant, so this LOOKS AGAIN until every group reports being
+/// up rather than waiting a fixed time for it.
 async fn launched(emr: &Emr, name: &str) -> (String, Vec<String>) {
     let cluster_id = emr.run_job_flow(launch_request(name)).await;
-    tokio::time::sleep(PAST_TRANSITION).await;
-    let ids = groups_of(emr, &cluster_id)
-        .await
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    let groups = loop {
+        let groups = groups_of(emr, &cluster_id).await;
+        let up = !groups.is_empty()
+            && groups
+                .iter()
+                .all(|group| at(group, &["Status", "State"]).as_str() == Some("RUNNING"));
+        if up {
+            break groups;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {name:?}: every group of the launched cluster must come up, got {groups:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    let ids = groups
         .iter()
         .map(|group| group["Id"].as_str().unwrap_or_default().to_string())
         .collect();
@@ -113,6 +136,35 @@ fn classifications(value: &Value) -> Vec<&str> {
 /// the one it replaced.
 fn configuration(classification: &str, value: &str) -> Value {
     json!({ "Classification": classification, "Properties": { "setting": value } })
+}
+
+/// The groups of `cluster_id` once the group `group_id` reports `version` as the version of
+/// the specification last SUCCESSFULLY APPLIED to it, looked for until the deadline passes
+/// rather than waited out.
+async fn applied_groups(
+    emr: &Emr,
+    case: &str,
+    cluster_id: &str,
+    group_id: &str,
+    version: i64,
+) -> Vec<Value> {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
+        let groups = groups_of(emr, cluster_id).await;
+        let applied = groups
+            .iter()
+            .find(|group| group["Id"].as_str() == Some(group_id))
+            .and_then(|group| group["LastSuccessfullyAppliedConfigurationsVersion"].as_i64());
+        if applied == Some(version) {
+            return groups;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: group {group_id} must report version {version} applied, got \
+             {applied:?} in {groups:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -394,7 +446,9 @@ async fn a_reconfiguration_versions_the_specification_it_leaves_the_group_reques
         .await;
 
         // Straight after the call the group is applying the specification: the version it
-        // requests has moved on, and nothing has been applied yet.
+        // requests has moved on, and the specification last SUCCESSFULLY APPLIED is still the
+        // one before it — for a group nothing has reconfigured yet, the empty specification at
+        // version zero, which the group reports rather than leaving the members out.
         let groups = groups_of(&emr, &cluster_id).await;
         let group = reported(case.label, &groups, &target_id);
         assert_eq!(
@@ -409,14 +463,16 @@ async fn a_reconfiguration_versions_the_specification_it_leaves_the_group_reques
             "case {:?}: the first reconfiguration is version 1, got {group}",
             case.label
         );
-        assert!(
-            group["LastSuccessfullyAppliedConfigurationsVersion"].is_null(),
+        assert_eq!(
+            group["LastSuccessfullyAppliedConfigurationsVersion"].as_i64(),
+            Some(0),
             "case {:?}: nothing is applied while the reconfiguration is in flight, got {group}",
             case.label
         );
 
-        tokio::time::sleep(PAST_TRANSITION).await;
-        let groups = groups_of(&emr, &cluster_id).await;
+        // The reconfiguration coming due is a stored due instant, so this LOOKS AGAIN for the
+        // applied version rather than waiting a fixed time for it.
+        let groups = applied_groups(&emr, case.label, &cluster_id, &target_id, 1).await;
         let group = reported(case.label, &groups, &target_id);
         assert_eq!(
             at(group, &["Status", "State"]).as_str(),

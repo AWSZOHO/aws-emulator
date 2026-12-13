@@ -197,6 +197,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // happen under this service's lock.
         crate::state::deliver_due_node_logs(&*self.engine, ctx, &region, &input.cluster_id, now)
             .await;
+        // Reporting only, and before this service's store is taken, for the same reason: a node
+        // that has come up holding a public address is OWED the hostname Amazon EC2 names that
+        // address by ([`crate::state::settle_node_public_endpoints`]) from the instant its
+        // launch completed, and the question is answered by the service that OWNS the instance.
+        crate::state::settle_node_public_endpoints(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.cluster_id,
+            now,
+        )
+        .await;
         let mut store = state.lock();
 
         // A listing reports instance state, so every transition the clock already made due

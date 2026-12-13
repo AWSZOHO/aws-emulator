@@ -322,9 +322,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             };
             for (group_id, config) in group_ids.iter().cloned().zip(input.instance_groups) {
-                cluster
-                    .groups
-                    .push(InstanceGroupRecord::from_config(group_id, config, now));
+                cluster.groups.push(InstanceGroupRecord::from_config(
+                    group_id,
+                    config,
+                    &input.job_flow_id,
+                    now,
+                ));
             }
             drop(store);
             (cluster_arn, group_ids)

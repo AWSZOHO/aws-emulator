@@ -784,7 +784,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut groups = Vec::with_capacity(group_configs.len());
         for config in group_configs {
             let group_id = store.mint_instance_group_id();
-            groups.push(InstanceGroupRecord::from_config(group_id, config, now));
+            groups.push(InstanceGroupRecord::from_config(group_id, config, &id, now));
         }
 
         // One Step record per submitted StepConfig, in submission order.

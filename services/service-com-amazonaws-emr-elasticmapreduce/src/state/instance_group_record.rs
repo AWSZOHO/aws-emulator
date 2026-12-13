@@ -9,13 +9,23 @@
 use super::*;
 
 impl InstanceGroupRecord {
-    /// Persist a submitted `InstanceGroupConfig` under `id`.
+    /// Persist a submitted `InstanceGroupConfig` under `id`, for the cluster `cluster_id`.
     ///
     /// A group EMR has just accepted is `PROVISIONING` (`InstanceGroupState`) — its
     /// Amazon EC2 instances are not up yet — and the clock owes it the move to
     /// `RUNNING`. A policy the configuration carries is `ATTACHING` for a span of its
-    /// own.
-    pub fn from_config(id: String, config: InstanceGroupConfig, now: SystemTime) -> Self {
+    /// own, and is stored as the cluster it is attached to means it
+    /// ([`stored_auto_scaling_policy`]).
+    pub fn from_config(
+        id: String,
+        mut config: InstanceGroupConfig,
+        cluster_id: &str,
+        now: SystemTime,
+    ) -> Self {
+        config.auto_scaling_policy = config
+            .auto_scaling_policy
+            .take()
+            .map(|policy| stored_auto_scaling_policy(policy, cluster_id));
         let policy_attaching_due_at = config
             .auto_scaling_policy
             .as_ref()
@@ -106,11 +116,17 @@ impl InstanceGroupRecord {
     ///
     /// "Creates or updates an automatic scaling policy for a core instance group or task
     /// instance group" (`PutAutoScalingPolicy` doc, Smithy model): the submitted policy
-    /// is what the group carries from here on. A policy EMR has just accepted is still
-    /// `ATTACHING` (`AutoScalingPolicyState`), and the clock owes it the move to
+    /// is what the group carries from here on, stored as the cluster `cluster_id` it is
+    /// attached to means it ([`stored_auto_scaling_policy`]). A policy EMR has just accepted
+    /// is still `ATTACHING` (`AutoScalingPolicyState`), and the clock owes it the move to
     /// `ATTACHED`.
-    pub fn attach_auto_scaling_policy(&mut self, policy: AutoScalingPolicy, now: SystemTime) {
-        self.config.auto_scaling_policy = Some(policy);
+    pub fn attach_auto_scaling_policy(
+        &mut self,
+        policy: AutoScalingPolicy,
+        cluster_id: &str,
+        now: SystemTime,
+    ) {
+        self.config.auto_scaling_policy = Some(stored_auto_scaling_policy(policy, cluster_id));
         self.policy_attaching_due_at = Some(now + TRANSITION_SPAN);
     }
 
@@ -286,17 +302,23 @@ impl InstanceGroupRecord {
             // The configuration versions are what a RECONFIGURATION moves ("the version
             // number of the requested configuration specification"), so a group nothing
             // has reconfigured requests version zero — the version before any
-            // reconfiguration — and the ones last SUCCESSFULLY APPLIED are the
-            // specification of the last reconfiguration the clock has made applied, which
-            // a group that has had none carries nothing of at all.
+            // reconfiguration. The ones last SUCCESSFULLY APPLIED are the specification of
+            // the last reconfiguration the clock has made applied, and a group that has had
+            // none reports that specification as the EMPTY list at version zero rather than
+            // leaving the two members out: a client decides whether a reconfiguration has
+            // landed by comparing `ConfigurationsVersion` against the applied version, so
+            // both operands are always there to compare.
             configurations_version: Some(self.configurations_version.unwrap_or(0)),
-            last_successfully_applied_configurations: self
-                .last_successfully_applied_configurations
-                .as_deref()
-                .map(served_configurations)
-                .filter(|configurations| !configurations.is_empty()),
-            last_successfully_applied_configurations_version: self
-                .last_successfully_applied_configurations_version,
+            last_successfully_applied_configurations: Some(
+                self.last_successfully_applied_configurations
+                    .as_deref()
+                    .map(served_configurations)
+                    .unwrap_or_default(),
+            ),
+            last_successfully_applied_configurations_version: Some(
+                self.last_successfully_applied_configurations_version
+                    .unwrap_or(0),
+            ),
             // One device per volume every instance of this group is attached, which is the
             // layout the group configured or the DEFAULT layout of its instance type
             // ([`group_ebs_block_devices`]) — the same rule a fleet's instance type is

@@ -3996,14 +3996,26 @@ impl InstanceFleetRecord {
     }
 
     /// The wire `InstanceFleetStatus` for this record.
+    ///
+    /// "Provides status change reason details for the instance fleet"
+    /// (`InstanceFleetStatus$StateChangeReason`) is reported for EVERY fleet, the way an
+    /// instance's own is ([`ClusterInstanceRecord::to_status`]): the structure carries the code
+    /// and the explanatory message of whatever moved the fleet's state, and while nothing has
+    /// moved it the fleet reports it with the EMPTY explanation rather than leaving the member
+    /// out — so a client reading why a fleet is in its state always has the member to read.
     pub fn to_status(&self) -> InstanceFleetStatus {
         InstanceFleetStatus {
             state: Some(self.state.clone()),
-            state_change_reason: self.state_change_reason.as_ref().map(|reason| {
-                InstanceFleetStateChangeReason {
-                    code: Some(reason.code.clone()),
-                    message: reason.message.clone(),
-                }
+            state_change_reason: Some(InstanceFleetStateChangeReason {
+                code: self
+                    .state_change_reason
+                    .as_ref()
+                    .map(|reason| reason.code.clone()),
+                message: self
+                    .state_change_reason
+                    .as_ref()
+                    .and_then(|reason| reason.message.clone())
+                    .or_else(|| Some(String::new())),
             }),
             timeline: Some(InstanceFleetTimeline {
                 creation_date_time: Some(timestamp(self.creation_date_time)),

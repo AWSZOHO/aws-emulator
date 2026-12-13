@@ -12,9 +12,12 @@
 //! flow. If a value is not provided, logs are not created" (`RunJobFlow$LogUri` doc) says the
 //! files those nodes produce ARE created where a launch provided one ([`super::node_logs`]) —
 //! so both happen for a cluster nobody calls about again, and a client that waits on the object
-//! store rather than on Amazon EMR still sees them.
+//! store rather than on Amazon EMR still sees them. The public endpoint of a node whose launch
+//! Amazon EC2 has completed ([`super::settle_node_public_endpoints`]) is owed the same way: the
+//! hostname naming the address it holds is a fact of the node from that instant, and a client
+//! polling `ListInstances` for the node to reach should not have to ask twice for it.
 //!
-//! Each of the two is already held in exactly one place; what this module adds is WHO drives
+//! Each of the three is already held in exactly one place; what this module adds is WHO drives
 //! them when no request does. A cluster can be launched by a caller that then watches something
 //! else entirely — the object store under its `LogUri`, an EventBridge rule, or a
 //! CloudFormation stack whose `AWS::EMR::Cluster` it declared — so a bring-up performed only by
@@ -63,14 +66,23 @@ impl ComAmazonawsEmrElasticmapreduceState {
 
 /// Whether this cluster still owes the work its own nodes do.
 ///
-/// Three things, each the state of a record rather than a guess: a cluster in its bootstrap
-/// phase whose actions have not all answered on all of its nodes
+/// Four things, each the state of a record rather than a guess: a node that holds a public
+/// address whose hostname nothing has resolved yet ([`node_awaits_public_hostname`]) owes that
+/// resolution, which Amazon EC2 answers once the launch it assigned the address in completes; a
+/// cluster in its bootstrap phase whose actions have not all answered on all of its nodes
 /// ([`ClusterRecord::bootstrap_actions_have_run`]) owes those runs; and a cluster whose launch
 /// named a log location owes the files of each answered run and of each node that has come up
 /// until they have been written. A cluster whose launch named NO location owes none of the
 /// files — with nowhere to write them "logs are not created" — and one whose bootstrap phase is
 /// over owes no further run.
 fn owes_node_work(cluster: &ClusterRecord) -> bool {
+    if cluster
+        .ec2_instances
+        .iter()
+        .any(node_awaits_public_hostname)
+    {
+        return true;
+    }
     if cluster.status.state == cluster_state::BOOTSTRAPPING && !cluster.bootstrap_actions_have_run()
     {
         return true;
@@ -92,14 +104,15 @@ fn owes_node_work(cluster: &ClusterRecord) -> bool {
         .any(|instance| instance.ready_date_time.is_some() && !instance.node_log_delivered)
 }
 
-/// Perform the bring-up work every cluster of this store already owes: each bootstrap action
-/// whose turn it is on each node, and then the log files those nodes have to push.
+/// Perform the bring-up work every cluster of this store already owes: the public hostname
+/// Amazon EC2 has named each node's address by, each bootstrap action whose turn it is on each
+/// node, and then the log files those nodes have to push.
 ///
 /// Called with NO store guard held, by the clock's own pump and by nothing else: each call it
 /// makes takes the store only to read what is owed and to record what came of it, and the
-/// Amazon S3 and IAM calls in between are made with it released. The runs are performed BEFORE
-/// the files are taken, so a run this pass answered for leaves its files in this same pass
-/// instead of waiting for another one.
+/// Amazon EC2, Amazon S3 and IAM calls in between are made with it released. The runs are
+/// performed BEFORE the files are taken, so a run this pass answered for leaves its files in
+/// this same pass instead of waiting for another one.
 pub async fn settle_due_node_work<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -111,6 +124,7 @@ pub async fn settle_due_node_work<Eng: Send + Sync + 'static>(
     };
     let owed = state.lock().clusters_owing_node_work();
     for cluster_id in owed {
+        settle_node_public_endpoints(engine, ctx, region, &cluster_id, now).await;
         run_due_bootstrap_actions(engine, ctx, region, &cluster_id, now).await;
         deliver_due_node_logs(engine, ctx, region, &cluster_id, now).await;
     }
