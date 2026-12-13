@@ -342,6 +342,12 @@ service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # suite uses.
 aws-sigv4 = { workspace = true }
 aws-credential-types = { workspace = true }
+# A Lambda authorizer may decide a request from a value another service HOLDS, so the suite
+# that drives such an authorizer across writes to that value
+# (`tests/all/stage_request_authorizer_decides_from_a_secret_value.rs`) mounts AWS Secrets
+# Manager beside this one on its own engine and writes and reads every version through that
+# service's OWN API — the very seam the authorizer's function reads it over.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # Reads the RSA key inside the X.509 certificate `GenerateClientCertificate` reports in its
 # `pemEncodedCertificate`, so the suite asserts the certificate's own signature and key
 # algorithms as a client parsing the member sees them rather than by matching bytes. The
