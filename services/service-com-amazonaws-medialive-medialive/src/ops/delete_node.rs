@@ -185,6 +185,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusals names.
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
         let mut state = state.lock();
@@ -218,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member is the stored record's.
         let node = state
             .deregister_node_description(&input.cluster_id, &input.node_id, now)
-            .map_err(|refusal| refused(refusal, &input.node_id))?;
+            .map_err(|refusal| refused(refusal, &region, &input.cluster_id, &input.node_id))?;
 
         Ok(crate::state::node_description_output!(DeleteNodeOutput, node))
     }
@@ -227,17 +230,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The modelled error a [`crate::state::NodeDeleteRefusal`] is answered with.
 ///
 /// A cluster/node pair the store holds no node for is this operation's modelled
-/// `NotFoundException` (404), worded by the shared helper every reader of this
-/// service uses, exactly as `DescribeNode` refuses the same pair. A node that is
+/// `NotFoundException` (404), naming the node by the ARN the region and the two
+/// path labels compose, exactly as `DescribeNode` refuses the same pair. A node
+/// that is
 /// not idle is the modelled `ConflictException` (409) — the refusal a delete
 /// blocked by what the resource still holds gets throughout this service
 /// (`DeleteCluster`, `DeleteChannelPlacementGroup`) — carrying the node slice's
 /// own wording for that rejection class.
-fn refused(refusal: crate::state::NodeDeleteRefusal, node_id: &str) -> DeleteNodeError {
+fn refused(
+    refusal: crate::state::NodeDeleteRefusal,
+    region: &str,
+    cluster_id: &str,
+    node_id: &str,
+) -> DeleteNodeError {
     use crate::state::NodeDeleteRefusal as Refusal;
     match refusal {
         Refusal::NoSuchNode => DeleteNodeErrorModeled::NotFoundException(NotFoundException {
-            message: Some(crate::state::not_found_message("Node", node_id)),
+            message: Some(crate::state::node_not_found_message(
+                region, cluster_id, node_id,
+            )),
         }),
         Refusal::NotIdle { channels } => {
             DeleteNodeErrorModeled::ConflictException(ConflictException {

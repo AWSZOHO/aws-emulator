@@ -255,7 +255,10 @@ async fn a_spent_token_is_resolved_against_what_its_script_was_issued_for_and_no
                 let expected = Refusal {
                     status: 400,
                     code: "BadRequestException".to_string(),
-                    message: format!("Cluster {cluster_id} not found"),
+                    message: format!(
+                        "Cluster {} not found",
+                        crate::anywhere_resource_identity::cluster_arn(&cluster_id)
+                    ),
                 };
 
                 // The first attempt: the same request, carrying a token this

@@ -400,7 +400,10 @@ async fn a_node_is_only_found_under_its_own_cluster() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Node {id} not found"),
+            format!(
+                "Node {} not found",
+                crate::anywhere_resource_identity::node_arn(&other, &id)
+            ),
             "case {case:?}: expected the refusal to name the node id it was given, got {body}"
         );
 
@@ -453,7 +456,10 @@ async fn a_node_is_only_found_under_its_own_cluster() {
             );
             assert_eq!(
                 error_message(&body),
-                format!("Cluster {other} not found"),
+                format!(
+                    "Cluster {} not found",
+                    crate::anywhere_resource_identity::cluster_arn(&other)
+                ),
                 "case {case:?}: expected the refusal to name the cluster it was given, got {body}"
             );
         }
@@ -1228,17 +1234,30 @@ async fn update_node_state_refuses_a_node_it_cannot_change() {
                 (
                     elsewhere.clone(),
                     id.clone(),
-                    format!("Node {id} not found"),
+                    format!(
+                        "Node {} not found",
+                        crate::anywhere_resource_identity::node_arn(&elsewhere, &id)
+                    ),
                 )
             } else if deregistration.is_some() {
-                (home.clone(), id.clone(), format!("Node {id} already deleted"))
+                (
+                    home.clone(),
+                    id.clone(),
+                    format!(
+                        "Node {} already deleted",
+                        crate::anywhere_resource_identity::node_arn(&home, &id)
+                    ),
+                )
             } else {
                 // A well-formed node id no `CreateNode` minted.
                 let unknown = "9999999".to_string();
                 (
                     home.clone(),
                     unknown.clone(),
-                    format!("Node {unknown} not found"),
+                    format!(
+                        "Node {} not found",
+                        crate::anywhere_resource_identity::node_arn(&home, &unknown)
+                    ),
                 )
             };
 

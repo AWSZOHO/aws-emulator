@@ -19,7 +19,11 @@
 //!    MediaLive words some families' label as the shape name
 //!    (`InputSecurityGroup`) and others as an English phrase (`SDI source`), so
 //!    the label is a constant of the family taken from its recorded refusal and
-//!    every entry point that resolves one of its identifiers uses it;
+//!    every entry point that resolves one of its identifiers uses it. What the
+//!    message names BESIDE that label is the family's own too: a MediaLive
+//!    Anywhere family names the resource's ARN (the rule
+//!    `crate::anywhere_resource_identity` spans), the classic families the
+//!    identifier the request carried;
 //! 2. the GRANULARITY: the identifier a refusal names is the resource the
 //!    operation RESOLVED. A multiplex program is addressed by two
 //!    `@httpLabel`s
@@ -76,6 +80,12 @@ struct Family {
     /// (`crate::request_validation_refusals` pins that half). Nothing records a
     /// grammar for the other families, so every identifier reaches their lookup.
     numeric_ids: bool,
+    /// The ARN resource TYPE this family's refusals identify a resource by, when
+    /// that family identifies it by ARN rather than by the bare label the
+    /// request carried: the MediaLive Anywhere families do (see
+    /// [`crate::anywhere_resource_identity`], which spans that rule), the
+    /// classic channel/input families name the identifier itself.
+    arn_resource_type: Option<&'static str>,
 }
 
 /// The label catalog: one entry per family whose own operations resolve an
@@ -91,6 +101,7 @@ const FAMILIES: [Family; 6] = [
         collection: "/prod/inputSecurityGroups",
         methods: &["GET", "PUT", "DELETE"],
         numeric_ids: false,
+        arn_resource_type: None,
     },
     // The English-phrase spelling, for the resource whose shape is `SdiSource`
     // (GET /prod/sdiSources/{SdiSourceId}).
@@ -99,30 +110,36 @@ const FAMILIES: [Family; 6] = [
         collection: "/prod/sdiSources",
         methods: &["GET", "PUT", "DELETE"],
         numeric_ids: false,
+        arn_resource_type: None,
     },
     Family {
         label: "Channel",
         collection: "/prod/channels",
         methods: &["GET", "DELETE"],
         numeric_ids: true,
+        arn_resource_type: None,
     },
     Family {
         label: "Input",
         collection: "/prod/inputs",
         methods: &["GET", "DELETE"],
         numeric_ids: true,
+        arn_resource_type: None,
     },
     Family {
         label: "Multiplex",
         collection: "/prod/multiplexes",
         methods: &["GET", "DELETE"],
         numeric_ids: false,
+        arn_resource_type: None,
     },
     Family {
         label: "Network",
         collection: "/prod/networks",
         methods: &["GET", "DELETE"],
         numeric_ids: false,
+        // A MediaLive Anywhere resource is identified in its refusals by ARN.
+        arn_resource_type: Some("network"),
     },
 ];
 
@@ -188,7 +205,13 @@ async fn a_not_found_names_its_resource_family_with_that_familys_own_label() {
                     "NotFoundException",
                     "case {case:?}: expected the modelled NotFoundException, got {body}"
                 );
-                let expected = format!("{} {identifier} not found", family.label);
+                let named = match family.arn_resource_type {
+                    Some(resource_type) => crate::anywhere_resource_identity::medialive_arn(
+                        &format!("{resource_type}:{identifier}"),
+                    ),
+                    None => identifier.to_string(),
+                };
+                let expected = format!("{} {named} not found", family.label);
                 assert_eq!(
                     error_message(&body),
                     expected,

@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let id = state
             .issue_node_registration_script(&region, &input.cluster_id, requested)
-            .map_err(|refused| refusal(refused, &input.cluster_id))?;
+            .map_err(|refused| refusal(refused, &region, &input.cluster_id))?;
         if let Some(token) = input.request_id {
             // Bounded, evicting write: a caller-chosen token can neither
             // accumulate past the cap nor outlive the script it issued.
@@ -248,14 +248,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// the account already holds the way a cluster's or a node's `Name` does.
 fn refusal(
     refusal: crate::state::NodeRegistrationScriptRefusal,
+    region: &str,
     cluster_id: &str,
 ) -> CreateNodeRegistrationScriptError {
     use crate::state::NodeRegistrationScriptRefusal as Refusal;
     let message = match refusal {
-        Refusal::ClusterNotFound => crate::state::not_found_message("Cluster", cluster_id),
-        Refusal::NodeNotFound(node_id) => crate::state::not_found_message("Node", &node_id),
+        Refusal::ClusterNotFound => crate::state::cluster_not_found_message(region, cluster_id),
+        Refusal::NodeNotFound(node_id) => {
+            crate::state::node_not_found_message(region, cluster_id, &node_id)
+        }
         Refusal::NodeDeleteAccepted(node_id) => {
-            crate::state::already_deleted_message(&format!("Node {node_id}"))
+            crate::state::node_already_deleted_message(region, cluster_id, &node_id)
         }
         Refusal::TooManyInterfaceMappings(count) => {
             crate::state::too_many_interface_mappings_message(count)

@@ -443,7 +443,10 @@ async fn a_registration_script_retry_for_a_resource_whose_delete_was_accepted_is
         let expected_message = match (deleted, node.as_deref()) {
             (Deleted::Cluster, _) => {
                 delete_cluster(&router, case, &cluster_id).await;
-                format!("Cluster {cluster_id} not found")
+                format!(
+                    "Cluster {} not found",
+                    crate::anywhere_resource_identity::cluster_arn(&cluster_id)
+                )
             }
             (Deleted::Node, Some(node)) => {
                 let (status, deleting) = delete_node(&router, &cluster_id, node).await;
@@ -451,7 +454,10 @@ async fn a_registration_script_retry_for_a_resource_whose_delete_was_accepted_is
                     status, 202,
                     "case {case:?}: DeleteNode: expected 202, got {status}: {deleting}"
                 );
-                format!("Node {node} already deleted")
+                format!(
+                    "Node {} already deleted",
+                    crate::anywhere_resource_identity::node_arn(&cluster_id, node)
+                )
             }
             (Deleted::Node, None) => unreachable!("a node row creates its node"),
         };

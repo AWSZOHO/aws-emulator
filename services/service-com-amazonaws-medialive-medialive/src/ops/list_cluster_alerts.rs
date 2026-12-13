@@ -160,6 +160,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusals names.
+        let region = crate::state::request_region(ctx.parts());
 
         // The page size this listing cuts at is the service's shared page-size
         // rule ([`crate::state::list_page_size`]), whose refusal this operation
@@ -200,16 +203,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = &*state;
 
         // The id names no cluster this store holds, which is this operation's
-        // modelled 404 — the only resolution it performs, and so the only thing
-        // its 404 can report.
+        // modelled 404, naming the cluster by the ARN the region and the path
+        // label compose. A cluster whose delete has been ACCEPTED is the same
+        // 404 with the sentence that tells the two apart: its record stays
+        // readable, but the cluster is gone from the account, so the alert log of
+        // the resource this id named is no longer something to report — the guard
+        // every other read addressed to a dead cluster applies.
         let cluster = state.clusters.get(&input.cluster_id).ok_or_else(|| {
             ListClusterAlertsErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::not_found_message(
-                    "Cluster",
+                message: Some(crate::state::cluster_not_found_message(
+                    &region,
                     &input.cluster_id,
                 )),
             })
         })?;
+        if cluster.is_delete_accepted() {
+            return Err(ListClusterAlertsErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::cluster_already_deleted_message(
+                    &region,
+                    &input.cluster_id,
+                )),
+            })
+            .into());
+        }
 
         // The alerts the filter admits, oldest first — the order they were raised
         // in, which is the sequence the pages walk.
@@ -218,16 +234,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .filter(|alert| alert.admitted_by(state_filter))
             .collect();
-        // The page the cursor reports, and the token beside it — absent on the
-        // last page, which the shared rule decides.
-        let (alerts, next_token): (Vec<ClusterAlert>, Option<String>) =
+        // The page the cursor reports, and the token beside it — the shared rule
+        // decides when a token is handed out, and this listing is one of the
+        // cluster-scoped ones that report the member PRESENT AND EMPTY on the
+        // page that ends the walk ([`crate::state::cluster_scoped_page_token`]).
+        let (alerts, left_over): (Vec<ClusterAlert>, Option<String>) =
             cursor.page(&admitted, |alert| {
                 crate::state::cluster_alert_output(alert)
             });
 
         Ok(ListClusterAlertsOutput {
             alerts: Some(alerts),
-            next_token,
+            next_token: crate::state::cluster_scoped_page_token(left_over),
         })
     }
 }

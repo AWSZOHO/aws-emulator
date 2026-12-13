@@ -162,6 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusal names.
+        let region = crate::state::request_region(ctx.parts());
 
         let mut state = state.lock();
         // Reporting only: `settle` materialises transitions the clock had already
@@ -170,13 +173,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Both path labels name the resource: a group belongs to the cluster it
         // was created in, so an id that names no group of THIS cluster is this
-        // operation's own modelled 404.
+        // operation's own modelled 404, naming the group by the ARN the region
+        // and the two path labels compose.
         let group = state
             .channel_placement_group_description(&input.cluster_id, &input.channel_placement_group_id)
             .ok_or_else(|| {
                 DescribeChannelPlacementGroupErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "ChannelPlacementGroup",
+                    message: Some(crate::state::channel_placement_group_not_found_message(
+                        &region,
+                        &input.cluster_id,
                         &input.channel_placement_group_id,
                     )),
                 })

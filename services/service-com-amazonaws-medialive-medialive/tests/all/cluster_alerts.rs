@@ -209,8 +209,9 @@ async fn list_cluster_alerts_reports_the_alerts_the_state_filter_admits() {
         );
         assert_eq!(
             member(&page, "nextToken"),
-            Value::Null,
-            "case {case:?}: a page that reported every admitted alert hands out no token, got {:?}",
+            json!(""),
+            "case {case:?}: a page that reported every admitted alert ends the walk with an \
+             empty token, got {:?}",
             member(&page, "nextToken")
         );
 
@@ -372,7 +373,10 @@ async fn list_cluster_alerts_pages_the_admitted_alerts() {
             );
 
             match member(&page, "nextToken") {
-                Value::Null => break,
+                // A cluster-scoped listing ends its walk with the member present
+                // and empty, which is the rule
+                // [`crate::anywhere_resource_identity`] spans.
+                Value::String(next) if next.is_empty() => break,
                 Value::String(next) => token = Some(next),
                 other => panic!("case {case:?}: nextToken must be a string, got {other:?}"),
             }
@@ -388,7 +392,8 @@ async fn list_cluster_alerts_pages_the_admitted_alerts() {
 
 /// Rule 1, the empty half: a cluster created through the API carries no alerts,
 /// because nothing in this emulator raises one — so every filter and every page
-/// size reports an empty page with no token, rather than an invented alert.
+/// size reports an empty page whose token is present and empty, rather than an
+/// invented alert.
 #[tokio::test]
 async fn a_created_cluster_reports_an_empty_alert_log() {
     // (case, the query the request carried)
@@ -423,8 +428,8 @@ async fn a_created_cluster_reports_an_empty_alert_log() {
         );
         assert_eq!(
             member(&page, "nextToken"),
-            Value::Null,
-            "case {case:?}: an empty page hands out no token, got {page}"
+            json!(""),
+            "case {case:?}: an empty page ends the walk with an empty token, got {page}"
         );
     }
 }
@@ -795,8 +800,8 @@ async fn list_cluster_alerts_refuses_a_request_it_cannot_read() {
 }
 
 /// Rule 1, the resumed-walk edge: a `NextToken` for a position the log no longer
-/// reaches resumes at the end of the log — an empty page with no token — rather
-/// than failing a walk that was valid when it began.
+/// reaches resumes at the end of the log — an empty page whose token is present
+/// and empty — rather than failing a walk that was valid when it began.
 #[tokio::test]
 async fn a_token_past_the_end_of_the_log_reports_an_empty_page() {
     // (case, the position the token named)
@@ -821,8 +826,9 @@ async fn a_token_past_the_end_of_the_log_reports_an_empty_page() {
         );
         assert_eq!(
             member(&page, "nextToken"),
-            Value::Null,
-            "case {case:?}: expected no token past the end of the log, got {page}"
+            json!(""),
+            "case {case:?}: expected the empty token that ends a walk past the end of the log, \
+             got {page}"
         );
     }
 }
@@ -867,7 +873,7 @@ async fn the_alert_log_keeps_the_most_recent_alerts() {
         assert_eq!(status, 200, "expected 200 walking the log, got {status}: {page}");
         walked.extend(reported_types("bounded log", &page));
         match member(&page, "nextToken") {
-            Value::Null => break,
+            Value::String(next) if next.is_empty() => break,
             Value::String(next) => token = Some(next),
             other => panic!("nextToken must be a string, got {other:?}"),
         }

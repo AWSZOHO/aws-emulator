@@ -558,22 +558,34 @@ async fn a_request_it_cannot_serve_is_refused() {
             Row::UnknownCluster => (
                 unknown.to_string(),
                 json!({}),
-                format!("Cluster {unknown} not found"),
+                format!(
+                    "Cluster {} not found",
+                    crate::anywhere_resource_identity::cluster_arn(unknown)
+                ),
             ),
             Row::UnknownNode => (
                 cluster_id.clone(),
                 json!({ "id": unknown }),
-                format!("Node {unknown} not found"),
+                format!(
+                    "Node {} not found",
+                    crate::anywhere_resource_identity::node_arn(&cluster_id, unknown)
+                ),
             ),
             Row::NodeOfAnotherCluster => (
                 elsewhere.clone(),
                 json!({ "id": node }),
-                format!("Node {node} not found"),
+                format!(
+                    "Node {} not found",
+                    crate::anywhere_resource_identity::node_arn(&elsewhere, &node)
+                ),
             ),
             Row::Deregistering | Row::Deregistered => (
                 cluster_id.clone(),
                 json!({ "id": node }),
-                format!("Node {node} already deleted"),
+                format!(
+                    "Node {} already deleted",
+                    crate::anywhere_resource_identity::node_arn(&cluster_id, &node)
+                ),
             ),
             Row::PastTheMappingCeiling => {
                 let mappings: Vec<Value> = (0..=MAX_NODE_INTERFACE_MAPPINGS)
@@ -682,7 +694,10 @@ async fn a_re_registration_script_names_the_stored_node() {
     );
     assert_eq!(
         error_message(&refusal),
-        format!("Node {id} already deleted"),
+        format!(
+            "Node {} already deleted",
+            crate::anywhere_resource_identity::node_arn(&cluster_id, &id)
+        ),
         "case {case:?}: expected the refusal to name the node, got {refusal}"
     );
 }

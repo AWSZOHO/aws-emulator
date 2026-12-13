@@ -162,6 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusals names.
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
         let mut state = state.lock();
@@ -180,7 +183,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.channel_placement_group_id,
                 now,
             )
-            .map_err(|refusal| refused(refusal, &input.channel_placement_group_id))?;
+            .map_err(|refusal| {
+                refused(
+                    refusal,
+                    &region,
+                    &input.cluster_id,
+                    &input.channel_placement_group_id,
+                )
+            })?;
 
         Ok(crate::state::channel_placement_group_output!(
             DeleteChannelPlacementGroupOutput,
@@ -196,12 +206,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// rather than added to the parent module's re-export list.
 ///
 /// A pair of path labels that names no group is `NotFoundException` (404), as it
-/// is for the read of the same resource. A group channels are still placed in is
+/// is for the read of the same resource, naming the group by the ARN the region
+/// and the two labels compose. A group channels are still placed in is
 /// `ConflictException` (409) — the refusal this delete models and the read of
 /// the same resource does not, which is how every delete in this service refuses
 /// a resource something still holds.
 fn refused(
     refusal: crate::state::channel_placement_groups::ChannelPlacementGroupDeleteRefusal,
+    region: &str,
+    cluster_id: &str,
     group_id: &str,
 ) -> DeleteChannelPlacementGroupError {
     use crate::state::channel_placement_groups::ChannelPlacementGroupDeleteRefusal as Refusal;
@@ -209,9 +222,8 @@ fn refused(
     match refusal {
         Refusal::NotFound => {
             DeleteChannelPlacementGroupErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::not_found_message(
-                    "ChannelPlacementGroup",
-                    group_id,
+                message: Some(crate::state::channel_placement_group_not_found_message(
+                    region, cluster_id, group_id,
                 )),
             })
         }

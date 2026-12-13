@@ -323,16 +323,33 @@ async fn update_node_refuses_a_node_it_cannot_change() {
 
             // The pair the refused request names, and the message it must carry.
             let (cluster_id, asked, expected_message) = if under_another_cluster {
-                (elsewhere.clone(), id.clone(), format!("Node {id} not found"))
+                (
+                    elsewhere.clone(),
+                    id.clone(),
+                    format!(
+                        "Node {} not found",
+                        crate::anywhere_resource_identity::node_arn(&elsewhere, &id)
+                    ),
+                )
             } else if deregistration.is_some() {
-                (home.clone(), id.clone(), format!("Node {id} already deleted"))
+                (
+                    home.clone(),
+                    id.clone(),
+                    format!(
+                        "Node {} already deleted",
+                        crate::anywhere_resource_identity::node_arn(&home, &id)
+                    ),
+                )
             } else {
                 // A well-formed node id no `CreateNode` minted.
                 let unknown = "9999999".to_string();
                 (
                     home.clone(),
                     unknown.clone(),
-                    format!("Node {unknown} not found"),
+                    format!(
+                        "Node {} not found",
+                        crate::anywhere_resource_identity::node_arn(&home, &unknown)
+                    ),
                 )
             };
 

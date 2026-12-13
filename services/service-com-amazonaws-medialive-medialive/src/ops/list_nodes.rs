@@ -151,6 +151,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusal names.
+        let region = crate::state::request_region(ctx.parts());
 
         // The page size this listing cuts at is the service's shared page-size
         // rule ([`crate::state::list_page_size`]), whose refusal this operation
@@ -177,10 +180,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A node lives inside ONE cluster, so a `ClusterId` this store holds no
         // cluster for names no collection to page through. This operation models
-        // no 404, so the request itself is what cannot be read: the modelled 400.
+        // no 404, so the request itself is what cannot be read: the modelled 400,
+        // naming the cluster by the ARN the region and the path label compose.
         if !state.clusters.contains_key(&input.cluster_id) {
-            return Err(bad_request(&crate::state::not_found_message(
-                "Cluster",
+            return Err(bad_request(&crate::state::cluster_not_found_message(
+                &region,
                 &input.cluster_id,
             )));
         }
@@ -210,12 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter_map(|(id, _)| state.node_description(&input.cluster_id, id))
             .take(page_size)
             .collect();
-        // Absent on the last page: a token is handed out only when a node of this
-        // cluster is left over after this one.
-        let next_token = remaining.next().map(|(id, _)| id.clone());
+        // The token beside the page: handed out only when a node of this cluster
+        // is left over after this one, and reported PRESENT AND EMPTY otherwise,
+        // which is how the cluster-scoped listings of this service end a walk
+        // ([`crate::state::cluster_scoped_page_token`]).
+        let left_over = remaining.next().map(|(id, _)| id.clone());
 
         Ok(ListNodesOutput {
-            next_token,
+            next_token: crate::state::cluster_scoped_page_token(left_over),
             nodes: Some(nodes),
         })
     }

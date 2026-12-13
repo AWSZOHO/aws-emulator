@@ -192,6 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusals names.
+        let region = crate::state::request_region(ctx.parts());
 
         let now = ::std::time::SystemTime::now();
 
@@ -213,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // assembled from this request.
         let node = state
             .apply_node_changes(&input.cluster_id, &input.node_id, changes)
-            .map_err(|refusal| refused(refusal, &input.node_id))?;
+            .map_err(|refusal| refused(refusal, &region, &input.cluster_id, &input.node_id))?;
 
         Ok(crate::state::node_description_output!(UpdateNodeOutput, node))
     }
@@ -238,16 +241,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// bounds: `BadRequestException` (400), the client error this operation models
 /// for a request it cannot act on — the same answer `CreateNode` gives a node's
 /// other caller-chosen list when that is out of bounds.
-fn refused(refusal: crate::state::NodeUpdateRefusal, node_id: &str) -> UpdateNodeError {
+fn refused(
+    refusal: crate::state::NodeUpdateRefusal,
+    region: &str,
+    cluster_id: &str,
+    node_id: &str,
+) -> UpdateNodeError {
     use crate::state::NodeUpdateRefusal as Refusal;
     match refusal {
         Refusal::NoSuchNode => UpdateNodeErrorModeled::NotFoundException(NotFoundException {
-            message: Some(crate::state::not_found_message("Node", node_id)),
+            message: Some(crate::state::node_not_found_message(
+                region, cluster_id, node_id,
+            )),
         }),
         Refusal::DeleteAccepted => UpdateNodeErrorModeled::NotFoundException(NotFoundException {
-            message: Some(crate::state::already_deleted_message(&format!(
-                "Node {node_id}"
-            ))),
+            message: Some(crate::state::node_already_deleted_message(
+                region, cluster_id, node_id,
+            )),
         }),
         Refusal::NameTaken => UpdateNodeErrorModeled::ConflictException(ConflictException {
             message: Some(crate::state::NAME_ALREADY_IN_USE_MESSAGE.to_string()),

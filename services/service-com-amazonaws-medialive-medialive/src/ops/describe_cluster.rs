@@ -164,6 +164,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusal names.
+        let region = crate::state::request_region(ctx.parts());
 
         let mut state = state.lock();
         // Reporting only: `settle` materialises the transition the clock already
@@ -173,13 +176,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = &*state;
 
         // The id names no cluster this store holds, which is this operation's
-        // modelled 404 — the only resolution it performs.
+        // modelled 404 — the only resolution it performs. The refusal names the
+        // cluster by its ARN, composed from the region the request was signed for
+        // and the id it carried, which is all there is to go on for an id that
+        // resolves to no stored cluster.
         let cluster = state
             .cluster_description(&input.cluster_id)
             .ok_or_else(|| {
                 DescribeClusterErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "Cluster",
+                    message: Some(crate::state::cluster_not_found_message(
+                        &region,
                         &input.cluster_id,
                     )),
                 })

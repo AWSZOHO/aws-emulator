@@ -128,6 +128,71 @@ pub fn channel_placement_group_arn(region: &str, cluster_id: &str, group_id: &st
     )
 }
 
+/// How a refusal about a channel placement group NAMES that resource type.
+///
+/// Recorded behaviour: the refusals of `DescribeChannelPlacementGroup` and
+/// `UpdateChannelPlacementGroup` word the type `ChannelGroup`, not the
+/// `ChannelPlacementGroup` the shapes are named after, and the same word is what
+/// the ARN of a group that resolved to nothing is built under (see
+/// [`unresolved_channel_placement_group_arn`]). Stated once, so no two
+/// placement-group refusals name the type two ways.
+const CHANNEL_PLACEMENT_GROUP_TYPE_WORD: &str = "ChannelGroup";
+
+/// The ARN a refusal about a `ChannelPlacementGroupId` that resolved to NO
+/// stored group names it by.
+///
+/// Recorded behaviour: that refusal composes the ARN under the resource type the
+/// refusal itself words ([`CHANNEL_PLACEMENT_GROUP_TYPE_WORD`], lower-camel on
+/// the wire) rather than under the stored group's own `channelPlacementGroup`
+/// type, which is the one a group that EXISTS reports
+/// ([`channel_placement_group_arn`]) — nothing is stored for an id that resolves
+/// to nothing, so the identity in that message is composed from the two path
+/// labels alone.
+fn unresolved_channel_placement_group_arn(
+    region: &str,
+    cluster_id: &str,
+    group_id: &str,
+) -> String {
+    ::engine::emulator_arn(
+        "medialive",
+        region,
+        &format!("channelGroup:{cluster_id}/{group_id}"),
+    )
+}
+
+/// The message a refusal about a `ClusterId`/`ChannelPlacementGroupId` pair that
+/// names no group carries: the type word, the ARN composed from the pair and
+/// `not found`.
+///
+/// A MediaLive Anywhere refusal identifies the resource it is about by its ARN
+/// rather than by the bare path label, exactly as
+/// [`super::cluster_not_found_message`] and [`super::node_not_found_message`] do.
+pub fn channel_placement_group_not_found_message(
+    region: &str,
+    cluster_id: &str,
+    group_id: &str,
+) -> String {
+    super::not_found_message(
+        CHANNEL_PLACEMENT_GROUP_TYPE_WORD,
+        &unresolved_channel_placement_group_arn(region, cluster_id, group_id),
+    )
+}
+
+/// The message a refusal about a group whose delete has been accepted carries:
+/// the type word, the group's OWN ARN ([`channel_placement_group_arn`] — the
+/// record is still there, so the refusal names it by the ARN that group reports)
+/// and `already deleted`.
+pub fn channel_placement_group_already_deleted_message(
+    region: &str,
+    cluster_id: &str,
+    group_id: &str,
+) -> String {
+    super::already_deleted_message(&format!(
+        "{CHANNEL_PLACEMENT_GROUP_TYPE_WORD} {}",
+        channel_placement_group_arn(region, cluster_id, group_id)
+    ))
+}
+
 /// Why [`ComAmazonawsMedialiveMedialiveState::insert_channel_placement_group`]
 /// stored nothing. Each variant is one refusal, and each leaves the store
 /// exactly as it was.

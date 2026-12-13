@@ -276,17 +276,18 @@ fn refused(
     match refusal {
         Refusal::NoSuchGroup => {
             UpdateChannelPlacementGroupErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::not_found_message(
-                    "ChannelPlacementGroup",
-                    group_id,
+                message: Some(crate::state::channel_placement_group_not_found_message(
+                    region, cluster_id, group_id,
                 )),
             })
         }
         Refusal::AlreadyDeleted => {
             UpdateChannelPlacementGroupErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::already_deleted_message(&format!(
-                    "ChannelPlacementGroup {group_id}"
-                ))),
+                message: Some(
+                    crate::state::channel_placement_group_already_deleted_message(
+                        region, cluster_id, group_id,
+                    ),
+                ),
             })
         }
         Refusal::UnassociableNode { node_id } => {

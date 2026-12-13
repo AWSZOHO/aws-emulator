@@ -119,6 +119,38 @@ pub struct NetworkChanges {
     pub routes: Option<Vec<Route>>,
 }
 
+/// The ARN of the network `id`, in `region`.
+///
+/// A network is named by its id alone — `Id` is "the resource-id portion of the
+/// ARN" — so the resource part is `network:<network id>`, and the partition, the
+/// region and the account are the caller's ([`::engine::emulator_arn`]).
+///
+/// The ONE place a network's ARN is built, for the reason
+/// [`super::cluster_arn`] states: the ARN a network REPORTS and the ARN a refusal
+/// about a network id NAMES are the same string for the same network, and the
+/// refusal path composes it from the id the request carried.
+pub fn network_arn(region: &str, id: &str) -> String {
+    ::engine::emulator_arn("medialive", region, &format!("network:{id}"))
+}
+
+/// The message a refusal about a `NetworkId` that names no network carries: the
+/// type word, the network's ARN ([`network_arn`]) and `not found`.
+///
+/// A MediaLive Anywhere refusal identifies the resource it is about by its ARN
+/// rather than by the bare path label, exactly as
+/// [`super::cluster_not_found_message`] and [`super::node_not_found_message`] do.
+pub fn network_not_found_message(region: &str, network_id: &str) -> String {
+    super::not_found_message("Network", &network_arn(region, network_id))
+}
+
+/// The message a refusal about a network whose delete has been accepted carries:
+/// the type word, the network's ARN ([`network_arn`]) and `already deleted` — the
+/// tombstone sibling of [`network_not_found_message`], carrying the same
+/// identifier.
+pub fn network_already_deleted_message(region: &str, network_id: &str) -> String {
+    super::already_deleted_message(&format!("Network {}", network_arn(region, network_id)))
+}
+
 /// The message an `IpPools` entry whose `Cidr` is not a valid IPv4 CIDR block is
 /// refused with: the fixed text of that rejection class around the OFFENDING
 /// value, taken verbatim from the request.

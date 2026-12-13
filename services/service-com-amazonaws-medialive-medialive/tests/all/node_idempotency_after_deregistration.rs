@@ -287,7 +287,10 @@ async fn a_node_token_stops_replaying_once_the_deregistration_has_settled() {
             );
             assert_eq!(
                 error_message(&refused),
-                already_deleted_message(&format!("Node {live_id}")),
+                already_deleted_message(&format!(
+                    "Node {}",
+                    crate::anywhere_resource_identity::node_arn(&cluster_id, &live_id)
+                )),
                 "case {case:?}: expected the refusal to name the node whose delete was taken, got \
                  {refused}"
             );

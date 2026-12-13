@@ -173,6 +173,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusals names.
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
         let mut state = state.lock();
@@ -190,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // was.
         let cluster = state
             .delete_cluster(&input.cluster_id, now)
-            .map_err(|refusal| refused(refusal, &input.cluster_id))?;
+            .map_err(|refusal| refused(refusal, &region, &input.cluster_id))?;
 
         Ok(crate::state::cluster_description_output!(
             DeleteClusterOutput,
@@ -202,21 +205,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The modelled error a [`crate::state::ClusterDeleteRefusal`] is answered with.
 ///
 /// A `ClusterId` the store holds no cluster for is this operation's modelled
-/// `NotFoundException` (404), worded by the shared helper every reader of this
-/// service uses, exactly as `DescribeCluster` refuses the same id. A cluster that
+/// `NotFoundException` (404), naming the cluster by the ARN the region and that
+/// id compose, exactly as `DescribeCluster` refuses the same id. A cluster that
 /// still holds resources is the modelled `ConflictException` (409) — the refusal
 /// a delete of a resource something is still inside gets throughout this service
 /// (`DeleteNetwork`, `DeleteChannelPlacementGroup`) — carrying the slice's own
 /// wording for that rejection class.
 fn refused(
     refusal: crate::state::ClusterDeleteRefusal,
+    region: &str,
     cluster_id: &str,
 ) -> DeleteClusterError {
     use crate::state::ClusterDeleteRefusal as Refusal;
     match refusal {
         Refusal::NoSuchCluster => {
             DeleteClusterErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::not_found_message("Cluster", cluster_id)),
+                message: Some(crate::state::cluster_not_found_message(region, cluster_id)),
             })
         }
         Refusal::NotIdle { resources } => {

@@ -267,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the region this request was signed for and the minted id, and the id is
         // the tail of that ARN.
         let id = state.mint_network_id();
-        let arn = ::engine::emulator_arn("medialive", &region, &format!("network:{id}"));
+        let arn = crate::state::network_arn(&region, &id);
         let mut network = crate::state::new_network(id.clone(), arn);
 
         // Everything the request supplied is stored verbatim; the response is

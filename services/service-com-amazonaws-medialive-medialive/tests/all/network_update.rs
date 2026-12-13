@@ -579,7 +579,10 @@ async fn an_update_of_a_network_no_caller_may_change_is_refused() {
         );
         assert_eq!(
             error_message(&refusal),
-            not_found_message("Network", case),
+            not_found_message(
+                "Network",
+                &crate::anywhere_resource_identity::network_arn(case),
+            ),
             "case {case:?}: expected the shared not-found wording, got {:?}",
             error_message(&refusal)
         );
@@ -626,7 +629,10 @@ async fn an_update_of_a_network_no_caller_may_change_is_refused() {
         );
         assert_eq!(
             error_message(&refusal),
-            already_deleted_message(&format!("Network {doomed_id}")),
+            already_deleted_message(&format!(
+                "Network {}",
+                crate::anywhere_resource_identity::network_arn(&doomed_id)
+            )),
             "case {case:?}: expected the shared already-deleted wording, got {:?}",
             error_message(&refusal)
         );

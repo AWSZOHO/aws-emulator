@@ -311,10 +311,16 @@ pub(crate) fn reported(case: &str, row: &Positional, body: &Value) -> Vec<String
         .collect()
 }
 
-/// The continuation token a page carried, if it carried one.
+/// The continuation token a page carried, if it carried one that RESUMES a walk.
+///
+/// A cluster-scoped listing of this service ends its walk with the member
+/// present and EMPTY instead of absent (the rule
+/// [`crate::anywhere_resource_identity`] spans), and an empty token resumes
+/// nothing, so both forms read here as "the walk is over".
 pub(crate) fn token(body: &Value) -> Option<String> {
     body.get("nextToken")
         .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
         .map(ToString::to_string)
 }
 

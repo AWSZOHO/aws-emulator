@@ -179,6 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusals names.
+        let region = crate::state::request_region(ctx.parts());
 
         // `Name` targets bare `__string`, so the request boundary refuses nothing
         // for it: the bound every named MediaLive resource of this emulator is
@@ -211,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // update leaves the stored cluster exactly as it was.
         state
             .apply_cluster_changes(&input.cluster_id, changes)
-            .map_err(|refusal| refused(refusal, &input.cluster_id))?;
+            .map_err(|refusal| refused(refusal, &region, &input.cluster_id))?;
 
         // Read back out of the store, so the response reports what was written
         // rather than what the request asked for: `Id`, `Arn`, `State`,
@@ -273,20 +276,21 @@ fn bounded(
 /// worded the same way.
 fn refused(
     refusal: crate::state::ClusterUpdateRefusal,
+    region: &str,
     cluster_id: &str,
 ) -> UpdateClusterError {
     use crate::state::ClusterUpdateRefusal as Refusal;
     match refusal {
         Refusal::NoSuchCluster => {
             UpdateClusterErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::not_found_message("Cluster", cluster_id)),
+                message: Some(crate::state::cluster_not_found_message(region, cluster_id)),
             })
         }
         Refusal::AlreadyDeleted => {
             UpdateClusterErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::already_deleted_message(&format!(
-                    "Cluster {cluster_id}"
-                ))),
+                message: Some(crate::state::cluster_already_deleted_message(
+                    region, cluster_id,
+                )),
             })
         }
         Refusal::NameTaken => UpdateClusterErrorModeled::ConflictException(ConflictException {

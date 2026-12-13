@@ -5,10 +5,13 @@
 //!
 //! The rule: whichever operation answers it, the refusal's `message` is the one
 //! message this service composes from the request — the resource's own label,
-//! the identifier the request named, then `not found`. The LABEL is that
+//! the identifier it names that resource by, then `not found`. The LABEL is that
 //! resource family's own and is never derived from its shape name: MediaLive
 //! words some families' label as the shape name (`InputSecurityGroup`) and
-//! others as an English phrase (`SDI source`).
+//! others as an English phrase (`SDI source`). The IDENTIFIER is the family's
+//! own too: a MediaLive Anywhere family names the resource's ARN (the rule
+//! `crate::anywhere_resource_identity` spans), the others the label the request
+//! carried.
 //! The resource's own get/update/delete word it exactly as the batch operations
 //! and the reference checks of the same resource do, so a client cannot tell from
 //! the wording which entry point it asked through.
@@ -64,6 +67,12 @@ struct Family {
     /// (`smithy_query(query="operation", operation="DescribeSdiSource")`:
     /// `sdiSource`), while the network's and the group's are flat.
     id_wrapper: Option<&'static str>,
+    /// The ARN resource TYPE its refusals identify the resource by, when the
+    /// family identifies it by ARN rather than by the bare label the request
+    /// carried: the MediaLive Anywhere network does (the rule
+    /// [`crate::anywhere_resource_identity`] spans), the other two families
+    /// here name the identifier itself.
+    arn_resource_type: Option<&'static str>,
 }
 
 const NETWORK: Family = Family {
@@ -71,6 +80,7 @@ const NETWORK: Family = Family {
     collection: NETWORKS,
     resource_type: "Network",
     id_wrapper: None,
+    arn_resource_type: Some("network"),
 };
 
 const SDI_SOURCE: Family = Family {
@@ -80,6 +90,7 @@ const SDI_SOURCE: Family = Family {
     // `SDI source`, not as the shape name.
     resource_type: "SDI source",
     id_wrapper: Some("sdiSource"),
+    arn_resource_type: None,
 };
 
 const INPUT_SECURITY_GROUP: Family = Family {
@@ -89,6 +100,7 @@ const INPUT_SECURITY_GROUP: Family = Family {
     // are per-resource, so neither can be derived from the other.
     resource_type: "InputSecurityGroup",
     id_wrapper: None,
+    arn_resource_type: None,
 };
 
 /// One row of the operation axis: the operation, how it reaches the emulator, and
@@ -253,7 +265,13 @@ async fn an_identifier_that_resolves_to_nothing_is_refused_with_the_services_one
                 "case {case:?}: expected {}, got {body}",
                 refusal.code
             );
-            let expected = format!("{} {identifier} not found", refusal.family.resource_type);
+            let named = match refusal.family.arn_resource_type {
+                Some(resource_type) => crate::anywhere_resource_identity::medialive_arn(&format!(
+                    "{resource_type}:{identifier}"
+                )),
+                None => identifier.to_string(),
+            };
+            let expected = format!("{} {named} not found", refusal.family.resource_type);
             assert_eq!(
                 error_message(&body),
                 expected,

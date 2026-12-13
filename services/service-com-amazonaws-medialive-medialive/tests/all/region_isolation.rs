@@ -51,6 +51,12 @@ struct Kind {
     /// The resource type its not-found refusal opens with, as
     /// [`not_found_message`] composes it.
     resource_type: &'static str,
+    /// The ARN resource TYPE its refusals identify the resource by, when the
+    /// kind identifies it by ARN rather than by the bare id the request carried:
+    /// the MediaLive Anywhere network does (the rule
+    /// [`crate::anywhere_resource_identity`] spans), and the ARN names the
+    /// region the REFUSED request was signed for.
+    arn_resource_type: Option<&'static str>,
     /// The region its row creates the resource in.
     created_in: &'static str,
     /// A second region, whose endpoint must see nothing of it.
@@ -71,6 +77,7 @@ const KINDS: [Kind; 6] = [
         wrapper: Some("channel"),
         listed: "channels",
         resource_type: "Channel",
+        arn_resource_type: None,
         created_in: "us-east-1",
         elsewhere: "eu-west-1",
         body: channel_body,
@@ -81,6 +88,7 @@ const KINDS: [Kind; 6] = [
         wrapper: Some("input"),
         listed: "inputs",
         resource_type: "Input",
+        arn_resource_type: None,
         created_in: "eu-west-1",
         elsewhere: "us-east-1",
         body: input_body,
@@ -91,6 +99,7 @@ const KINDS: [Kind; 6] = [
         wrapper: Some("securityGroup"),
         listed: "inputSecurityGroups",
         resource_type: "InputSecurityGroup",
+        arn_resource_type: None,
         created_in: "ap-southeast-2",
         elsewhere: "ap-northeast-1",
         body: input_security_group_body,
@@ -101,6 +110,7 @@ const KINDS: [Kind; 6] = [
         wrapper: Some("sdiSource"),
         listed: "sdiSources",
         resource_type: "SDI source",
+        arn_resource_type: None,
         created_in: "sa-east-1",
         elsewhere: "ca-central-1",
         body: sdi_source_body,
@@ -111,6 +121,7 @@ const KINDS: [Kind; 6] = [
         wrapper: Some("multiplex"),
         listed: "multiplexes",
         resource_type: "Multiplex",
+        arn_resource_type: None,
         created_in: "eu-central-1",
         elsewhere: "us-east-2",
         body: multiplex_body,
@@ -121,6 +132,7 @@ const KINDS: [Kind; 6] = [
         wrapper: None,
         listed: "networks",
         resource_type: "Network",
+        arn_resource_type: Some("network"),
         created_in: "us-west-1",
         elsewhere: "af-south-1",
         body: network_body,
@@ -229,6 +241,18 @@ async fn listed_ids(
         .unwrap_or_default()
 }
 
+/// How a refusal signed for `region` NAMES the resource `id`: by its ARN for a
+/// kind that identifies its resources that way, by the id itself otherwise.
+fn named_in(kind: &Kind, region: &str, id: &str) -> String {
+    match kind.arn_resource_type {
+        Some(resource_type) => crate::anywhere_resource_identity::medialive_arn_in(
+            region,
+            &format!("{resource_type}:{id}"),
+        ),
+        None => id.to_string(),
+    }
+}
+
 /// Assert that `status`/`body` is the modelled 404 for `identifier`.
 fn refused_as_not_found(
     case: &str,
@@ -310,7 +334,7 @@ async fn a_resource_belongs_to_the_region_that_created_it() {
         refused_as_not_found(
             &format!("{case}: read through {there}"),
             kind.resource_type,
-            &id,
+            &named_in(kind, there, &id),
             status,
             &read,
         );
@@ -328,7 +352,7 @@ async fn a_resource_belongs_to_the_region_that_created_it() {
         refused_as_not_found(
             &format!("{case}: delete through {there}"),
             kind.resource_type,
-            &id,
+            &named_in(kind, there, &id),
             status,
             &deleted,
         );
@@ -421,7 +445,7 @@ async fn each_region_keeps_its_own_resources() {
             refused_as_not_found(
                 &format!("{case}: {region} reading {foreign}"),
                 kind.resource_type,
-                foreign,
+                &named_in(kind, region, foreign),
                 status,
                 &read,
             );

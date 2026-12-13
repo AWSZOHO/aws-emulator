@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.node_interface_mappings.unwrap_or_default(),
                 input.tags.unwrap_or_default(),
             )
-            .map_err(|refused| refusal(refused, &input.cluster_id))?;
+            .map_err(|refused| refusal(refused, &region, &input.cluster_id))?;
         if let Some(token) = input.request_id {
             // Bounded, evicting write: a caller-chosen token can neither
             // accumulate past the cap nor outlive the node it created.
@@ -267,11 +267,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// operation="CreateNode")`) — carrying the fixed wording every name collision
 /// in this service carries and the one `ValidationErrors` entry naming the
 /// member it was found at.
-fn refusal(refusal: crate::state::NodeRefusal, cluster_id: &str) -> CreateNodeError {
+fn refusal(
+    refusal: crate::state::NodeRefusal,
+    region: &str,
+    cluster_id: &str,
+) -> CreateNodeError {
     match refusal {
         crate::state::NodeRefusal::ClusterNotFound => {
             CreateNodeErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::not_found_message("Cluster", cluster_id)),
+                message: Some(crate::state::cluster_not_found_message(region, cluster_id)),
             })
             .into()
         }

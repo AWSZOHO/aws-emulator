@@ -169,6 +169,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region the ARN in
+        // this operation's refusals names.
+        let region = crate::state::request_region(ctx.parts());
 
         // The two CIDR lists are validated BEFORE anything is written, by the
         // rules `CreateNetwork` holds the same two lists to, so an update cannot
@@ -208,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // update leaves the stored network exactly as it was.
         state
             .apply_network_changes(&input.network_id, changes)
-            .map_err(|refusal| refused(refusal, &input.network_id))?;
+            .map_err(|refusal| refused(refusal, &region, &input.network_id))?;
 
         // Read back out of the store, so the response reports what was written
         // rather than what the request asked for: `Id`, `Arn`, the derived
@@ -248,19 +251,23 @@ fn bad_request(message: String) -> UpdateNetworkError {
 /// live network of the account holds is a clash with the stored state, which is
 /// what this operation's `ConflictException` (409) is for, worded exactly as the
 /// other renames of this service word the same clash.
-fn refused(refusal: crate::state::NetworkUpdateRefusal, network_id: &str) -> UpdateNetworkError {
+fn refused(
+    refusal: crate::state::NetworkUpdateRefusal,
+    region: &str,
+    network_id: &str,
+) -> UpdateNetworkError {
     use crate::state::NetworkUpdateRefusal as Refusal;
     match refusal {
         Refusal::NoSuchNetwork => {
             UpdateNetworkErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::not_found_message("Network", network_id)),
+                message: Some(crate::state::network_not_found_message(region, network_id)),
             })
         }
         Refusal::AlreadyDeleted => {
             UpdateNetworkErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::already_deleted_message(&format!(
-                    "Network {network_id}"
-                ))),
+                message: Some(crate::state::network_already_deleted_message(
+                    region, network_id,
+                )),
             })
         }
         Refusal::NameTaken => UpdateNetworkErrorModeled::ConflictException(ConflictException {

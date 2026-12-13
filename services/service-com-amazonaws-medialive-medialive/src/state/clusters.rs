@@ -151,6 +151,41 @@ pub const MAX_CLUSTER_TOKENS: usize = MAX_CLUSTERS;
 /// recent end of it is the useful one.
 pub const MAX_CLUSTER_ALERTS: usize = 100;
 
+/// The ARN of the cluster `id`, in `region`.
+///
+/// A cluster is named by its id alone — `Id` is "Unique in the AWS account. The
+/// ID is the resource-id portion of the ARN" — so the resource part is
+/// `cluster:<cluster id>`, and the partition, the region and the account are the
+/// caller's ([`::engine::emulator_arn`]).
+///
+/// The ONE place a cluster's ARN is built, exactly as [`super::node_arn`] is the
+/// one place a node's is: the ARN a cluster REPORTS and the ARN a refusal about a
+/// cluster id NAMES are then the same string for the same cluster, and the
+/// refusal path can compose it from the id the request carried, which is all
+/// there is to go on when that id resolves to no stored cluster.
+pub fn cluster_arn(region: &str, id: &str) -> String {
+    ::engine::emulator_arn("medialive", region, &format!("cluster:{id}"))
+}
+
+/// The message a refusal about a `ClusterId` that names no cluster carries: the
+/// type word, the cluster's ARN ([`cluster_arn`]) and `not found`.
+///
+/// A MediaLive Anywhere refusal identifies the resource it is about by its ARN,
+/// not by the bare path label — the ARN is what a caller can feed back to IAM or
+/// correlate with the resource it asked about — so every operation that resolves
+/// a cluster id reports it through here.
+pub fn cluster_not_found_message(region: &str, cluster_id: &str) -> String {
+    super::not_found_message("Cluster", &cluster_arn(region, cluster_id))
+}
+
+/// The message a refusal about a cluster whose delete has been accepted carries:
+/// the type word, the cluster's ARN ([`cluster_arn`]) and `already deleted` — the
+/// tombstone sibling of [`cluster_not_found_message`], carrying the same
+/// identifier.
+pub fn cluster_already_deleted_message(region: &str, cluster_id: &str) -> String {
+    super::already_deleted_message(&format!("Cluster {}", cluster_arn(region, cluster_id)))
+}
+
 /// Why [`ComAmazonawsMedialiveMedialiveState::apply_cluster_changes`] changed
 /// nothing. Each variant is one refusal `UpdateCluster` answers with, and each
 /// leaves the stored cluster exactly as it was.
@@ -578,7 +613,7 @@ impl ComAmazonawsMedialiveMedialiveState {
         }
 
         let id = self.mint_cluster_id();
-        let arn = ::engine::emulator_arn("medialive", region, &format!("cluster:{id}"));
+        let arn = cluster_arn(region, &id);
         self.clusters.insert(
             id.clone(),
             ClusterRecord {
@@ -951,6 +986,25 @@ pub fn cluster_alert_output(alert: &ClusterAlertRecord) -> ClusterAlert {
         set_timestamp: Some(super::timestamp(alert.set_at)),
         state: Some(alert.state().to_string()),
     }
+}
+
+/// The `NextToken` a listing bound under the cluster path reports beside a page,
+/// out of the token the walk itself produced (`None` once nothing is left over).
+///
+/// The three collections a cluster holds — its nodes (`GET
+/// /prod/clusters/{ClusterId}/nodes`), its alerts (`.../alerts`) and its channel
+/// placement groups (`.../channelplacementgroups`) — report the member PRESENT
+/// AND EMPTY on the page that ends the walk, rather than leaving it out: the
+/// member is what a caller reads unconditionally, so the terminal page says "no
+/// more" with an empty continuation token instead of with an absent one. A page
+/// with items left over carries the token the walk produced, unchanged.
+///
+/// Recorded behaviour of these three listings; the account-wide listings of this
+/// service (its clusters, its networks) omit the member instead, so this is the
+/// rule of the cluster-scoped collections and not of every paginated response.
+/// ONE helper, so the three cannot disagree about what ends a walk.
+pub fn cluster_scoped_page_token(left_over: Option<String>) -> Option<String> {
+    Some(left_over.unwrap_or_default())
 }
 
 /// Project a `DescribeClusterSummary` onto one of the structurally identical

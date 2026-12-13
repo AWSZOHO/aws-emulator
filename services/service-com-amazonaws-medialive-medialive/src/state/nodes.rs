@@ -95,6 +95,18 @@ pub fn node_not_found_message(region: &str, cluster_id: &str, node_id: &str) -> 
     super::not_found_message("Node", &node_arn(region, cluster_id, node_id))
 }
 
+/// The message a refusal about a node whose deregistration has been accepted
+/// carries: the type word, the node's ARN ([`node_arn`]) and `already deleted` —
+/// the tombstone sibling of [`node_not_found_message`], carrying the same
+/// identifier, so the two refusals of one node id differ only in the fact they
+/// report.
+pub fn node_already_deleted_message(region: &str, cluster_id: &str, node_id: &str) -> String {
+    super::already_deleted_message(&format!(
+        "Node {}",
+        node_arn(region, cluster_id, node_id)
+    ))
+}
+
 /// The `NodeState` values this slice uses, spelled exactly as the model declares
 /// them (`smithy_query(query="shape", shape="NodeState")`: CREATED | REGISTERING
 /// | READY_TO_ACTIVATE | REGISTRATION_FAILED | ACTIVATION_FAILED | ACTIVE |

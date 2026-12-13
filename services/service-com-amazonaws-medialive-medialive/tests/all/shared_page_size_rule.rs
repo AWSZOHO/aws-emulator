@@ -433,9 +433,16 @@ async fn one_page_size_rule_for_every_paginated_operation() {
                 row.member,
                 paged.len()
             );
-            // A token is handed out only when an entry was left over after the
-            // page, which it cannot be unless the page was cut at that size.
-            if body.get("nextToken").and_then(Value::as_str).is_some() {
+            // A resume value is handed out only when an entry was left over after
+            // the page, which it cannot be unless the page was cut at that size.
+            // A cluster-scoped listing ends its walk with the member present and
+            // EMPTY (the rule `crate::anywhere_resource_identity` spans), which
+            // is not a resume value.
+            if body
+                .get("nextToken")
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.is_empty())
+            {
                 assert_eq!(
                     i64::try_from(paged.len()).expect("a page length fits an i64"),
                     cut_at,

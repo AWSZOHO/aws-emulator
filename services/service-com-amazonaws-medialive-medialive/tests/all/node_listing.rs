@@ -10,7 +10,9 @@
 //!    names, each exactly once, in the order their ids were minted, cut into pages
 //!    of at most `MaxResults` (bounded by the service's own ceiling,
 //!    `MAX_LIST_PAGE_SIZE`) whose `NextToken` resumes at the first node not yet
-//!    reported and is absent on the last page.
+//!    reported and is present and EMPTY on the last page (the rule
+//!    `crate::anywhere_resource_identity` spans for every cluster-scoped
+//!    listing).
 //! 2. Every member of a reported `DescribeNodeSummary` is the stored node read
 //!    back — the same projection `DescribeNode` answers from — so a listed summary
 //!    and a described node can never disagree, before a deregistration has come
@@ -108,13 +110,13 @@ async fn every_page(
             ids.push(node_id(case, summary));
         }
 
-        token = body["nextToken"].as_str().map(ToString::to_string);
-        // A token is handed out only when something is left over, so an empty page
-        // can never carry one.
+        token = crate::anywhere_resource_identity::page_token(case, &body);
+        // A resume value is handed out only when something is left over, so an
+        // empty page can never carry one.
         if token.is_some() {
             assert!(
                 !page.is_empty(),
-                "case {case:?}: expected no nextToken beside an empty page, got {body}"
+                "case {case:?}: expected no resume value beside an empty page, got {body}"
             );
         }
         if token.is_none() {
@@ -426,9 +428,11 @@ async fn every_listed_node_is_the_stored_node_describe_reports() {
             1,
             "case {case:?}: expected the one node of this cluster, got {page_body}"
         );
-        assert!(
-            page_body["nextToken"].is_null(),
-            "case {case:?}: expected no nextToken on the only page, got {page_body}"
+        assert_eq!(
+            page_body["nextToken"],
+            json!(""),
+            "case {case:?}: expected the only page to end the walk with an empty nextToken, \
+             got {page_body}"
         );
         let summary = page.remove(0);
         assert_ne!(
@@ -556,7 +560,7 @@ async fn a_node_listing_request_the_service_cannot_satisfy_is_refused() {
 
     // A resume token no page would hand out. `NextToken` is the id the next page
     // starts at, so a token past every minted id resumes at the end of the
-    // collection: an empty page with no further token.
+    // collection: an empty page whose token is present and empty.
     for (case, token) in [("past every minted id", "99999999")] {
         let (status, body) = list(&router, &cluster_id, &format!("?nextToken={token}")).await;
         assert_eq!(
@@ -568,9 +572,10 @@ async fn a_node_listing_request_the_service_cannot_satisfy_is_refused() {
             summaries(case, &body).is_empty(),
             "case {case:?}: expected no summaries past the end, got {body}"
         );
-        assert!(
-            body["nextToken"].is_null(),
-            "case {case:?}: expected no further token past the end, got {body}"
+        assert_eq!(
+            body["nextToken"],
+            json!(""),
+            "case {case:?}: expected the empty token that ends a walk past the end, got {body}"
         );
     }
 

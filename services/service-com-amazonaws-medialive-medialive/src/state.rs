@@ -346,8 +346,9 @@ pub(crate) use alarm_template_groups::alarm_template_group_output;
 pub mod channel_placement_groups;
 
 pub use channel_placement_groups::{
-    channel_placement_group_arn, channel_placement_group_state, too_many_nodes_message,
-    ChannelPlacementGroupChanges, ChannelPlacementGroupDescription, ChannelPlacementGroupRecord,
+    channel_placement_group_already_deleted_message, channel_placement_group_arn,
+    channel_placement_group_not_found_message, channel_placement_group_state,
+    too_many_nodes_message, ChannelPlacementGroupChanges, ChannelPlacementGroupDescription, ChannelPlacementGroupRecord,
     ChannelPlacementGroupRefusal, ChannelPlacementGroupUpdateRefusal,
     MAX_CHANNEL_PLACEMENT_GROUPS, MAX_CHANNEL_PLACEMENT_GROUP_NODES,
     MAX_CHANNEL_PLACEMENT_GROUP_TOKENS,
@@ -425,7 +426,8 @@ pub(crate) use multiplexes::{multiplex_description_output, multiplex_program_des
 pub mod nodes;
 
 pub use nodes::{
-    card_number_out_of_range_message, node_arn, node_not_found_message, node_not_idle_message,
+    card_number_out_of_range_message, node_already_deleted_message, node_arn,
+    node_not_found_message, node_not_idle_message,
     node_state, too_many_interface_mappings_message, too_many_sdi_source_mappings_message,
     NodeChanges, NodeDeleteRefusal, NodeRecord, NodeRefusal, NodeStateRefusal, NodeUpdateRefusal,
     FIRST_SDI_CARD_NUMBER, MAX_NODES, MAX_NODE_INTERFACE_MAPPINGS, MAX_NODE_SDI_SOURCE_MAPPINGS,
@@ -513,7 +515,8 @@ pub(crate) use input_devices::{input_device_output, invalid_input_device_id};
 pub mod clusters;
 
 pub use clusters::{
-    cluster_alert_output, cluster_alert_state, cluster_not_idle_message, cluster_state,
+    cluster_alert_output, cluster_alert_state, cluster_already_deleted_message, cluster_arn,
+    cluster_not_found_message, cluster_not_idle_message, cluster_scoped_page_token, cluster_state,
     described_cluster_network_settings, mapped_network_member,
     too_many_cluster_interface_mappings_message, ClusterAlertRecord, ClusterChanges,
     ClusterDeleteRefusal, ClusterRecord, ClusterRefusal, ClusterUpdateRefusal, NewCluster,

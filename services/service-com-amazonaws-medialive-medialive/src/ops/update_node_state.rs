@@ -202,6 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
+        // The region the request was signed for, which is the region every ARN
+        // this request names — the node's included — is built in.
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
         let mut state = state.lock();
@@ -222,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one the node can be in.
         let node = state
             .apply_node_state(&input.cluster_id, &input.node_id, input.state.as_deref())
-            .map_err(|refusal| refused(refusal, &input.node_id))?;
+            .map_err(|refusal| refused(refusal, &region, &input.cluster_id, &input.node_id))?;
 
         Ok(crate::state::node_description_output!(
             UpdateNodeStateOutput,
@@ -239,18 +242,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// nothing to update: `NotFoundException` (404), the error `DescribeNode` and
 /// `DeleteNode` answer for the same node, with the wording this service uses for
 /// an id that is not there and the one it uses for an id whose delete it took.
-fn refused(refusal: crate::state::NodeStateRefusal, node_id: &str) -> UpdateNodeStateError {
+///
+/// Both name the node by its ARN, which a node is identified by throughout this
+/// service: the ARN is composed from the region the request was signed for and
+/// the two path labels it carried, which is all there is to go on when the pair
+/// resolves to no stored node.
+fn refused(
+    refusal: crate::state::NodeStateRefusal,
+    region: &str,
+    cluster_id: &str,
+    node_id: &str,
+) -> UpdateNodeStateError {
     match refusal {
         crate::state::NodeStateRefusal::NoSuchNode => {
             UpdateNodeStateErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::not_found_message("Node", node_id)),
+                message: Some(crate::state::node_not_found_message(
+                    region, cluster_id, node_id,
+                )),
             })
         }
         crate::state::NodeStateRefusal::DeleteAccepted => {
             UpdateNodeStateErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::already_deleted_message(&format!(
-                    "Node {node_id}"
-                ))),
+                message: Some(crate::state::node_already_deleted_message(
+                    region, cluster_id, node_id,
+                )),
             })
         }
     }
