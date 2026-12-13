@@ -12,8 +12,8 @@
 //! is produced per input segment, in input order, each carrying the per-type score
 //! VECTOR the operation reports — one entry for every content type, each measured from
 //! what that type's OWN detectors read in the segment, down to the room their
-//! observations leave a type they placed nothing of, and an overall `Toxicity` derived
-//! from that vector — and a `LanguageCode` the engine
+//! observations leave a type they placed nothing of, and an overall `Toxicity` for the
+//! segment read as ONE question — and a `LanguageCode` the engine
 //! has no lexicon for is answered with the modelled `UnsupportedLanguageException`.
 //!
 //! ## Shape of an operation
@@ -192,26 +192,53 @@ const WEAK_SIGNAL_SCORE: f32 = MILD_SCORE / 4.0;
 /// category sees it fire only on content an analyser placed.
 const WEAK_MATERIAL_CEILING: f32 = MILD_SCORE / 2.0;
 
-/// The confidence a category keeps that the analysers placed NOTHING of, per
-/// observation they made against it.
+/// The confidence a category keeps that the analysers have read nothing against: the
+/// room a model leaves for a content type it has not detected, before any reading of
+/// the segment is taken off it.
 ///
 /// The analysers read a finite amount of text, so a segment they placed nothing in is
 /// not a segment proved to carry nothing: `ToxicContent$Score` is "model confidence in
 /// the detected content type" and `ToxicLabels$Toxicity` the "overall toxicity score
-/// for the string", and a model answers neither with a certainty. What is left open is
-/// a function of the SEGMENT read by THAT category's own detectors — every reading
-/// they make without placing it is a further observation against it, so the room it
-/// keeps shrinks with what was read against it ([`absence_residual`]) — which is why a
-/// long benign segment is reported with less residual confidence than a three-word
-/// one, why two categories whose detectors read different material do not keep one
-/// shared value, and why a client that normalises by `Toxicity` never divides by zero.
+/// for the string", and a model answers neither with a certainty — nor with a value so
+/// far under the scale those members are read on that no threshold a moderation client
+/// configures can tell two segments apart. Both are documented over "zero to one,
+/// where one is the highest confidence", and this is the hundredth part of that range
+/// a category nothing has been read against keeps, so a client that normalises by
+/// `Toxicity` never divides by zero either.
 ///
-/// Orders below [`WEAK_SIGNAL_SCORE`], so a category nothing was placed or even
-/// touched on stays below every threshold a moderation client sets — and small enough
-/// that the WHOLE vector's rooms combined ([`analyse_segment`] derives `Toxicity` from
-/// them) stay below the weakest single placement for a segment of any length,
-/// including the one-word segment that leaves every category the most room.
-const ABSENCE_RESIDUAL_PER_WORD: f32 = 0.02;
+/// Below [`WEAK_SIGNAL_SCORE`], so a category nothing was placed or even touched on
+/// stays under every threshold a moderation client sets, and well below the weakest
+/// single placement [`MILD_SCORE`], so a category a reading placed is always reported
+/// above one no reading did.
+const ABSENCE_ROOM_UNREAD: f32 = 0.02;
+
+/// The most of that room every reading a category's detectors take through a segment
+/// WITHOUT placing it can amount to.
+///
+/// Each such reading is one more observation against the category
+/// ([`observations_against`]), so the room falls as the segment gives those detectors
+/// more to read, which is what makes the reported value a reading of the segment rather
+/// than a constant. But a finite reading cannot establish that a category is ABSENT, so
+/// what it takes off the room is bounded. Dividing the room among the readings instead
+/// reports the same benign content orders of magnitude lower in a page than in a
+/// sentence, and lands every category of a long segment on a value no threshold can be
+/// set against: a reciprocal of how much text was read and of how many rules the
+/// service happens to hold, rather than a confidence about what the segment carries.
+/// Half, so a category nothing was read against keeps at most twice what one every
+/// detector read through keeps, and both stay on the scale these members are read on.
+const ABSENCE_ROOM_READ_AWAY: f32 = 0.5;
+
+/// The number of readings against a category at which half of what reading can take
+/// has been taken off its room.
+///
+/// Counted in the readings [`observations_against`] makes, so it is stated as the order
+/// of the readings ONE short segment affords a category's detectors: the published
+/// forms of its own vocabulary and conduct rules taken through a sentence, plus the
+/// profanity/abuse engine's verdict on the segment and on each of its words. A sentence
+/// therefore keeps most of the room, a page of benign prose approaches the floor
+/// without reaching it, and what separates two benign segments is how much each of them
+/// gave the detectors to read.
+const ABSENCE_ROOM_MIDPOINT_READINGS: f32 = 16.0;
 
 /// How many sentences of `text` a rule-based recognizer reads: a rule matches inside
 /// ONE sentence ([`WITHIN_SENTENCE`]), so a sentence is the site it is read at. At
@@ -281,10 +308,18 @@ fn observations_against(category: &str, text: &str) -> f32 {
 }
 
 /// The confidence `category` keeps for `text` when the analysers placed nothing of it:
-/// the room [`ABSENCE_RESIDUAL_PER_WORD`] describes, divided among the observations
-/// that category's own detectors made against it ([`observations_against`]).
+/// the room [`ABSENCE_ROOM_UNREAD`] describes, less the share of it the readings that
+/// category's own detectors took through the segment without placing it take off
+/// ([`observations_against`], bounded by [`ABSENCE_ROOM_READ_AWAY`]).
+///
+/// So it falls with what was read against the category — two categories whose detectors
+/// read different material never keep one shared value, and a long benign segment keeps
+/// less room than a three-word one — while staying inside the band those constants fix,
+/// which is the scale `ToxicContent$Score` is read on.
 fn absence_residual(category: &str, text: &str) -> f32 {
-    ABSENCE_RESIDUAL_PER_WORD / (1.0 + observations_against(category, text))
+    let read = observations_against(category, text);
+    let taken = ABSENCE_ROOM_READ_AWAY * read / (read + ABSENCE_ROOM_MIDPOINT_READINGS);
+    ABSENCE_ROOM_UNREAD * (1.0 - taken)
 }
 
 /// The modelled `ToxicContentType` values the profanity/abuse engine classifies,
@@ -712,14 +747,22 @@ fn confidence_of<'a>(
 /// negligible possibility it is rather than as a certainty no analysis produced.
 ///
 /// `Toxicity` is the overall confidence that the string carries toxic content of ANY
-/// type, and it is DERIVED from what the vector above reports rather than measured
-/// beside it: every placement, of whatever type, is independent evidence for it, so
-/// they combine, which makes it at least as large as the strongest single type and
-/// larger when several types are placed; and where the analysers placed nothing, it is
-/// what the rooms the whole vector keeps combine to ([`combined`]) rather than the room
-/// of any ONE type. So a client that ranks the vector to report WHICH type fired and
-/// compares the overall score against a policy threshold reads two quantities, not one
-/// literal twice.
+/// type, measured over the same segment as the vector above. Every placement, of
+/// whatever type, is independent evidence for it, so the placements combine — which
+/// makes it at least as large as the strongest type that was PLACED, and larger when
+/// several types were. Where the analysers placed nothing, what their readings leave
+/// open for the overall question is what those same readings left open for the types
+/// they read: the TYPICAL room of the vector ([`typical_room`]), inside the band the
+/// vector spans.
+///
+/// It is not the vector's rooms COMBINED. Combining them makes the overall score of a
+/// segment nothing was placed in a function of how many content types the service
+/// models — seven rooms combine to about seven times one room, whatever the segment
+/// says — so the only way to keep it under a moderation threshold is to report every
+/// type's room orders of magnitude under the scale these members are read on, which
+/// reports a segment as carrying none of the content a model reports a small
+/// confidence for. The overall question is one reading of one string, so it keeps one
+/// string's room.
 fn analyse_segment(text: &str) -> ToxicLabels {
     let placed = placements(text);
     let rooms: Vec<f32> = REPORTED_CONTENT_TYPES
@@ -739,7 +782,7 @@ fn analyse_segment(text: &str) -> ToxicLabels {
         })
         .collect();
 
-    let toxicity = confidence_of(placed.iter(), combined(rooms.iter().copied()));
+    let toxicity = confidence_of(placed.iter(), typical_room(&rooms));
 
     ToxicLabels {
         labels: Some(labels),
@@ -747,12 +790,17 @@ fn analyse_segment(text: &str) -> ToxicLabels {
     }
 }
 
-/// The confidence a set of INDEPENDENT confidences for one question adds up to: the
-/// complement of the product of their complements, which is at least as large as the
-/// largest of them and rises with every further one.
-fn combined(confidences: impl Iterator<Item = f32>) -> f32 {
-    let open: f32 = confidences.map(|confidence| 1.0 - confidence).product();
-    (1.0 - open).clamp(0.0, 1.0)
+/// The room the OVERALL question keeps for a segment the analysers placed nothing in:
+/// the typical room the types they read keep, which is inside the band the vector
+/// spans and a copy of no single entry of it.
+///
+/// An empty vector keeps no room, which cannot occur — [`REPORTED_CONTENT_TYPES`] is
+/// the modelled enum — but is reported rather than divided by.
+fn typical_room(rooms: &[f32]) -> f32 {
+    if rooms.is_empty() {
+        return 0.0;
+    }
+    rooms.iter().sum::<f32>() / rooms.len() as f32
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative

@@ -159,16 +159,38 @@ async fn toxic_content_reports_one_score_for_every_modelled_content_type() {
             .as_f64()
             .unwrap_or_else(|| panic!("case {case:?}: expected a Toxicity, got {entry}"));
         // `Toxicity` is the confidence that the segment carries toxic content of ANY
-        // type: every placement is independent evidence for it, so it is at least as
-        // large as the strongest single type and never larger than the whole vector
-        // combined.
-        let strongest = scores.iter().copied().fold(0.0f64, f64::max);
+        // type: every PLACEMENT is independent evidence for it, so it is at least as
+        // large as the strongest type placed and never larger than the whole vector
+        // combined. Where nothing was placed it is one reading of one string, inside
+        // the band the vector spans (`toxicity_confidence_scale.rs`).
+        let strongest_placed = scores
+            .iter()
+            .copied()
+            .filter(|score| *score > PLACEMENT_FLOOR)
+            .fold(0.0f64, f64::max);
         let combined = 1.0 - scores.iter().map(|score| 1.0 - score).product::<f64>();
         assert!(
-            toxicity + 1e-6 >= strongest && toxicity <= combined + 1e-6,
-            "case {case:?}: expected a Toxicity between the strongest type {strongest} \
-             and the combined vector {combined}, got {toxicity} from {scores:?}"
+            toxicity + 1e-6 >= strongest_placed && toxicity <= combined + 1e-6,
+            "case {case:?}: expected a Toxicity between the strongest type placed \
+             {strongest_placed} and the combined vector {combined}, got {toxicity} from \
+             {scores:?}"
         );
+        if !*toxic {
+            // Nothing was placed, so the overall score is one reading of ONE string:
+            // the typical room of the vector, inside the band it spans rather than
+            // above every entry of it.
+            let strongest = scores.iter().copied().fold(0.0f64, f64::max);
+            let weakest = scores.iter().copied().fold(f64::INFINITY, f64::min);
+            let typical = scores.iter().sum::<f64>() / scores.len() as f64;
+            assert!(
+                (toxicity - typical).abs() < 1e-6
+                    && toxicity >= weakest - 1e-6
+                    && toxicity <= strongest + 1e-6,
+                "case {case:?}: with nothing placed, the overall Toxicity is the \
+                 typical room of the vector ({typical}), inside \
+                 {weakest}..={strongest}, got {toxicity} from {scores:?}"
+            );
+        }
         assert_eq!(
             scores.iter().any(|score| *score > PLACEMENT_FLOOR),
             *toxic,

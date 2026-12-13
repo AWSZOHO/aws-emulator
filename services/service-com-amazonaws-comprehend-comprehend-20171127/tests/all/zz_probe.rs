@@ -226,13 +226,19 @@ async fn the_whole_answer_for_one_document_is_pinned_across_the_six_analysers() 
     let overall = toxicity["ResultList"][0]["Toxicity"]
         .as_f64()
         .unwrap_or(f64::NAN);
-    // With nothing placed, the overall Toxicity is what the whole vector's rooms
-    // combine to: above every one of them, and a copy of none.
-    let combined = 1.0 - scores.iter().map(|score| 1.0 - score).product::<f64>();
+    // With nothing placed, the overall Toxicity is one reading of ONE string: the room
+    // that reading leaves, which is what the rooms of the types the same readings
+    // covered amount to — inside the band the vector spans and a copy of no entry.
+    let strongest = scores.iter().copied().fold(0.0f64, f64::max);
+    let weakest = scores.iter().copied().fold(f64::INFINITY, f64::min);
+    let typical = scores.iter().sum::<f64>() / scores.len() as f64;
     assert!(
-        (overall - combined).abs() < 1e-6 && scores.iter().all(|score| overall > *score),
+        (overall - typical).abs() < 1e-6
+            && overall >= weakest - 1e-6
+            && overall <= strongest + 1e-6,
         "case \"toxicity baseline\": with nothing placed, the overall Toxicity is the \
-         vector's rooms combined ({combined}), got {overall} with {scores:?}"
+         typical room of the vector ({typical}), inside {weakest}..={strongest}, got \
+         {overall} with {scores:?}"
     );
 
     let syntax = comprehend.ok("DetectSyntax", &request()).await;

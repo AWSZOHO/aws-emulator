@@ -403,15 +403,27 @@ async fn every_content_type_keeps_the_room_its_own_detectors_leave() {
              the top-label choice arbitrary: got {scores:?}"
         );
 
-        // The overall score is derived from the vector rather than copied from a member
-        // of it.
+        // The overall score is a reading of the string rather than a copy of a member
+        // of the vector: with nothing placed it stays inside the band the vector spans
+        // and matches no entry of it.
         let toxicity = entry["Toxicity"].as_f64().unwrap_or(f64::NAN);
         let strongest = scores.iter().map(|(_, score)| *score).fold(0.0f64, f64::max);
+        let weakest = scores
+            .iter()
+            .map(|(_, score)| *score)
+            .fold(f64::INFINITY, f64::min);
         assert!(
-            toxicity > strongest,
-            "case {case:?}: with nothing placed the overall Toxicity is what the whole \
-             vector's rooms add up to, so it is above every one of them, got {toxicity} \
-             with {scores:?}"
+            toxicity > weakest && toxicity < strongest,
+            "case {case:?}: with nothing placed the overall Toxicity is one reading of \
+             one string, so it stays inside the band the vector spans \
+             ({weakest}..{strongest}), got {toxicity} with {scores:?}"
+        );
+        assert!(
+            !scores
+                .iter()
+                .any(|(_, score)| digits(*score) == digits(toxicity)),
+            "case {case:?}: the overall score answers a question of its own, so it is \
+             not a copy of a member of the vector: got {toxicity} with {scores:?}"
         );
     }
 }

@@ -117,8 +117,8 @@ fn request(texts: &[&str]) -> Value {
 /// of it leaves.
 ///
 /// A tenth of the scale: below the weakest single placement the analysers weigh (a
-/// mild reading, a sixth of the scale) and orders above what a segment nothing was
-/// placed in keeps. Shared with the other suites that read the per-type score vector
+/// mild reading, a sixth of the scale) and well above both the weak material a segment
+/// merely touches on and the room a segment nothing was placed in keeps. Shared with the other suites that read the per-type score vector
 /// (`toxic_content_conduct`, `single_document_conventions`, `zz_probe`), so the
 /// threshold they gate on is stated once.
 pub(crate) const PLACEMENT_FLOOR: f64 = 0.1;
@@ -223,23 +223,42 @@ async fn every_result_entry_is_a_well_formed_toxicity_verdict_for_its_string() {
         );
 
         // `Toxicity` is the confidence that the string carries toxic content of ANY
-        // type: every placement is independent evidence for it, so it is at least as
-        // large as the strongest single type and never larger than the whole vector
-        // combined.
-        let strongest = vector
+        // type: every PLACEMENT is independent evidence for it, so it is at least as
+        // large as the strongest type placed and never larger than the whole vector
+        // combined. Where nothing was placed it is one reading of one string, so it
+        // stays inside the band the vector spans rather than above every entry of it
+        // — `toxicity_confidence_scale.rs` asserts that half.
+        let scores: Vec<f64> = vector
             .iter()
             .map(|label| label["Score"].as_f64().unwrap_or(f64::NAN))
+            .collect();
+        let strongest_placed = scores
+            .iter()
+            .copied()
+            .filter(|score| *score > PLACEMENT_FLOOR)
             .fold(0.0f64, f64::max);
-        let combined = 1.0
-            - vector
-                .iter()
-                .map(|label| 1.0 - label["Score"].as_f64().unwrap_or(f64::NAN))
-                .product::<f64>();
+        let combined = 1.0 - scores.iter().map(|score| 1.0 - score).product::<f64>();
         assert!(
-            toxicity + 1e-6 >= strongest && toxicity <= combined + 1e-6,
-            "case {case:?}: expected a Toxicity between the strongest type {strongest} \
-             and the combined vector {combined}, got {toxicity}"
+            toxicity + 1e-6 >= strongest_placed && toxicity <= combined + 1e-6,
+            "case {case:?}: expected a Toxicity between the strongest type placed \
+             {strongest_placed} and the combined vector {combined}, got {toxicity}"
         );
+        if !*toxic {
+            // Nothing was placed, so the overall score is one reading of ONE string:
+            // the typical room of the vector, inside the band it spans rather than
+            // above every entry of it.
+            let strongest = scores.iter().copied().fold(0.0f64, f64::max);
+            let weakest = scores.iter().copied().fold(f64::INFINITY, f64::min);
+            let typical = scores.iter().sum::<f64>() / scores.len() as f64;
+            assert!(
+                (toxicity - typical).abs() < 1e-6
+                    && toxicity >= weakest - 1e-6
+                    && toxicity <= strongest + 1e-6,
+                "case {case:?}: with nothing placed, the overall Toxicity is the \
+                 typical room of the vector ({typical}), inside \
+                 {weakest}..={strongest}, got {toxicity} with {scores:?}"
+            );
+        }
 
         if let Some(expected_label) = expected_label {
             assert!(

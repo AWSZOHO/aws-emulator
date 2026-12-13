@@ -20,8 +20,8 @@
 //!    magnitudes and none of them a flat zero.
 //! 5. `DetectToxicContent`: `Labels` carries one room per content type, measured from
 //!    what that type's own detectors read in the segment, so the vector is not one
-//!    literal repeated, and `Toxicity` is derived from the vector rather than copied
-//!    from a member of it.
+//!    literal repeated, and `Toxicity` is a reading of the string rather than a copy of
+//!    a member of the vector.
 //!
 //! Numbers are never compared with a recorded answer here: every assertion is a
 //! relation between two answers this emulator computed, or between the members of one.
@@ -31,6 +31,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::comprehend_client::Comprehend;
+use crate::toxic_content::PLACEMENT_FLOOR;
 
 /// An English single-document request carrying `text`.
 fn document(text: &str) -> Value {
@@ -532,26 +533,40 @@ async fn toxicity_reports_a_per_type_vector_and_an_overall_score_derived_from_it
              {scores:?}, so no type can be distinguished from another"
         );
 
-        // `Toxicity` is derived from the vector: at least as large as the strongest
-        // type, never larger than the whole vector combined.
+        // `Toxicity` is a reading of the string: where content was placed it combines
+        // the placements, so it is at least the strongest type placed and never larger
+        // than the whole vector combined.
         let strongest = scores.iter().copied().fold(0.0f64, f64::max);
+        let strongest_placed = scores
+            .iter()
+            .copied()
+            .filter(|score| *score > PLACEMENT_FLOOR)
+            .fold(0.0f64, f64::max);
         let combined = 1.0 - scores.iter().map(|score| 1.0 - score).product::<f64>();
         assert!(
-            toxicity + 1e-6 >= strongest && toxicity <= combined + 1e-6,
-            "case {case:?}: expected a Toxicity between the strongest type {strongest} \
-             and the whole vector combined {combined}, got {toxicity}"
+            toxicity + 1e-6 >= strongest_placed && toxicity <= combined + 1e-6,
+            "case {case:?}: expected a Toxicity between the strongest type placed \
+             {strongest_placed} and the whole vector combined {combined}, got {toxicity}"
         );
 
         if !*placed {
-            // Nothing was placed, so the overall score is what the rooms the WHOLE
-            // vector keeps add up to — above every one of them, and a copy of none, so
-            // a client comparing it against a policy threshold is not reading one of
-            // the label values back.
+            // Nothing was placed, so the overall score is one reading of ONE string:
+            // the room that reading leaves, which is what the rooms of the types those
+            // same readings covered amount to — inside the band the vector spans, and a
+            // copy of no entry of it. Taking the vector's rooms as independent evidence
+            // instead puts the overall score above EVERY entry and makes it a function
+            // of how many content types the service models rather than of the segment,
+            // which is what forces each room orders below the scale the member is read
+            // on (`toxicity_confidence_scale.rs`).
+            let weakest = scores.iter().copied().fold(f64::INFINITY, f64::min);
+            let typical = scores.iter().sum::<f64>() / scores.len() as f64;
             assert!(
-                (toxicity - combined).abs() < 1e-6
-                    && scores.iter().all(|score| toxicity > *score),
+                (toxicity - typical).abs() < 1e-6
+                    && toxicity >= weakest - 1e-6
+                    && toxicity <= strongest + 1e-6,
                 "case {case:?}: with nothing placed, the overall Toxicity is the \
-                 vector's rooms combined ({combined}), got {toxicity} with {scores:?}"
+                 typical room of the vector ({typical}), inside \
+                 {weakest}..={strongest}, got {toxicity} with {scores:?}"
             );
             room_of.push((case, strongest));
         }
