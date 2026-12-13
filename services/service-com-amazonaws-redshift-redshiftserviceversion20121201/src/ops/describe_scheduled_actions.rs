@@ -247,9 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // both bounds are about the invocations that would
                     // TRIGGER the action — the ones its state and its own
                     // active window leave — so an action with none matches
-                    // neither. That is a different list from the one the
-                    // action REPORTS, which is its schedule's own times
-                    // (`st::StoredScheduledAction::next_invocations`).
+                    // neither. A DISABLED action triggers at none of the times
+                    // it still reports
+                    // (`st::StoredScheduledAction::next_invocations`), which is
+                    // what makes this a different list from the reported one.
                     && (input.start_time.is_none() && input.end_time.is_none()
                         || action.triggering_invocations(now).iter().any(|at| {
                             input.start_time.is_none_or(|from| at.secs() >= from.secs())

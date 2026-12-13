@@ -13,13 +13,13 @@
 //! computed from.
 //!
 //! The member a read reports that is NOT stored — `ScheduledAction$NextInvocations` —
-//! is derived here ([`StoredScheduledAction::view`]) from the schedule alone, so
-//! the create path, the modify path and the read path cannot report a different
-//! action. Which of those times would actually TRIGGER the action is a second,
-//! narrower question — the action's state and its own active window decide it —
-//! and it is what a read narrowed by a time interval selects by
-//! ([`StoredScheduledAction::triggering_invocations`]), not what any response
-//! reports.
+//! is derived here ([`StoredScheduledAction::view`]) from the schedule and the
+//! window the action is active in, so the create path, the modify path and the
+//! read path cannot report a different action. Which of those times would
+//! actually TRIGGER the action is a second, narrower question — the action's
+//! STATE decides the rest of it — and it is what a read narrowed by a time
+//! interval selects by ([`StoredScheduledAction::triggering_invocations`]), not
+//! what any response reports.
 //!
 //! An action also RUNS AS a role the request names, and whether the Amazon
 //! Redshift scheduler can assume that role is an IAM fact, so it is asked of IAM
@@ -80,20 +80,27 @@ const AT_EXPRESSION: &str = "at";
 /// which carries no zone, because the member states the instant "in UTC".
 const AT_INSTANT_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
-/// How many upcoming invocations a scheduled action reports.
+/// The MOST upcoming invocations a scheduled action reports.
 ///
 /// `ScheduledAction$NextInvocations` is "a list of times when the scheduled
 /// action will run" (`smithy_query(query="doc", shape="ScheduledAction",
-/// member="NextInvocations")`), and no member of any request that reports an
-/// action names how many of them to report — unlike a snapshot schedule, whose
-/// create carries the count itself
+/// member="NextInvocations")`), so what decides the list is the action's own
+/// schedule and active window ([`StoredScheduledAction::next_invocations`]) —
+/// every firing inside it, not a fixed number of them. No member of any request
+/// that reports an action names how many to report either, unlike a snapshot
+/// schedule, whose create carries the count itself
 /// (`CreateSnapshotScheduleMessage$NextInvocations`, see
-/// [`DEFAULT_REPORTED_NEXT_INVOCATIONS`]). So the number is the service's own,
-/// and Amazon Redshift answers a recurring schedule with the next FIVE instants
-/// it fires at, which is what every response that carries a recurring action's
-/// upcoming times holds. A schedule with fewer invocations still ahead of it
-/// reports only those — a one-time `at` expression therefore reports its single
-/// remaining instant, and none once that instant has passed.
+/// [`DEFAULT_REPORTED_NEXT_INVOCATIONS`]). A recurring schedule whose window
+/// never closes has no last invocation at all, though, so the list it would
+/// report is unbounded: this is the service's own bound on it, the FIVE upcoming
+/// instants a recurring action's recorded responses carry. It bounds EVERY
+/// recurring list, a bounded window's included — every recorded window is
+/// shorter than it, so what those responses pin is the bound on an open-ended
+/// window, and a window holding more firings than this reports its first five
+/// until a recording says otherwise. A schedule with fewer
+/// invocations ahead of it inside its window reports only those — a one-time
+/// `at` expression therefore reports its single remaining instant, and none once
+/// that instant has passed.
 pub const REPORTED_SCHEDULED_ACTION_INVOCATIONS: usize = 5;
 
 /// The schedule a scheduled action runs on, read as the instants it fires at.
@@ -421,28 +428,33 @@ impl StoredScheduledAction {
         }
     }
 
-    /// The upcoming times this action's SCHEDULE states, as of `now`: what a
-    /// response reports as `NextInvocations`.
+    /// The upcoming times this action WILL RUN at, as of `now`: what a response
+    /// reports as `NextInvocations`.
     ///
     /// The member is "a list of times when the scheduled action will run"
     /// (`smithy_query(query="doc", shape="ScheduledAction",
-    /// member="NextInvocations")`), and the schedule expression is the only
-    /// thing it is read from: it is evaluated when the action is reported, so a
-    /// one-time expression's list is the instant it names while that instant is
-    /// still ahead, and a recurring expression's is its next
-    /// [`REPORTED_SCHEDULED_ACTION_INVOCATIONS`] occurrences from `now`.
+    /// member="NextInvocations")`), so it is EVERY instant the action's schedule
+    /// resolves to that is still ahead and that the action's own active window
+    /// admits — not only the next one, because a recurring schedule will run at
+    /// each of them, and not one the window excludes, because "before this time,
+    /// the scheduled action does not trigger" (`ScheduledAction$StartTime`) and
+    /// "after this time, the scheduled action does not trigger" (`$EndTime`) say
+    /// the action will NOT run then. So the window opens at the later of `now`
+    /// and `StartTime`, closes at `EndTime` where the action carries one, and a
+    /// one-time expression's list is the single instant it names while that
+    /// instant is still ahead and inside the window.
     ///
-    /// Nothing else about the action narrows it. `State` ("if false, the
-    /// scheduled action does not trigger"), `StartTime` ("before this time, the
-    /// scheduled action does not trigger") and `EndTime` ("after this time, the
-    /// scheduled action does not trigger") all say whether an invocation that
-    /// falls due is ACTED on, which is a different question from which instants
-    /// the schedule states — and the recorded responses of these operations
-    /// report the schedule's times for an action whose state says it would not
-    /// trigger at them, so narrowing the list by either would report an empty
-    /// list where the service reports times. Which invocations would actually
-    /// trigger is a question of its own, and has its own reading
-    /// ([`Self::triggering_invocations`]).
+    /// A schedule with no last occurrence has no last invocation either, so the
+    /// list is bounded by [`REPORTED_SCHEDULED_ACTION_INVOCATIONS`] — the count
+    /// that bounds the list the service answers with, applied to a bounded
+    /// window as well as to one that never closes.
+    ///
+    /// `State` is the one rule of the three that does NOT narrow it: "if false,
+    /// the scheduled action does not trigger" is about the action being acted
+    /// on at all rather than about when its schedule falls due, and the recorded
+    /// responses report a disabled action's times. Which invocations would
+    /// actually trigger — the question a read narrowed by a time interval selects
+    /// by — is therefore a reading of its own ([`Self::triggering_invocations`]).
     #[must_use]
     pub fn next_invocations(&self, now: SystemTime) -> Vec<::aws_smithy_types::DateTime> {
         let Ok(schedule) = parse_scheduled_action_schedule(&self.schedule) else {
@@ -451,10 +463,19 @@ impl StoredScheduledAction {
             // created, and it reports no invocation rather than failing a read.
             return Vec::new();
         };
+        // The window opens at the later of now and the action's own start, so an
+        // action that is not active yet runs first at the first instant after it
+        // becomes active rather than at one before.
+        let after = self
+            .start_time
+            .and_then(|start| system_time(::chrono::DateTime::from_timestamp(start.secs(), 0)?))
+            .map_or(now, |start| start.max(now));
         schedule
-            .upcoming(now, REPORTED_SCHEDULED_ACTION_INVOCATIONS)
+            .upcoming(after, REPORTED_SCHEDULED_ACTION_INVOCATIONS)
             .into_iter()
             .map(::aws_smithy_types::DateTime::from)
+            // And closes at the action's end, past which it will not run.
+            .filter(|at| self.end_time.is_none_or(|end| at.secs() <= end.secs()))
             .collect()
     }
 
@@ -467,10 +488,11 @@ impl StoredScheduledAction {
     /// "if false, the scheduled action does not trigger"
     /// (`ScheduledAction$State`), "before this time, the scheduled action does
     /// not trigger" (`$StartTime`) and "after this time, the scheduled action
-    /// does not trigger" (`$EndTime`). So a disabled action has no invocation
-    /// that triggers at all, and an enabled one only those inside its window —
-    /// which is what "only ACTIVE scheduled actions that have invocations after
-    /// this time are retrieved" (`smithy_query(query="doc",
+    /// does not trigger" (`$EndTime`). The window is the one the reported times
+    /// are already read under, so this adds the one rule that is not: a disabled
+    /// action has no invocation that triggers at all, however many its schedule
+    /// states — which is what "only ACTIVE scheduled actions that have
+    /// invocations after this time are retrieved" (`smithy_query(query="doc",
     /// shape="DescribeScheduledActionsMessage", member="StartTime")`) narrows a
     /// read's page by.
     #[must_use]
@@ -478,22 +500,7 @@ impl StoredScheduledAction {
         if self.state != SCHEDULED_ACTION_STATE_ACTIVE {
             return Vec::new();
         }
-        let Ok(schedule) = parse_scheduled_action_schedule(&self.schedule) else {
-            return Vec::new();
-        };
-        // The window opens at the later of now and the action's own start, so an
-        // action that is not active yet triggers first at the first instant
-        // after it becomes active rather than at one before.
-        let after = self
-            .start_time
-            .and_then(|start| system_time(::chrono::DateTime::from_timestamp(start.secs(), 0)?))
-            .map_or(now, |start| start.max(now));
-        schedule
-            .upcoming(after, REPORTED_SCHEDULED_ACTION_INVOCATIONS)
-            .into_iter()
-            .map(::aws_smithy_types::DateTime::from)
-            .filter(|at| self.end_time.is_none_or(|end| at.secs() <= end.secs()))
-            .collect()
+        self.next_invocations(now)
     }
 }
 

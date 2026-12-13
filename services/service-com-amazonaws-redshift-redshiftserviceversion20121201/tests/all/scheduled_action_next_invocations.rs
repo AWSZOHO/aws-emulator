@@ -5,19 +5,21 @@
 //! reported, by the create, by the modify and by the read alike.
 //!
 //! The rule under test, which each row below is one member of the class of: the
-//! times a scheduled-action response reports are the instants its `Schedule`
-//! expression resolves to as of the call — the single instant a one-time
-//! `at(...)` expression names, or the next several occurrences a recurring
-//! `cron(...)` expression fires at. Nothing else about the action narrows them:
-//! `State`, `StartTime` and `EndTime` say whether an invocation that falls due
-//! is acted on, which is a different question from which instants the schedule
-//! states.
+//! times a scheduled-action response reports are EVERY instant its `Schedule`
+//! expression resolves to that is still ahead of the call and that the action's
+//! own active window admits — "before this time, the scheduled action does not
+//! trigger" (`StartTime`) and "after this time, the scheduled action does not
+//! trigger" (`EndTime`), so a window of N days of a daily recurrence reports
+//! that day's instant N times over, and a window that has closed reports none.
+//! A window that never closes has no last invocation, so the list the service
+//! answers with is bounded ([`RECURRING_TIMES`]).
 //!
-//! That second question is the one a read narrowed by a time interval selects
-//! an account's actions by — "only active scheduled actions that have
-//! invocations after this time are retrieved" — so the last table here drives
-//! both: which actions such a read lists, and what each of them reports when it
-//! is read by name.
+//! `State` is the one rule that does NOT narrow them: it says whether an
+//! invocation that falls due is acted on at all. That second question is the one
+//! a read narrowed by a time interval selects an account's actions by — "only
+//! active scheduled actions that have invocations after this time are retrieved"
+//! — so the last table here drives both: which actions such a read lists, and
+//! what each of them reports when it is read by name.
 
 use crate::cluster_lifecycle::{all_text, Answer, Emulator};
 
@@ -30,9 +32,9 @@ const SCHEDULER_ROLE: &str = "arn:aws:iam::123456789012:role/RedshiftScheduler";
 /// schedule fires, so a registration needs no cluster to exist.
 const TARGET_CLUSTER: &str = "invocation-cluster";
 
-/// How many upcoming times one response carries for a RECURRING schedule, which
-/// has no last invocation: the count the recorded scheduled-action responses
-/// report for a cron expression.
+/// How many upcoming times one response carries for a RECURRING schedule whose
+/// window never closes, and so has no last invocation: the count the recorded
+/// scheduled-action responses report for such a cron expression.
 ///
 /// Written out here rather than read from the service's own constant on
 /// purpose: a row asserting the implementation's own value would pass through a
@@ -188,23 +190,65 @@ async fn a_scheduled_action_reports_the_times_its_schedule_resolves_to() {
             },
         ),
         (
-            // Nor is "after this time, the scheduled action does not trigger".
+            // "After this time, the scheduled action does not trigger": an
+            // action whose window has closed will not run again at all.
             "a recurring action whose active window has closed",
             "cron(0 10 ? * MON *)",
             vec![
                 ("StartTime", "2020-01-01T00:00:00Z"),
                 ("EndTime", "2020-02-01T00:00:00Z"),
             ],
-            Expected::Recurring {
-                step_secs: 7 * 24 * 60 * 60,
-            },
+            Expected::Exact(&[]),
         ),
         (
-            // Nor "before this time, the scheduled action does not trigger".
+            // "Before this time, the scheduled action does not trigger": a
+            // window that has not opened yet moves the first invocation to the
+            // first firing inside it rather than reporting one before it.
+            "a daily recurrence over a window of three days",
+            "cron(15 3 * * ? *)",
+            vec![
+                ("StartTime", "2099-01-01T00:00:00Z"),
+                ("EndTime", "2099-01-04T00:00:00Z"),
+            ],
+            // One entry per firing the window holds — the instant of the day
+            // the expression names, on each day of the window — and none for
+            // the firing that falls after it (2099-01-04T03:15:00Z).
+            Expected::Exact(&[
+                "2099-01-01T03:15:00Z",
+                "2099-01-02T03:15:00Z",
+                "2099-01-03T03:15:00Z",
+            ]),
+        ),
+        (
+            // A window far wider than the service's bound on the list: the
+            // firings inside it are reported up to that bound.
+            "an hourly recurrence over a window of a month",
+            "cron(0 * * * ? *)",
+            vec![
+                ("StartTime", "2099-01-01T00:00:00Z"),
+                ("EndTime", "2099-02-01T00:00:00Z"),
+            ],
+            Expected::Exact(&[
+                "2099-01-01T01:00:00Z",
+                "2099-01-01T02:00:00Z",
+                "2099-01-01T03:00:00Z",
+                "2099-01-01T04:00:00Z",
+                "2099-01-01T05:00:00Z",
+            ]),
+        ),
+        (
             "a one-time action whose window has not opened yet",
             "at(2099-07-04T12:30:00)",
             vec![("StartTime", "2098-01-01T00:00:00Z")],
             Expected::Exact(&["2099-07-04T12:30:00Z"]),
+        ),
+        (
+            // And one whose instant falls outside the window it is bounded by
+            // will not run at it.
+            "a one-time action whose window closes before its instant",
+            "at(2099-07-04T12:30:00)",
+            vec![("EndTime", "2099-07-01T00:00:00Z")],
+            Expected::Exact(&[]),
         ),
     ];
 
@@ -357,7 +401,8 @@ async fn a_read_narrowed_by_a_time_interval_selects_the_actions_that_would_trigg
     // about triggering: "only active scheduled actions that have invocations
     // after this time are retrieved" is about the invocations an action would
     // trigger at, so its state and its window decide whether a narrowed read
-    // lists it — while each action still REPORTS its schedule's own times.
+    // lists it — while each action still REPORTS the times its own window
+    // leaves.
     let seeds: Vec<(&str, Vec<(&str, &str)>)> = vec![
         ("window-active", vec![]),
         ("window-disabled", vec![("Enable", "false")]),
@@ -445,9 +490,25 @@ async fn a_read_narrowed_by_a_time_interval_selects_the_actions_that_would_trigg
     }
 
     // An action a narrowed read does not list still reports the times its
-    // schedule states when it is read by name: the narrowing selects actions,
-    // it does not change what one reports.
-    for seed in ["window-disabled", "window-closed", "window-opens-in-2099"] {
+    // schedule states INSIDE its own window when it is read by name: the
+    // narrowing selects actions, it does not change what one reports — and an
+    // action whose window has closed will not run again, so it reports none.
+    let reported: Vec<(&str, Expected)> = vec![
+        (
+            "window-disabled",
+            Expected::Recurring {
+                step_secs: 7 * 24 * 60 * 60,
+            },
+        ),
+        ("window-closed", Expected::Exact(&[])),
+        (
+            "window-opens-in-2099",
+            Expected::Recurring {
+                step_secs: 7 * 24 * 60 * 60,
+            },
+        ),
+    ];
+    for (seed, expected) in reported {
         let before = ::chrono::Utc::now().timestamp();
         let read = emulator
             .call("DescribeScheduledActions", &[("ScheduledActionName", seed)])
@@ -461,9 +522,7 @@ async fn a_read_narrowed_by_a_time_interval_selects_the_actions_that_would_trigg
             seed,
             "read by name",
             &reported_times(&read),
-            Expected::Recurring {
-                step_secs: 7 * 24 * 60 * 60,
-            },
+            expected,
             before,
         );
     }
