@@ -36,7 +36,9 @@ use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomations
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::automation_rule_lifecycle::{call, emulator, error_code, AMBIENT_ACCESS_KEY_ID};
+use crate::automation_rule_lifecycle::{
+    call, emulator, error_code, shape_named, AMBIENT_ACCESS_KEY_ID,
+};
 use crate::error_payloads::error_message;
 use crate::unauthorized_resource_message::{
     expected_message, unauthorized_resources, RESOURCE_OPERATIONS,
@@ -114,15 +116,39 @@ async fn answer(
     }
 }
 
-/// Dispatch the rpcv2Cbor request a CBOR client sends — `POST
-/// /service/{Service}/operation/{Operation}`, the protocol's `smithy-protocol`
-/// marker, and a body encoded by the protocol's OWN codec — and decode the error
-/// envelope it answers with.
+/// Dispatch the rpcv2Cbor request a CBOR client sends for `operation`'s resource
+/// member, and decode the error envelope it answers with.
 async fn cbor_answer(
     router: &MultiServiceRouter,
     operation: &str,
     resource: &str,
 ) -> (u16, String, String) {
+    let (status, body) =
+        cbor_dispatch(router, operation, cbor_body(operation, resource)).await;
+    // A served request answers the operation's OUTPUT shape, which is no error
+    // envelope: a row that expects one asserts the refusal's status first.
+    let (code, message) = if status == 200 {
+        (String::new(), String::new())
+    } else {
+        let (named, message) = cbor_envelope(&body);
+        (shape_named(&named).to_string(), message)
+    };
+    (status, code, message)
+}
+
+/// Dispatch one rpcv2Cbor request — `POST
+/// /service/{Service}/operation/{Operation}`, the protocol's `smithy-protocol`
+/// marker and `body` as the whole document — and hand back `(status, body)`.
+///
+/// `pub(crate)` so the sibling suite about a request body this service's wire
+/// cannot read reaches the CBOR wire through the same envelope rather than
+/// growing a copy of it; `body` is sent exactly as given, which is what lets a
+/// suite send a document the codec cannot read.
+pub(crate) async fn cbor_dispatch(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: bytes::Bytes,
+) -> (u16, Vec<u8>) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!(
@@ -141,19 +167,11 @@ async fn cbor_answer(
                  aco-automation/aws4_request, SignedHeaders=host, Signature=0"
             ),
         )
-        .body(cbor_body(operation, resource))
+        .body(body)
         .expect("a well-formed rpcv2Cbor request");
 
     let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    // A served request answers the operation's OUTPUT shape, which is no error
-    // envelope: a row that expects one asserts the refusal's status first.
-    let (code, message) = if status == 200 {
-        (String::new(), String::new())
-    } else {
-        cbor_envelope(response.body())
-    };
-    (status, code, message)
+    (response.status().as_u16(), response.body().to_vec())
 }
 
 /// `resource` as the rpcv2Cbor body a client sends at `operation`'s resource
@@ -177,7 +195,13 @@ fn cbor_body(operation: &str, resource: &str) -> bytes::Bytes {
 
 /// The `__type` and `message` of an rpcv2Cbor error envelope, decoded as CBOR
 /// rather than scanned as text, so the message asserted on is the WHOLE message.
-fn cbor_envelope(body: &[u8]) -> (String, String) {
+///
+/// The class is handed back EXACTLY as the wire carries it, so a caller that
+/// asserts on the shape id reads it whole; one that wants the bare shape name
+/// reduces it with [`shape_named`]. `pub(crate)` so the sibling suite about a
+/// request body this service's wire cannot read decodes the same envelope the
+/// same way instead of growing a copy of this.
+pub(crate) fn cbor_envelope(body: &[u8]) -> (String, String) {
     let mut decoder = aws_smithy_cbor::Decoder::new(body);
     let declared = decoder
         .map()
@@ -206,13 +230,7 @@ fn cbor_envelope(body: &[u8]) -> (String, String) {
             .unwrap_or_else(|error| panic!("the value at {key:?} is not text: {error}"))
             .into_owned();
         match key.as_str() {
-            "__type" => {
-                code = value
-                    .rsplit(['#', '/'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string();
-            }
+            "__type" => code = value,
             "message" | "Message" => message = value,
             _ => {}
         }

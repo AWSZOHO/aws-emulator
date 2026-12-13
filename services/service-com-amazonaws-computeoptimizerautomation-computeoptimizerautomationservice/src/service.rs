@@ -31,7 +31,11 @@
 //!   [`DenyUnauthorizedResource`]. The resource string is read, and the denial
 //!   answered, through the protocol THAT request is served in, so a client of
 //!   either protocol this service declares is answered the same decision in its
-//!   own envelope.
+//!   own envelope. Every OTHER request is served through
+//!   [`unreadable_request::UnreadableBodyRefusal`], the wrapper that restates a
+//!   refusal of a body this service's wire could not READ at all in this
+//!   service's own modelled error class: that refusal is rendered outside the
+//!   per-operation sequence, so `override_refusal` below is never asked about it.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -48,6 +52,8 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+
+mod unreadable_request;
 
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
 // The one-member read of the `resourceArn` member every service's tagging operations name
@@ -266,6 +272,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// a reference to it; it carries the SAME shared engine the entry does, so
     /// the principal it names is read from the one store, not a second one.
     deny_unauthorized_resource: DenyUnauthorizedResource<Eng>,
+    /// Serves every other request through the modelled operation the routing
+    /// table names, restating a refusal of a body this service's wire could not
+    /// READ in this service's own modelled error class. Held here for the same
+    /// reason the denial above is: [`Service::override_operation`] hands back a
+    /// reference to it.
+    unreadable_body_refusal: unreadable_request::UnreadableBodyRefusal,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -276,6 +288,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             deny_unauthorized_resource: DenyUnauthorizedResource { engine },
+            unreadable_body_refusal: unreadable_request::UnreadableBodyRefusal,
         }
     }
 
@@ -316,10 +329,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // all is refused `AccessDeniedException` (403) here, rather than falling
         // to the modelled `RuleArn` `@pattern` rejection (400) that the
         // framework's pre-handler walk would answer with. See
-        // [`DenyUnauthorizedResource`]. Every other request resolves through the
-        // generated routing table.
-        self.names_unauthorized_resource(req)
-            .then_some(&self.deny_unauthorized_resource as _)
+        // [`DenyUnauthorizedResource`].
+        if self.names_unauthorized_resource(req) {
+            return Some(&self.deny_unauthorized_resource as _);
+        }
+        // Every other request the generated routing table can serve is served
+        // through it by the wrapper that restates a refusal of a body this
+        // service's wire could not READ at all
+        // ([`unreadable_request::UnreadableBodyRefusal`]): it takes no routing
+        // decision of its own, so the operation run is the one the table names.
+        // A request whose key the table does NOT name is declined here, so the
+        // router answers it as the unroutable request it is
+        // (`service_common::restated_refusal::routes`, the shared claim).
+        ::service_common::restated_refusal::routes(&self.entry, req)
+            .then_some(&self.unreadable_body_refusal as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -342,6 +365,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // reporter words as the type's own rejection (the type, the value as
         // sent, and the type's modelled values). Authentication refusals keep
         // the framework's wording (`None`).
+        //
+        // A body the codec could not READ at all never reaches here: nothing of
+        // it was built, so it states no violation of any member. That class is
+        // restated where the rendered answer can be seen, in this service's own
+        // error shape, by [`unreadable_request::UnreadableBodyRefusal`].
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: "InvalidParameterValueException".to_string(),

@@ -109,6 +109,35 @@ pub(crate) async fn call_as(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
+    call_bytes_as(
+        router,
+        access_key_id,
+        operation,
+        bytes::Bytes::from(serde_json::to_vec(body).expect("the request body serializes")),
+    )
+    .await
+}
+
+/// [`call`] with the request body sent EXACTLY as the bytes given — for a suite
+/// about a document the service's wire cannot read, which no `Value` can
+/// express.
+pub(crate) async fn call_bytes(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: bytes::Bytes,
+) -> (u16, Value) {
+    call_bytes_as(router, AMBIENT_ACCESS_KEY_ID, operation, body).await
+}
+
+/// The ONE awsJson1_0 request every call of this harness sends: the dispatch
+/// every form above is expressed through, so no suite grows a second copy of the
+/// envelope a client of this service sends.
+async fn call_bytes_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    operation: &str,
+    body: bytes::Bytes,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("https://aco-automation.us-east-1.amazonaws.com/")
@@ -127,9 +156,7 @@ pub(crate) async fn call_as(
                  aws4_request, SignedHeaders=host;x-amz-target, Signature=0"
             ),
         )
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
+        .body(body)
         .expect("a well-formed request");
 
     let response = router.dispatch(request).await;
@@ -160,13 +187,17 @@ pub(crate) async fn call_ok(
 
 /// The awsJson error code an error body carries in `__type`.
 pub(crate) fn error_code(body: &Value) -> String {
-    body.get("__type")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .rsplit(['#', '/'])
-        .next()
-        .unwrap_or_default()
-        .to_string()
+    shape_named(body.get("__type").and_then(Value::as_str).unwrap_or_default()).to_string()
+}
+
+/// The bare error SHAPE a `__type` value names.
+///
+/// A value may arrive namespaced (`com.amazonaws.example#SomeException`); the
+/// namespace is not part of the shape's name, and no SDK reads it as one. One
+/// copy, because every suite in this binary that reads an error class off either
+/// of this service's wires reduces it the same way.
+pub(crate) fn shape_named(named: &str) -> &str {
+    named.rsplit(['#', '/']).next().unwrap_or(named)
 }
 
 /// Assert a call was refused with `expected_code` and `expected_status`.
