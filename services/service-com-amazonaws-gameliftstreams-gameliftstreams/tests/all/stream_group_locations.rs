@@ -50,11 +50,11 @@ fn names(states: &Value) -> Vec<String> {
 /// A setting the configuration left out is echoed at its default of 0 ("Default is 0
 /// when creating a stream group or adding a location" —
 /// `LocationConfiguration::OnDemandCapacity`), so these members are always numbers on
-/// a reported location state. `AlwaysOnCapacity` is not among them: a location reports
-/// as its always-on capacity the capacity it REQUESTS, which a configuration naming no
-/// always-on capacity of its own still asks for through the bound it does name.
-const CAPACITY_MEMBERS: [&str; 3] =
-    ["OnDemandCapacity", "TargetIdleCapacity", "MaximumCapacity"];
+/// a reported location state. `AlwaysOnCapacity` and `OnDemandCapacity` are not among them:
+/// a location reports as its always-on capacity the capacity it REQUESTS, which a
+/// configuration naming no always-on capacity of its own still asks for through the bound it
+/// does name, and as its on-demand capacity the rest of the capacity it may hold.
+const CAPACITY_MEMBERS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// What `member` of a `LocationConfiguration` asks for: the value it carries, or the
 /// default of 0 when it carries none.
@@ -70,6 +70,17 @@ fn configured(configuration: &Value, member: &str) -> Value {
 fn requested(configuration: &Value) -> i64 {
     crate::location_state_capacity_members::requested_of(
         configuration["AlwaysOnCapacity"].as_i64(),
+        configuration["MaximumCapacity"].as_i64(),
+    )
+}
+
+/// The ON-DEMAND capacity a `LocationConfiguration` leaves above the always-on capacity it
+/// requests, read through the one shared reading of that rule
+/// ([`crate::location_state_capacity_members::on_demand_of`]).
+fn on_demand(configuration: &Value) -> i64 {
+    crate::location_state_capacity_members::on_demand_of(
+        configuration["AlwaysOnCapacity"].as_i64(),
+        configuration["OnDemandCapacity"].as_i64(),
         configuration["MaximumCapacity"].as_i64(),
     )
 }
@@ -166,6 +177,12 @@ async fn adding_locations_persists_exactly_the_locations_the_call_configures() {
                     configured(configuration, member)
                 );
             }
+            assert_eq!(
+                state["OnDemandCapacity"],
+                json!(on_demand(configuration)),
+                "case {case:?}: OnDemandCapacity is the capacity the location may hold \
+                 beyond the always-on capacity it requests, got {state}"
+            );
             let requested = requested(configuration);
             assert_eq!(
                 state["AlwaysOnCapacity"],
@@ -414,6 +431,12 @@ async fn re_adding_a_location_the_group_holds_is_an_idempotent_no_op() {
                         configured(configuration, member)
                     );
                 }
+                assert_eq!(
+                    state["OnDemandCapacity"],
+                    json!(on_demand(configuration)),
+                    "case {case:?}: OnDemandCapacity is the capacity the location may hold \
+                     beyond the always-on capacity it requests, got {state}"
+                );
             }
         }
 

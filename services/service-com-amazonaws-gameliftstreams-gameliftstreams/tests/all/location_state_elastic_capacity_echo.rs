@@ -3,18 +3,19 @@
 //! Two locations of ONE stream group, each configured through a different spelling of the
 //! elastic capacity.
 //!
-//! THE RULE, as `location_state_capacity_members` states it: `OnDemandCapacity`,
-//! `MaximumCapacity` and `TargetIdleCapacity` each report the stored setting of their own
-//! name (0 for one the configuration did not carry), and `AlwaysOnCapacity` reports the
-//! always-on capacity the location requested — its own setting, or the bound it asks the
-//! service to hold for it where it names none. This suite adds the one input dimension that
-//! suite does not span — a SECOND location, in the same group, configured through the other
-//! spelling of the elastic capacity, reported beside the first — and checks the rule on every
-//! response that carries a location state (the create, the add, the update and the read), on
-//! both sides of the status transition the clock owes a location it is still provisioning. A
-//! projection that filled either member from the group's capacity roll-up, or that read one
-//! location's settings for another, would agree with one of the two locations and diverge on
-//! the other.
+//! THE RULE, as `location_state_capacity_members` states it: `TargetIdleCapacity` and
+//! `MaximumCapacity` each report the stored setting of their own name (0 for one the
+//! configuration did not carry), and the always-on/on-demand pair splits the capacity the
+//! location may hold: `AlwaysOnCapacity` reports the always-on capacity it requested — its
+//! own setting, or the bound it asks the service to hold for it where it names none — and
+//! `OnDemandCapacity` the rest of that capacity, whichever spelling of the elastic setting
+//! configured it. This suite adds the one input dimension that suite does not span — a SECOND
+//! location, in the same group, configured through the other spelling of the elastic
+//! capacity, reported beside the first — and checks the rule on every response that carries a
+//! location state (the create, the add, the update and the read), on both sides of the status
+//! transition the clock owes a location it is still provisioning. A projection that filled
+//! either member from the group's capacity roll-up, or that read one location's settings for
+//! another, would agree with one of the two locations and diverge on the other.
 //!
 //! The row shape, the member list and the readers come from
 //! [`crate::location_state_capacity_members`], so there is one harness for the rule rather
@@ -44,7 +45,11 @@ fn pairs() -> Vec<(Row, Row)> {
                     "AlwaysOnCapacity": 1,
                     "MaximumCapacity": 6,
                 }),
-                reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 6)]),
+                reported: BTreeMap::from([
+                    ("AlwaysOnCapacity", 1),
+                    ("OnDemandCapacity", 5),
+                    ("MaximumCapacity", 6),
+                ]),
             },
             Row {
                 case: "the deprecated member on the location added beside it",
@@ -65,7 +70,11 @@ fn pairs() -> Vec<(Row, Row)> {
                     "AlwaysOnCapacity": 1,
                     "MaximumCapacity": 9,
                 }),
-                reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 9)]),
+                reported: BTreeMap::from([
+                    ("AlwaysOnCapacity", 1),
+                    ("OnDemandCapacity", 8),
+                    ("MaximumCapacity", 9),
+                ]),
             },
         ),
         (

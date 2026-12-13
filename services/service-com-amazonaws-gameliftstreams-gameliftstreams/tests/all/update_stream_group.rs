@@ -36,9 +36,9 @@ use super::stream_workflow::{
 /// The capacity settings of `LocationConfiguration` a `LocationState` echoes back
 /// unchanged, from `smithy_query(query="shape", shape="LocationConfiguration")`: each
 /// one an optional integer `@range(min: 0)`. `AlwaysOnCapacity` is reported from the
-/// capacity the location REQUESTS instead (see [`assert_capacities`]).
-const CAPACITY_MEMBERS: [&str; 3] =
-    ["OnDemandCapacity", "TargetIdleCapacity", "MaximumCapacity"];
+/// capacity the location REQUESTS instead, and `OnDemandCapacity` from the rest of the
+/// capacity it may hold (see [`assert_capacities`]).
+const CAPACITY_MEMBERS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// The `LocationStates` entry for `location`.
 fn location_state(value: &Value, location: &str, case: &str) -> Value {
@@ -68,9 +68,9 @@ fn location_state(value: &Value, location: &str, case: &str) -> Value {
 /// `MaximumCapacity` and the `OnDemandCapacity` it deprecates ("this input field is
 /// deprecated in favor of explicit MaximumCapacity values") are two names for the same
 /// elastic capacity on the CONFIGURATION, which is why one configuration may not carry
-/// both — so each is reported on the member of its own name, the on-demand one echoed from
-/// the setting the location was left with rather than derived from the members it may not
-/// stand beside.
+/// both — and the location reports under `OnDemandCapacity` the capacity it may hold beyond
+/// the always-on capacity it requests, whichever of the two names the configuration it was
+/// left with carries that elastic capacity under.
 fn assert_capacities(state: &Value, expected: &BTreeMap<&str, i64>, location: &str, case: &str) {
     for member in CAPACITY_MEMBERS {
         let wanted = expected.get(member).copied().unwrap_or(0);
@@ -90,6 +90,14 @@ fn assert_capacities(state: &Value, expected: &BTreeMap<&str, i64>, location: &s
     let allocated = always_on.max(target_idle);
     for (member, wanted) in [
         ("AlwaysOnCapacity", requested),
+        (
+            "OnDemandCapacity",
+            crate::location_state_capacity_members::on_demand_of(
+                setting("AlwaysOnCapacity"),
+                setting("OnDemandCapacity"),
+                setting("MaximumCapacity"),
+            ),
+        ),
         ("RequestedCapacity", requested),
         ("AllocatedCapacity", allocated),
         ("IdleCapacity", allocated),

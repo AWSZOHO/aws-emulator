@@ -3,21 +3,23 @@
 //! Which capacity member of a reported `LocationState` carries which setting.
 //!
 //! THE RULE (`smithy_query(query="shape", shape="LocationState")` for the members,
-//! `shape="LocationConfiguration"` for the settings): `OnDemandCapacity`,
-//! `TargetIdleCapacity` and `MaximumCapacity` each report the stored setting of their own
-//! name, at the service's default of 0 for one the configuration did not carry ("Default is
-//! 0 when creating a stream group or adding a location",
-//! `LocationConfiguration::OnDemandCapacity`). `OnDemandCapacity` is echoed rather than
-//! derived from the other capacity members: that input member is the DEPRECATED spelling of
-//! the elastic capacity (`@deprecated` "in favor of explicit MaximumCapacity values") and
-//! "cannot be used with `MaximumCapacity` or `TargetIdleCapacity` in the same location
-//! configuration", so a location configured through those carries no on-demand setting at
-//! all and reports its default of 0. `AlwaysOnCapacity` is the one member reported from the
-//! capacity the location REQUESTED — "minimum streaming capacity which is allocated to you
-//! and is never released back to the service": the always-on setting its configuration
-//! names, or, where it names none, the bound it asks the service to hold for it instead
-//! ("the maximum capacity that the service can allocate for you"), which recorded behaviour
-//! confirms a location configured through `MaximumCapacity` alone reports there.
+//! `shape="LocationConfiguration"` for the settings): `TargetIdleCapacity` and
+//! `MaximumCapacity` each report the stored setting of their own name, at the service's
+//! default of 0 for one the configuration did not carry ("Default is 0 when creating a
+//! stream group or adding a location", `LocationConfiguration::OnDemandCapacity`), and the
+//! always-on/on-demand pair SPLITS the capacity the location may hold. `AlwaysOnCapacity`
+//! is the capacity the location REQUESTED — "minimum streaming capacity which is allocated
+//! to you and is never released back to the service": the always-on setting its
+//! configuration names, or, where it names none, the bound it asks the service to hold for
+//! it instead ("the maximum capacity that the service can allocate for you"), which recorded
+//! behaviour confirms a location configured through `MaximumCapacity` alone reports there.
+//! `OnDemandCapacity` is the REST of what the location may hold — "the streaming capacity
+//! that Amazon GameLift Streams can allocate in response to stream requests, and then
+//! de-allocate when the session has terminated" — whichever spelling of the elastic setting
+//! configured it: the bound that deprecates the member of this name, or that deprecated
+//! member itself, which "cannot be used with `MaximumCapacity` or `TargetIdleCapacity` in
+//! the same location configuration" and so never stands beside it. A location whose whole
+//! capacity is its always-on floor reports the documented default of 0 there.
 //!
 //! The rows span that class: each capacity setting alone, each of the pairs a configuration
 //! may carry, an always-on capacity below, equal to and above the bound beside it, the
@@ -80,13 +82,17 @@ fn rows() -> Vec<Row> {
             reported: BTreeMap::from([("AlwaysOnCapacity", 4)]),
         },
         Row {
-            case: "an always-on capacity under a maximum: neither member reports the other",
+            case: "an always-on capacity under a maximum: the rest of it is elastic",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 1,
                 "MaximumCapacity": 6,
             }),
-            reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 6)]),
+            reported: BTreeMap::from([
+                ("AlwaysOnCapacity", 1),
+                ("OnDemandCapacity", 5),
+                ("MaximumCapacity", 6),
+            ]),
         },
         Row {
             case: "an always-on capacity that reaches the maximum beside it",
@@ -204,6 +210,25 @@ fn location_state(group: &Value, case: &str) -> Value {
 /// `location_state_standing_capacity`.
 pub(crate) fn requested_of(always_on: Option<i64>, maximum: Option<i64>) -> i64 {
     always_on.or(maximum).unwrap_or(0).max(0)
+}
+
+/// The ON-DEMAND capacity a `LocationConfiguration` leaves the service to allocate "in
+/// response to stream requests, and then de-allocate when the session has terminated": the
+/// capacity the location may hold — its always-on floor plus the elastic capacity it names,
+/// and never less than the bound it names — beyond the always-on capacity it requests
+/// ([`requested_of`]).
+///
+/// `pub(crate)` beside [`requested_of`], so a suite that WALKS a location's settings reads
+/// the rule through this one helper instead of a second copy of it; a suite that PINS the
+/// rule writes the numbers out row by row instead.
+pub(crate) fn on_demand_of(
+    always_on: Option<i64>,
+    on_demand: Option<i64>,
+    maximum: Option<i64>,
+) -> i64 {
+    let may_hold = (always_on.unwrap_or(0).max(0) + on_demand.unwrap_or(0).max(0))
+        .max(maximum.unwrap_or(0).max(0));
+    (may_hold - requested_of(always_on, maximum)).max(0)
 }
 
 /// Assert every capacity member of `state` carries the number the row expects, which is 0

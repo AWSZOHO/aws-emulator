@@ -9,11 +9,12 @@
 //! none, the bound it asks the service to hold for it instead: the
 //! `MaximumCapacity`), reported as
 //! both its `RequestedCapacity` and the always-on capacity it holds; the
-//! on-demand, target-idle and maximum capacity SETTINGS as the numbers its configuration
+//! target-idle and maximum capacity SETTINGS as the numbers its configuration
 //! asked for, or the service's default of 0 for one no configuration named ("Default is 0
 //! when creating a stream group or adding a location",
-//! `LocationConfiguration::OnDemandCapacity`), the on-demand one echoed rather than
-//! derived from the members it may not be configured beside; what the
+//! `LocationConfiguration::OnDemandCapacity`); the ON-DEMAND capacity as the REST of what
+//! the location may hold, the part of its capacity that is not the always-on floor and is
+//! therefore "de-allocate[d] when the session has terminated"; what the
 //! service has PROVISIONED for it and how much of that is idle (the always-on
 //! capacity it holds at all times, plus enough beside the sessions streaming to leave
 //! the target-idle capacity free, and nothing for a bound that "is released back to
@@ -44,16 +45,17 @@ use super::stream_workflow::{as_label, call, emulator, ready_application, text, 
 /// The capacity SETTINGS a `LocationConfiguration` carries and a `LocationState`
 /// echoes back unchanged, from `smithy_query(query="shape",
 /// shape="LocationConfiguration")`: optional integers, each `@range(min: 0)`.
-/// `AlwaysOnCapacity` is NOT among them: a location reports as its always-on
-/// capacity the capacity it requests, which a configuration naming no always-on
-/// capacity of its own still asks for through the bound it does name.
-const CAPACITY_SETTINGS: [&str; 3] =
-    ["OnDemandCapacity", "TargetIdleCapacity", "MaximumCapacity"];
+/// `AlwaysOnCapacity` and `OnDemandCapacity` are NOT among them: a location reports as its
+/// always-on capacity the capacity it requests, which a configuration naming no always-on
+/// capacity of its own still asks for through the bound it does name, and as its on-demand
+/// capacity the rest of what it may hold.
+const CAPACITY_SETTINGS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// The capacities a `LocationState` DERIVES from those settings and the location's
 /// own state, from `smithy_query(query="shape", shape="LocationState")`.
-const DERIVED_CAPACITIES: [&str; 4] = [
+const DERIVED_CAPACITIES: [&str; 5] = [
     "AlwaysOnCapacity",
+    "OnDemandCapacity",
     "RequestedCapacity",
     "AllocatedCapacity",
     "IdleCapacity",
@@ -142,10 +144,10 @@ fn is_ipv4_cidr_block(value: &str) -> bool {
 }
 
 /// Assert the whole capacity projection of one location, against the configuration
-/// that asked for it and the capacity the row expects: the on-demand, target-idle and
+/// that asked for it and the capacity the row expects: the target-idle and
 /// maximum settings are echoed as the numbers they asked for (0 by default), the location
 /// reports `requested` as both its always-on capacity and the capacity it most
-/// recently requested, an `ACTIVE`
+/// recently requested and `elastic` as the rest of what it may hold, an `ACTIVE`
 /// location holds `provisioned` of it while one still being prepared holds nothing,
 /// `running` sessions are not idle, and the location reports the service VPC it runs
 /// in.
@@ -181,8 +183,8 @@ fn assert_projection(
     assert_eq!(
         state["OnDemandCapacity"].as_i64(),
         Some(elastic),
-        "case {case:?}: OnDemandCapacity is the on-demand setting the location stores \
-         ({elastic}), got {state}"
+        "case {case:?}: OnDemandCapacity is the capacity the location may hold beyond the \
+         always-on capacity it requested ({elastic}), got {state}"
     );
     for member in ["AlwaysOnCapacity", "RequestedCapacity"] {
         assert_eq!(
@@ -212,8 +214,8 @@ fn assert_projection(
     );
 }
 
-/// What one location is expected to report: the capacity it requests, the on-demand
-/// setting it stores, the capacity the service has
+/// What one location is expected to report: the capacity it requests, the capacity it may
+/// hold beyond that, the capacity the service has
 /// provisioned for it once it is `ACTIVE`, whether it is `ACTIVE`
 /// yet, and how many of its sessions are streaming.
 #[derive(Debug, Clone, Copy)]
@@ -226,7 +228,7 @@ struct Expectation {
 }
 
 /// One row of the capacity table: the case, the `LocationConfigurations` the group is
-/// created with, and for each of them the capacity it requests, the on-demand setting
+/// created with, and for each of them the capacity it requests, the on-demand capacity
 /// it reports and the capacity the service provisions for it once it is `ACTIVE`
 /// with nothing streaming — written
 /// out, so a row states the rule rather than recomputing it.
@@ -287,15 +289,15 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
         },
         CapacityCase {
             // An always-on minimum under a maximum: the always-on capacity is the
-            // one the location requested, whatever bound stands over it, and neither
-            // member is reported from the other.
+            // one the location requested, whatever bound stands over it, and the rest of
+            // that bound is the elastic capacity it reports as its on-demand one.
             case: "an always-on minimum under a maximum",
             configurations: vec![json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 1,
                 "MaximumCapacity": 4,
             })],
-            expected: vec![(1, 0, 1)],
+            expected: vec![(1, 3, 1)],
         },
         CapacityCase {
             case: "every setting at the published lower bound",

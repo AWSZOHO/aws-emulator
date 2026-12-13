@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The two sides of a location's reported capacity: the always-on capacity it asked the
-//! service to keep STANDING for it, and the on-demand SETTING it stores.
+//! service to keep STANDING for it, and the elastic capacity it may hold beyond that.
 //!
 //! THE RULE (`smithy_query(query="shape", shape="LocationState")` for the members,
 //! `shape="LocationConfiguration"` for the settings):
@@ -14,13 +14,15 @@
 //!   on-demand setting is not one of them: it asks for capacity the service "can allocate in
 //!   response to stream requests, and then de-allocate when the session has terminated", so
 //!   a location configured through it alone requests no always-on capacity.
-//! * `OnDemandCapacity` reports the stored setting of its own name, at its documented
-//!   default of 0 where the configuration named none ("Default is 0 when creating a stream
-//!   group or adding a location"). It is never derived from the location's other capacity
-//!   members: the input member is `@deprecated` "in favor of explicit MaximumCapacity
-//!   values" and "cannot be used with `MaximumCapacity` or `TargetIdleCapacity` in the same
-//!   location configuration", so a location configured through those carries no on-demand
-//!   setting at all.
+//! * `OnDemandCapacity` reports the REST of the capacity the location may hold — "the
+//!   streaming capacity that Amazon GameLift Streams can allocate in response to stream
+//!   requests, and then de-allocate when the session has terminated" — whichever spelling of
+//!   the elastic setting configured it: the bound "in favor of" which the member of this
+//!   name is `@deprecated` on the input, or that deprecated member itself, which "cannot be
+//!   used with `MaximumCapacity` or `TargetIdleCapacity` in the same location configuration"
+//!   and so never stands beside it. A location whose whole capacity is the always-on floor
+//!   it requested reports its documented default of 0 here ("Default is 0 when creating a
+//!   stream group or adding a location").
 //!
 //! The rows span that class along the dimension the sibling suites do not: they differ in
 //! WHAT is named beside a bound (nothing, an idle target, an always-on capacity below / at /
@@ -94,13 +96,17 @@ fn rows() -> Vec<Row> {
             reported: BTreeMap::from([("OnDemandCapacity", 5)]),
         },
         Row {
-            case: "an always-on capacity under a bound: neither member reports the other",
+            case: "an always-on capacity under a bound: the rest of the bound is elastic",
             configuration: json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 1,
                 "MaximumCapacity": 4,
             }),
-            reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 4)]),
+            reported: BTreeMap::from([
+                ("AlwaysOnCapacity", 1),
+                ("OnDemandCapacity", 3),
+                ("MaximumCapacity", 4),
+            ]),
         },
         Row {
             case: "an always-on capacity at the bound beside it",
@@ -127,7 +133,7 @@ fn rows() -> Vec<Row> {
                 "AlwaysOnCapacity": 0,
                 "MaximumCapacity": 4,
             }),
-            reported: BTreeMap::from([("MaximumCapacity", 4)]),
+            reported: BTreeMap::from([("OnDemandCapacity", 4), ("MaximumCapacity", 4)]),
         },
         Row {
             case: "the deprecated member beside an always-on capacity",

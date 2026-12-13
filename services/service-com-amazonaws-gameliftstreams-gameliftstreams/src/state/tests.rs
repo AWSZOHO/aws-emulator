@@ -41,14 +41,13 @@ fn group_holding(slot: &LocationSlot) -> StreamGroup {
     }
 }
 
-/// RULE: every capacity member of a reported `LocationState` carries the stored setting of
-/// its own name, at the service's default of 0 for one the configuration did not name —
-/// `OnDemandCapacity` included, since that input member is the deprecated spelling of the
-/// elastic capacity and "cannot be used with `MaximumCapacity` or `TargetIdleCapacity` in
-/// the same location configuration", so it is echoed and never derived from the members it
-/// may not stand beside. `AlwaysOnCapacity` is the one member reported from the capacity
-/// the location REQUESTED: its always-on setting, or, where it names none, the bound it
-/// asked the service to hold for it instead.
+/// RULE: `TargetIdleCapacity` and `MaximumCapacity` carry the stored setting of their own
+/// name, at the service's default of 0 for one the configuration did not name, and the
+/// always-on/on-demand pair SPLITS the capacity the location may hold: `AlwaysOnCapacity`
+/// is the capacity the location requested — its always-on setting, or, where it names none,
+/// the bound it asked the service to hold for it instead — and `OnDemandCapacity` is the
+/// rest of what it may hold, the capacity the service allocates per stream request and
+/// de-allocates afterwards, whichever spelling of the elastic setting configured it.
 ///
 /// The rows differ along what the rule generalises over: WHICH settings a configuration
 /// names (each setting alone, each pair one configuration may carry, every member at once,
@@ -137,7 +136,7 @@ fn every_capacity_member_reports_the_setting_of_its_own_name() {
             target_idle: None,
             maximum: Some(4),
             reported_always_on: 1,
-            reported_on_demand: 0,
+            reported_on_demand: 3,
         },
         Reported {
             case: "an always-on capacity at the bound beside it",
@@ -164,7 +163,7 @@ fn every_capacity_member_reports_the_setting_of_its_own_name() {
             target_idle: None,
             maximum: Some(4),
             reported_always_on: 0,
-            reported_on_demand: 0,
+            reported_on_demand: 4,
         },
         Reported {
             case: "the deprecated on-demand setting over an always-on capacity",

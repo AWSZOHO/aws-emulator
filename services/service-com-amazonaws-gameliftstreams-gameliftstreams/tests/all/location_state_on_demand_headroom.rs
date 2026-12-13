@@ -4,15 +4,17 @@
 //!
 //! THE RULE: `LocationState::OnDemandCapacity` is "the streaming capacity that Amazon
 //! GameLift Streams can allocate in response to stream requests, and then de-allocate when
-//! the session has terminated" (`smithy_query(query="shape", shape="LocationState")`), and
-//! the location reports the SETTING of that name it stores — the deprecated spelling of the
-//! elastic capacity, which "cannot be used with `MaximumCapacity` or `TargetIdleCapacity` in
-//! the same location configuration" — at its documented default of 0 where its configuration
-//! named none. So moving the maximum bound or the always-on capacity moves the member of
-//! that name and leaves `OnDemandCapacity` where it was, and only a call naming
-//! `OnDemandCapacity` moves it. `AlwaysOnCapacity` reports the always-on capacity the
-//! location requested: its own setting, or the bound it asks the service to hold for it
-//! where it names none.
+//! the session has terminated" (`smithy_query(query="shape", shape="LocationState")`), so it
+//! is the part of the capacity a location may hold that is NOT its always-on floor, which
+//! "is allocated to you and is never released back to the service": the always-on/on-demand
+//! pair splits the location's capacity. `AlwaysOnCapacity` reports the always-on capacity the
+//! location requested — its own setting, or the bound it asks the service to hold for it
+//! where it names none — and `OnDemandCapacity` the rest, whichever spelling of the elastic
+//! setting configured it (the bound, or the deprecated member of that name, which "cannot be
+//! used with `MaximumCapacity` or `TargetIdleCapacity` in the same location configuration").
+//! So raising the bound over the floor raises the on-demand capacity, raising the floor to
+//! the bound takes it back to its documented default of 0, and moving the deprecated member
+//! moves it directly.
 //!
 //! `location_state_capacity_members` pins the rule over the configurations a CREATE may
 //! carry. This suite adds the dimension no suite spans: the settings moving after the
@@ -140,7 +142,7 @@ async fn the_capacity_members_follow_the_maximum_and_the_always_on_setting() {
             case: "the maximum raised over the floor",
             sent: json!({"MaximumCapacity": 6}),
             always_on: 2,
-            on_demand: 0,
+            on_demand: 4,
             maximum: 6,
         },
         Move {
@@ -154,7 +156,7 @@ async fn the_capacity_members_follow_the_maximum_and_the_always_on_setting() {
             case: "the floor dropped to the published lower bound",
             sent: json!({"AlwaysOnCapacity": 0}),
             always_on: 0,
-            on_demand: 0,
+            on_demand: 6,
             maximum: 6,
         },
         Move {
