@@ -258,7 +258,7 @@ async fn a_defining_command_establishes_the_results_columns() {
         (
             "a lookup joining one column onto every record, keyed on a generated field",
             format!(
-                "filter @message like /{MARKER}/ | lookup {JOINED} @logStream AS stream \
+                "filter @message like /{MARKER}/ | lookup {JOINED} stream AS @logStream \
                  OUTPUT team | sort @timestamp asc"
             ),
             // The key the join read is not a column of the result: only the column the lookup
@@ -272,7 +272,7 @@ async fn a_defining_command_establishes_the_results_columns() {
         (
             "a lookup whose key joins no row of the table",
             format!(
-                "filter @message like /{MARKER}/ | lookup {UNJOINED} @logStream AS stream \
+                "filter @message like /{MARKER}/ | lookup {UNJOINED} stream AS @logStream \
                  OUTPUT team | sort @timestamp asc"
             ),
             // The column is the pipeline's own, so the default ones are gone — and no record

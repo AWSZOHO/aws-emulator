@@ -224,8 +224,9 @@ const LIMIT: &str = "limit";
 
 /// The command that enriches each record of the pipeline from a lookup table — the reference
 /// data `CreateLookupTable` uploads — by joining the table's rows on a key of the record:
-/// `lookup <lookupTableName> <keyField>[ AS <tableKeyField>] [OUTPUT <tableField>[ AS
-/// <newField>], …]`.
+/// `lookup <lookupTableName> <tableField>[ AS <recordField>][, …] [OUTPUT <tableField>[ AS
+/// <newField>], …]`, where each name the command writes is a column of the TABLE and the name
+/// after its `AS` is the field of the log event it stands for.
 const LOOKUP: &str = "lookup";
 
 /// The keyword that opens the list of lookup-table columns a `lookup` command joins onto each
@@ -1311,10 +1312,11 @@ fn defined_fields(command: &str, arguments: &str) -> Vec<String> {
         }
     }
     // A `lookup` command's two halves name different things. Before `OUTPUT` an `as` clause
-    // renames the record's key to a COLUMN OF THE TABLE, which defines no field of the
-    // pipeline; inside the `OUTPUT` list an `as` clause does name a new ephemeral field. The
-    // columns the `OUTPUT` list itself names are the table's own, joined onto each record, so
-    // a pipeline that already names one of them is not defining it twice.
+    // gives the TABLE's matched column the name of the record field it is matched against,
+    // which defines no field of the pipeline; inside the `OUTPUT` list an `as` clause does name
+    // a new ephemeral field. The columns the `OUTPUT` list itself names are the table's own,
+    // joined onto each record, so a pipeline that already names one of them is not defining it
+    // twice.
     if command == LOOKUP {
         if let Some(output) = output_clause(arguments) {
             defined.extend(item_alias_names(&output));

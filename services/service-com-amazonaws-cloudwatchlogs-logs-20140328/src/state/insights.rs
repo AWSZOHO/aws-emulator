@@ -558,6 +558,14 @@ pub fn prepare(store: &State, query: &QueryRecord) -> Prepared {
                     .insert(name, table.table_body.clone());
             }
         }
+        // A `diff` stage compares the query's window with "the previous time range of the same
+        // length", so that second window's records are read here, under the same bounds and
+        // charged to the same budget as the query's own — the comparison itself then needs
+        // nothing but what this carries.
+        if pipeline::compares_periods(stages) {
+            scan.previous_records =
+                self::scan(store, &groups, &preceding_window(query), &budget).records;
+        }
     }
 
     Prepared {
@@ -566,6 +574,24 @@ pub fn prepare(store: &State, query: &QueryRecord) -> Prepared {
         query: query.clone(),
         budget,
     }
+}
+
+/// The query whose window is the one IMMEDIATELY BEFORE `query`'s, of the same length: what
+/// `diff` compares the queried range with ("the events in the previous time range of the same
+/// length").
+///
+/// Both ends of a query's range are read ("The range is inclusive, so the specified end time is
+/// included in the query"), so the range covers `end - start + 1` whole seconds and the window
+/// before it closes on the second before this one opens.
+fn preceding_window(query: &QueryRecord) -> QueryRecord {
+    let span = query
+        .end_time_secs
+        .saturating_sub(query.start_time_secs)
+        .saturating_add(1);
+    let mut preceding = query.clone();
+    preceding.end_time_secs = query.start_time_secs.saturating_sub(1);
+    preceding.start_time_secs = preceding.end_time_secs.saturating_sub(span).saturating_add(1);
+    preceding
 }
 
 /// Run a prepared query, answering its rows and the counts over the run.
@@ -618,6 +644,10 @@ pub struct Scan {
     /// The CSV body of each lookup table the pipeline's `lookup` stages name, for the tables
     /// this account holds.
     pub lookup_tables: BTreeMap<String, String>,
+    /// The records of the window IMMEDIATELY BEFORE the query's own, of the same length, for a
+    /// pipeline that COMPARES the two periods (`diff`) — empty for every other query, which
+    /// reads one window and nothing before it.
+    pub previous_records: Vec<Record>,
 }
 
 /// One event the scan may read, under the order the records of a run are read in: the NEWEST

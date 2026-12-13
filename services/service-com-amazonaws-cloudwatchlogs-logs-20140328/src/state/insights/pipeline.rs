@@ -103,6 +103,12 @@ pub(super) fn lookup_table_names(stages: &[CompiledStage]) -> Vec<String> {
         .collect()
 }
 
+/// Whether a pipeline COMPARES its window with the one before it, which is what a `diff` stage
+/// does — so the run reads that second window too ([`Scan::previous_records`]).
+pub(super) fn compares_periods(stages: &[CompiledStage]) -> bool {
+    stages.iter().any(|stage| stage.command == DIFF)
+}
+
 /// The stage words PPL's pipelines are written with, each lowercased as [`split_stages`]
 /// reads them.
 ///
@@ -172,6 +178,7 @@ pub(super) async fn run(
         bytes,
         groups,
         lookup_tables,
+        previous_records,
     } = scan;
     let mut rows = Rows {
         matched: records.len(),
@@ -181,12 +188,28 @@ pub(super) async fn run(
     // The row bound the START named, which is authoritative over any the query string carries
     // ([`super::requested_row_limit`]).
     let requested = super::requested_row_limit(query);
-    for stage in stages {
+    for (index, stage) in stages.iter().enumerate() {
         ::tokio::task::yield_now().await;
         // A stage this service cannot run, and a run that has spent its budget, each leave
         // the query with no results. What the run READ is still reported, because the events
         // were read before the stage was reached.
-        let outcome = apply(&lookup_tables, &mut rows, stage, dialect, requested, budget)
+        let applied = if stage.command == DIFF {
+            // `diff` is the one stage whose input is TWO periods: the stages before it are what
+            // produced the rows in hand, so they are what the preceding window's records are
+            // put through as well ([`diff`]).
+            diff(
+                &lookup_tables,
+                &mut rows,
+                &previous_records,
+                &stages[..index],
+                dialect,
+                requested,
+                budget,
+            )
+        } else {
+            apply(&lookup_tables, &mut rows, stage, dialect, requested, budget)
+        };
+        let outcome = applied
             .err()
             .map(|failure| failure.reason)
             .or_else(|| budget.reason());
@@ -404,11 +427,8 @@ fn apply(
         // data … by running a CloudWatch Logs Insights query with the unmask query command"
         // (`PutDataProtectionPolicy`). A record nothing was masked in is left as it is.
         "unmask" => unmask(rows, budget),
-        // "diff — Compares the log events in the time range with the events in the previous
-        // time range of the same length": the comparison is over a SECOND range this run
-        // does not read, so this service cannot run the stage — and a query carrying it is
-        // reported as the execution that produced nothing rather than answered with the rows
-        // of the one range it did read.
+        // `diff` is applied by the caller, which is the one place holding the records of BOTH
+        // periods it compares ([`run`]), so a `diff` reaching here is one no run put there.
         other => Err(ExecutionFailure::new(format!(
             "the query command {other} has no execution in this service"
         ))),
@@ -1117,6 +1137,145 @@ const FIELD_RATIO: &str = "@ratio";
 /// The placeholder a pattern writes where its records carry different text.
 const PATTERN_PLACEHOLDER: &str = "<*>";
 
+/// The command that compares the queried window with the one before it.
+const DIFF: &str = "diff";
+
+/// How many records of the group carried that shape in the PRECEDING period.
+const FIELD_PREVIOUS_SAMPLE_COUNT: &str = "@previousSampleCount";
+
+/// How the group's count CHANGED between the two periods: the queried window's count less the
+/// preceding one's, so a shape seen more often than before carries a positive number and one
+/// seen less often a negative one.
+const FIELD_SAMPLE_COUNT_DIFF: &str = "@sampleCountDiff";
+
+/// `diff`: compare what the stages before it produced over the queried window with what the
+/// same stages produce over the window IMMEDIATELY BEFORE it.
+///
+/// "diff — Compares the log events in the time range with the events in the previous time
+/// range of the same length", and it compares the CLUSTERS a `pattern` stage found: each row
+/// in hand keeps the count it carries for the queried window and gains the preceding window's
+/// count for the same shape and the difference between the two, and a shape the preceding
+/// window held and this one does not is reported as a row of its own, with no count for the
+/// queried window. A pipeline whose stages produced no such clusters has nothing to compare
+/// between the periods, so the query produces nothing rather than rows a comparison did not
+/// make.
+///
+/// `earlier` are the stages that produced the rows in hand, applied here to the preceding
+/// window's records so that BOTH periods are read the same way; the records themselves were
+/// read by the scan, under the same bounds as the query's own ([`Scan::previous_records`]).
+fn diff(
+    lookup_tables: &BTreeMap<String, String>,
+    rows: &mut Rows,
+    previous_records: &[Record],
+    earlier: &[CompiledStage],
+    dialect: Dialect,
+    requested: Option<usize>,
+    budget: &Budget,
+) -> Result<(), ExecutionFailure> {
+    if !rows
+        .columns
+        .as_ref()
+        .is_some_and(|columns| columns.iter().any(|column| column == FIELD_PATTERN))
+    {
+        return Err(ExecutionFailure::new(
+            "a diff command compares the patterns of the two periods, which the stages before \
+             it have to produce",
+        ));
+    }
+
+    // The preceding period, read through the very stages that produced the rows in hand.
+    let mut before = Rows {
+        matched: previous_records.len(),
+        records: previous_records.to_vec(),
+        ..Rows::default()
+    };
+    for stage in earlier {
+        apply(lookup_tables, &mut before, stage, dialect, requested, budget)?;
+    }
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for record in &before.records {
+        if !budget.tick() {
+            break;
+        }
+        let Some(pattern) = record.get(FIELD_PATTERN).map(ToString::to_string) else {
+            continue;
+        };
+        let count = record
+            .get(FIELD_SAMPLE_COUNT)
+            .and_then(|count| count.parse::<usize>().ok())
+            .unwrap_or_default();
+        *counts.entry(pattern).or_default() += count;
+    }
+
+    // Each row of the queried window, with the preceding window's count for the same shape and
+    // the change between them.
+    for record in &mut rows.records {
+        if !budget.tick() {
+            break;
+        }
+        let pattern = record.get(FIELD_PATTERN).map(ToString::to_string);
+        let before = pattern
+            .as_deref()
+            .and_then(|pattern| counts.remove(pattern))
+            .unwrap_or_default();
+        let now = record
+            .get(FIELD_SAMPLE_COUNT)
+            .and_then(|count| count.parse::<usize>().ok())
+            .unwrap_or_default();
+        store(
+            record,
+            FIELD_PREVIOUS_SAMPLE_COUNT,
+            before.to_string(),
+            budget,
+        );
+        store(
+            record,
+            FIELD_SAMPLE_COUNT_DIFF,
+            change(now, before),
+            budget,
+        );
+    }
+    // A shape the preceding period held and this one does not is part of the comparison too:
+    // it is reported with the count it had then and the change that losing it is.
+    for (pattern, before) in counts {
+        if !budget.tick() {
+            break;
+        }
+        let mut record = Record::default();
+        store(&mut record, FIELD_PATTERN, pattern, budget);
+        store(&mut record, FIELD_SAMPLE_COUNT, NO_SAMPLES.to_string(), budget);
+        store(&mut record, FIELD_RATIO, NO_SAMPLES.to_string(), budget);
+        store(
+            &mut record,
+            FIELD_PREVIOUS_SAMPLE_COUNT,
+            before.to_string(),
+            budget,
+        );
+        store(&mut record, FIELD_SAMPLE_COUNT_DIFF, change(0, before), budget);
+        rows.records.push(record);
+    }
+    declare_fields(
+        rows,
+        [FIELD_PREVIOUS_SAMPLE_COUNT, FIELD_SAMPLE_COUNT_DIFF]
+            .iter()
+            .map(|column| (*column).to_string()),
+    );
+    Ok(())
+}
+
+/// What a row of a comparison carries where the period held no sample of the shape at all.
+const NO_SAMPLES: usize = 0;
+
+/// How a count CHANGED between the two periods, written the way a result field carries a
+/// number: `now - before`, with the sign a decrease has.
+fn change(now: usize, before: usize) -> String {
+    if now >= before {
+        (now - before).to_string()
+    } else {
+        format!("-{}", before - now)
+    }
+}
+
 /// The shape of one message: the text it shares with the messages of its cluster, with every
 /// token that VARIES — a number, or a token carrying one — replaced by a placeholder.
 fn message_pattern(text: &str) -> String {
@@ -1412,6 +1571,10 @@ fn unmask(rows: &mut Rows, budget: &Budget) -> Result<(), ExecutionFailure> {
 
 /// `dedup`: keep the FIRST record carrying each distinct combination of the named fields,
 /// which is what deduplicating by them means over records already in order.
+///
+/// A record that does not CARRY one of the named fields has no value to be a duplicate of, so
+/// it is kept however many such records the selection holds: deduplicating by a field removes
+/// the repeats of its values and never the records the field says nothing about.
 fn dedup(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), ExecutionFailure> {
     let fields: Vec<String> = split_items(arguments)
         .iter()
@@ -1428,21 +1591,30 @@ fn dedup(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
         if !budget.tick() {
             return false;
         }
-        let key: Vec<String> = fields
+        let key: Option<Vec<String>> = fields
             .iter()
-            .map(|field| record.get(field).unwrap_or_default().to_string())
+            .map(|field| record.get(field).map(ToString::to_string))
             .collect();
-        seen.insert(key)
+        // No key at all — one of the named fields is absent — is a record the command does not
+        // judge: it is kept, and it joins no value's first occurrence either.
+        match key {
+            Some(key) => seen.insert(key),
+            None => true,
+        }
     });
     Ok(())
 }
 
 /// `lookup`: join the rows of one of this account's lookup tables onto each record.
 ///
-/// `lookup <table> <keyField>[ AS <tableKeyField>] [OUTPUT <tableField>[ AS <newField>], …]`:
-/// the record's key field is matched against the table's key column, and the table's columns
-/// — the ones the `OUTPUT` list names, or every column when it names none — are set on the
-/// record. A record whose key matches no row of the table is left as it is.
+/// `lookup <table> <tableField>[ AS <recordField>][, …] [OUTPUT <tableField>[ AS <newField>], …]`:
+/// a name the command writes is a COLUMN OF THE TABLE and the name after its `AS` is the field
+/// of the log event it stands for — in the match clause as in the `OUTPUT` list — so
+/// `lookup t code as errcode` matches the table's `code` column against each record's
+/// `errcode` field. The table's columns the `OUTPUT` list names, or every column other than
+/// the matched ones when it names none, are then SET on the record, overwriting a field of
+/// that name the record already carries. A record whose key matches no row of the table, and
+/// one that does not carry a field the match clause names, is left as it is.
 ///
 /// The table's content comes from the scan, which read it while the store was locked
 /// ([`Scan::lookup_tables`]), so the join itself reaches no state.
@@ -1453,37 +1625,63 @@ fn lookup(
     budget: &Budget,
 ) -> Result<(), ExecutionFailure> {
     let (before_output, output) = split_on_keyword(arguments, OUTPUT);
-    let mut tokens = before_output.split_whitespace();
-    let table_name = tokens
-        .next()
-        .map(|name| super::trim_identifier(name).to_string())
-        .ok_or_else(|| ExecutionFailure::new("a lookup command names a lookup table"))?;
-    let record_key = tokens
-        .next()
-        .map(|field| super::trim_identifier(field).to_string())
-        .ok_or_else(|| ExecutionFailure::new("a lookup command names the field to join on"))?;
-    // `keyField AS tableKeyField`: the record's field is matched against THAT column of the
-    // table, and against the column of the same name when no `as` clause renames it.
-    let table_key = tokens
-        .next()
-        .filter(|word| word.eq_ignore_ascii_case(AS))
-        .and_then(|_| tokens.next())
-        .map_or_else(|| record_key.clone(), |field| {
-            super::trim_identifier(field).to_string()
-        });
+    let before_output = before_output.trim();
+    // The table's name is the command's first word; everything up to `OUTPUT` after it is the
+    // match clause, a list of the table's columns each with the record field it is matched
+    // against.
+    let (table_token, match_clause) = before_output
+        .split_once(char::is_whitespace)
+        .unwrap_or((before_output, ""));
+    let table_name = super::trim_identifier(table_token).to_string();
+    if table_name.is_empty() {
+        return Err(ExecutionFailure::new(
+            "a lookup command names a lookup table",
+        ));
+    }
+    // `tableField AS recordField`: the table's column is matched against THAT field of the
+    // record, and against the field of the same name when no `as` clause renames it.
+    let mut matched: Vec<(String, String)> = Vec::new();
+    for item in split_items(match_clause) {
+        let (column, alias) = split_alias(&item);
+        let column = super::trim_identifier(&column).to_string();
+        if column.is_empty() {
+            continue;
+        }
+        let field = alias
+            .map(|alias| super::trim_identifier(&alias).to_string())
+            .filter(|field| !field.is_empty())
+            .unwrap_or_else(|| column.clone());
+        matched.push((column, field));
+    }
+    if matched.is_empty() {
+        return Err(ExecutionFailure::new(
+            "a lookup command names the field to join on",
+        ));
+    }
+    // Every matched column is read for every record, so the clause's length is a factor of the
+    // work and the caller writes it — the ceiling the joined list is held to as well.
+    if matched.len() > MAX_LOOKUP_OUTPUTS {
+        return Err(ExecutionFailure::new(format!(
+            "a lookup command matches on at most {MAX_LOOKUP_OUTPUTS} columns"
+        )));
+    }
 
     let table_body = lookup_tables.get(&table_name).ok_or_else(|| {
         ExecutionFailure::new(format!("this account holds no lookup table {table_name}"))
     })?;
     let (columns, table_rows) = read_table(table_body);
-    let Some(key_column) = columns.iter().position(|column| *column == table_key) else {
-        return Err(ExecutionFailure::new(format!(
-            "the lookup table {table_name} has no column {table_key}"
-        )));
-    };
+    let mut key_columns: Vec<(usize, &String)> = Vec::new();
+    for (column, field) in &matched {
+        let Some(position) = columns.iter().position(|candidate| candidate == column) else {
+            return Err(ExecutionFailure::new(format!(
+                "the lookup table {table_name} has no column {column}"
+            )));
+        };
+        key_columns.push((position, field));
+    }
 
     // The columns joined onto each record: the `OUTPUT` list's, each under the name its own
-    // `as` clause gives it, or every column of the table other than the key.
+    // `as` clause gives it, or every column of the table other than the matched ones.
     let mut joined: Vec<(String, String)> = Vec::new();
     match output {
         Some(output) => {
@@ -1497,7 +1695,11 @@ fn lookup(
             joined.extend(
                 columns
                     .iter()
-                    .filter(|column| **column != table_key)
+                    .filter(|column| {
+                        !matched
+                            .iter()
+                            .any(|(key_column, _)| key_column == *column)
+                    })
                     .map(|column| (column.clone(), column.clone())),
             );
         }
@@ -1510,7 +1712,7 @@ fn lookup(
         )));
     }
 
-    // The table is indexed ONCE per stage — the rows by the value of the key column, the
+    // The table is indexed ONCE per stage — the rows by the values of the matched columns, the
     // joined columns by their position — so joining one record is a lookup in that index
     // rather than a scan of the table, and what one record costs is what the budget charges
     // for it below. Indexing is work of its own, bounded by the rows one stage reads
@@ -1518,12 +1720,16 @@ fn lookup(
     if !budget.charge(u64::try_from(table_rows.len()).unwrap_or(u64::MAX)) {
         return Ok(());
     }
-    let mut by_key: BTreeMap<&str, &Vec<String>> = BTreeMap::new();
-    for row in &table_rows {
-        if let Some(value) = row.get(key_column) {
+    let mut by_key: BTreeMap<String, usize> = BTreeMap::new();
+    for (position, row) in table_rows.iter().enumerate() {
+        let key: Option<Vec<&str>> = key_columns
+            .iter()
+            .map(|(position, _)| row.get(*position).map(String::as_str))
+            .collect();
+        if let Some(key) = key {
             // The FIRST row carrying a key is the row that key joins, as a scan of the table
             // in order would find.
-            by_key.entry(value.as_str()).or_insert(row);
+            by_key.entry(joined_key(&key)).or_insert(position);
         }
     }
     // A joined column the table does not have resolves to no position, so it joins no value —
@@ -1545,10 +1751,19 @@ fn lookup(
         if !budget.charge(per_record) {
             break;
         }
-        let Some(key) = record.get(&record_key).map(ToString::to_string) else {
+        // A record that does not carry one of the fields the match clause names has no key to
+        // join on, so nothing is joined onto it.
+        let key: Option<Vec<&str>> = key_columns
+            .iter()
+            .map(|(_, field)| record.get(field))
+            .collect();
+        let Some(key) = key else {
             continue;
         };
-        let Some(row) = by_key.get(key.as_str()) else {
+        let Some(row) = by_key
+            .get(&joined_key(&key))
+            .and_then(|position| table_rows.get(*position))
+        else {
             continue;
         };
         for (index, name) in &resolved {
@@ -1567,6 +1782,22 @@ fn lookup(
 /// them is read and stored for every record, so the list's length is a factor of the work and
 /// the caller writes it ([`MAX_AGGREGATES`], [`MAX_SORT_KEYS`]).
 const MAX_LOOKUP_OUTPUTS: usize = 64;
+
+/// The values `parts` written as ONE key, so a join on several columns is a lookup under a
+/// single key rather than under a list of them.
+///
+/// Each part is written with its own length in front of it, so no value's text can be read as
+/// the end of one part and the start of the next: two different lists of values cannot write
+/// the same key, whatever characters they hold.
+fn joined_key(parts: &[&str]) -> String {
+    let mut key = String::new();
+    for part in parts {
+        key.push_str(&part.len().to_string());
+        key.push(':');
+        key.push_str(part);
+    }
+    key
+}
 
 /// The keyword that opens the column list a `lookup` command joins.
 const OUTPUT: &str = "output";

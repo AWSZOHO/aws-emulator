@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! End-to-end tests for the `diff` command: comparing the queried window with the window before
+//! it.
+//!
+//! RULE: `diff` "compares the log events in the time range with the events in the previous time
+//! range of the same length" — so a pipeline that clustered its events with `pattern` reports,
+//! for every cluster, the count the queried window gives it, the count the SAME clustering gives
+//! the window immediately before it (of the same length), and the change between the two; a
+//! cluster only the preceding window held is reported with no count for the queried one. A
+//! pipeline whose stages produced no such clusters has nothing for the comparison to compare, so
+//! the query is the execution that produced nothing.
+//!
+//! Every case drives the service the way a client does — `POST /` with
+//! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a response a
+//! handler does not compute from the shared store cannot pass.
+//!
+//! The rows span what the rule generalises over rather than one query string: whether a cluster
+//! grew, shrank, is new in the queried window or is gone from it, whether the preceding window
+//! holds any events at all, and whether the pipeline clustered its events before comparing them.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::harness::{batch, now_ms, Logs};
+
+/// The operations under test.
+const START: &str = "StartQuery";
+const RESULTS: &str = "GetQueryResults";
+
+/// The columns a compared clustering reports: the shape, how many events of the queried window
+/// carry it, how many of the window before it did, and the change.
+const PATTERN: &str = "@pattern";
+const SAMPLE_COUNT: &str = "@sampleCount";
+const PREVIOUS_SAMPLE_COUNT: &str = "@previousSampleCount";
+const SAMPLE_COUNT_DIFF: &str = "@sampleCountDiff";
+
+/// How long a case waits, in all, for a started query to reach a terminal status: a deadline
+/// generous enough for a loaded host, reached by POLLING the query rather than by sleeping for a
+/// span the test guessed.
+const COMPLETION_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits before asking again.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// How many whole seconds the queried window covers, which is the length of the window `diff`
+/// compares it with as well.
+const WINDOW_SECONDS: i64 = 120;
+
+/// The messages the two windows hold. A message carrying no digit clusters under its own text,
+/// so each of these is one shape.
+const GROWN: &str = "GET orders ok";
+const NEW_IN_WINDOW: &str = "PUT carts ok";
+const GONE_FROM_WINDOW: &str = "DELETE items ok";
+
+/// Stand up `group` with the events of the queried window and of the window before it, and
+/// answer the queried window, in the epoch SECONDS `StartQuery` documents for its range.
+///
+/// `current` and `previous` are the messages of the two windows; the events of each are stamped
+/// a second apart inside the window they belong to. The queried window CLOSES after the instant
+/// the group was created — a query of a window that ends before its log groups existed is
+/// refused — and the window before it is the [`WINDOW_SECONDS`] of the clock before that.
+async fn seeded(
+    logs: &Logs,
+    group: &str,
+    current: &[&str],
+    previous: &[&str],
+) -> (i64, i64) {
+    logs.ok("CreateLogGroup", &json!({"logGroupName": group}))
+        .await;
+    logs.ok(
+        "CreateLogStream",
+        &json!({"logGroupName": group, "logStreamName": "events"}),
+    )
+    .await;
+    // Whole seconds, because a query's window is stated in whole SECONDS.
+    let now_secs = now_ms() / 1_000;
+    let opens_secs = now_secs - WINDOW_SECONDS / 2 + 1;
+    let mut stamped: Vec<(i64, &str)> = Vec::new();
+    for (index, message) in previous.iter().enumerate() {
+        // Inside the window before the queried one, which closes the second before it opens.
+        stamped.push((
+            (opens_secs - WINDOW_SECONDS + 10 + index as i64) * 1_000,
+            message,
+        ));
+    }
+    for (index, message) in current.iter().enumerate() {
+        stamped.push(((opens_secs + 10 + index as i64) * 1_000, message));
+    }
+    logs.ok(
+        "PutLogEvents",
+        &json!({
+            "logGroupName": group,
+            "logStreamName": "events",
+            "logEvents": batch(&stamped),
+        }),
+    )
+    .await;
+    (opens_secs, opens_secs + WINDOW_SECONDS - 1)
+}
+
+/// Start `query_string` over `group` and `window` and answer what `GetQueryResults` reports once
+/// the query has reached a terminal status.
+async fn finished(
+    logs: &Logs,
+    case: &str,
+    group: &str,
+    window: (i64, i64),
+    query_string: &str,
+) -> Value {
+    let answer = logs
+        .ok(
+            START,
+            &json!({
+                "queryLanguage": "CWLI",
+                "logGroupName": group,
+                "startTime": window.0,
+                "endTime": window.1,
+                "queryString": query_string,
+            }),
+        )
+        .await;
+    let id = answer["queryId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a start answers a queryId, got {answer}"))
+        .to_string();
+    let deadline = std::time::Instant::now() + COMPLETION_DEADLINE;
+    loop {
+        let results = logs.ok(RESULTS, &json!({"queryId": id})).await;
+        let status = results["status"].as_str().unwrap_or_default().to_string();
+        if status == "Complete" || status == "Failed" || status == "Cancelled" {
+            return results;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the query to finish, it reports {status:?} with {results}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The counts a compared clustering reports, keyed by the shape each row carries.
+fn compared(case: &str, answer: &Value) -> BTreeMap<String, (String, String, String)> {
+    answer["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: results is a list, got {answer}"))
+        .iter()
+        .map(|row| {
+            let fields: BTreeMap<String, String> = row
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: a row is a list of fields, got {row}"))
+                .iter()
+                .map(|field| {
+                    let read = |member: &str| {
+                        field[member]
+                            .as_str()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "case {case:?}: a result field's {member} is a string, got \
+                                     {field}"
+                                )
+                            })
+                            .to_string()
+                    };
+                    (read("field"), read("value"))
+                })
+                .collect();
+            let read = |column: &str| fields.get(column).cloned().unwrap_or_default();
+            (
+                read(PATTERN),
+                (
+                    read(SAMPLE_COUNT),
+                    read(PREVIOUS_SAMPLE_COUNT),
+                    read(SAMPLE_COUNT_DIFF),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// RULE: `pattern … | diff` reports every cluster of the queried window beside the count the
+/// window before it gave the same cluster, and the change between them.
+#[tokio::test]
+async fn a_compared_clustering_states_both_periods_and_the_change() {
+    let logs = Logs::new();
+    let group = "/insights/diff/compared";
+    // The queried window: three events of one shape and one of a shape new to it. The window
+    // before it: one event of the first shape and two of a shape this one does not hold.
+    let window = seeded(
+        &logs,
+        group,
+        &[GROWN, GROWN, GROWN, NEW_IN_WINDOW],
+        &[GROWN, GONE_FROM_WINDOW, GONE_FROM_WINDOW],
+    )
+    .await;
+    let case = "a shape that grew, one new to the window and one gone from it";
+    let answered = finished(
+        &logs,
+        case,
+        group,
+        window,
+        "pattern @message | diff | sort @pattern asc",
+    )
+    .await;
+    assert_eq!(
+        answered["status"].as_str(),
+        Some("Complete"),
+        "case {case:?}: the comparison completes, got {answered}"
+    );
+    let reported = compared(case, &answered);
+    let wanted: BTreeMap<String, (String, String, String)> = [
+        // (the shape, (this window's count, the previous window's, the change))
+        (GROWN, ("3", "1", "2")),
+        (NEW_IN_WINDOW, ("1", "0", "1")),
+        (GONE_FROM_WINDOW, ("0", "2", "-2")),
+    ]
+    .into_iter()
+    .map(|(pattern, (now, before, change))| {
+        (
+            pattern.to_string(),
+            (now.to_string(), before.to_string(), change.to_string()),
+        )
+    })
+    .collect();
+    assert_eq!(
+        reported, wanted,
+        "case {case:?}: expected the compared counts {wanted:?}, got {reported:?}"
+    );
+}
+
+/// RULE: the comparison is against the window IMMEDIATELY BEFORE the queried one — so a
+/// preceding window holding no events leaves every cluster with no earlier count, and the change
+/// is the whole of this window's count.
+#[tokio::test]
+async fn a_preceding_window_with_no_events_compares_against_nothing() {
+    let logs = Logs::new();
+    let group = "/insights/diff/empty-before";
+    let window = seeded(&logs, group, &[GROWN, GROWN], &[]).await;
+    let case = "a preceding window holding no events";
+    let answered = finished(
+        &logs,
+        case,
+        group,
+        window,
+        "pattern @message | diff | sort @pattern asc",
+    )
+    .await;
+    assert_eq!(
+        answered["status"].as_str(),
+        Some("Complete"),
+        "case {case:?}: the comparison completes, got {answered}"
+    );
+    let reported = compared(case, &answered);
+    let wanted: BTreeMap<String, (String, String, String)> = [(
+        GROWN.to_string(),
+        ("2".to_string(), "0".to_string(), "2".to_string()),
+    )]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        reported, wanted,
+        "case {case:?}: expected the compared counts {wanted:?}, got {reported:?}"
+    );
+}
+
+/// RULE: `diff` compares CLUSTERS, so a pipeline whose stages produced none has nothing for it
+/// to compare and the query produces nothing.
+#[tokio::test]
+async fn a_diff_with_no_clustering_before_it_produces_nothing() {
+    let logs = Logs::new();
+    let group = "/insights/diff/unclustered";
+    let window = seeded(&logs, group, &[GROWN], &[GROWN]).await;
+    let case = "a diff the stages before it produced no clusters for";
+    let answered = finished(&logs, case, group, window, "fields @message | diff").await;
+    assert_eq!(
+        answered["status"].as_str(),
+        Some("Failed"),
+        "case {case:?}: expected the query to produce nothing, got {answered}"
+    );
+    assert_eq!(
+        answered["results"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: a failed query answers no rows, got {answered}"
+    );
+}
+
+/// RULE: a pattern a cluster of the queried window does not share is still part of the
+/// comparison: a shape only the preceding window held is reported with the count it had then
+/// and the change that losing it is.
+#[tokio::test]
+async fn a_shape_only_the_preceding_window_held_is_reported_with_its_loss() {
+    let logs = Logs::new();
+    let group = "/insights/diff/lost-shape";
+    let window = seeded(&logs, group, &[NEW_IN_WINDOW], &[GONE_FROM_WINDOW]).await;
+    let case = "a shape the queried window does not hold at all";
+    let answered = finished(
+        &logs,
+        case,
+        group,
+        window,
+        "pattern @message | diff | sort @pattern asc",
+    )
+    .await;
+    assert_eq!(
+        answered["status"].as_str(),
+        Some("Complete"),
+        "case {case:?}: the comparison completes, got {answered}"
+    );
+    let reported = compared(case, &answered);
+    let wanted: BTreeMap<String, (String, String, String)> = [
+        (NEW_IN_WINDOW, ("1", "0", "1")),
+        (GONE_FROM_WINDOW, ("0", "1", "-1")),
+    ]
+    .into_iter()
+    .map(|(pattern, (now, before, change))| {
+        (
+            pattern.to_string(),
+            (now.to_string(), before.to_string(), change.to_string()),
+        )
+    })
+    .collect();
+    assert_eq!(
+        reported, wanted,
+        "case {case:?}: expected the compared counts {wanted:?}, got {reported:?}"
+    );
+}

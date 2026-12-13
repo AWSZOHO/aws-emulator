@@ -1543,10 +1543,26 @@ impl QueryRecord {
     ///
     /// The FIRST snapshot stands: a query RUNS once, so what it produced is fixed at that run
     /// and a later execution of the same stored query replaces nothing.
+    ///
+    /// A run that produced NOTHING is the query's own status: a query string this service cannot
+    /// execute reaches [`QUERY_STATUS_FAILED`] ("the query stopped due to an error" —
+    /// `QueryStatus`), so every surface that reports this query's status reports the one its run
+    /// reached, not the completion it was armed for — the status a caller polls
+    /// (`GetQueryResults`) and the status a listing selects on (`DescribeQueries$status`) are the
+    /// same one.
     pub fn record_snapshot(&mut self, execution: insights::Execution) {
-        if self.snapshot.is_none() {
-            self.snapshot = Some(execution);
+        if self.snapshot.is_some() {
+            return;
         }
+        if execution.failed.is_some() {
+            self.status = QUERY_STATUS_FAILED.to_string();
+            self.running_due_ms = None;
+            self.complete_due_ms = None;
+            // The run ended where the execution it belongs to did: the instant the clock
+            // completed the query, already recorded when that transition was materialised.
+            self.ended_time_ms = self.ended_time_ms.or(Some(self.create_time_ms));
+        }
+        self.snapshot = Some(execution);
     }
 
     /// Whether this query is still one of the statuses a concurrent-query quota counts: a

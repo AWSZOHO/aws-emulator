@@ -891,10 +891,11 @@ async fn a_query_string_the_service_cannot_run_reports_the_failed_status() {
             "stats by level".to_string(),
         ),
         (
-            // The language defines `diff` — so `StartQuery` accepts it — but it compares the
-            // window with the PREVIOUS window of the same length, which this run does not
-            // read: the query produces nothing rather than the rows of the one window.
-            "a command the query language defines and this service does not run",
+            // `diff` compares the queried window with the previous one of the same length over
+            // the CLUSTERS a `pattern` command found, so a pipeline that produced none of those
+            // has nothing for it to compare: the query produces nothing rather than the rows of
+            // the one window.
+            "a diff command the stages before it produced no patterns for",
             "CWLI",
             "fields @message | diff".to_string(),
         ),
@@ -904,9 +905,11 @@ async fn a_query_string_the_service_cannot_run_reports_the_failed_status() {
             format!("{source} | where"),
         ),
         (
-            "a SQL statement calling a function this service does not run",
+            // The dialect's own functions are computed over each row; a name it defines no
+            // function for computes nothing, so the statement calling one cannot run.
+            "a SQL statement calling a function the dialect does not define",
             "SQL",
-            format!("SELECT lower(`level`) AS l FROM `{GROUP}`"),
+            format!("SELECT to_tsvector(`level`) AS l FROM `{GROUP}`"),
         ),
         (
             "a SQL statement whose condition carries a subquery",

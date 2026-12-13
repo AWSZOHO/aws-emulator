@@ -39,6 +39,8 @@ use super::{
 };
 use crate::state::QueryRecord;
 
+mod functions;
+
 /// Plan a SQL query: parse the statement, which is what decides whether it can run at all.
 pub(super) fn plan(query_string: &str) -> Result<super::Plan, ExecutionFailure> {
     let statements = Parser::parse_sql(&GenericDialect {}, query_string)
@@ -172,6 +174,17 @@ fn check_expression(expression: &Expr, depth: usize) -> Result<(), ExecutionFail
         | Expr::ILike {
             expr, pattern, ..
         } => children.extend([expr.as_ref(), pattern.as_ref()]),
+        // `string REGEXP pattern` / `string RLIKE pattern`: the right operand is a regular
+        // expression, so a literal that is none cannot be matched with and the statement
+        // carrying it does not run.
+        Expr::RLike {
+            expr, pattern, ..
+        } => {
+            if let Some(failure) = functions::pattern_expression_failure(pattern) {
+                return Err(failure);
+            }
+            children.extend([expr.as_ref(), pattern.as_ref()]);
+        }
         Expr::BinaryOp { left, op, right } => {
             if !matches!(
                 op,
@@ -189,24 +202,96 @@ fn check_expression(expression: &Expr, depth: usize) -> Result<(), ExecutionFail
                     | BinaryOperator::Divide
                     | BinaryOperator::Modulo
                     | BinaryOperator::StringConcat
+                    | BinaryOperator::PGRegexMatch
+                    | BinaryOperator::PGRegexIMatch
+                    | BinaryOperator::PGRegexNotMatch
+                    | BinaryOperator::PGRegexNotIMatch
             ) {
                 return Err(ExecutionFailure::new(format!(
                     "the operator {op} has no execution in this service"
                 )));
             }
+            // The right operand of a match operator is a regular expression, judged where the
+            // statement is planned the way a `regexp_…` call's pattern is.
+            if matches!(
+                op,
+                BinaryOperator::PGRegexMatch
+                    | BinaryOperator::PGRegexIMatch
+                    | BinaryOperator::PGRegexNotMatch
+                    | BinaryOperator::PGRegexNotIMatch
+            ) {
+                if let Some(failure) = functions::pattern_expression_failure(right) {
+                    return Err(failure);
+                }
+            }
             children.extend([left.as_ref(), right.as_ref()]);
         }
-        // A call is an aggregate, which `read_aggregate` reads and the grouping computes;
-        // anything else — a scalar function, a window, a subquery, a cast — is not a form
-        // this evaluation reads.
+        // Three of the dialect's own functions are written with a syntax of their own, so the
+        // parse reads each as a node rather than as a call: they are the same functions, read
+        // here and computed by [`functions`] below.
+        Expr::Substring {
+            expr,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            children.push(expr);
+            children.extend(substring_from.iter().map(Box::as_ref));
+            children.extend(substring_for.iter().map(Box::as_ref));
+        }
+        Expr::Trim {
+            expr,
+            trim_what,
+            trim_characters,
+            ..
+        } => {
+            // `TRIM(… FROM …)` names the characters to remove as one string; the list form
+            // names them as an array, which is not a form this evaluation reads.
+            if trim_characters.is_some() {
+                return Err(ExecutionFailure::new(format!(
+                    "the expression {expression} has no execution in this service"
+                )));
+            }
+            children.push(expr);
+            children.extend(trim_what.iter().map(Box::as_ref));
+        }
+        Expr::Position { expr, r#in } => children.extend([expr.as_ref(), r#in.as_ref()]),
+        Expr::Ceil { expr, field } | Expr::Floor { expr, field } => {
+            // `CEIL(<expr> TO <unit>)` rounds an instant to a unit of time, and the scale form
+            // rounds to a number of places: neither is the one-operand function this dialect
+            // defines, so neither is read here.
+            if !matches!(
+                field,
+                ::sqlparser::ast::CeilFloorKind::DateTimeField(
+                    ::sqlparser::ast::DateTimeField::NoDateTime
+                )
+            ) {
+                return Err(ExecutionFailure::new(format!(
+                    "the expression {expression} has no execution in this service"
+                )));
+            }
+            children.push(expr);
+        }
+        // A call is either an aggregate, which `read_aggregate` reads and the grouping
+        // computes, or a scalar function of the dialect, which [`functions`] evaluates over
+        // one row; anything else — a window, a subquery, a cast — is not a form this
+        // evaluation reads.
         Expr::Function(_) => {
-            let (_, over) = read_aggregate(expression)?.ok_or_else(|| {
-                ExecutionFailure::new(format!(
+            if let Some((_, over)) = read_aggregate(expression)? {
+                if let Some(inner) = over {
+                    check_expression(&inner, depth)?;
+                }
+            } else if let Some(call) = functions::read_call(expression)? {
+                if let Some(failure) = functions::literal_pattern_failure(&call) {
+                    return Err(failure);
+                }
+                for argument in &call.args {
+                    check_expression(argument, depth)?;
+                }
+            } else {
+                return Err(ExecutionFailure::new(format!(
                     "the function {expression} has no execution in this service"
-                ))
-            })?;
-            if let Some(inner) = over {
-                check_expression(&inner, depth)?;
+                )));
             }
         }
         other => {
@@ -663,12 +748,23 @@ const RECORDS_BETWEEN_YIELDS: usize = 512;
 struct Evaluation<'a> {
     /// What the run may still spend.
     budget: &'a Budget,
-    /// Each `LIKE` pattern this statement carries, keyed by its text and whether it is
-    /// matched without regard to case, as the expression it compiled to (`None` for a pattern
-    /// that is not a pattern at all). Behind a lock a panicking run cannot poison for the
-    /// next one, because a run yields as it goes and may resume on another thread.
+    /// Each pattern this statement matches against, keyed by the text it was COMPILED FROM —
+    /// marked [`MATCHED_AS_LIKE`] or [`MATCHED_AS_EXPRESSION`] for how that text was read —
+    /// and by whether it is matched without regard to case, as the expression it compiled to
+    /// (`None` for a pattern that is not a pattern at all). Behind a lock a panicking run
+    /// cannot poison for the next one, because a run yields as it goes and may resume on
+    /// another thread.
     patterns: std::sync::Mutex<BTreeMap<(String, bool), Option<::regex::Regex>>>,
 }
+
+/// What marks a cached pattern as one read as a SQL `LIKE` pattern, whose two wildcards stand
+/// for what a regular expression writes differently.
+const MATCHED_AS_LIKE: char = '%';
+
+/// What marks a cached pattern as one read as a REGULAR EXPRESSION — the pattern of a
+/// `regexp_…` call or of a match operator. One text read the two ways compiles to two
+/// different expressions, so how it was read is part of the key each is kept under.
+const MATCHED_AS_EXPRESSION: char = '~';
 
 impl Evaluation<'_> {
     /// Whether `subject` matches the SQL `LIKE` pattern `pattern`, compiling that pattern
@@ -683,7 +779,7 @@ impl Evaluation<'_> {
     /// ([`Budget::store`]) like every other value a run holds on to. Past either bound a
     /// pattern is compiled for the one match it is needed for and dropped.
     fn like_matches(&self, subject: &str, pattern: &str, insensitive: bool) -> bool {
-        let key = (pattern.to_string(), insensitive);
+        let key = (format!("{MATCHED_AS_LIKE}{pattern}"), insensitive);
         let mut patterns = self
             .patterns
             .lock()
@@ -701,6 +797,30 @@ impl Evaluation<'_> {
             patterns.insert(key, compiled);
         }
         matched
+    }
+
+    /// The compiled form of the REGULAR EXPRESSION `pattern`, compiled once however many rows
+    /// are matched against it, and `None` for text that is no regular expression.
+    ///
+    /// Kept in the same cache as a `LIKE` pattern's expression and bounded exactly as it is: at
+    /// most [`MAX_CACHED_PATTERNS`] expressions, each compiled under
+    /// [`MAX_COMPILED_PATTERN_BYTES`], with the pattern text an entry keeps charged to the run
+    /// — so a statement matching against a FIELD, whose patterns are the caller's data, cannot
+    /// grow the cache with them.
+    fn pattern(&self, pattern: &str) -> Option<::regex::Regex> {
+        let key = (format!("{MATCHED_AS_EXPRESSION}{pattern}"), false);
+        let mut patterns = self
+            .patterns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(compiled) = patterns.get(&key) {
+            return compiled.clone();
+        }
+        let compiled = functions::compile_pattern(pattern);
+        if patterns.len() < MAX_CACHED_PATTERNS && self.budget.store(pattern.len()) {
+            patterns.insert(key, compiled.clone());
+        }
+        compiled
     }
 }
 
@@ -1398,6 +1518,90 @@ fn evaluate(
             Value::Bool(evaluation.like_matches(&subject, &pattern, insensitive) != *negated)
         }
         Expr::BinaryOp { left, op, right } => binary(evaluation, op, left, right, record, depth),
+        // `string REGEXP pattern`: the subject matches the regular expression the right operand
+        // is, and a pattern that is no regular expression matches nothing.
+        Expr::RLike {
+            negated,
+            expr,
+            pattern,
+            ..
+        } => {
+            let subject = evaluate(evaluation, expr, record, depth).rendered();
+            let pattern = evaluate(evaluation, pattern, record, depth).rendered();
+            let matched = evaluation
+                .pattern(&pattern)
+                .is_some_and(|compiled| compiled.is_match(&subject));
+            Value::Bool(matched != *negated)
+        }
+        // A SCALAR function is computed over this row, from the values its arguments evaluate
+        // to ([`functions`]); an AGGREGATE call is computed over a whole group rather than
+        // over one row, so it has no value here, and neither has anything else.
+        Expr::Function(_) => match functions::read_call(expression) {
+            Ok(Some(call)) => {
+                let values: Vec<Value> = call
+                    .args
+                    .iter()
+                    .map(|argument| evaluate(evaluation, argument, record, depth))
+                    .collect();
+                functions::call(&call.name, &values, evaluation)
+            }
+            _ => Value::Null,
+        },
+        // The functions the parse reads as a node of their own, computed by the very entries
+        // of the catalogue their call syntax names.
+        Expr::Substring {
+            expr,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            let mut values = vec![evaluate(evaluation, expr, record, depth)];
+            // `SUBSTRING(<text> FROM <start>)` with no start given begins at the first
+            // character, which is the position SQL counts from.
+            values.push(match substring_from {
+                Some(from) => evaluate(evaluation, from, record, depth),
+                None => Value::Number(1.0),
+            });
+            if let Some(count) = substring_for {
+                values.push(evaluate(evaluation, count, record, depth));
+            }
+            functions::call(functions::SUBSTRING, &values, evaluation)
+        }
+        Expr::Trim {
+            expr,
+            trim_where,
+            trim_what,
+            ..
+        } => {
+            let mut values = vec![evaluate(evaluation, expr, record, depth)];
+            if let Some(what) = trim_what {
+                values.push(evaluate(evaluation, what, record, depth));
+            }
+            let name = match trim_where {
+                Some(::sqlparser::ast::TrimWhereField::Leading) => functions::LEFT_TRIM,
+                Some(::sqlparser::ast::TrimWhereField::Trailing) => functions::RIGHT_TRIM,
+                _ => functions::TRIM,
+            };
+            functions::call(name, &values, evaluation)
+        }
+        Expr::Position { expr, r#in } => {
+            // "position(<looked_for> IN <text>)" answers where the first operand occurs in the
+            // second, which is the order the two-argument spelling takes them in the other way
+            // round.
+            let values = vec![
+                evaluate(evaluation, r#in, record, depth),
+                evaluate(evaluation, expr, record, depth),
+            ];
+            functions::call(functions::STRING_POSITION, &values, evaluation)
+        }
+        Expr::Ceil { expr, .. } => {
+            let values = vec![evaluate(evaluation, expr, record, depth)];
+            functions::call(functions::CEILING, &values, evaluation)
+        }
+        Expr::Floor { expr, .. } => {
+            let values = vec![evaluate(evaluation, expr, record, depth)];
+            functions::call(functions::FLOOR, &values, evaluation)
+        }
         // An aggregate call is computed over a whole group rather than over one row, so it
         // has no value here; anything else is not an expression this evaluation reads.
         _ => Value::Null,
@@ -1493,6 +1697,35 @@ fn binary(
                 return Value::Null;
             }
             Value::Text(format!("{left}{right}"))
+        }
+        // The POSIX match operators: the left operand matches the regular expression the right
+        // one is, `*` asking it without regard to case and `!` negating the answer. A pattern
+        // that is no regular expression matches nothing.
+        BinaryOperator::PGRegexMatch
+        | BinaryOperator::PGRegexIMatch
+        | BinaryOperator::PGRegexNotMatch
+        | BinaryOperator::PGRegexNotIMatch => {
+            let subject = evaluate(evaluation, left, record, depth).rendered();
+            let pattern = evaluate(evaluation, right, record, depth).rendered();
+            let insensitive = matches!(
+                op,
+                BinaryOperator::PGRegexIMatch | BinaryOperator::PGRegexNotIMatch
+            );
+            // Asking without regard to case is the same question of a pattern the expression
+            // itself opens with the flag for, which is how one cache serves both.
+            let asked = if insensitive {
+                format!("(?i){pattern}")
+            } else {
+                pattern
+            };
+            let matched = evaluation
+                .pattern(&asked)
+                .is_some_and(|compiled| compiled.is_match(&subject));
+            let negated = matches!(
+                op,
+                BinaryOperator::PGRegexNotMatch | BinaryOperator::PGRegexNotIMatch
+            );
+            Value::Bool(matched != negated)
         }
         // An operator a query of log events does not use decides nothing.
         _ => Value::Null,
