@@ -1894,13 +1894,17 @@ pub fn policy_config_quantity_mismatch(
     )
 }
 
-/// Why a continuous deployment policy configuration is unusable, as the sentence the
-/// modelled `InvalidArgument` carries — or `None` when every member is within what the
-/// model and the documentation allow.
+/// The sentence the modelled `InvalidArgument` carries for a continuous deployment policy
+/// configuration that is unusable — or `None` when every member is within what the model and
+/// the documentation allow.
 ///
-/// Each sentence is BUILT FROM THE REQUEST: it names the member and the constraint it
-/// broke, which is the one thing the caller cannot work out for itself. The constraints
-/// are the documented ones:
+/// The WHOLE message, so a caller of this walk serves what it answers rather than wrapping
+/// it: a member whose value passes a bound the API PUBLISHES for that member is refused with
+/// the sentence that names the parameter and the bound it passed
+/// ([`parameter_bound_refusal`]), and every other condition — a configuration whose shape
+/// the request got wrong — is stated in the frame this service states a constraint it
+/// publishes no sentence for in ([`invalid_argument_message`]), naming the member and the
+/// constraint it broke. The constraints are the documented ones:
 ///
 /// * `TrafficConfig$Type` "The type of traffic configuration" selects WHICH of the two
 ///   traffic configurations applies, so the one it names has to be there — and the value
@@ -1910,11 +1914,14 @@ pub fn policy_config_quantity_mismatch(
 /// * `ContinuousDeploymentSingleWeightConfig$Weight` is "expressed as a decimal number
 ///   between 0 and 0.15";
 /// * `SessionStickinessConfig$IdleTTL` and `$MaximumTTL` each have "Allowed values …
-///   300–3600 seconds", and `IdleTTL` "must be less than or equal to `MaximumTTL`";
+///   300–3600 seconds", and `IdleTTL` "must be less than or equal to `MaximumTTL`" — a
+///   relation between two members rather than a bound published for one of them, so it is
+///   the frame that states it;
 /// * `StagingDistributionDnsNames` carries at most
 ///   [`MAX_STAGING_DISTRIBUTION_DNS_NAMES`] domain names — the one caller-chosen LENGTH
 ///   in this configuration, bounded on the way IN like every other count this service
-///   stores ([`MAX_CACHE_BEHAVIORS`], [`MAX_INVALIDATION_PATHS`]).
+///   stores ([`MAX_CACHE_BEHAVIORS`], [`MAX_INVALIDATION_PATHS`]); this emulator's own
+///   bound rather than a published one, so the frame states it too.
 pub fn policy_config_invalid_argument(
     config: &ContinuousDeploymentPolicyConfig,
 ) -> Option<String> {
@@ -1928,10 +1935,10 @@ pub fn policy_config_invalid_argument(
     let names = &config.staging_distribution_dns_names;
     let stated = i64::from(names.quantity).max(i64::try_from(items_len(&names.items)).unwrap_or(0));
     if stated > i64::try_from(MAX_STAGING_DISTRIBUTION_DNS_NAMES).unwrap_or(i64::MAX) {
-        return Some(format!(
+        return Some(invalid_argument_message(format!(
             "StagingDistributionDnsNames names {stated} staging distribution domain names; at \
              most {MAX_STAGING_DISTRIBUTION_DNS_NAMES} are allowed."
-        ));
+        )));
     }
     // `None` from this function means "nothing to refuse", so each absent OPTIONAL member
     // below ends the walk rather than failing it: a configuration that names no traffic
@@ -1941,64 +1948,71 @@ pub fn policy_config_invalid_argument(
     let kind = traffic.r#type.as_str();
     if kind == TRAFFIC_TYPE_SINGLE_WEIGHT {
         let Some(weight_config) = traffic.single_weight_config.as_ref() else {
-            return Some(format!(
+            return Some(invalid_argument_message(format!(
                 "TrafficConfig.Type {TRAFFIC_TYPE_SINGLE_WEIGHT} requires \
                  TrafficConfig.SingleWeightConfig."
-            ));
+            )));
         };
-        let weight = weight_config.weight;
-        if !(MIN_TRAFFIC_WEIGHT..=MAX_TRAFFIC_WEIGHT).contains(&weight) {
-            return Some(format!(
-                "TrafficConfig.SingleWeightConfig.Weight ({weight}) must be a decimal number \
-                 between {MIN_TRAFFIC_WEIGHT} and {MAX_TRAFFIC_WEIGHT}."
-            ));
+        // "a decimal number between 0 and 0.15": a published bound of this one member, so a
+        // value past either end of it is refused with the sentence that names the parameter
+        // and the end it passed.
+        if let Some(refusal) = parameter_bound_refusal(
+            TRAFFIC_WEIGHT_PARAMETER,
+            weight_config.weight,
+            MIN_TRAFFIC_WEIGHT,
+            MAX_TRAFFIC_WEIGHT,
+        ) {
+            return Some(refusal);
         }
         // No session stickiness named: nothing left to refuse (see above).
         let stickiness = weight_config.session_stickiness_config.as_ref()?;
-        for (member, ttl) in [
-            ("IdleTTL", stickiness.idle_ttl),
-            ("MaximumTTL", stickiness.maximum_ttl),
+        // "Allowed values are 300–3600 seconds": a published bound of each of these two
+        // members, weighed as the weight's own is.
+        for (parameter, ttl) in [
+            (IDLE_TTL_PARAMETER, stickiness.idle_ttl),
+            (MAXIMUM_TTL_PARAMETER, stickiness.maximum_ttl),
         ] {
-            if !(MIN_SESSION_STICKINESS_TTL..=MAX_SESSION_STICKINESS_TTL).contains(&ttl) {
-                return Some(format!(
-                    "TrafficConfig.SingleWeightConfig.SessionStickinessConfig.{member} ({ttl}) \
-                     must be between {MIN_SESSION_STICKINESS_TTL} and \
-                     {MAX_SESSION_STICKINESS_TTL} seconds."
-                ));
+            if let Some(refusal) = parameter_bound_refusal(
+                parameter,
+                ttl,
+                MIN_SESSION_STICKINESS_TTL,
+                MAX_SESSION_STICKINESS_TTL,
+            ) {
+                return Some(refusal);
             }
         }
         if stickiness.idle_ttl > stickiness.maximum_ttl {
-            return Some(format!(
+            return Some(invalid_argument_message(format!(
                 "TrafficConfig.SingleWeightConfig.SessionStickinessConfig.IdleTTL ({}) must be \
                  less than or equal to MaximumTTL ({}).",
                 stickiness.idle_ttl, stickiness.maximum_ttl
-            ));
+            )));
         }
         return None;
     }
     if kind == TRAFFIC_TYPE_SINGLE_HEADER {
         let Some(header_config) = traffic.single_header_config.as_ref() else {
-            return Some(format!(
+            return Some(invalid_argument_message(format!(
                 "TrafficConfig.Type {TRAFFIC_TYPE_SINGLE_HEADER} requires \
                  TrafficConfig.SingleHeaderConfig."
-            ));
+            )));
         };
         if !header_config.header.starts_with(SINGLE_HEADER_PREFIX) {
-            return Some(format!(
+            return Some(invalid_argument_message(format!(
                 "TrafficConfig.SingleHeaderConfig.Header ({}) must contain the prefix \
                  {SINGLE_HEADER_PREFIX}.",
                 header_config.header
-            ));
+            )));
         }
         return None;
     }
     // A value outside `ContinuousDeploymentPolicyType` is already refused at the request
     // boundary by the model's own enum constraint, so this is the fallback for a `Type`
     // that reached here some other way — never a second spelling of that refusal.
-    Some(format!(
+    Some(invalid_argument_message(format!(
         "TrafficConfig.Type ({kind}) must be one of {}.",
         crate::ops::types::CONTINUOUS_DEPLOYMENT_POLICY_TYPE_VALUES.join(", ")
-    ))
+    )))
 }
 
 /// Whether a continuous deployment policy configuration names a staging distribution

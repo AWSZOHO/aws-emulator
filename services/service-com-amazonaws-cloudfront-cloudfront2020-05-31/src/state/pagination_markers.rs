@@ -173,6 +173,11 @@ pub const CONTINUOUS_DEPLOYMENT_POLICY_MARKER_RESOURCE: &str = "continuous deplo
 /// rather than over the form the value has to take.
 pub const KEY_GROUP_MARKER_RESOURCE: &str = "key group";
 
+/// The resource a REAL-TIME LOG CONFIGURATION listing pages, as its marker refusal names it:
+/// the kind named as that surface's own sentences name it, which is shorter than the shape's
+/// name for the resource.
+pub const REALTIME_LOG_MARKER_RESOURCE: &str = "real-time log";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,7 +233,7 @@ mod tests {
     /// listing that states it.
     #[test]
     fn an_invalid_resource_marker_sentence_names_the_resource_and_nothing_else() {
-        let rows: [(&str, &str, &str); 4] = [
+        let rows: [(&str, &str, &str); 5] = [
             (
                 "a cache policy listing",
                 CACHE_POLICY_MARKER_RESOURCE,
@@ -248,6 +253,11 @@ mod tests {
                 "a continuous deployment policy listing",
                 CONTINUOUS_DEPLOYMENT_POLICY_MARKER_RESOURCE,
                 "The request contains an invalid continuous deployment policy marker.",
+            ),
+            (
+                "a real-time log configuration listing",
+                REALTIME_LOG_MARKER_RESOURCE,
+                "The request contains an invalid real-time log marker.",
             ),
         ];
         for (case, resource, expected) in rows {

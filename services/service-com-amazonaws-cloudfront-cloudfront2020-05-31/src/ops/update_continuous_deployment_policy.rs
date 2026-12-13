@@ -20,8 +20,11 @@
 //! * an `If-Match` that is absent or is not a version token at all —
 //!   `InvalidIfMatchVersion` (HTTP 400), "The If-Match version is missing or not valid";
 //!   one that carries a token that is not this policy's current one — `PreconditionFailed`
-//!   (HTTP 412), so an update only lands on the configuration its caller actually read
-//!   ([`crate::state::check_if_match`]);
+//!   (HTTP 412), worded as the API family this policy belongs to words a failed
+//!   precondition — the same sentence
+//!   [`crate::ops::delete_continuous_deployment_policy`] answers the condition with
+//!   ([`crate::state::precondition_failed_for_this_operation`]) — so an update only lands on
+//!   the configuration its caller actually read ([`crate::state::check_if_match`]);
 //! * a list wrapper whose `Quantity` disagrees with the length of its `Items` —
 //!   `InconsistentQuantities` (HTTP 400), the same rule every CloudFront list wrapper
 //!   obeys and the one the create path walks
@@ -262,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             IfMatch::Stale => {
                 return Err(
                     UpdateContinuousDeploymentPolicyErrorModeled::PreconditionFailed(
-                        crate::state::precondition_failed(),
+                        crate::state::precondition_failed_for_this_operation(),
                     )
                     .into(),
                 );
@@ -318,13 +321,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A member outside what the documentation allows for it is "An argument is
-        // invalid", named member by member — the same walk the create path makes, so an
-        // update cannot store a configuration a create would have refused.
-        if let Some(reason) = crate::state::policy_config_invalid_argument(&config) {
+        // A member outside what the documentation allows for it is refused exactly as the
+        // create path refuses it, with the sentence that walk answers whole: a member past a
+        // bound the API publishes for it names the parameter and the bound it passed, and a
+        // configuration whose SHAPE the request got wrong is stated in the argument-invalid
+        // frame, member by member — so an update cannot store a configuration a create would
+        // have refused, nor word the same refusal differently.
+        if let Some(message) = crate::state::policy_config_invalid_argument(&config) {
             return Err(
                 UpdateContinuousDeploymentPolicyErrorModeled::InvalidArgument(InvalidArgument {
-                    message: Some(format!("An argument is invalid: {reason}")),
+                    message: Some(message),
                 })
                 .into(),
             );

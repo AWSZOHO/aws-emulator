@@ -16,7 +16,12 @@
 //!   answers every value outside a published constraint — `ListKeyValueStores`' marker is a
 //!   pagination token, whose pattern the API publishes;
 //! * where the model offers neither, the refusal stays the modelled `InvalidArgument` (400)
-//!   stating the constraint on the parameter, which is all such a listing can say.
+//!   stating the constraint on the parameter, which is all such a listing can say;
+//! * and where recorded behaviour states the marker as the pagination ARGUMENT it is — the
+//!   real-time log listing — a value naming no live member is the unusable argument (400)
+//!   in the sentence that states the request's marker is invalid, while the not-found error
+//!   that listing's model binds stays what a request ABOUT one of its resources is refused
+//!   with.
 //!
 //! The rows differ along what each branch generalises over: the RESOURCE the listing pages
 //! (four policy families, a key value store, a distribution, a public key), the FORM the
@@ -35,6 +40,16 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{call, emulator, Answer, API_VERSION};
 use crate::key_value_store_lifecycle::{create_key_value_store, Create};
+use crate::realtime_log_config_lifecycle::{config_table, create_accepted, delete_config,
+    get_config};
+use crate::realtime_log_config_list::encode_query;
+
+/// The sentence the real-time log listing refuses a `Marker` naming no live configuration
+/// with, and the sentence a READ of a configuration that is not there is refused with — two
+/// classes, written out as LITERALS so a wrong constant cannot make the rows below pass.
+const INVALID_REALTIME_LOG_MARKER: &str = "The request contains an invalid real-time log marker.";
+const NO_SUCH_REALTIME_LOG_CONFIG: &str =
+    "The specified real-time log configuration does not exist.";
 
 /// Every form a `Marker` can take that resolves to no resource of the listing's kind: a word
 /// that is no identifier at all, another resource kind's identifier, an identifier of the
@@ -323,4 +338,97 @@ async fn a_listing_with_no_other_error_states_the_constraint_on_the_parameter() 
             );
         }
     }
+}
+
+/// The fourth branch, which the REAL-TIME LOG listing states: a `Marker` is a pagination
+/// ARGUMENT of the listing rather than a resource the listing is about, so a value naming no
+/// LIVE member of the collection is refused as an unusable argument (`InvalidArgument`, 400)
+/// in the sentence that states the request's marker is invalid — and the not-found error that
+/// listing's model also binds stays what a request ABOUT one configuration is refused with,
+/// which is the distinction a paginator branches on.
+///
+/// The rows differ along how the value fails to name a live member: a name nothing was ever
+/// created under, a stored name in another case, a stored name with a suffix, a non-ASCII
+/// name, and a name that WAS a resume point until the configuration behind it was deleted.
+#[tokio::test]
+async fn a_real_time_log_marker_naming_no_live_configuration_is_an_invalid_argument() {
+    let router = emulator();
+
+    // Two configurations, so a live marker has something to resume before and a deleted one
+    // was a real resume point of this listing.
+    let mut table = config_table();
+    table.truncate(2);
+    for row in &table {
+        create_accepted(&router, row).await;
+    }
+    let kept = table.first().expect("the table holds rows").name.clone();
+    let dropped = table.last().expect("the table holds rows").name.clone();
+
+    // The control: a marker naming a LIVE configuration is a resume point, so the refusals
+    // below are about the value naming nothing and not about the parameter being carried.
+    let served = resume(&router, "realtime-log-config", &encode_query(&kept)).await;
+    assert_eq!(
+        served.status, 200,
+        "case a marker naming a live configuration: expected HTTP 200, got {} with {}",
+        served.status, served.raw
+    );
+
+    let removed = delete_config(&router, Some(dropped.as_str()), None).await;
+    assert_eq!(
+        removed.status, 204,
+        "case the delete that makes a marker stale: expected HTTP 204, got {} with {}",
+        removed.status, removed.raw
+    );
+
+    for (form, marker) in [
+        ("a name nothing holds", "no-such-configuration".to_string()),
+        ("a stored name in another case", kept.to_uppercase()),
+        ("a stored name with a suffix", format!("{kept}-extra")),
+        ("a non-ASCII name nothing holds", "журнал-absent".to_string()),
+        ("the name of a deleted configuration", dropped.clone()),
+    ] {
+        let answer = resume(&router, "realtime-log-config", &encode_query(&marker)).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {form} ({marker:?}): expected HTTP 400, got {} with {}",
+            answer.status, answer.raw
+        );
+        assert_eq!(
+            answer.error_code(),
+            "InvalidArgument",
+            "case {form} ({marker:?}): expected InvalidArgument, got {:?} in {}",
+            answer.error_code(),
+            answer.raw
+        );
+        let message = answer.root().find_text("Message").unwrap_or_default();
+        assert_eq!(
+            message, INVALID_REALTIME_LOG_MARKER,
+            "case {form} ({marker:?}): expected the invalid-marker sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(&marker),
+            "case {form}: the refusal must not report the submitted marker back, got {message:?}"
+        );
+    }
+
+    // A request ABOUT the deleted configuration is the other class: the resource is missing,
+    // so it keeps the not-found error and its own sentence.
+    let read = get_config(&router, Some(dropped.as_str()), None).await;
+    assert_eq!(
+        read.status, 404,
+        "case a read of the deleted configuration: expected HTTP 404, got {} with {}",
+        read.status, read.raw
+    );
+    assert_eq!(
+        read.error_code(),
+        "NoSuchRealtimeLogConfig",
+        "case a read of the deleted configuration: expected NoSuchRealtimeLogConfig, got {}",
+        read.raw
+    );
+    let message = read.root().find_text("Message").unwrap_or_default();
+    assert_eq!(
+        message, NO_SUCH_REALTIME_LOG_CONFIG,
+        "case a read of the deleted configuration: expected the not-found sentence, got \
+         {message:?}"
+    );
 }

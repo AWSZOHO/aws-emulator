@@ -12,6 +12,11 @@
 //!
 //! A reporting operation: it reads the stored records and writes nothing.
 //!
+//! `Marker` is an ARGUMENT of this listing rather than a resource it is about, so a value
+//! that names no live configuration is refused `InvalidArgument` (HTTP 400) — the
+//! `NoSuchRealtimeLogConfig` its model also binds is what a request ABOUT one configuration
+//! is refused with.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -182,22 +187,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "To get the next page of the list, set this field's value to the value of
         // NextMarker from the current page's response": the marker is a resume point this
-        // service handed out — the NAME of a configuration on the previous page — and a
-        // configuration is never named by the empty string
-        // (`crate::state::REALTIME_LOG_CONFIG_NAME_REQUIRED`), so an empty value was never
-        // one (`InvalidArgument`). A name that could be one but names no stored
-        // configuration is a configuration that does not exist, which is the resource this
-        // listing is about and the reason it models `NoSuchRealtimeLogConfig`.
+        // service handed out — the NAME of a configuration on the previous page — so the
+        // parameter carries an ARGUMENT of this listing rather than a resource the listing
+        // is about. A value that names no live configuration is therefore an unusable
+        // argument (`InvalidArgument`, HTTP 400,
+        // `crate::state::invalid_realtime_log_config_marker`), not the not-found error a
+        // read of a configuration by name answers: a client whose page token went stale
+        // restarts the listing, while `NoSuchRealtimeLogConfig` is what a request ABOUT one
+        // configuration is refused with. The empty value names no resume point at all and
+        // asks for the first page (`crate::state::resume_marker`).
         if let Some(marker) = crate::state::resume_marker(input.marker.as_deref()) {
-            if marker.is_empty() {
+            if store.realtime_log_config(marker).is_none() {
                 return Err(ListRealtimeLogConfigsErrorModeled::InvalidArgument(
                     crate::state::invalid_realtime_log_config_marker(),
-                )
-                .into());
-            }
-            if store.realtime_log_config(marker).is_none() {
-                return Err(ListRealtimeLogConfigsErrorModeled::NoSuchRealtimeLogConfig(
-                    crate::state::no_such_realtime_log_config(),
                 )
                 .into());
             }

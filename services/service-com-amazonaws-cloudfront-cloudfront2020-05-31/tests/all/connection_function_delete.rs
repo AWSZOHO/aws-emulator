@@ -64,10 +64,15 @@ const NO_SUCH_RESOURCE: &str = "NoSuchResource";
 const CONNECTION_FUNCTION_NOT_FOUND_SENTENCE: &str =
     "The specified connection function does not exist.";
 
-/// The sentence the model documents on `CannotDeleteEntityWhileInUse`
-/// (`smithy_query(query="doc", shape="CannotDeleteEntityWhileInUse")`), spelled out here so a
-/// wrong constant in the crate cannot make this assertion pass.
-const ENTITY_IN_USE_MESSAGE: &str = "The entity cannot be deleted while it is in use.";
+/// The sentence CloudFront refuses the delete of a connection function a distribution still
+/// associates with, spelled out here so a wrong constant in the crate cannot make this
+/// assertion pass. It names the entity class and the remedy rather than the generic
+/// condition the model documents on `CannotDeleteEntityWhileInUse`
+/// (`smithy_query(query="doc", shape="CannotDeleteEntityWhileInUse")`, "The entity cannot be
+/// deleted while it is in use.", which the kinds with no sentence of their own serve).
+const CONNECTION_FUNCTION_IN_USE_SENTENCE: &str =
+    "The specified connection function is currently associated with a distribution. You must \
+     disassociate the connection function before you can delete it.";
 
 /// A version token that is well formed — `E` + 13 characters of the shape this service mints
 /// — but that no connection function in a fresh emulator holds, so a precondition carrying it
@@ -596,8 +601,8 @@ async fn a_connection_function_a_distribution_names_cannot_be_deleted() {
         );
         let message = refused.root().find_text("Message").unwrap_or_default();
         assert_eq!(
-            message, ENTITY_IN_USE_MESSAGE,
-            "case {case}: expected the modelled in-use sentence, got {message:?}"
+            message, CONNECTION_FUNCTION_IN_USE_SENTENCE,
+            "case {case}: expected the connection-function in-use sentence, got {message:?}"
         );
         // The refused delete removed nothing.
         let still = development_etag(&router, &created.id).await;

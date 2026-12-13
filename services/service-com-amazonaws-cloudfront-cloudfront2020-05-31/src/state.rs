@@ -4604,6 +4604,13 @@ pub use config_members::*;
 mod pagination_markers;
 pub use pagination_markers::*;
 
+/// How this service refuses a parameter whose value passes a bound the API publishes for that
+/// parameter — the one condition the rest of its parameter sentences do not word. A SUBMODULE
+/// for the same reason [`functions`] is one; `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+mod parameter_bounds;
+pub use parameter_bounds::*;
+
 /// Whether the CERTIFICATE a distribution's configuration names can serve the alternate
 /// domain names it claims: the Region a Certificate Manager ARN names, and what the service
 /// HOLDING the certificate records about it. A SUBMODULE for the same reason [`functions`] is

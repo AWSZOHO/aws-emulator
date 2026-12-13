@@ -7,7 +7,9 @@
 //! and the tags held on it — is REMOVED, so the id, the ARN and the name afterwards name no
 //! connection function and the name is free for a later create to claim. A connection
 //! function a stored distribution configuration still names is refused with
-//! `CannotDeleteEntityWhileInUse` and stays readable.
+//! `CannotDeleteEntityWhileInUse` — stating that the function is associated with a
+//! distribution and has to be disassociated first
+//! ([`crate::state::CONNECTION_FUNCTION_IN_USE_MESSAGE`]) — and stays readable.
 //!
 //! ## Shape of an operation
 //!
@@ -239,11 +241,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // delete is refused and the resource stays readable: a distribution names one by the
         // `Id` the create minted, so the question is asked of the STORED distribution
         // configurations — the same attachment check the publish path computes a published
-        // stage's status from.
+        // stage's status from. The sentence names the connection function and the remedy,
+        // which is how this surface states the condition
+        // (`crate::state::CONNECTION_FUNCTION_IN_USE_MESSAGE`).
         if store.connection_function_is_associated(&input.id) {
             return Err(
                 DeleteConnectionFunctionErrorModeled::CannotDeleteEntityWhileInUse(
-                    crate::state::entity_in_use(),
+                    crate::state::connection_function_in_use(),
                 )
                 .into(),
             );

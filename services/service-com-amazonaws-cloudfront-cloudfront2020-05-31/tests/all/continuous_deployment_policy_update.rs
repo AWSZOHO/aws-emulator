@@ -52,7 +52,7 @@ use std::collections::BTreeSet;
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     INVALID_IF_MATCH_VERSION_MESSAGE, MAX_SESSION_STICKINESS_TTL,
     MAX_STAGING_DISTRIBUTION_DNS_NAMES, MAX_TRAFFIC_WEIGHT, MIN_SESSION_STICKINESS_TTL,
-    NO_SUCH_CONTINUOUS_DEPLOYMENT_POLICY_MESSAGE, PRECONDITION_FAILED_MESSAGE,
+    NO_SUCH_CONTINUOUS_DEPLOYMENT_POLICY_MESSAGE, PRECONDITION_FAILED_FOR_THIS_OPERATION_MESSAGE,
     STAGING_DISTRIBUTION_IN_USE_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -326,21 +326,21 @@ async fn an_if_match_that_is_not_the_current_version_is_refused() {
             Some(other_etag.clone()),
             412,
             "PreconditionFailed",
-            PRECONDITION_FAILED_MESSAGE,
+            PRECONDITION_FAILED_FOR_THIS_OPERATION_MESSAGE,
         ),
         (
             "a well-formed token this service never minted",
             Some("E1Z2Y3X4W5V6U7".to_string()),
             412,
             "PreconditionFailed",
-            PRECONDITION_FAILED_MESSAGE,
+            PRECONDITION_FAILED_FOR_THIS_OPERATION_MESSAGE,
         ),
         (
             "the policy's own superseded token",
             Some(first_etag.clone()),
             412,
             "PreconditionFailed",
-            PRECONDITION_FAILED_MESSAGE,
+            PRECONDITION_FAILED_FOR_THIS_OPERATION_MESSAGE,
         ),
     ];
 

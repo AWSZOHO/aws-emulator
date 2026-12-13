@@ -17,8 +17,11 @@
 //!   when configurations remain, `NextMarker` names the configuration the page ended at, and
 //!   a request resumes AFTER the one its `Marker` names: walking the pages at ANY admissible
 //!   page size enumerates every configuration exactly once, in one order;
-//! * a page size that names no page, and a `Marker` that is no resume point this service
-//!   handed out, are refused with the errors the operation models and change nothing;
+//! * a page size that names no page is refused with the error the operation models for it and
+//!   changes nothing, and a `Marker` that names no LIVE configuration is an unusable ARGUMENT
+//!   of the listing (`InvalidArgument`, HTTP 400) rather than a missing resource — the
+//!   not-found error this operation also models is what a request ABOUT one configuration is
+//!   refused with;
 //! * a listing is a READ: it answers the same records again and mints nothing, and a
 //!   configuration a delete removed is listed by nothing and resumes nothing.
 //!
@@ -32,7 +35,6 @@
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     MAX_ITEMS, MAX_ITEMS_INVALID_MESSAGE, MAX_ITEMS_REALTIME_LOG_CONFIGS,
-    NO_SUCH_REALTIME_LOG_CONFIG_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -41,6 +43,16 @@ use crate::realtime_log_config_lifecycle::{
     assert_reports, config_node, config_table, create_accepted, delete_config, get_config,
     Submitted,
 };
+
+/// The sentence this listing refuses a `Marker` that names no live configuration with,
+/// spelled out here so a wrong constant in the crate cannot make these assertions pass. A
+/// `Marker` is an ARGUMENT of the listing, so the refusal states that the request's marker is
+/// invalid rather than that a configuration is missing.
+///
+/// `pub(crate)` so the sibling suite that drives the same refusal over the deleted-marker
+/// path asserts the one sentence rather than a copy of it.
+pub(crate) const INVALID_REALTIME_LOG_MARKER_SENTENCE: &str =
+    "The request contains an invalid real-time log marker.";
 
 // ---------------------------------------------------------------------------
 // Calling the surface
@@ -420,10 +432,11 @@ async fn an_unusable_page_size_or_marker_is_refused() {
         empty.raw
     );
 
-    // A marker naming no stored configuration is a configuration that does not exist: a
-    // name nothing was ever created under, one differing only in case from a stored name,
-    // one that is a stored name with something appended, and a non-ASCII name the store
-    // holds nothing under.
+    // A marker naming no LIVE configuration is an unusable argument of the listing — a
+    // resume point this service does not hand out — whatever shape the value takes: a name
+    // nothing was ever created under, one differing only in case from a stored name, one
+    // that is a stored name with something appended, and a non-ASCII name the store holds
+    // nothing under.
     let unknown = [
         ("a name nothing holds", "no-such-configuration".to_string()),
         ("a stored name in another case", last.to_uppercase()),
@@ -433,20 +446,20 @@ async fn an_unusable_page_size_or_marker_is_refused() {
     for (case, marker) in &unknown {
         let answer = list_configs(&router, &format!("?Marker={}", encode_query(marker))).await;
         assert_eq!(
-            answer.status, 404,
-            "case {case} ({marker}): expected HTTP 404, got {} with {}",
+            answer.status, 400,
+            "case {case} ({marker}): expected HTTP 400, got {} with {}",
             answer.status, answer.raw
         );
         assert_eq!(
             answer.error_code(),
-            "NoSuchRealtimeLogConfig",
-            "case {case} ({marker}): expected NoSuchRealtimeLogConfig, got {}",
+            "InvalidArgument",
+            "case {case} ({marker}): expected InvalidArgument, got {}",
             answer.raw
         );
         assert_eq!(
             answer.root().find_text("Message").unwrap_or_default(),
-            NO_SUCH_REALTIME_LOG_CONFIG_MESSAGE,
-            "case {case} ({marker}): expected the modelled sentence, got {}",
+            INVALID_REALTIME_LOG_MARKER_SENTENCE,
+            "case {case} ({marker}): expected the invalid-marker sentence, got {}",
             answer.raw
         );
     }
@@ -491,14 +504,20 @@ async fn a_deleted_configuration_leaves_the_listing() {
 
     let resumed = list_configs(&router, &format!("?Marker={}", encode_query(&removed))).await;
     assert_eq!(
-        resumed.status, 404,
-        "case resume at a deleted name: expected HTTP 404, got {} with {}",
+        resumed.status, 400,
+        "case resume at a deleted name: expected HTTP 400, got {} with {}",
         resumed.status, resumed.raw
     );
     assert_eq!(
         resumed.error_code(),
-        "NoSuchRealtimeLogConfig",
-        "case resume at a deleted name: expected NoSuchRealtimeLogConfig, got {}",
+        "InvalidArgument",
+        "case resume at a deleted name: expected InvalidArgument, got {}",
+        resumed.raw
+    );
+    assert_eq!(
+        resumed.root().find_text("Message").unwrap_or_default(),
+        INVALID_REALTIME_LOG_MARKER_SENTENCE,
+        "case resume at a deleted name: expected the invalid-marker sentence, got {}",
         resumed.raw
     );
 }

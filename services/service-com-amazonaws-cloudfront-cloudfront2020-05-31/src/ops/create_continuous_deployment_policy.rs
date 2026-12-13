@@ -209,13 +209,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A member outside what the documentation allows for it (the traffic
-        // configuration the stated `Type` selects, the weight's range, the session
-        // stickiness TTLs) is "An argument is invalid", named member by member.
-        if let Some(reason) = crate::state::policy_config_invalid_argument(&config) {
+        // A member outside what the documentation allows for it is `InvalidArgument`, worded
+        // by the condition: a member past a bound the API publishes for it (the weight's
+        // range, the session stickiness TTLs) names the parameter and the bound it passed,
+        // and a configuration whose SHAPE the request got wrong (the traffic configuration
+        // the stated `Type` selects) is stated in the argument-invalid frame, member by
+        // member. The sentence comes whole from the walk, so this path and the update path
+        // cannot word one refusal two ways.
+        if let Some(message) = crate::state::policy_config_invalid_argument(&config) {
             return Err(CreateContinuousDeploymentPolicyErrorModeled::InvalidArgument(
                 InvalidArgument {
-                    message: Some(format!("An argument is invalid: {reason}")),
+                    message: Some(message),
                 },
             )
             .into());

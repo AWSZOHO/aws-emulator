@@ -27,8 +27,8 @@
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    ConnectionFunctionSummary, DistributionConfig, EntityAlreadyExists, EntityNotFound,
-    EntitySizeLimitExceeded, FunctionConfig, InvalidArgument,
+    CannotDeleteEntityWhileInUse, ConnectionFunctionSummary, DistributionConfig,
+    EntityAlreadyExists, EntityNotFound, EntitySizeLimitExceeded, FunctionConfig, InvalidArgument,
 };
 
 use super::{
@@ -606,5 +606,35 @@ pub const CONNECTION_FUNCTION_ALREADY_EXISTS_MESSAGE: &str =
 pub fn connection_function_already_exists() -> EntityAlreadyExists {
     EntityAlreadyExists {
         message: Some(CONNECTION_FUNCTION_ALREADY_EXISTS_MESSAGE.to_string()),
+    }
+}
+
+/// The sentence CloudFront refuses a delete of a connection function a distribution still
+/// associates with, on the wire.
+///
+/// `CannotDeleteEntityWhileInUse` is one code over many resource kinds, and the sentence
+/// served states the kind the request addressed and the remedy for it — what still holds the
+/// resource, and what to do before deleting it — as this service's other in-use refusals
+/// state theirs ([`super::CACHE_POLICY_IN_USE_MESSAGE`] and its neighbours). The model's
+/// documentation of the shape ("The entity cannot be deleted while it is in use.") states
+/// the condition for every kind sharing the code and is what the kinds with no sentence of
+/// their own serve ([`super::ENTITY_IN_USE_MESSAGE`]).
+///
+/// The WHOLE sentence is fixed: a distribution attaches a connection function through its
+/// `ConnectionFunctionAssociation`, so what blocks the delete is a distribution association
+/// whichever distribution holds it, and neither that distribution nor the function addressed
+/// is any part of the text.
+pub const CONNECTION_FUNCTION_IN_USE_MESSAGE: &str =
+    "The specified connection function is currently associated with a distribution. You must \
+     disassociate the connection function before you can delete it.";
+
+/// The modelled `CannotDeleteEntityWhileInUse` (HTTP 409) for a delete of a connection
+/// function a stored distribution configuration still names.
+///
+/// Takes nothing, so every refusal of this condition reads the same
+/// ([`CONNECTION_FUNCTION_IN_USE_MESSAGE`]).
+pub fn connection_function_in_use() -> CannotDeleteEntityWhileInUse {
+    CannotDeleteEntityWhileInUse {
+        message: Some(CONNECTION_FUNCTION_IN_USE_MESSAGE.to_string()),
     }
 }

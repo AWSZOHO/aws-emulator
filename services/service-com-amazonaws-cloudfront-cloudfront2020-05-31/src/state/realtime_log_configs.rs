@@ -603,25 +603,34 @@ pub fn invalid_realtime_log_config(reason: &str) -> InvalidArgument {
     }
 }
 
-/// The modelled `InvalidArgument` (HTTP 400) for a listing `Marker` that is no resume point
-/// this service ever handed out.
+/// The modelled `InvalidArgument` (HTTP 400) for a listing `Marker` that names no live
+/// real-time log configuration.
 ///
 /// `ListRealtimeLogConfigsRequest$Marker` is "the value of `NextMarker` from the current
-/// page's response", which names a configuration on that page; a configuration is
-/// identified by a name that is never empty ([`REALTIME_LOG_CONFIG_NAME_REQUIRED`]), so an
-/// empty value is no resume point rather than a name the store holds nothing under. What the
-/// refusal states is the CONSTRAINT on the parameter, so nothing from the request belongs in
-/// the text and every refusal of this condition reads the same.
+/// page's response", which names a configuration on that page, so the parameter carries a
+/// resume point rather than a resource this listing is about: a value that no longer names a
+/// live configuration is an unusable ARGUMENT of the listing — refused 400 with the sentence
+/// this service states over the kind of resource a listing pages
+/// ([`super::invalid_resource_marker_message`]) — and NOT the not-found error of a
+/// configuration lookup, which is about a resource a caller asked for by name. The empty
+/// value names no resume point at all and asks for the first page
+/// ([`super::resume_marker`]), so it never reaches here.
+///
+/// What the refusal states is a property of the LISTING, so nothing from the request belongs
+/// in the text and every refusal of this condition reads the same.
 pub fn invalid_realtime_log_config_marker() -> InvalidArgument {
     InvalidArgument {
-        message: Some(REALTIME_LOG_CONFIG_MARKER_INVALID_MESSAGE.to_string()),
+        message: Some(super::invalid_resource_marker_message(
+            super::REALTIME_LOG_MARKER_RESOURCE,
+        )),
     }
 }
 
-/// The message a listing whose `Marker` is no resume point is refused with.
-pub const REALTIME_LOG_CONFIG_MARKER_INVALID_MESSAGE: &str =
-    "Marker must be the name of a real-time log configuration, as returned in NextMarker by \
-     ListRealtimeLogConfigs.";
+/// The message a listing whose `Marker` names no live configuration is refused with
+/// ([`invalid_realtime_log_config_marker`] builds it, so the sentence has one producer).
+pub fn realtime_log_config_marker_invalid_message() -> String {
+    super::invalid_resource_marker_message(super::REALTIME_LOG_MARKER_RESOURCE)
+}
 
 /// The modelled `RealtimeLogConfigAlreadyExists` (HTTP 409) for a configuration name that
 /// is already taken.
