@@ -71,10 +71,25 @@
 //!
 //! # Bounds
 //!
-//! At most [`MAX_CONTAINER_RUNS`] runs are held at once, and each is given
-//! [`CONTAINER_RUN_LIFETIME`] of wall clock; past either, a run is not started or is given
-//! up on, and a run that was given up on claims nothing about its container. The rest of
-//! the bounds are the session's ([`ContainerShell`]).
+//! At most [`MAX_CONTAINER_RUNS`] runs are performed at once, and each is given
+//! [`CONTAINER_RUN_LIFETIME`] of wall clock; past the lifetime a run is given up on, and a
+//! run that was given up on claims nothing about its container. The rest of the bounds are
+//! the session's ([`ContainerShell`]).
+//!
+//! The ceiling on how many are performed AT ONCE is RECLAIMED from the runs that have been
+//! going longest, never charged to the container that has just started
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::reclaimable_container_runs`]):
+//! a task that reaches `RUNNING` is a task whose containers are running, and a program a
+//! container of it is given is one that something will read the effects of — the datapoints
+//! it publishes, the lines it writes, the files it leaves. A program of a task a SERVICE
+//! maintains never ends on its own, so its run holds its place for as long as that task is
+//! there; a ceiling that denied the newest container its program would therefore leave every
+//! task placed after a handful of long-lived ones reporting `RUNNING` while running nothing,
+//! with its log stream created and its series silent and nothing to tell the two apart. So
+//! the run that is given up on to make room is the OLDEST one still going, which claims
+//! nothing about its own container beyond the detail that nothing is performing it any longer
+//! ([`RECLAIMED_RUN_DETAIL`]) — and only ever a run of ANOTHER task, so the containers of one
+//! task never take each other's place.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,11 +98,28 @@ use std::time::Instant;
 
 use super::*;
 
-/// How many container runs this store holds at once. THIS NUMBER IS THE EMULATOR'S, not an
-/// AWS quota: every run is an in-process task of this emulator, so without a ceiling a
+/// How many container runs this store PERFORMS at once. THIS NUMBER IS THE EMULATOR'S, not
+/// an AWS quota: every run is an in-process task of this emulator, so without a ceiling a
 /// caller placing tasks without end would start work without end. Far above what a
 /// realistic scenario places.
+///
+/// It bounds the work performed at once and never which task gets to run: a container that
+/// starts while this many runs are going is given its program all the same, and the room for
+/// it comes from the run that has been going longest (see this module's `Bounds`).
 pub const MAX_CONTAINER_RUNS: usize = 64;
+
+/// The additional detail recorded on the container of a run this store GAVE UP to make room
+/// for a container that started later.
+///
+/// `Container$reason` is "a short (1024 max characters) human-readable string to provide
+/// additional details about a running or stopped container", and the additional detail about
+/// such a container is that nothing is performing its program any longer: no exit code was
+/// produced, so none is reported ([`ContainerOutcome::Abandoned`] is what every run this
+/// emulator gives up on records). It names the emulator's own ceiling rather than anything of
+/// AWS's, because that ceiling is what the run was given up for.
+pub const RECLAIMED_RUN_DETAIL: &str =
+    "this emulator gave this container's run up to make room for a container that started \
+     later, so nothing is performing its program any longer";
 
 /// How long ONE container's program may run for. THIS NUMBER IS THE EMULATOR'S: a
 /// container's program may legitimately run until it is stopped, and this is the wall clock
@@ -179,6 +211,10 @@ pub struct ContainerRun {
     /// the container (a health-check probe, an execute-command shell) joins it through this, and
     /// a namespace no run names any longer is forgotten with those runs.
     pid_namespace_key: String,
+    /// When this run was STARTED, which is the order the ceiling on how many are performed at
+    /// once is reclaimed in (see this module's `Bounds`): the run that has been going longest
+    /// is the one given up to make room for a container that has just started.
+    started_at: Instant,
 }
 
 impl ContainerRun {
@@ -199,6 +235,20 @@ impl ContainerRun {
     pub(super) fn layer_bytes(&self) -> u64 {
         self.layer.held_bytes()
     }
+}
+
+/// One run this pass may GIVE UP to make room for a container that has just started, as the
+/// candidate the walk picks from: which container it is of, the task it belongs to — so the
+/// containers of one task never take each other's place — and when it started, which is the
+/// order the candidates are picked in ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::reclaimable_container_runs`]).
+#[derive(Debug)]
+struct ReclaimableRun {
+    /// The container whose run it is.
+    container_arn: String,
+    /// The task that container belongs to.
+    task_arn: String,
+    /// When the run was started.
+    started_at: Instant,
 }
 
 /// One container whose run this pass is STARTING, as the entry the store keeps for it: minted
@@ -390,6 +440,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
 
         let mut launches = Vec::new();
+        // The runs this pass may GIVE UP to make room for a container that has just started,
+        // oldest first: the ceiling on how many runs are performed at once is reclaimed from
+        // the run that has been going longest rather than charged to the newest container (see
+        // this module's `Bounds`). Taken once for the whole pass, because nothing of it is
+        // written until the walk is over.
+        let mut reclaimable = self.reclaimable_container_runs();
+        // And the ones this pass has CHOSEN to give up, which free their place for the runs it
+        // starts and are given up once the walk is over.
+        let mut reclaimed: Vec<String> = Vec::new();
         let task_arns: Vec<String> = self.tasks.keys().cloned().collect();
         for task_arn in task_arns {
             let Some(task) = self.tasks.get(&task_arn) else {
@@ -482,19 +541,34 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 if self.container_runs.contains_key(&container.container_arn) {
                     continue;
                 }
-                if self.active_container_runs() + started.len() >= MAX_CONTAINER_RUNS {
-                    // The ceiling is this emulator's, so it is TRACED rather than passed
-                    // over in silence: a container that is not run delivers nothing and
-                    // reports no exit code, and the reader of that task cannot otherwise
-                    // tell that from a container that produced nothing.
-                    ::tracing::warn!(
-                        task_arn = %task_arn,
-                        container_arn = %container.container_arn,
-                        limit = MAX_CONTAINER_RUNS,
-                        "this emulator is already running as many containers as it holds \
-                         at once, so this container's program is not run"
-                    );
-                    break;
+                if self.active_container_runs() + started.len() - reclaimed.len()
+                    >= MAX_CONTAINER_RUNS
+                {
+                    // The ceiling is this emulator's own, so the room for this container's
+                    // program comes from the run that has been going LONGEST — a run of
+                    // another task, so the containers of one task never take each other's
+                    // place — rather than from this container, which would otherwise report
+                    // `RUNNING` while running nothing.
+                    let oldest = reclaimable
+                        .iter()
+                        .position(|candidate| candidate.task_arn != task_arn);
+                    let Some(oldest) = oldest else {
+                        // Nothing left to reclaim: every run being performed belongs to this
+                        // task itself. The ceiling is this emulator's, so it is TRACED rather
+                        // than passed over in silence — a container that is not run delivers
+                        // nothing and reports no exit code, and the reader of that task cannot
+                        // otherwise tell that from a container that produced nothing.
+                        ::tracing::warn!(
+                            task_arn = %task_arn,
+                            container_arn = %container.container_arn,
+                            limit = MAX_CONTAINER_RUNS,
+                            "this emulator is already running as many containers as it \
+                             performs at once, and every one of them belongs to this task, so \
+                             this container's program is not run"
+                        );
+                        break;
+                    };
+                    reclaimed.push(reclaimable.remove(oldest).container_arn);
                 }
                 let Some(name) = container.name.as_deref() else {
                     continue;
@@ -743,11 +817,52 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         layer: started.layer,
                         consumption: started.consumption,
                         pid_namespace_key: started.pid_namespace_key,
+                        started_at: Instant::now(),
                     },
                 );
             }
         }
+        // And the runs this pass gave up to make room for the containers it started: the
+        // in-process task performing each is ABORTED — a handle dropped on the floor cannot be
+        // stopped — and the container it belonged to records what is known about its run,
+        // which is that nothing is performing it any longer. Done after the walk, so the
+        // decision is made over the runs the pass began with.
+        for container_arn in reclaimed {
+            if let Some(run) = self.container_runs.get_mut(&container_arn) {
+                if let Some(handle) = run.handle.take() {
+                    handle.abort();
+                }
+            }
+            self.record_container_without_outcome(
+                &container_arn,
+                Some(RECLAIMED_RUN_DETAIL.to_string()),
+            );
+        }
         launches
+    }
+
+    /// The runs being performed that this store may GIVE UP to make room for a container that
+    /// has just started, OLDEST FIRST.
+    ///
+    /// Every run whose program has not ended is reclaimable: what the ceiling
+    /// ([`MAX_CONTAINER_RUNS`]) bounds is how many programs this emulator performs at once, and
+    /// the one it takes the room from is the one that has been going longest — the run whose
+    /// effects a client is least likely to still be reading, a program of a task a service
+    /// maintains never ending on its own (see this module's `Bounds`). The caller skips the
+    /// candidates belonging to the task it is starting a container of.
+    fn reclaimable_container_runs(&self) -> Vec<ReclaimableRun> {
+        let mut candidates: Vec<ReclaimableRun> = self
+            .container_runs
+            .iter()
+            .filter(|(_, run)| !run.ended)
+            .map(|(container_arn, run)| ReclaimableRun {
+                container_arn: container_arn.clone(),
+                task_arn: run.task_arn.clone(),
+                started_at: run.started_at,
+            })
+            .collect();
+        candidates.sort_by_key(|candidate| candidate.started_at);
+        candidates
     }
 
     /// The writable layer of the container `container_arn` names, and `None` for a container
