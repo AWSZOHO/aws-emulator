@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePrivacyBudgetTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePrivacyBudgetTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePrivacyBudgetTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A privacy budget template is a resource of the COLLABORATION the addressed membership
+//! belongs to ("the privacy budget template is updated in the collaboration that this
+//! membership belongs to"), so the identifier in the path is resolved in that
+//! collaboration and a template of another one is not updatable through this membership.
+//!
+//! The update is PARTIAL: every member of `PrivacyBudgetTemplateUpdateParameters` that an
+//! update can move is optional, so a parameter the request states replaces the stored one
+//! and a parameter it omits keeps the value it had
+//! (`crate::state::merge_privacy_budget_template_parameters`); the identity members, the
+//! `createTime` and the `autoRefresh` of the template have no member on this request and
+//! so cannot move, while `updateTime` moves to the instant of the call.
+//!
+//! A template configures the budget of ONE `PrivacyBudgetType`, so the request's
+//! `privacyBudgetType` has to be both the type the stored template configures and the type
+//! the parameters union it carries declares
+//! (`crate::state::privacy_budget_type_of_update_parameters`); either crossed pair is a
+//! `ValidationException` rather than an update of the wrong budget.
 //!
 //! ## Shape of an operation
 //!
@@ -157,20 +166,145 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePrivacyBudgetTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePrivacyBudgetTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePrivacyBudgetTemplate"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(UpdatePrivacyBudgetTemplateErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+
+        // "The privacy budget template is updated in the collaboration that this
+        // membership belongs to", so an unknown membership reaches no collaboration and
+        // therefore no template.
+        let Some(membership) = store.memberships.get(&input.membership_identifier).cloned() else {
+            return Err(
+                UpdatePrivacyBudgetTemplateErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            st::caller_account_id(),
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The template is a resource of that collaboration, so the identifier in the path
+        // is resolved there — a template of another collaboration is not reachable
+        // through this membership, exactly as the read of one is not.
+        let Some(stored) = store.privacy_budget_template_in_collaboration(
+            &membership.collaboration_id,
+            &input.privacy_budget_template_identifier,
+        ) else {
+            return Err(
+                UpdatePrivacyBudgetTemplateErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::privacy_budget_template_not_found_message(
+                            &input.privacy_budget_template_identifier,
+                            &input.membership_identifier,
+                        ),
+                        // The resource the caller addressed is the template, so that is
+                        // what the refusal reports as missing; the model's `ResourceType`
+                        // catalog names no privacy budget template, so the member reports
+                        // the kind of resource that was not found rather than one of the
+                        // four that is not it — the same choice `GetPrivacyBudgetTemplate`
+                        // makes.
+                        resource_id: input.privacy_budget_template_identifier,
+                        resource_type: st::RESOURCE_TYPE_PRIVACY_BUDGET_TEMPLATE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+        let held_privacy_budget_type = stored.privacy_budget_type.clone();
+
+        // A template configures the budget of ONE `PrivacyBudgetType` and this request
+        // declares no member that moves it to another, so a `privacyBudgetType` naming a
+        // type the addressed template does not configure asks for a change this resource
+        // cannot take.
+        if input.privacy_budget_type != held_privacy_budget_type {
+            return Err(UpdatePrivacyBudgetTemplateErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(format!(
+                        "privacy budget template {} is of privacyBudgetType {held_privacy_budget_type}, which does not match privacyBudgetType {}",
+                        input.privacy_budget_template_identifier, input.privacy_budget_type
+                    )),
+                    reason: Some(st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "privacyBudgetType".to_string(),
+                        message: format!(
+                            "must be the privacyBudgetType of the addressed template, {held_privacy_budget_type}"
+                        ),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // Each member of the update parameters union carries the parameters of exactly one
+        // `PrivacyBudgetType`, so a `privacyBudgetType` naming the other one is a
+        // combination the model cannot refuse at the boundary but the service can — the
+        // same pairing the create checks.
+        if let Some(parameters) = input.parameters.as_ref() {
+            let parameters_type = st::privacy_budget_type_of_update_parameters(parameters);
+            if input.privacy_budget_type != parameters_type {
+                return Err(UpdatePrivacyBudgetTemplateErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "parameters carry {parameters_type} parameters, which do not match privacyBudgetType {}",
+                            input.privacy_budget_type
+                        )),
+                        reason: Some(st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: "parameters".to_string(),
+                            message: format!(
+                                "must carry the parameters of privacyBudgetType {}",
+                                input.privacy_budget_type
+                            ),
+                        }]),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // Each parameter the request states replaces the stored one, each it omits keeps
+        // the value it had, and the template's `updateTime` moves to the instant of this
+        // call.
+        let updated = store.update_privacy_budget_template_parameters(
+            &membership.collaboration_id,
+            &input.privacy_budget_template_identifier,
+            input.parameters.as_ref(),
+            st::now(),
+        );
+
+        // Answered from the store, so the response is exactly what a later read reports.
+        match updated {
+            Some(privacy_budget_template) => Ok(UpdatePrivacyBudgetTemplateOutput {
+                privacy_budget_template: privacy_budget_template.clone(),
+            }),
+            // The same lock found the template a few lines above, so nothing could have
+            // removed it in between.
+            None => Err(UpdatePrivacyBudgetTemplateErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "privacy budget template {} was not updated",
+                        input.privacy_budget_template_identifier
+                    )),
+                },
+            )
+            .into()),
+        }
     }
 }

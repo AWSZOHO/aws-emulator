@@ -94,7 +94,8 @@ use crate::ops::types::{
     MembershipQueryComputePaymentConfig, MembershipSummary,
     MembershipSyntheticDataGenerationPaymentConfig, PaymentConfiguration, PrivacyBudgetTemplate,
     PrivacyBudgetTemplateParametersInput, PrivacyBudgetTemplateParametersOutput,
-    PrivacyBudgetTemplateSummary, ProtectedJob, ProtectedQuery,
+    PrivacyBudgetTemplateSummary, PrivacyBudgetTemplateUpdateParameters, ProtectedJob,
+    ProtectedQuery,
     ProtectedQueryDistributeOutputConfigurationLocation,
     ProtectedQueryOutputConfiguration, ProtectedQueryResultConfiguration,
     ProtectedQueryS3OutputConfiguration, ProtectedQueryStatistics,
@@ -1635,6 +1636,36 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             .filter(|template| template.collaboration_id == collaboration_id)
     }
 
+    /// Apply an update to the parameters of the template `template_id` of
+    /// `collaboration_id`: each parameter the request carried replaces the stored one,
+    /// each it omitted is left as it was, and the template's `updateTime` moves to `at`
+    /// — the same rule the metadata updates of this service follow
+    /// ([`Self::update_analysis_template_metadata`]).
+    ///
+    /// Scoped to `collaboration_id` for the same reason
+    /// [`Self::privacy_budget_template_in_collaboration`] is: the template is a resource
+    /// of ONE collaboration and is addressed through a membership of it, so a template of
+    /// another collaboration is neither visible nor updatable through this membership.
+    /// `None` when the pair names no stored template, so a caller refuses the update
+    /// rather than minting one.
+    pub fn update_privacy_budget_template_parameters(
+        &mut self,
+        collaboration_id: &str,
+        template_id: &str,
+        parameters: Option<&PrivacyBudgetTemplateUpdateParameters>,
+        at: DateTime,
+    ) -> Option<&PrivacyBudgetTemplate> {
+        let template = self
+            .privacy_budget_templates
+            .get_mut(template_id)
+            .filter(|template| template.collaboration_id == collaboration_id)?;
+        if let Some(parameters) = parameters {
+            merge_privacy_budget_template_parameters(&mut template.parameters, parameters);
+        }
+        template.update_time = at;
+        Some(template)
+    }
+
     /// Whether this store holds a resource under `resource_arn`.
     ///
     /// Every tagging operation addresses its resource by the ARN that resource was
@@ -2999,6 +3030,63 @@ pub fn privacy_budget_template_parameters_output(
 /// asked for, else [`DEFAULT_PRIVACY_BUDGET_TEMPLATE_AUTO_REFRESH`].
 pub fn effective_template_auto_refresh(requested: Option<String>) -> String {
     requested.unwrap_or_else(|| DEFAULT_PRIVACY_BUDGET_TEMPLATE_AUTO_REFRESH.to_string())
+}
+
+/// The `privacyBudgetType` the UPDATE parameters union itself declares — the mirror of
+/// [`privacy_budget_type_of_parameters`] for the update shape. Each member of
+/// `PrivacyBudgetTemplateUpdateParameters` carries the parameters of exactly one
+/// `PrivacyBudgetType`, so a request whose `privacyBudgetType` names the other one asks
+/// for a change that cannot be applied coherently.
+pub fn privacy_budget_type_of_update_parameters(
+    parameters: &PrivacyBudgetTemplateUpdateParameters,
+) -> &'static str {
+    match parameters {
+        PrivacyBudgetTemplateUpdateParameters::differentialPrivacy(_) => {
+            PRIVACY_BUDGET_TYPE_DIFFERENTIAL_PRIVACY
+        }
+        PrivacyBudgetTemplateUpdateParameters::accessBudget(_) => PRIVACY_BUDGET_TYPE_ACCESS_BUDGET,
+    }
+}
+
+/// Merge the parameters an update carried into the ones a template has stored: a value
+/// the update states replaces the stored one, a value it leaves out keeps what it had.
+///
+/// The update union declares a member for each parameter an update can move and none for
+/// the rest, so what it omits is exactly what the update leaves alone. The crossed pairs
+/// change nothing: the caller's `privacyBudgetType` is checked against both the stored
+/// template's type and the member this union carries before any update is applied, so a
+/// pair of different budget types never reaches here.
+pub fn merge_privacy_budget_template_parameters(
+    stored: &mut PrivacyBudgetTemplateParametersOutput,
+    update: &PrivacyBudgetTemplateUpdateParameters,
+) {
+    match (stored, update) {
+        (
+            PrivacyBudgetTemplateParametersOutput::differentialPrivacy(stored),
+            PrivacyBudgetTemplateUpdateParameters::differentialPrivacy(update),
+        ) => {
+            // Both members are OPTIONAL on the update shape while both are required on
+            // the stored one, so an update that states one of them moves that one and
+            // leaves the other where it is.
+            if let Some(epsilon) = update.epsilon {
+                stored.epsilon = epsilon;
+            }
+            if let Some(users_noise_per_query) = update.users_noise_per_query {
+                stored.users_noise_per_query = users_noise_per_query;
+            }
+        }
+        (
+            PrivacyBudgetTemplateParametersOutput::accessBudget(stored),
+            PrivacyBudgetTemplateUpdateParameters::accessBudget(update),
+        ) => {
+            // `budgetParameters` is REQUIRED inside the update member, so an update of an
+            // access budget always states the array in full and it replaces the stored
+            // one wholesale; the update shape declares no `resourceArn`, so the resource
+            // the budget is kept for stays the one the template was created for.
+            stored.budget_parameters = update.budget_parameters.clone();
+        }
+        _ => {}
+    }
 }
 
 /// `arn:aws:cleanrooms:<region>:<account>:configuredtable/<id>`, the form the model's

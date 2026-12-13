@@ -29,6 +29,13 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::state as cleanrooms_state;
 
+/// Editing a stored template's parameters: which of them an update moves, and which it
+/// leaves as the create left them. A module of this suite rather than a suite of its own
+/// because it drives the same resource through the same harness; `tests/all.rs` declares
+/// the suites of this crate, and a file beneath a suite is declared by that suite.
+#[path = "cleanrooms_privacy_budget_template/parameter_updates.rs"]
+mod parameter_updates;
+
 use super::cleanrooms_collaboration_lifecycle::{
     account_id, error_code, error_message, is_model_uuid, minimal_collaboration, Emulator,
     ALL_LOG_STATUSES, REGION,
