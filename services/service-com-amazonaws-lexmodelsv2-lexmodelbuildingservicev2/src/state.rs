@@ -71,6 +71,10 @@
 //! emulator, which is [`test_execution_run`]: the status the execution reaches and the result
 //! it holds for each turn are that run's.
 //!
+//! The generation slice is served out of `bot_resource_generations`: one record per request
+//! made for the descriptive bot builder of one locale of one bot version, which is what
+//! `ListBotResourceGenerations` reports back — see [`bot_resource_generations`].
+//!
 //! The bot recommendation slice is served out of `bot_recommendations`:
 //! `StartBotRecommendation` reads the transcripts its request points at
 //! ([`bot_recommendation_transcripts`]) and records one job per locale it was asked for,
@@ -84,6 +88,7 @@
 
 mod bot_recommendation_transcripts;
 mod bot_recommendations;
+mod bot_resource_generations;
 mod built_locale;
 mod custom_vocabularies;
 mod export_archive;
@@ -100,6 +105,7 @@ mod test_sets;
 
 pub use bot_recommendation_transcripts::*;
 pub use bot_recommendations::*;
+pub use bot_resource_generations::*;
 pub use built_locale::*;
 pub use custom_vocabularies::*;
 pub use export_archive::*;
@@ -127,6 +133,7 @@ use crate::ops::types::{
     BotVersionLocaleDetails, ConversationLogSettings, SentimentAnalysisSettings,
     BotVersionSummary, CompositeSlotTypeSetting, DataPrivacy,
     DialogCodeHookSettings, ErrorLogSettings, ExternalSourceSetting, FulfillmentCodeHookSettings,
+    DescriptiveBotBuilderSpecification,
     GenerativeAISettings, InitialResponseSetting, InputContext, IntentClosingSetting,
     IntentConfirmationSetting, IntentSummary, KendraConfiguration, MultipleValuesSetting,
     ObfuscationSetting,
@@ -1231,6 +1238,24 @@ impl BotLocale {
     pub fn wire_failure_reasons(&self) -> Option<Vec<String>> {
         (!self.failure_reasons.is_empty()).then(|| self.failure_reasons.clone())
     }
+
+    /// The descriptive bot builder this locale turned ON, or `None` where it has not.
+    ///
+    /// The builder is one buildtime capability of the locale's `generativeAISettings`, and
+    /// the modelled `DescriptiveBotBuilderSpecification`
+    /// (`smithy_query(query="shape",shape="DescriptiveBotBuilderSpecification")`) carries
+    /// the `enabled` flag that turns it on, so a specification the locale holds with that
+    /// flag unset is not a builder this locale has.
+    #[must_use]
+    pub fn descriptive_bot_builder(&self) -> Option<&DescriptiveBotBuilderSpecification> {
+        self.generative_ai_settings
+            .as_ref()?
+            .buildtime_settings
+            .as_ref()?
+            .descriptive_bot_builder
+            .as_ref()
+            .filter(|builder| builder.enabled)
+    }
 }
 
 /// An intent of one locale of one bot version, as `CreateIntent` stored it and
@@ -1552,6 +1577,13 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// cannot grow it past that. What one holds and how it becomes usable is in
     /// [`CustomVocabulary`].
     pub custom_vocabularies: HashMap<BotLocaleKey, CustomVocabulary>,
+    /// Every generation request this emulator holds, keyed by the `generationId`
+    /// [`Self::mint_generation_id`] minted. A request is recorded by the operation that
+    /// STARTS one against one locale of one bot version, and a locale may hold
+    /// [`GENERATIONS_PER_LOCALE_QUOTA`] of them, so this map is bounded the way
+    /// [`Self::bot_locales`] is times that quota: a caller cannot grow it past that. What a
+    /// request holds and how it settles is in [`BotResourceGeneration`].
+    pub bot_resource_generations: HashMap<String, BotResourceGeneration>,
     /// The resource policy of each bot and bot alias that carries one, keyed by
     /// [`PolicyResource::policy_key`]: a policy is attached to ONE resource and a resource
     /// carries at most one policy, so this map holds at most one record per stored bot and
@@ -1798,6 +1830,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         });
         self.slots
             .retain(|_, slot| slot.bot_id != bot_id || slot.bot_version != bot_version);
+        // A generation request was made for one locale of this version, so it goes with the
+        // version the way every other resource held under it does.
+        self.remove_bot_resource_generations(bot_id, Some(bot_version), None);
         removed
     }
 
@@ -2150,6 +2185,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .remove(&bot_locale_key(bot_id, bot_version, locale_id));
         // So does what the locale's last build captured: there is no locale left to serve.
         self.remove_built_locale(bot_id, Some(bot_version), Some(locale_id));
+        // And so do the generation requests made for it: a request names the locale it was
+        // made for, and that locale is gone.
+        self.remove_bot_resource_generations(bot_id, Some(bot_version), Some(locale_id));
         // And so do the bot recommendations made for it: a recommendation is a job over one
         // locale, so it cannot outlive the locale it was made for.
         self.bot_recommendations
@@ -2166,6 +2204,8 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         self.custom_vocabularies
             .retain(|(bot, _, _), _| bot != bot_id);
         self.remove_built_locale(bot_id, None, None);
+        // Nor can a generation request made for one of those locales.
+        self.remove_bot_resource_generations(bot_id, None, None);
         // Neither can a bot recommendation outlive the bot whose locale it was made for.
         self.bot_recommendations
             .retain(|(bot, _, _, _), _| bot != bot_id);

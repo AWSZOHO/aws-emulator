@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBotResourceGenerations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBotResourceGenerations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBotResourceGenerations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +157,183 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBotResourceGenerations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBotResourceGenerationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBotResourceGenerations"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListBotResourceGenerationsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // `sortBy` carries modelled enums, which the wire renders as plain strings: refuse a
+        // value outside the enum rather than silently ignoring it, the way the sibling
+        // listings of this service do. Both members of this one are attributes the listing
+        // sorts by, so none of them is refused as unsupported.
+        let mut sort_attribute = crate::state::GENERATION_SORT_BY_CREATION;
+        let mut descending = false;
+        if let Some(sort_by) = &input.sort_by {
+            let Some(attribute) = crate::state::GENERATION_SORT_ATTRIBUTES
+                .into_iter()
+                .find(|attribute| *attribute == sort_by.attribute)
+            else {
+                return Err(invalid(format!(
+                    "sortBy.attribute must be one of [{}]; received {}",
+                    crate::state::GENERATION_SORT_ATTRIBUTES.join(", "),
+                    sort_by.attribute
+                )));
+            };
+            if !crate::state::SORT_ORDERS.contains(&sort_by.order.as_str()) {
+                return Err(invalid(format!(
+                    "sortBy.order must be one of [{}]; received {}",
+                    crate::state::SORT_ORDERS.join(", "),
+                    sort_by.order
+                )));
+            }
+            sort_attribute = attribute;
+            descending = sort_by.order == "Descending";
+        }
+        // `maxResults` carries the modelled range 1..1000. A value outside it is refused,
+        // not reinterpreted; a request that asks for no page size is served the modelled
+        // maximum, which keeps every response bounded.
+        let page_size = match input.max_results {
+            Some(max_results) => usize::try_from(max_results)
+                .ok()
+                .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    ))
+                })?,
+            None => crate::state::MAX_LIST_PAGE,
+        };
+
+        let mut store = state.lock();
+
+        // The generations a listing reports are the ones of ONE locale, so a triple the
+        // store holds no locale under is a read of a resource this service does not hold.
+        if store
+            .settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
+            .is_none()
+        {
+            return Err(
+                ListBotResourceGenerationsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The sentence this service states for a read of a resource it does
+                        // not hold, whatever the resource and whatever identified it.
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let mut page: Vec<(String, String, GenerationSummary)> = store
+            .settled_bot_resource_generations(&input.bot_id, &input.bot_version, &input.locale_id)
+            .into_iter()
+            .map(|generation| {
+                (
+                    sort_key(generation, sort_attribute),
+                    generation.generation_id.clone(),
+                    generation.summary(),
+                )
+            })
+            .collect();
+        // Ordered by the attribute asked for, with the `generationId` as the tiebreak: that
+        // keeps the order total, which is what makes `nextToken` paging stable.
+        page.sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
+        if descending {
+            page.reverse();
+        }
+
+        if let Some(token) = input.next_token.as_deref() {
+            let Some(cursor) = parse_cursor(token) else {
+                return Err(invalid(
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                ));
+            };
+            let resume_at = page
+                .iter()
+                .position(|entry| at_or_after(entry, &cursor, descending))
+                .unwrap_or(page.len());
+            page.drain(..resume_at);
+        }
+
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder.first().map(render_cursor)
+        } else {
+            None
+        };
+
+        Ok(ListBotResourceGenerationsOutput {
+            bot_id: Some(input.bot_id),
+            bot_version: Some(input.bot_version),
+            locale_id: Some(input.locale_id),
+            generation_summaries: Some(
+                page.into_iter().map(|(_, _, summary)| summary).collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// An entry's place in the total order being returned: the instant named by the attribute the
+/// request asked to sort by — when the generation request was created, or when it was last
+/// updated.
+///
+/// It is rendered as zero-padded nanoseconds since the epoch, so comparing the keys as text
+/// orders them the way comparing the instants does — the same rendering the sibling listings
+/// of this service sort an instant with.
+fn sort_key(generation: &crate::state::BotResourceGeneration, attribute: &str) -> String {
+    let at = if attribute == crate::state::GENERATION_SORT_BY_CREATION {
+        generation.creation_date_time
+    } else {
+        generation.last_updated_date_time
+    };
+    let since_epoch = at
+        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{:030}", since_epoch.as_nanos())
+}
+
+/// The opaque `nextToken` that resumes a listing at `entry`: the entry's sort key and its
+/// `generationId`, which is how the remainder is resolved against the same total order.
+fn render_cursor(entry: &(String, String, GenerationSummary)) -> String {
+    crate::state::encode_page_token(&format!("{}/{}", entry.0, entry.1))
+}
+
+/// The cursor a `nextToken` carries, or `None` when it is not a token this operation issued.
+///
+/// Neither a padded instant nor a `generationId` can contain `/` (the modelled `Id` pattern
+/// allows only alphanumerics), so the pair is unambiguous.
+fn parse_cursor(token: &str) -> Option<(String, String)> {
+    let cursor = crate::state::decode_page_token(token)?;
+    let (key, id) = cursor.rsplit_once('/')?;
+    (!id.is_empty()).then(|| (key.to_string(), id.to_string()))
+}
+
+/// Does this entry sort at or after `cursor` in the order being returned?
+fn at_or_after(
+    entry: &(String, String, GenerationSummary),
+    cursor: &(String, String),
+    descending: bool,
+) -> bool {
+    let key = (entry.0.as_str(), entry.1.as_str());
+    let cursor = (cursor.0.as_str(), cursor.1.as_str());
+    if descending {
+        key <= cursor
+    } else {
+        key >= cursor
+    }
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListBotResourceGenerationsError {
+    ListBotResourceGenerationsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

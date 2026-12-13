@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartBotResourceGeneration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartBotResourceGeneration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartBotResourceGeneration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -176,18 +167,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartBotResourceGeneration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartBotResourceGenerationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartBotResourceGeneration"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartBotResourceGenerationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+
+        // A generation is requested FOR one locale of one bot version, so nothing is
+        // recorded for a triple the store holds no locale under: the locale is the parent
+        // the request hangs off, which is what this service's parent-missing refusal states.
+        let Some(locale) =
+            store.settled_bot_locale(&input.bot_id, &input.bot_version, &input.locale_id)
+        else {
+            return Err(
+                StartBotResourceGenerationErrorModeled::PreconditionFailedException(
+                    PreconditionFailedException {
+                        message: Some(
+                            crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The descriptive bot builder is a capability the LOCALE turns on, and it is the
+        // thing this operation starts: a locale that has not enabled it has no builder to
+        // generate a configuration with, so the request is refused rather than recorded.
+        // The model the locale named for it goes on the record, so what generated the
+        // request is the locale's own setting and not a value this service chose.
+        let Some(builder) = locale.descriptive_bot_builder() else {
+            return Err(
+                StartBotResourceGenerationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::descriptive_bot_builder_disabled(
+                            &input.locale_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        let model_arn = builder
+            .bedrock_model_specification
+            .as_ref()
+            .map(|model| model.model_arn.clone());
+
+        // The per-locale quota bounds the store: past it the service answers its modelled
+        // quota error rather than growing forever.
+        if store.bot_resource_generations_in_locale(
+            &input.bot_id,
+            &input.bot_version,
+            &input.locale_id,
+        ) >= crate::state::GENERATIONS_PER_LOCALE_QUOTA
+        {
+            return Err(
+                StartBotResourceGenerationErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "You have reached the quota of {} generation requests for locale {} of bot {} version {}; request a quota increase",
+                            crate::state::GENERATIONS_PER_LOCALE_QUOTA,
+                            input.locale_id,
+                            input.bot_id,
+                            input.bot_version
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The request is recorded in progress from this call, with the terminal status the
+        // clock owes due a span later, and everything this call reports is read back off
+        // that record — so the id, status and instant a caller sees here are the ones the
+        // generation reads of this service report for it.
+        let now = ::std::time::SystemTime::now();
+        let generation_id = store.mint_generation_id();
+        let generation = crate::state::BotResourceGeneration::started(
+            generation_id.clone(),
+            input.bot_id,
+            input.bot_version,
+            input.locale_id,
+            input.generation_input_prompt,
+            model_arn,
+            now,
+        );
+        // The id was minted against the stored requests, so nothing is recorded under it yet:
+        // the record this call reports is the one it just wrote, never one that was already
+        // there.
+        let replaced = store
+            .bot_resource_generations
+            .insert(generation_id.clone(), generation);
+        debug_assert!(
+            replaced.is_none(),
+            "a minted generationId is checked against the stored requests before it is used"
+        );
+        let Some(recorded) = store.bot_resource_generations.get(&generation_id) else {
+            return Err(
+                StartBotResourceGenerationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the generation request could not be recorded".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(StartBotResourceGenerationOutput {
+            generation_id: Some(recorded.generation_id.clone()),
+            bot_id: Some(recorded.bot_id.clone()),
+            bot_version: Some(recorded.bot_version.clone()),
+            locale_id: Some(recorded.locale_id.clone()),
+            generation_input_prompt: Some(recorded.generation_input_prompt.clone()),
+            generation_status: Some(recorded.generation_status.clone()),
+            creation_date_time: Some(crate::state::to_date_time(recorded.creation_date_time)),
+        })
     }
 }
