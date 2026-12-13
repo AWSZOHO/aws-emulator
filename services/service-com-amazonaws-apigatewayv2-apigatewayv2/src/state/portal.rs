@@ -93,6 +93,11 @@ pub struct Portal {
     /// [`PUBLISH_STATUS_DELETED`]. See [`Portal::delete`].
     pub deleted_at: Option<SystemTime>,
     pub tags: BTreeMap<String, String>,
+    /// The visitors this portal has ADMITTED, by the opaque id each of them carries —
+    /// empty for a portal nothing has signed in to, which is every portal whose
+    /// `Authorization` is the `None` alternative, since that one is "publicly accesible on
+    /// the web" and admits every visitor without a session. See [`PortalSession`].
+    pub sessions: BTreeMap<String, PortalSession>,
 }
 
 impl Portal {
@@ -129,6 +134,10 @@ impl Portal {
         self.transition = ::std::option::Option::None;
         self.published_site = ::std::option::Option::None;
         self.preview_ready_at = ::std::option::Option::None;
+        // And nobody is admitted to a portal that is gone: the sessions it had admit
+        // nothing, so the credentials they were carried by are dropped rather than kept on
+        // the tombstone.
+        self.sessions.clear();
     }
 
     /// The `PublishStatus` this portal reports as of `now`.

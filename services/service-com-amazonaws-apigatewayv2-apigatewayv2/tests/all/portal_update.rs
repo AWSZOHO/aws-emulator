@@ -125,7 +125,7 @@ fn cognito_authorization(app_client_id: &str) -> Value {
                 "arn:aws:cognito-idp:{REGION}:{}:userpool/{REGION}_pooL1",
                 ::engine::emulator_account_id()
             ),
-            "userPoolDomain": "https://portal-users.auth.eu-west-1.amazoncognito.com"
+            "userPoolDomain": "portal-users.auth.eu-west-1.amazoncognito.com"
         }
     })
 }

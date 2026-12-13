@@ -3287,6 +3287,12 @@ pub use model_reference::{model_in_use_message, ModelReference};
 /// order the account's portals are reported in — lives in [`portal`], re-exported in full
 /// like every other part of this module.
 mod portal;
+/// The SIGN-IN SESSION a Cognito-authorized portal admits a visitor on; see
+/// [`portal_session`].
+mod portal_session;
+/// What a portal's `Authorization` has to carry for a write to store it; see
+/// [`cognito_portal_authorization`].
+mod cognito_portal_authorization;
 mod protocol_restriction;
 mod hosted_zone;
 /// How LONG an access log format may be — the one rule of `AccessLogSettings$Format` the
@@ -3306,6 +3312,8 @@ pub use hosted_zone::*;
 pub use protocol_restriction::*;
 
 pub use portal::*;
+pub use portal_session::*;
+pub use cognito_portal_authorization::*;
 
 /// A persisted `VpcLink` resource, owned by the account and Region rather than by an
 /// api.

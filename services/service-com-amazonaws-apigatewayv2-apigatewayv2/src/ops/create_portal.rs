@@ -224,6 +224,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(bad_request(message));
         }
+        // And the user pool domain a `CognitoConfig` names has to be a domain NAME: the
+        // portal builds the hosted-UI locators a visitor is sent to out of it, so a value
+        // written as a URL is refused here rather than stored
+        // (`crate::state::validate_portal_authorization`, the one rule both writers of a
+        // portal's authorization read).
+        if let Err(message) = crate::state::validate_portal_authorization(&input.authorization) {
+            return Err(bad_request(message));
+        }
         if let Err(message) = crate::state::validate_exclusive_choice(
             "EndpointConfiguration",
             &[
@@ -422,6 +430,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deleted_at: ::std::option::Option::None,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             portal_id: portal_id.clone(),
+            // Nothing has signed in to a portal that has just been created.
+            sessions: ::std::collections::BTreeMap::new(),
         };
 
         // `portal_id` comes from the store's own id bijection, so it names no existing

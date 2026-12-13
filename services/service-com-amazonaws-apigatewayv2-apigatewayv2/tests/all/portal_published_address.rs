@@ -26,16 +26,10 @@
 //! The rows span what the rule generalises over: the endpoint the CREATE was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with a port, a
 //! loopback name with a port), the portal's `EndpointConfiguration` alternative (API
-//! Gateway's default domain and a domain the account brought with its certificate), and the
-//! `Authorization` alternative (`None` and a `CognitoConfig`). The publication states each
-//! row walks are the flow itself: nothing published, published, a path with no page,
-//! disabled, re-probed, and deleted.
-//!
-//! The rows span what the rule generalises over: the endpoint the CREATE was addressed at
-//! (this service's own AWS host, the emulator's own endpoint as an IP literal with a port, a
-//! loopback name with a port), the portal's `EndpointConfiguration` alternative (API
-//! Gateway's default domain and a domain the account brought with its certificate), and the
-//! `Authorization` alternative (`None` and a `CognitoConfig`). The publication states each
+//! Gateway's default domain and a domain the account brought with its certificate). Every
+//! row's `Authorization` is the `None` alternative, the one that "makes your portal publicly
+//! accesible on the web", because WHO a published site is served to is a rule of its own
+//! (`portal_cognito_sign_in`). The publication states each
 //! row walks are the flow itself: nothing published, published, a path with no page,
 //! disabled, re-probed, and deleted.
 
@@ -91,20 +85,17 @@ fn default_domain_portal() -> Value {
     })
 }
 
-/// A Cognito-authorized portal on a domain the account brought with its certificate: the
-/// other alternative of both unions, which changes nothing about the address the portal's
-/// site is published at.
+/// A portal on a domain the account brought with its certificate, with no authorization:
+/// the other alternative of the ENDPOINT union, which changes nothing about the address the
+/// portal's site is published at.
+///
+/// Its `Authorization` is the `None` alternative — "provide no authorization for your
+/// portal. This makes your portal publicly accesible on the web" — because what a portal
+/// gated by a user pool answers a visitor AT that address is a different rule, driven in
+/// `portal_cognito_sign_in`; here every row asserts the address itself.
 fn brought_domain_portal() -> Value {
     json!({
-        "authorization": {
-            "cognitoConfig": {
-                "appClientId": "7bd0s2k9rr1cv9m0lq3ucaf9bk",
-                "userPoolArn": format!(
-                    "arn:aws:cognito-idp:{REGION}:000000000000:userpool/{REGION}_pooL1"
-                ),
-                "userPoolDomain": "https://portal-users.auth.eu-west-1.amazoncognito.com"
-            }
-        },
+        "authorization": { "none": {} },
         "endpointConfiguration": {
             "acmManaged": {
                 "domainName": "developers.example.com",

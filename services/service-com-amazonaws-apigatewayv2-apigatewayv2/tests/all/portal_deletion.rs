@@ -259,7 +259,7 @@ fn rows() -> Vec<Row> {
                     "cognitoConfig": {
                         "appClientId": "1h57kf5cpq17m0eml12eqemjq1",
                         "userPoolArn": format!("arn:aws:cognito-idp:{REGION}:{ACCOUNT_ID}:userpool/{REGION}_pooL1"),
-                        "userPoolDomain": "https://portal-users.auth.eu-west-1.amazoncognito.com"
+                        "userPoolDomain": "portal-users.auth.eu-west-1.amazoncognito.com"
                     }
                 },
                 "endpointConfiguration": {

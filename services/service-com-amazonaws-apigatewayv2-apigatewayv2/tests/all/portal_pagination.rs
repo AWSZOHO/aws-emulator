@@ -221,7 +221,7 @@ async fn list_portals_reports_the_record_get_portal_reports() {
                         "userPoolArn":
                             format!("arn:aws:cognito-idp:{REGION}:{ACCOUNT_ID}:userpool/{REGION}_pooL1"),
                         "userPoolDomain":
-                            "https://portal-users.auth.eu-west-1.amazoncognito.com"
+                            "portal-users.auth.eu-west-1.amazoncognito.com"
                     }
                 },
                 "endpointConfiguration": {

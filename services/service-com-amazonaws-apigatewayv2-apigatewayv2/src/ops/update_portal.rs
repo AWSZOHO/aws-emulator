@@ -213,6 +213,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(bad_request(message));
             }
+            // And the user pool domain a `CognitoConfig` names has to be a domain NAME,
+            // the same rule the create holds one to
+            // (`crate::state::validate_portal_authorization`): a patch naming one written
+            // as a URL leaves the portal's authorization exactly as it was.
+            if let Err(message) = crate::state::validate_portal_authorization(authorization) {
+                return Err(bad_request(message));
+            }
         }
         if let Some(endpoint_configuration) = input.endpoint_configuration.as_ref() {
             if let Err(message) = crate::state::validate_exclusive_choice(

@@ -25,9 +25,10 @@
 //! The rows span what the rule generalises over: the endpoint the create was addressed at (a
 //! loopback literal with a port, the loopback name with a port, one of AWS's own hosts), the
 //! Region the calls are signed for, the `EndpointConfiguration` alternative the create names
-//! (API Gateway's default domain and a domain the account brought with its certificate), the
-//! `Authorization` alternative (`None` and a `CognitoConfig`) and how many portal products the
-//! portal includes. The recorded cases are the first row.
+//! (API Gateway's default domain and a domain the account brought with its certificate) and
+//! how many portal products the
+//! portal includes. The recorded cases are the first row. Every row's `Authorization` is the
+//! `None` alternative — WHO a published site is served to is `portal_cognito_sign_in`'s rule.
 //!
 //! Every probe here is a REAL connection to the address the response published the site at —
 //! nothing is addressed through this emulator's front door — because a value that passes every
@@ -96,20 +97,17 @@ fn default_domain_portal(_region: &str) -> Value {
     })
 }
 
-/// A Cognito-authorized portal that brought a domain of its own with the certificate that
-/// covers it: the other alternative of both unions, neither of which changes the address this
-/// emulator serves the portal's site at.
+/// A portal that brought a domain of its own with the certificate that covers it, with no
+/// authorization: the other alternative of the ENDPOINT union, which does not change the
+/// address this emulator serves the portal's site at.
+///
+/// Its `Authorization` is the `None` alternative, the one that "makes your portal publicly
+/// accesible on the web": a portal gated by a user pool answers a visitor at that same
+/// address with the sign-in redirect instead, which is `portal_cognito_sign_in`'s rule
+/// rather than this suite's.
 fn brought_domain_portal(region: &str) -> Value {
     json!({
-        "authorization": {
-            "cognitoConfig": {
-                "appClientId": "7bd0s2k9rr1cv9m0lq3ucaf9bk",
-                "userPoolArn": format!(
-                    "arn:aws:cognito-idp:{region}:000000000000:userpool/{region}_pooL1"
-                ),
-                "userPoolDomain": "https://portal-users.auth.ap-southeast-2.amazoncognito.com"
-            }
-        },
+        "authorization": { "none": {} },
         "endpointConfiguration": {
             "acmManaged": {
                 "domainName": "developers.example.com",
@@ -146,7 +144,7 @@ fn rows() -> Vec<Row> {
             products: 1,
         },
         Row {
-            case: "a Cognito-authorized portal that brought its own domain, created through \
+            case: "a portal that brought its own domain, created through \
                    one of AWS's own hosts",
             host: "apigateway.ap-southeast-2.amazonaws.com",
             region: "ap-southeast-2",

@@ -27,7 +27,9 @@
 //! address its endpoint configuration publishes, the custom domain it carries, and the
 //! emulator's own endpoint with the portal's endpoint behind the reserved path marker, in
 //! both of its spellings), the
-//! portal's `Authorization` alternative (`None` and a `CognitoConfig`), what its content
+//! portal's `Authorization` alternative (`None`, the one that "makes your portal publicly
+//! accesible on the web" — what a portal gated by a user pool answers instead is
+//! `portal_cognito_sign_in`'s rule), what its content
 //! carries (the required members only, and a description, a logo and two portal products
 //! with product pages and product REST endpoint pages), and the publication state the
 //! request meets (never published, publish in flight, published, published again over
@@ -295,17 +297,16 @@ fn open_portal() -> Value {
     })
 }
 
-/// A Cognito-authorized portal on a domain the account brought, with a description, a logo
+/// A portal on a domain the account brought, with no authorization, a description, a logo
 /// and every theme colour set.
-fn cognito_portal() -> Value {
+///
+/// Its `Authorization` is the `None` alternative, the one that "makes your portal publicly
+/// accesible on the web": a portal gated by a user pool is reached at these same addresses
+/// and answers a visitor without a session the sign-in redirect instead, which is
+/// `portal_cognito_sign_in`'s rule rather than this suite's.
+fn brought_domain_portal() -> Value {
     json!({
-        "authorization": {
-            "cognitoConfig": {
-                "appClientId": "1h57kf5cpq17m0eml12eqemjq1",
-                "userPoolArn": format!("arn:aws:cognito-idp:{REGION}:000000000000:userpool/{REGION}_pooL1"),
-                "userPoolDomain": "https://portal-users.auth.eu-west-1.amazoncognito.com"
-            }
-        },
+        "authorization": { "none": {} },
         "endpointConfiguration": {
             "acmManaged": {
                 "certificateArn": format!("arn:aws:acm:{REGION}:000000000000:certificate/8f4c1b1e-2a1d-4a57-9c0e-1f7b2a3d4e5f"),
@@ -330,7 +331,7 @@ fn rows() -> &'static [Row] {
         },
         Row {
             case: "the custom domain the account brought",
-            request: cognito_portal,
+            request: brought_domain_portal,
             address: |published| {
                 (
                     published
@@ -353,7 +354,7 @@ fn rows() -> &'static [Row] {
         },
         Row {
             case: "the emulator's own endpoint with the published address in the path",
-            request: cognito_portal,
+            request: brought_domain_portal,
             address: |published| {
                 (
                     LOCAL_ENDPOINT.to_string(),

@@ -44,19 +44,20 @@
 //!    the build included, each with the product pages and product REST endpoint pages that
 //!    product holds. Every value on the page is read from the store; nothing about a
 //!    product, a page or an endpoint is invented;
-//! 4. the preview `PreviewPortal` builds is served on the path `Preview$PreviewUrl`
+//! 4. EVERY page this plane renders — the portal's own site and the preview of it alike —
+//!    is served publicly only where the portal's `Authorization` says so: "provide no
+//!    authorization for your portal. This makes your portal publicly accesible on the web"
+//!    is the `None` alternative (`Authorization$None`), so a portal configured with a user
+//!    pool is gated instead — a visit without a session of that portal is sent through that
+//!    pool's hosted authorization server and only a visitor it authenticated is served a
+//!    page ([`cognito_sign_in`], which states the whole flow);
+//! 5. the preview `PreviewPortal` builds is served on the path `Preview$PreviewUrl`
 //!    announces ([`crate::state::portal_preview_url`]), from the portal's CURRENT content —
-//!    that is what a preview is — once that build is ready, and `403` until then;
-//! 5. anything else under the domain is `404` `{"message":"Not Found"}`: the portal serves
+//!    that is what a preview is, so it is served before any publish has made one — once
+//!    that build is ready, and `403` until then. It renders the portal's content, so the
+//!    gate of (4) is in front of it too;
+//! 6. anything else under the domain is `404` `{"message":"Not Found"}`: the portal serves
 //!    the host, but has no page there.
-//!
-//! What this does NOT do, stated so a served page is not read as more than it is: a
-//! portal whose `Authorization` is a `CognitoConfig` is not gated on a user-pool session.
-//! The page names the pool and app client the portal is configured with, because those are
-//! stored facts, and serves the same public landing page it serves for the `None`
-//! alternative; no sign-in is performed and no consumer identity is modelled, so nothing
-//! here should be read as evidence that a portal's Cognito authorization keeps a visitor
-//! out.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -64,6 +65,8 @@ use std::time::SystemTime;
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::http;
+
+mod cognito_sign_in;
 
 use super::data_plane::{
     addresses_connections, forbidden, header_of, host_name, json_response, path_of, path_segments,
@@ -323,51 +326,112 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
     };
     let now = SystemTime::now();
     let decided = {
-        let store = state.lock();
-        decide(&store, &addressed, now)
+        let mut store = state.lock();
+        decide(engine, &mut store, &addressed, req, now)
     };
     match decided {
         Decision::Page(snapshot) => html_response(page(&snapshot)),
-        Decision::Refusal(refusal) => refusal,
+        Decision::Answered(answer) => answer,
     }
 }
 
 /// What one request to a portal's domain is answered with: the page to render, or the
-/// refusal it earns.
+/// answer it earns instead — a refusal, or a redirect through the portal's sign-in.
 enum Decision {
     Page(Snapshot),
-    Refusal(RtResponse),
+    Answered(RtResponse),
 }
 
-/// What this request is answered with: the page to render, or the refusal it earns.
+/// What this request is answered with: the page to render, or the answer it earns instead.
 ///
-/// Everything here reads the store; nothing writes it, and nothing it answers borrows from
-/// it, so the caller can let the lock go before rendering.
-fn decide(
-    store: &ComAmazonawsApigatewayv2Apigatewayv2State,
+/// It READS the store for everything the answer is computed from, and nothing it answers
+/// borrows from it, so the caller can let the lock go before rendering. The ONE write it
+/// makes is the session a visitor that just completed the portal's sign-in is admitted on
+/// ([`cognito_sign_in::admit`]), which is what establishing a session is — the store is
+/// therefore taken mutably.
+fn decide<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &mut ComAmazonawsApigatewayv2Apigatewayv2State,
     addressed: &Addressed<'_>,
+    req: &RtRequest,
     now: SystemTime,
 ) -> Decision {
     // Unreachable through the claim, which resolves the same portal from the same store;
     // the portal can still have been deleted between the claim and now, which is a domain
     // this service no longer serves.
     let Some(resolved) = resolve(store, addressed) else {
-        return Decision::Refusal(forbidden());
+        return Decision::Answered(forbidden());
     };
     let portal = resolved.portal;
-    let segments = path_segments(resolved.site_path);
-    if segments.len() == 1 && segments[0] == crate::state::PORTAL_PREVIEW_SEGMENT {
-        // The preview `PreviewPortal` built, of the portal's content as it stands: it is
-        // what a publish WOULD put live, so it is taken from the record rather than from
-        // any build that is already live.
+    let site_path = resolved.site_path;
+    let segments = path_segments(site_path);
+    let preview = segments.len() == 1 && segments[0] == crate::state::PORTAL_PREVIEW_SEGMENT;
+    if !preview && segments.len() != SITE_PATH_SEGMENTS {
+        tracing::debug!(
+            portal_id = %portal.portal_id,
+            path = %site_path,
+            "the portal serves no page at this path"
+        );
+        return Decision::Answered(json_response(NOT_FOUND_STATUS, NOT_FOUND_MESSAGE, None));
+    }
+    // WHAT this address has to serve, decided before anyone is admitted to it.
+    //
+    // The preview `PreviewPortal` built is the portal's content as it stands: it is what a
+    // publish WOULD put live, so it is taken from the record rather than from any build
+    // that is already live, and a preview that is not ready serves nothing. The portal's
+    // own site serves the build the clock has settled, so a portal nothing has published,
+    // one whose first publish is still building, and one whose publication a disable took
+    // down all serve nothing.
+    let built = if preview {
         if !portal.preview_is_ready(now) {
             tracing::debug!(
                 portal_id = %portal.portal_id,
                 "the portal's preview is not ready, so its preview URL serves nothing"
             );
-            return Decision::Refusal(forbidden());
+            return Decision::Answered(forbidden());
         }
-        return Decision::Page(Snapshot::of(
+        ::std::option::Option::None
+    } else {
+        let Some(site) = portal.live_site(now) else {
+            tracing::info!(
+                portal_id = %portal.portal_id,
+                publish_status = %portal.publish_status,
+                "the portal's domain serves nothing: no published build is live"
+            );
+            return Decision::Answered(forbidden());
+        };
+        Some(site)
+    };
+    // WHO it is served to, for EVERY page this plane serves — the portal's own site and the
+    // preview of it alike, since both render the portal's content: every visitor for the
+    // `None` alternative, which is the one that "makes your portal publicly accesible on the
+    // web", and a visitor the configured user pool authenticated for a `CognitoConfig`. The
+    // record is reached again through the store because admitting a visitor that has just
+    // completed the sign-in RECORDS the session it is admitted on; the id was taken above,
+    // so the id and the record are one portal's.
+    let portal_id = portal.portal_id.clone();
+    let Some(gated) = store.live_portal_mut(&portal_id) else {
+        return Decision::Answered(forbidden());
+    };
+    if let cognito_sign_in::Admission::Answered(answer) =
+        cognito_sign_in::admit(engine, gated, req, now)
+    {
+        return Decision::Answered(answer);
+    }
+    let Some(portal) = store.live_portal(&portal_id) else {
+        return Decision::Answered(forbidden());
+    };
+    match built {
+        Some(site) => Decision::Page(Snapshot::of(
+            store,
+            portal,
+            &site.content,
+            site.logo_uri.as_deref(),
+            &site.included_portal_product_arns,
+            format!("published {}", instant(site.at)),
+            false,
+        )),
+        ::std::option::Option::None => Decision::Page(Snapshot::of(
             store,
             portal,
             &portal.portal_content,
@@ -375,36 +439,8 @@ fn decide(
             &portal.included_portal_product_arns,
             PREVIEW_FOOTER.to_string(),
             true,
-        ));
+        )),
     }
-    if segments.len() != SITE_PATH_SEGMENTS {
-        tracing::debug!(
-            portal_id = %portal.portal_id,
-            path = %resolved.site_path,
-            "the portal serves no page at this path"
-        );
-        return Decision::Refusal(json_response(NOT_FOUND_STATUS, NOT_FOUND_MESSAGE, None));
-    }
-    // The build the clock has settled, which is what this domain serves. A portal nothing
-    // has published, one whose first publish is still building, and one whose publication
-    // a disable took down all serve nothing.
-    let Some(site) = portal.live_site(now) else {
-        tracing::info!(
-            portal_id = %portal.portal_id,
-            publish_status = %portal.publish_status,
-            "the portal's domain serves nothing: no published build is live"
-        );
-        return Decision::Refusal(forbidden());
-    };
-    Decision::Page(Snapshot::of(
-        store,
-        portal,
-        &site.content,
-        site.logo_uri.as_deref(),
-        &site.included_portal_product_arns,
-        format!("published {}", instant(site.at)),
-        false,
-    ))
 }
 
 /// One portal page as an HTTP response: a document, with its length, so a client can read
@@ -547,11 +583,12 @@ fn page(snapshot: &Snapshot) -> String {
         body.push_str(&format!("<p>{}</p>\n", escaped(description)));
     }
     if let Some((user_pool_domain, app_client_id)) = snapshot.cognito.as_ref() {
-        // Stored configuration, named so a visitor sees which pool the portal is
-        // configured against. No session is established here; see the module docs.
+        // Stored configuration, named so a visitor sees which pool the portal is gated
+        // by. The page is served only to a visitor that pool authenticated — the gate is
+        // [`cognito_sign_in`], not this paragraph.
         body.push_str(&format!(
             "<p data-portal-authorization=\"COGNITO\" data-user-pool-domain=\"{}\" \
-             data-app-client-id=\"{}\">Sign in with the user pool this portal is \
+             data-app-client-id=\"{}\">This portal is gated by the user pool it is \
              configured with.</p>\n",
             escaped(user_pool_domain),
             escaped(app_client_id)

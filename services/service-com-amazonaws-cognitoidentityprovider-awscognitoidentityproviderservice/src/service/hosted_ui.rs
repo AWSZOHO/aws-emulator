@@ -156,7 +156,7 @@ const SCOPE_SEPARATOR: char = ' ';
 /// Which browser-facing page of a pool's hosted authorization server a request addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
-    /// `/oauth2/authorize`, and `/<domain>/oauth2/authorize`.
+    /// `/oauth2/authorize` and `/authorize`, and both under a domain prefix.
     Authorize,
     /// `/login`, and `/<domain>/login`.
     Login,
@@ -200,8 +200,19 @@ fn addressed(path: &str) -> Option<(Option<&str>, Page)> {
 }
 
 /// The page a single path segment names, or `None` for a segment that names none.
+///
+/// The authorization endpoint answers its own last segment as well as the
+/// `/oauth2/authorize` beneath the OAuth2 prefix, because `/authorize` is a locator this
+/// very authorization server ANNOUNCES: it is the `authorization_endpoint` of the pool's own
+/// discovery document for a pool reached at this emulator's endpoint
+/// (`crate::state::openid_discovery`), and it is where a relying party sends a browser on a
+/// pool's hosted domain (an API Gateway developer portal gated by a user pool redirects its
+/// visitors to `https://<domain>/authorize`,
+/// `service_com_amazonaws_apigatewayv2_apigatewayv2::service::portal`). An announced locator
+/// that resolved nothing would send a browser nowhere.
 fn page_of(segment: &str) -> Option<Page> {
     match segment {
+        AUTHORIZE_SEGMENT => Some(Page::Authorize),
         LOGIN_SEGMENT => Some(Page::Login),
         LOGOUT_SEGMENT => Some(Page::Logout),
         ERROR_SEGMENT => Some(Page::Error),
@@ -908,7 +919,7 @@ mod tests {
     /// at the domain-prefixed paths beside them, and nothing else is one of them.
     #[test]
     fn only_the_published_paths_name_a_page_of_a_hosted_authorization_server() {
-        let rows: [AddressRow<'_>; 11] = [
+        let rows: [AddressRow<'_>; 13] = [
             (
                 "the authorization endpoint",
                 "/oauth2/authorize",
@@ -918,6 +929,18 @@ mod tests {
             (
                 "the authorization endpoint under a domain",
                 "/auth-example/oauth2/authorize",
+                Some(Some("auth-example")),
+                Some(Page::Authorize),
+            ),
+            (
+                "the authorization endpoint at its own last segment",
+                "/authorize",
+                Some(None),
+                Some(Page::Authorize),
+            ),
+            (
+                "that same segment under a domain",
+                "/auth-example/authorize",
                 Some(Some("auth-example")),
                 Some(Page::Authorize),
             ),

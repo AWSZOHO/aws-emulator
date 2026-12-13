@@ -168,7 +168,7 @@ fn accepted_rows() -> Vec<Row> {
                     "cognitoConfig": {
                         "appClientId": "1h57kf5cpq17m0eml12eqemjq1",
                         "userPoolArn": format!("arn:aws:cognito-idp:{REGION}:{ACCOUNT_ID}:userpool/{REGION}_pooL1"),
-                        "userPoolDomain": "https://portal-users.auth.eu-west-1.amazoncognito.com"
+                        "userPoolDomain": "portal-users.auth.eu-west-1.amazoncognito.com"
                     }
                 },
                 "endpointConfiguration": {
@@ -246,7 +246,7 @@ fn accepted_rows() -> Vec<Row> {
                     "cognitoConfig": {
                         "appClientId": "7bd0s2k9rr1cv9m0lq3ucaf9bk",
                         "userPoolArn": format!("arn:aws:cognito-idp:{REGION}:{ACCOUNT_ID}:userpool/{REGION}_pooL2"),
-                        "userPoolDomain": "https://internal-portal.auth.eu-west-1.amazoncognito.com"
+                        "userPoolDomain": "internal-portal.auth.eu-west-1.amazoncognito.com"
                     }
                 },
                 "endpointConfiguration": { "none": {} },
@@ -577,7 +577,7 @@ fn refused_rows() -> Vec<(&'static str, Value)> {
                     "cognitoConfig": {
                         "appClientId": "1h57kf5cpq17m0eml12eqemjq1",
                         "userPoolArn": format!("arn:aws:cognito-idp:{REGION}:{ACCOUNT_ID}:userpool/{REGION}_pooL3"),
-                        "userPoolDomain": "https://both.auth.eu-west-1.amazoncognito.com"
+                        "userPoolDomain": "both.auth.eu-west-1.amazoncognito.com"
                     }
                 },
                 "endpointConfiguration": { "none": {} },
