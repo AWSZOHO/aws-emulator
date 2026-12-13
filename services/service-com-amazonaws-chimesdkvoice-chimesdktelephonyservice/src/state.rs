@@ -51,6 +51,14 @@ mod outbound_host;
 
 pub use outbound_host::{announced_outbound_host, is_outbound_host};
 
+/// A Voice Connector's LOGGING configuration — the switch pair the logging-configuration
+/// routes under a connector's own path write and report.
+mod logging;
+
+pub use logging::{
+    LoggingConfigurationRecord, DEFAULT_ENABLE_MEDIA_METRIC_LOGS, DEFAULT_ENABLE_SIP_LOGS,
+};
+
 /// A Voice Connector's TERMINATION settings — the sub-resource configuration the
 /// termination routes under a connector's own path write and report.
 mod termination;
@@ -545,6 +553,12 @@ pub struct VoiceConnectorRecord {
     /// it, for the reason [`termination_credentials`] gives, so a connector's delete takes its
     /// credentials with it.
     pub termination_credentials: TerminationCredentialSet,
+    /// The connector's LOGGING configuration: the switch pair
+    /// `PutVoiceConnectorLoggingConfiguration` writes and
+    /// `GetVoiceConnectorLoggingConfiguration` reports. Non-optional because the model binds
+    /// no delete for it, so a connector always HAS one — both switches off until a write of
+    /// its own replaces it, for the reason [`logging`] gives.
+    pub logging_configuration: LoggingConfigurationRecord,
 }
 
 impl VoiceConnectorRecord {
@@ -589,6 +603,10 @@ impl VoiceConnectorRecord {
             // Nor any SIP credentials: a created connector's credential set is empty until a
             // write of its own stores credentials in it.
             termination_credentials: TerminationCredentialSet::default(),
+            // A created connector's logging IS configured, with both reports switched off:
+            // the configuration cannot be removed, only replaced, so the one a connector
+            // starts with is this service's defaults.
+            logging_configuration: LoggingConfigurationRecord::default(),
         }
     }
 
