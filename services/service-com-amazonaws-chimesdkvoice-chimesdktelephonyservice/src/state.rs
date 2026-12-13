@@ -430,14 +430,18 @@ pub fn voice_connector_group_still_associated(
     ))
 }
 
-/// `NotFoundException`'s payload for a tagging call whose `ResourceARN` names no resource
-/// this service holds. Read by all three generic tagging operations, so the three cannot
-/// word one refusal three ways.
-pub fn tagged_resource_not_found(resource_arn: &str) -> NotFoundException {
-    NotFoundException {
-        code: Some("NotFound".to_string()),
-        message: Some(format!("resource {resource_arn} does not exist")),
-    }
+/// `BadRequestException`'s payload for a tagging call whose `ResourceARN` addresses no
+/// taggable resource of this family — the ONE refusal the generic tagging routes answer such
+/// a call with ([`ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState::taggable`]).
+///
+/// The sentence is the family's fixed one
+/// ([`::service_common::chime_tags::INVALID_TAGGED_RESOURCE`]) and names no value of the
+/// request; the `Code` is this model's generic [`BAD_REQUEST_CODE`], because the request is
+/// outside what the API can address rather than a lookup that missed. Read by all three
+/// generic tagging operations, so the three cannot word one refusal three ways, and published
+/// for a sibling to answer with ([`absent_voice_connector_refusal`]).
+pub fn invalid_tagged_resource() -> BadRequestException {
+    bad_request(::service_common::chime_tags::INVALID_TAGGED_RESOURCE)
 }
 
 /// `ResourceLimitExceededException`'s payload for a tagging call that would take a
@@ -751,22 +755,58 @@ impl ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
         ids
     }
 
-    /// Whether a tagging call may address `arn`.
+    /// Whether a tagging call may address `arn` at all.
     ///
-    /// The family's one rule for that question lives in
-    /// [`::service_common::chime_tags::addresses_taggable_resource`]; this store answers
-    /// the half of it only this service can — whether an ARN that names a resource THIS
-    /// service mints (one of type [`VOICE_CONNECTOR_RESOURCE_TYPE`]) is one it still
-    /// holds. An ARN of any other Chime resource type is another family member's, which
-    /// this store cannot check.
+    /// The question is in two halves. The FIRST is about the ARN's FORM, and is settled
+    /// before any store is read: an ARN addresses something taggable only when it NAMES a
+    /// resource of a type the family tags
+    /// ([`::service_common::chime_tags::names_taggable_family_resource`]), so a value that is
+    /// no ARN, one of another vendor, one naming a Chime resource type no member tags — a
+    /// Voice Connector GROUP, whose create declares no `Tags` member at all, or a mis-spelled
+    /// type — and one spelling a taggable type with no id under it all address nothing,
+    /// whichever member serves the call.
+    ///
+    /// The SECOND half is a lookup only the member owning the resource type can make. An ARN
+    /// of the one type this service mints and tags ([`VOICE_CONNECTOR_RESOURCE_TYPE`]) is
+    /// resolved against this store, and against the connector's OWN ARN rather than its id
+    /// alone: an ARN is minted from the connector's Region, this account and its id, so a
+    /// value carrying a live connector's id under another Region, account or partition names
+    /// no connector here. An ARN of a sibling's taggable type is taken at its word, because
+    /// the member serving a tagging call cannot read a sibling's store — what tells it the
+    /// resource is gone is the record that sibling publishes in the family's shared directory
+    /// ([`::service_common::chime_tags::ChimeTagDirectory::withdrawn_refusal`]), which is the
+    /// same record THIS service publishes for its own connectors
+    /// ([`absent_voice_connector_refusal`]).
     pub fn taggable(&self, arn: &str) -> bool {
-        let own_resource_exists = ::service_common::arn::resource_id_of_type(
-            arn,
-            VOICE_CONNECTOR_RESOURCE_TYPE,
-        )
-        .map(|id| self.voice_connectors.contains_key(id));
-        ::service_common::chime_tags::addresses_taggable_resource(arn, own_resource_exists)
+        if !::service_common::chime_tags::names_taggable_family_resource(arn) {
+            return false;
+        }
+        match ::service_common::arn::resource_id_of_type(arn, VOICE_CONNECTOR_RESOURCE_TYPE) {
+            Some(voice_connector_id) => self
+                .voice_connectors
+                .get(voice_connector_id)
+                .is_some_and(|record| record.voice_connector_arn == arn),
+            // Another member's resource type: the form rule above already answered that it
+            // is one the family tags.
+            None => true,
+        }
     }
+}
+
+/// The refusal THIS service publishes for an ARN of its own resource type that names none of
+/// the Voice Connectors it holds, so a SIBLING serving a tagging call for that ARN answers it
+/// too ([`::service_common::chime_tags::ChimeTagDirectory::publish_live_resource`]).
+///
+/// The same class, `Code` and sentence [`invalid_tagged_resource`] carries — the answer this
+/// service gives for exactly that ARN out of its own store — because one ARN earns one
+/// refusal whichever member a client's tagging call happens to reach.
+#[must_use]
+pub fn absent_voice_connector_refusal() -> ::service_common::chime_tags::Withdrawal {
+    ::service_common::chime_tags::Withdrawal::new(
+        ::service_common::chime_tags::WithdrawnClass::InvalidRequest,
+        BAD_REQUEST_CODE,
+        ::service_common::chime_tags::INVALID_TAGGED_RESOURCE,
+    )
 }
 
 /// How many characters a minted id carries: the modelled `^[a-z0-9]{21,22}$` alternative's

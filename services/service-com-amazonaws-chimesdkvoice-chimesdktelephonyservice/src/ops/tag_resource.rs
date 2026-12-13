@@ -181,9 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // Which of the three answers this ARN earns is one decision, stated once in the
+        // store: an ARN addressing no taggable resource of the family is a MALFORMED
+        // request, refused before anything is written, and one of this service's own type
+        // under an id it holds no connector for is the lookup miss.
+        // One rule, read by all three tagging routes: an ARN that addresses no taggable
+        // resource of this family — no family resource type, no id under it, or no Voice
+        // Connector of this service under it — is a MALFORMED request, refused before
+        // anything is written.
         if !state.lock().taggable(&input.resource_arn) {
-            return Err(TagResourceErrorModeled::NotFoundException(
-                crate::state::tagged_resource_not_found(&input.resource_arn),
+            return Err(TagResourceErrorModeled::BadRequestException(
+                crate::state::invalid_tagged_resource(),
             )
             .into());
         }

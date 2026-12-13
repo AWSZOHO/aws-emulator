@@ -7,9 +7,9 @@
 //! has (a repeated key is re-valued, an untouched one kept), `UntagResource` removes
 //! exactly the keys it names and nothing else, and `ListTagsForResource` reports back the
 //! tags those two and the CREATE left — an empty list for a resource carrying none. A
-//! tagging call keyed by a resource of this service that does not exist is refused with
-//! the modelled 404 and writes nothing, as is one that would take a resource past the
-//! modelled maximum number of tags per resource.
+//! tagging call keyed by a resource of this service that does not exist addresses nothing
+//! taggable, so it is refused as a malformed request and writes nothing, as is one that
+//! would take a resource past the modelled maximum number of tags per resource.
 //!
 //! The tables span what the rule generalises over: how many pairs one call carries (one,
 //! several, the modelled maximum, one past it), the form of a key and a value (short, an
@@ -380,32 +380,31 @@ async fn tags_supplied_at_create_time_are_listed_and_can_be_changed() {
         );
         let (status, body) = emulator.list_raw(&arn).await;
         assert_eq!(
-            (status, body["Code"].as_str()),
-            (404, Some("NotFound")),
+            (status, body["Code"].as_str(), body["Message"].as_str()),
+            (400, Some("BadRequest"), Some("Invalid resource")),
             "case {case:?}: expected a deleted resource's tags to be refused, got {body:?}"
         );
     }
 }
 
 /// RULE: a tagging call that names a resource of this service that does not exist is
-/// refused with the modelled 404 and writes nothing, and a call past the modelled maximum
+/// refused as a malformed request and writes nothing, and a call past the modelled maximum
 /// number of tags per resource is refused, leaving the resource's tags as they were.
 #[tokio::test]
 async fn a_tagging_call_this_service_cannot_serve_is_refused_and_writes_nothing() {
     let emulator = Emulator::new();
     let (_, arn) = emulator.voice_connector("refusals", &[]).await;
 
-    // Rows: a Voice Connector ARN this store holds no connector for, one whose id is
-    // empty, and an ARN outside this family's ARN namespace altogether.
+    // Rows: a Voice Connector ARN this store holds no connector for, and one whose id is a
+    // connector id this store never minted. Both NAME a Voice Connector — the resource type
+    // this service mints and tags, with an id under it — and neither addresses one, so each
+    // earns the one refusal these routes answer an unaddressable ARN with. The whole class of
+    // such ARNs is pinned in `crate::tagging_resource_arn_form`.
     let absent: Vec<(&str, String)> = vec![
         ("a Voice Connector that never existed", format!("{arn}x")),
         (
-            "a Voice Connector ARN with no id",
-            "arn:aws:chime:us-east-1:000000000000:vc/".to_string(),
-        ),
-        (
-            "another vendor's resource ARN",
-            "arn:aws:sqs:us-east-1:000000000000:queue/q1".to_string(),
+            "a Voice Connector ARN carrying an unminted id",
+            "arn:aws:chime:us-east-1:000000000000:vc/zzzzzzzzzzzzzzzzzzzzz".to_string(),
         ),
     ];
 
@@ -423,10 +422,14 @@ async fn a_tagging_call_this_service_cannot_serve_is_refused_and_writes_nothing(
         ];
         for (operation, (status, payload)) in refusals {
             assert_eq!(
-                (status, payload["Code"].as_str()),
-                (404, Some("NotFound")),
-                "case {case:?} ({operation}): expected 404 NotFound for {absent_arn}, got \
-                 {status} {payload:?}"
+                (
+                    status,
+                    payload["Code"].as_str(),
+                    payload["Message"].as_str()
+                ),
+                (400, Some("BadRequest"), Some("Invalid resource")),
+                "case {case:?} ({operation}): expected the malformed-request refusal for \
+                 {absent_arn}, got {status} {payload:?}"
             );
         }
     }

@@ -39,11 +39,45 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## What every client error of this service carries
+//!
+//! Every client-error body of the Amazon Chime family names the request it answers in a
+//! `RequestId` member, beside the `Code` and `Message` the models declare: no model declares
+//! it, so no handler can set it — it belongs to the service's error ENVELOPE, and is written
+//! once here for every answer rather than per operation. This service is also the family's
+//! declared owner of the generic `/tags` space (see `can_handle`), so the refusals it serves
+//! for ANY member's resource carry it too. The shared request-id report
+//! ([`service_common::query_error_envelope`]) writes it at both seams that can answer: the
+//! wrapper around the modelled operations, and the wrapper around the framework-level
+//! renderers, so a response an operation produced and a response no operation produced name
+//! their request alike. A success is left untouched: its body is the modelled output.
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+use service_common::query_error_envelope::{
+    with_request_id_error_member_named, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
 };
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
+
+/// The member this service's JSON error bodies name the request they answer in.
+///
+/// Capitalized, beside the `Code` and `Message` the model declares capitalized
+/// (`smithy_query(query="shape", shape="BadRequestException")`), which is how the recorded
+/// error bodies of this family spell it. The id itself is minted per response by the shared
+/// report; nothing here states its form.
+const REQUEST_ID_MEMBER: &str = "RequestId";
+
+/// How one response of this service names the request it answers: the `RequestId` member of
+/// its JSON error body.
+///
+/// A `Report` the service hands BOTH seams that can answer — the wrapper around every
+/// modelled operation and the wrapper around the framework-level renderers — so a response an
+/// operation produced and a response no operation produced name their request the same way.
+fn report_request_id(
+    resp: aws_smithy_runtime_api::http::Response,
+) -> aws_smithy_runtime_api::http::Response {
+    with_request_id_error_member_named(resp, REQUEST_ID_MEMBER)
+}
 
 /// This service's own `aws.api#service$endpointPrefix`, the name that identifies it
 /// among the six services that sign as `chime`.
@@ -60,7 +94,13 @@ const OWN_ENDPOINT_PREFIX: &str = "identity-chime";
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with its framework-level error renderers wrapped so a response
+    /// no operation produced names the request it answers too.
+    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// Every modelled operation of this service, served exactly as the generated routing
+    /// table serves it and then reported through [`report_request_id`], so no answer leaves
+    /// without naming the request it answered.
+    reported: RequestIdReportedOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -69,7 +109,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: RequestIdEnvelopeDefinition::reporting(
+                crate::ServiceDefinition::new(engine),
+                report_request_id,
+            ),
+            reported: RequestIdReportedOperation::new(report_request_id),
         }
     }
 }
@@ -126,12 +170,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the operation handed back serves the request through the very row
+        // of the generated routing table the protocol resolves for it, and only reports the
+        // request id on whatever that row answered — a success, a modelled error, or a
+        // constraint refusal raised while the operation was being served. A request the
+        // table does not answer declines here exactly as it would there, leaving the
+        // router's routing-error path (itself reported through the wrapped entry) unchanged.
+        self.entry
+            .routes(req)
+            .then_some(&self.reported as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

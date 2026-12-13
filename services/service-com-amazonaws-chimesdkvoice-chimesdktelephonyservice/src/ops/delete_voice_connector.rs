@@ -216,7 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         drop(store);
-        tag_directory.lock().forget(&removed.voice_connector_arn);
+        let mut directory = tag_directory.lock();
+        directory.forget(&removed.voice_connector_arn);
+        // The ARN stops being published as one this service holds, so a tagging call naming
+        // it is refused with this service's own refusal by whichever family member serves
+        // that call rather than reporting a deleted connector as a live, untagged one.
+        directory.release_live_resource(&removed.voice_connector_arn);
+        drop(directory);
 
         Ok(DeleteVoiceConnectorOutput)
     }

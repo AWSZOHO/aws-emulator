@@ -105,6 +105,20 @@ fn forbidden_answer() -> (u16, String, String, String) {
     )
 }
 
+/// A refusal body as two answers are COMPARED with each other: without the `RequestId` this
+/// service's error ENVELOPE names the request in.
+///
+/// That member is in no model and is minted per RESPONSE, so two answers that are the same
+/// answer name different requests. Every other byte is compared exactly as the renderer wrote
+/// it, which is what the rows below assert.
+fn without_request_id(body: &Value) -> Value {
+    let mut compared = body.clone();
+    if let Some(members) = compared.as_object_mut() {
+        members.remove("RequestId");
+    }
+    compared
+}
+
 /// The status and error shape an operation addressed by an `AppInstanceBotArn` answers one
 /// it resolves no bot under with, and whether that answer DISCLOSES the absence at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -791,8 +805,8 @@ async fn every_unresolvable_bot_arn_earns_one_answer() {
             "case {label:?}: expected the refusal to name {arn:?} nowhere, got {body:?}"
         );
         // Everything else is fixed too: a row's body is byte for byte the body of every
-        // other row.
-        let rendered = body.to_string();
+        // other row, but for the per-run request id the envelope names.
+        let rendered = without_request_id(&body).to_string();
         match &canonical {
             None => canonical = Some((label, rendered)),
             Some((first_label, first_body)) => assert_eq!(
@@ -1622,14 +1636,16 @@ async fn the_bot_read_answer_leaves_the_parent_instance_readable() {
     for (label, arn) in &unresolvable {
         let refusal = describe_bot(&emulator, arn).await;
         assert_eq!(
-            refusal, first_refusal,
+            (refusal.0, without_request_id(&refusal.1)),
+            (first_refusal.0, without_request_id(&first_refusal.1)),
             "case {label:?}: expected the refusal under a deleted parent to match the \
              first ({first_refusal:?}), got {refusal:?}"
         );
     }
     let refusal = describe_bot(&emulator, &sibling).await;
     assert_eq!(
-        refusal, first_refusal,
+        (refusal.0, without_request_id(&refusal.1)),
+        (first_refusal.0, without_request_id(&first_refusal.1)),
         "expected the cascaded sibling bot to earn the same refusal \
          ({first_refusal:?}), got {refusal:?}"
     );
@@ -1941,11 +1957,13 @@ async fn the_bot_read_follows_the_store_and_changes_nothing() {
             "case {label:?}: expected the refusal to report no bot, got {first:?}"
         );
 
-        // The refusal is a READ: asked again, it answers the same, and the bot beside it is
-        // byte for byte what its create left.
+        // The refusal is a READ: asked again, it answers the same (but for the per-run
+        // request id its envelope names), and the bot beside it is byte for byte what its
+        // create left.
         let again = describe_bot_with_shape(&emulator, &arn).await;
         assert_eq!(
-            again, first,
+            (again.0, again.1.clone(), without_request_id(&again.2)),
+            (first.0, first.1.clone(), without_request_id(&first.2)),
             "case {label:?}: expected the second read to answer exactly what the first \
              did, got {again:?}"
         );

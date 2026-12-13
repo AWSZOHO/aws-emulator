@@ -47,12 +47,68 @@
 //! and having each of them publish its live ARNs here, which is a change to every member
 //! that binds these routes rather than to one.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The ARN namespace (`aws.api#service$arnNamespace`) every resource of the Chime family
 /// carries, and so the vendor field a tagging call's `ResourceARN` has to name: source
 /// `smithy_query(query="service_info")` on any of the six models, `awsService.arnNamespace`.
 pub const CHIME_ARN_NAMESPACE: &str = "chime";
+
+/// The resource TYPES of the Chime family whose resources carry tags — the `<type>` of
+/// `arn:<partition>:chime:<region>:<account>:<type>/<id>`, which is what says whether an
+/// ARN names something the family can tag at all.
+///
+/// Source: the ARN each member MINTS for a resource whose create carries a `Tags` member,
+/// taken from that member's own derivation rather than written out a second time here —
+/// `app-instance` for the Chime SDK Identity app instance and its children (the Chime SDK
+/// Messaging channel and channel flow hang off the same type), `meeting` for the Chime SDK
+/// Meetings meeting, the three Chime SDK Media Pipelines types, and `vc` for the Chime SDK
+/// Voice Connector. A Chime resource type NOT in this list is one no member tags (a Voice
+/// Connector group, whose create declares no `Tags` member at all), and a value that is no
+/// ARN of this namespace names nothing of the family.
+pub const CHIME_TAGGABLE_RESOURCE_TYPES: &[&str] = &[
+    "app-instance",
+    "media-insights-pipeline-configuration",
+    "media-pipeline",
+    "media-pipeline-kinesis-video-stream-pool",
+    "meeting",
+    "vc",
+];
+
+/// The sentence a tagging call naming an ARN that addresses no taggable resource of this
+/// family is refused with, beside the family's `BadRequest` code and HTTP 400.
+///
+/// Fixed text, with no variable part: the refusal says the request's resource is not one
+/// this API can tag, and names no value of the request.
+pub const INVALID_TAGGED_RESOURCE: &str = "Invalid resource";
+
+/// Whether `resource_arn` NAMES a taggable resource of this family: an ARN of the family's
+/// namespace whose resource field is a type the family tags
+/// ([`CHIME_TAGGABLE_RESOURCE_TYPES`]) carrying an id under it.
+///
+/// The ARN-FORM half of a tagging call's decision, and the half that is settled before any
+/// store is read: a value that is no ARN, one of another vendor, one whose resource type no
+/// member of the family tags, and one that spells a taggable type with NO id — which is the
+/// id of no resource, however it is spelled — all address nothing taggable, whichever member
+/// serves the call. So each is a malformed REQUEST ([`INVALID_TAGGED_RESOURCE`]) rather than
+/// a resource that happens to be missing. Whether a resource an ARN does name still EXISTS is
+/// the other half, which only the member owning that resource type can answer
+/// ([`addresses_taggable_resource`]).
+///
+/// The vendor, the resource type and the id are read through the workspace's one ARN parse
+/// ([`crate::arn`]), so both separators AWS writes a resource id with (`<type>/<id>`,
+/// `<type>:<id>`) reach the same answer, and so do a type with no separator at all and one
+/// with an empty id after it.
+#[must_use]
+pub fn names_taggable_family_resource(resource_arn: &str) -> bool {
+    let Some(arn) = crate::arn::parse_of(resource_arn, CHIME_ARN_NAMESPACE) else {
+        return false;
+    };
+    let resource_type = arn.resource_type();
+    CHIME_TAGGABLE_RESOURCE_TYPES.contains(&resource_type)
+        && crate::arn::resource_id_of_type(resource_arn, resource_type)
+            .is_some_and(|id| !id.is_empty())
+}
 
 /// How many tags one resource carries at once, for a member whose model does not say
 /// otherwise.
@@ -83,6 +139,16 @@ pub const MAX_TAGGED_RESOURCES: usize = 10_000;
 /// again. Each publishing member bounds its own resources far below this, so a workflow
 /// that deletes everything it created still sees every one of those ARNs refused.
 pub const MAX_WITHDRAWN_RESOURCES: usize = MAX_TAGGED_RESOURCES;
+
+/// How many LIVE resources of ONE published resource type the directory tracks
+/// ([`ChimeTagDirectory::publish_live_resource`]).
+///
+/// An EMULATOR ceiling, for the reason [`MAX_TAGGED_RESOURCES`] gives, and far above what any
+/// publishing member's own store holds. Past it the whole publication is FORGOTTEN rather than
+/// trimmed, so an ARN of that type reads as one no member published — which is what the
+/// directory answered before any member published at all — because dropping entries from the
+/// set instead would make a resource that is live read as an absent one.
+pub const MAX_PUBLISHED_LIVE_RESOURCES: usize = MAX_TAGGED_RESOURCES;
 
 /// What [`ChimeTagDirectory::tag`] did, so the caller maps it to the outcome its model
 /// declares.
@@ -151,6 +217,29 @@ impl Withdrawal {
     }
 }
 
+/// What the member owning one resource TYPE publishes about it
+/// ([`ChimeTagDirectory::publish_live_resource`]): the ARNs of the resources of that type it
+/// currently holds, and the refusal it serves for an ARN of the type that names none of them.
+///
+/// The ARNs rather than the ids: a resource is addressed in a tagging call by its whole ARN,
+/// and the owner is the only component that knows which ARN it minted — so an ARN carrying a
+/// live resource's id under another Region, account or partition names no resource of the
+/// family, and the member serving the call can say so without reading the owner's store.
+#[derive(Debug, Clone)]
+struct PublishedResourceType {
+    /// The refusal a tagging call earns for an ARN of this type that is not among `live`, as
+    /// the OWNER words it — published whole for the reason [`Withdrawal`] gives.
+    refusal: Withdrawal,
+    /// The ARNs of the live resources of this type.
+    live: BTreeSet<String>,
+    /// Set once `live` reached [`MAX_PUBLISHED_LIVE_RESOURCES`], after which this type is no
+    /// longer published at all and its ARNs are taken at their word again. Bounding the set
+    /// by FORGETTING the publication rather than by dropping entries from it is what keeps a
+    /// live resource from reading as an absent one: a member that publishes past the ceiling
+    /// loses the refusal, never gains a wrong one.
+    abandoned: bool,
+}
+
 /// The directory itself: the tags of every tagged resource, keyed by resource ARN.
 ///
 /// `BTreeMap` (not `HashMap`) for the tags of one resource, so a listing walks them in a
@@ -165,6 +254,9 @@ pub struct ChimeTagDirectory {
     withdrawn: BTreeMap<String, Withdrawal>,
     /// The order those ARNs were withdrawn in, so the oldest can be dropped first.
     withdrawn_order: VecDeque<String>,
+    /// What each member publishes about a resource TYPE it owns, keyed by that type
+    /// ([`ChimeTagDirectory::publish_live_resource`]).
+    published: BTreeMap<String, PublishedResourceType>,
 }
 
 impl ChimeTagDirectory {
@@ -272,16 +364,88 @@ impl ChimeTagDirectory {
         }
     }
 
-    /// The refusal a tagging call naming `resource_arn` gets because the member owning
-    /// that resource has deleted it, or `None` when no member has withdrawn the ARN.
+    /// The refusal a tagging call naming `resource_arn` gets because the member owning that
+    /// resource says the ARN names none of its live resources, or `None` when no member says
+    /// so.
+    ///
+    /// Two records answer it, and both are the OWNER's:
+    ///
+    /// * the ARN was WITHDRAWN — the owner deleted the resource it named ([`Self::withdraw`]);
+    /// * the ARN's resource TYPE is PUBLISHED and the ARN is not among its live ones
+    ///   ([`Self::publish_live_resource`]) — which is the only way a member serving the call
+    ///   can tell an ARN of a type it does not own and never held from one of a type whose
+    ///   owner holds nothing under it.
     ///
     /// Every member that serves a tagging call reads this, so whichever one the request
-    /// reached answers a dangling ARN the same way — with the OWNER's class, `Code` and
-    /// wording, the class mapped onto the error shape the SERVING member's own model
-    /// declares for it and the other two carried through unchanged.
+    /// reached answers an ARN that names no live resource the same way — with the OWNER's
+    /// class, `Code` and wording, the class mapped onto the error shape the SERVING member's
+    /// own model declares and the other two carried through unchanged.
     #[must_use]
     pub fn withdrawn_refusal(&self, resource_arn: &str) -> Option<&Withdrawal> {
-        self.withdrawn.get(resource_arn)
+        if let Some(withdrawn) = self.withdrawn.get(resource_arn) {
+            return Some(withdrawn);
+        }
+        let published = self.published.get(crate::arn::resource_type(resource_arn)?)?;
+        (!published.abandoned && !published.live.contains(resource_arn))
+            .then_some(&published.refusal)
+    }
+
+    /// Publish `resource_arn` as a LIVE resource of its type, with the refusal a tagging call
+    /// naming an ARN of that type which is not live earns.
+    ///
+    /// What the member OWNING a resource type calls from its create, the counterpart of
+    /// [`Self::release_live_resource`] on its delete. The family's three generic tagging
+    /// routes are served by whichever member a request reached, and that member cannot read a
+    /// sibling's store, so without this it takes every ARN of a sibling's type at its word and
+    /// reports a resource nothing holds as a live, untagged one. Publishing the type is what
+    /// turns that silence into the owner's own refusal
+    /// ([`Self::withdrawn_refusal`]): an ARN of a published type is answered from the
+    /// published set, while an ARN of a type nobody publishes keeps being taken at its word.
+    ///
+    /// `refusal` is the class, the `Code` and the wording the owner itself serves for such an
+    /// ARN, published whole for the reason [`Withdrawal`] gives. It is recorded per TYPE, so
+    /// every absent ARN of one type earns one refusal; the last publication's wins, which is
+    /// the same value every call from one owner passes.
+    ///
+    /// A publish also READMITS the ARN ([`Self::readmit`]): an owner that mints an ARN from
+    /// identifiers the caller chose hands the same ARN out again after a delete and a
+    /// re-create, and the resource it names then exists.
+    ///
+    /// A value that is no ARN publishes nothing: it names no resource type to publish under.
+    pub fn publish_live_resource(&mut self, resource_arn: &str, refusal: Withdrawal) {
+        let Some(resource_type) = crate::arn::resource_type(resource_arn) else {
+            return;
+        };
+        self.readmit(resource_arn);
+        let published = self
+            .published
+            .entry(resource_type.to_string())
+            .or_insert_with(|| PublishedResourceType {
+                refusal: refusal.clone(),
+                live: BTreeSet::new(),
+                abandoned: false,
+            });
+        if published.abandoned {
+            return;
+        }
+        published.refusal = refusal;
+        published.live.insert(resource_arn.to_string());
+        if published.live.len() > MAX_PUBLISHED_LIVE_RESOURCES {
+            published.abandoned = true;
+            published.live = BTreeSet::new();
+        }
+    }
+
+    /// Drop `resource_arn` from the live resources published for its type, so a tagging call
+    /// naming it earns the refusal that type's owner published.
+    ///
+    /// What the owning member calls from its delete, beside [`Self::forget`]: the resource is
+    /// gone, so every member serving a tagging call has to refuse its ARN rather than report
+    /// it as a live, untagged resource. Answers whether the ARN was published as live.
+    pub fn release_live_resource(&mut self, resource_arn: &str) -> bool {
+        crate::arn::resource_type(resource_arn)
+            .and_then(|resource_type| self.published.get_mut(resource_type))
+            .is_some_and(|published| published.live.remove(resource_arn))
     }
 
     /// Drop any withdrawal recorded for `resource_arn`, so the ARN reads as a live one
@@ -729,6 +893,46 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?} ({arn}, own {own:?}): expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_arn_naming_a_resource_type_the_family_tags_addresses_something_taggable() {
+        // Rows spanning what the ARN-form rule generalises over: the family type an ARN
+        // names (every entry of the catalog, including the ones no case above cites), the
+        // separator its id hangs off, a type with no id at all, a type no member tags, a
+        // type that is a PREFIX of one it does, another vendor, and values that are no ARN.
+        let mut rows: Vec<(String, String, bool)> = Vec::new();
+        for resource_type in CHIME_TAGGABLE_RESOURCE_TYPES {
+            rows.push((
+                format!("a {resource_type} ARN"),
+                format!("arn:aws:chime:us-east-1:000000000000:{resource_type}/r1"),
+                true,
+            ));
+        }
+        rows.extend(
+            [
+                ("the colon id separator", "arn:aws:chime:us-east-1:000000000000:meeting:m1", true),
+                ("a child under a taggable type", "arn:aws:chime:::app-instance/ai1/channel/c1", true),
+                ("a taggable type with no id segment", "arn:aws:chime:::vc", false),
+                ("a taggable type with an empty id", "arn:aws:chime:::vc/", false),
+                ("a type no member tags", "arn:aws:chime:us-east-1:000000000000:vcg/g1", false),
+                ("a prefix of a taggable type", "arn:aws:chime:us-east-1:000000000000:v/c1", false),
+                ("a taggable type as a suffix", "arn:aws:chime:us-east-1:000000000000:xvc/c1", false),
+                ("another vendor's ARN", "arn:aws:sqs:us-east-1:000000000000:queue/q1", false),
+                ("a value that is no ARN", "vc/c1", false),
+                ("an ARN with no resource field", "arn:aws:chime:us-east-1:000000000000", false),
+            ]
+            .into_iter()
+            .map(|(case, arn, expected)| (case.to_string(), arn.to_string(), expected)),
+        );
+
+        for (case, arn, expected) in rows {
+            let actual = names_taggable_family_resource(&arn);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({arn}): expected {expected}, got {actual}"
             );
         }
     }

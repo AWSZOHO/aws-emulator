@@ -241,9 +241,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect();
+        let mut directory = tag_directory.lock();
+        // The connector's ARN is PUBLISHED as one this service now holds, so a tagging call
+        // naming an ARN of this service's resource type is answered the same way whichever
+        // family member serves it: the five bind the same three tagging routes, and the one
+        // the request reaches cannot read this store — without the record it takes every such
+        // ARN at its word and reports a connector nothing holds as a live, untagged one.
+        directory.publish_live_resource(
+            &voice_connector_arn,
+            crate::state::absent_voice_connector_refusal(),
+        );
         if !tags.is_empty() {
-            tag_directory.lock().tag(&voice_connector_arn, tags);
+            directory.tag(&voice_connector_arn, tags);
         }
+        drop(directory);
 
         Ok(CreateVoiceConnectorOutput {
             voice_connector: Some(voice_connector),
