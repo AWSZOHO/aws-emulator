@@ -281,10 +281,17 @@ async fn deleting_a_policy_reports_it_deleting_and_then_takes_it_out_of_the_stor
             Some(row.region),
             "case {case:?}: expected the policy's own Region, got {body}"
         );
+        // A policy is a resource of the region-agnostic IPAM family, so its ARN names it with
+        // an EMPTY Region segment and the Region above is what `ipamPolicyRegion` reports.
         let arn = element(&body, "ipamPolicyArn").unwrap_or_default();
-        assert!(
-            arn.contains(&format!("ipam-policy/{policy_id}")) && arn.contains(row.region),
-            "case {case:?}: expected the policy's ARN to name it and its Region, got {arn:?}"
+        let expected_arn = format!(
+            "arn:aws:ec2::{}:ipam-policy/{policy_id}",
+            engine::emulator_account_id()
+        );
+        assert_eq!(
+            arn, expected_arn,
+            "case {case:?}: expected the policy's ARN to name it with no Region segment, got \
+             {arn:?}"
         );
         assert!(
             element(&body, "ownerId").is_some_and(|owner| !owner.is_empty()),

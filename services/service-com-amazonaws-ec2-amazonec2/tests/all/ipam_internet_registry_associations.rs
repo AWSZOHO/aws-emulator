@@ -429,13 +429,19 @@ async fn deleting_an_association_reports_it_deleting_and_reaches_delete_complete
             seed.description,
             "case {case:?}: expected the description the association carries, got {body}"
         );
+        // An internet registry association is a resource of the region-agnostic IPAM family,
+        // so its ARN names it with an EMPTY Region segment; the IPAM's Region is what
+        // `ipamRegion` reports.
         let arn = element(&body, "ipamInternetRegistryAssociationArn").unwrap_or_default();
-        assert!(
-            arn.contains(&format!(
-                "{RESOURCE_TYPE_IPAM_INTERNET_REGISTRY_ASSOCIATION}/{association_id}"
-            )) && arn.contains(seed.region),
-            "case {case:?}: expected the association's ARN to name it and its Region, got \
-             {arn:?}"
+        let expected_arn = format!(
+            "arn:aws:ec2::{account}:{RESOURCE_TYPE_IPAM_INTERNET_REGISTRY_ASSOCIATION}/\
+             {association_id}",
+            account = engine::emulator_account_id()
+        );
+        assert_eq!(
+            arn, expected_arn,
+            "case {case:?}: expected the association's ARN to name it with no Region segment, \
+             got {arn:?}"
         );
         assert!(
             element(&body, "ownerId").is_some_and(|owner| !owner.is_empty()),

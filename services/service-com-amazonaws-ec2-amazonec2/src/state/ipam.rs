@@ -687,6 +687,14 @@ pub const RESOURCE_TYPE_IPAM_RESOURCE_DISCOVERY_ASSOCIATION: &str =
 /// way, an IPAM being a multi-Region resource whose home Region is reported in
 /// `Ipam$IpamRegion` instead. [`::engine::emulator_arn`] takes an empty `region` for exactly
 /// this ("Global-service ARNs simply pass an empty `region`").
+///
+/// That is a fact of the FAMILY rather than of those four resources: every resource of EC2's
+/// IPAM family is region-agnostic and carries its home Region in a member of its own, so
+/// EVERY ARN this crate mints for one — the pools and scopes of an IPAM, its verification
+/// tokens, its prefix-list resolvers and their targets, its policies
+/// (`IpamPolicy$IpamPolicyRegion` carries the Region) and its internet registry associations
+/// (`IpamInternetRegistryAssociation$IpamRegion` carries it) — is built HERE, so no one of
+/// them can drift into carrying a Region segment AWS never issues.
 pub fn ipam_resource_arn(resource_type: &str, id: &str) -> String {
     ::engine::emulator_arn("ec2", "", &format!("{resource_type}/{id}"))
 }

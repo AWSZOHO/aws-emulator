@@ -417,14 +417,17 @@ async fn create_stores_the_association_the_request_describes() {
             Some(
                 engine::emulator_arn(
                     "ec2",
-                    ipam.region,
+                    // An internet registry association is a resource of the region-agnostic
+                    // IPAM family, so its ARN carries an EMPTY Region segment and the IPAM's
+                    // Region is what `ipamRegion` reports (asserted on its own below).
+                    "",
                     &format!(
                         "{RESOURCE_TYPE_IPAM_INTERNET_REGISTRY_ASSOCIATION}/{association_id}"
                     )
                 )
                 .as_str()
             ),
-            "case {case:?}: the association reports its own ARN, in the IPAM's Region, \
+            "case {case:?}: the association reports its own ARN, with no Region segment, \
              got {association:?}"
         );
         assert_eq!(

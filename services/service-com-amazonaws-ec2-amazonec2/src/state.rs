@@ -3875,18 +3875,15 @@ impl ComAmazonawsEc2Amazonec2State {
             return None;
         }
         let association_id = self.next_id(IPAM_INTERNET_REGISTRY_ASSOCIATION_ID_PREFIX);
-        let region = view
-            .ipam_region
-            .clone()
-            .unwrap_or_else(|| DEFAULT_REGION.to_string());
         view.ipam_internet_registry_association_id = Some(association_id.clone());
         // "The Amazon Resource Name (ARN) of the internet registry association"
-        // (`IpamInternetRegistryAssociation$IpamInternetRegistryAssociationArn`): an EC2 ARN
-        // in the IPAM's own Region, under this resource's type.
-        view.ipam_internet_registry_association_arn = Some(::engine::emulator_arn(
-            "ec2",
-            &region,
-            &format!("{RESOURCE_TYPE_IPAM_INTERNET_REGISTRY_ASSOCIATION}/{association_id}"),
+        // (`IpamInternetRegistryAssociation$IpamInternetRegistryAssociationArn`): an
+        // IPAM-family EC2 ARN under this resource's type, so its Region segment is EMPTY
+        // ([`ipam_resource_arn`]). The IPAM's own Region is what
+        // `IpamInternetRegistryAssociation$IpamRegion` reports.
+        view.ipam_internet_registry_association_arn = Some(ipam_resource_arn(
+            RESOURCE_TYPE_IPAM_INTERNET_REGISTRY_ASSOCIATION,
+            &association_id,
         ));
         // "The ID of the Amazon Web Services account that owns the internet registry
         // association" (`IpamInternetRegistryAssociation$OwnerId`): this emulator serves one
@@ -4576,12 +4573,11 @@ impl ComAmazonawsEc2Amazonec2State {
             .unwrap_or_else(|| DEFAULT_REGION.to_string());
         record.view.ipam_policy_id = Some(policy_id.clone());
         // "The Amazon Resource Name (ARN) of the IPAM policy" (`IpamPolicy$IpamPolicyArn`):
-        // an EC2 ARN in the policy's own Region, under this resource's type.
-        record.view.ipam_policy_arn = Some(::engine::emulator_arn(
-            "ec2",
-            &region,
-            &format!("{RESOURCE_TYPE_IPAM_POLICY}/{policy_id}"),
-        ));
+        // an IPAM-family EC2 ARN under this resource's type, so its Region segment is EMPTY
+        // ([`ipam_resource_arn`]). The policy's own Region is what `IpamPolicy$IpamPolicyRegion`
+        // reports, set from the same value just below.
+        record.view.ipam_policy_arn =
+            Some(ipam_resource_arn(RESOURCE_TYPE_IPAM_POLICY, &policy_id));
         record.view.ipam_policy_region = Some(region);
         // "The account ID that owns the IPAM policy" (`IpamPolicy$OwnerId`): this emulator
         // serves one account, so the policy is owned by it rather than by anything a request
