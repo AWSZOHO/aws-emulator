@@ -397,7 +397,7 @@ async fn listing_tags_changes_nothing_a_later_caller_sees() {
 
 /// RULE: the tags are reported for the policy the request's ARN names, read exactly as
 /// every other read of a managed policy addresses it — so a value that is no
-/// managed-policy ARN at all is refused as an invalid input parameter, and an ARN in the
+/// managed-policy ARN at all is refused as a FORM the member cannot take, and an ARN in the
 /// account's namespace that names no held policy is the missing entity.
 #[tokio::test]
 async fn the_policy_is_addressed_by_its_own_arn() {
@@ -411,10 +411,10 @@ async fn the_policy_is_addressed_by_its_own_arn() {
     );
 
     // A value that cannot be used as a managed-policy ARN: `arnType` constrains only the
-    // length, so each row is 20 characters or longer and still names no policy. The code
-    // is the layer that took the form — `ValidationError` for a value that is not an ARN
-    // at all, the modelled `InvalidInput` for an ARN naming another service or resource
-    // type.
+    // length, so each row is 20 characters or longer and still names no policy. Every such
+    // value is a FORM the member cannot take — a value that is not an ARN at all as much as
+    // an ARN naming another service or resource type — and carries the code IAM answers a
+    // wrong form with.
     for (label, arn, expected_code) in [
         (
             "a bare string of the right length",
@@ -424,27 +424,27 @@ async fn the_policy_is_addressed_by_its_own_arn() {
         (
             "a role ARN",
             format!("arn:aws:iam::{}:role/some-role", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "a user ARN",
             format!("arn:aws:iam::{}:user/some-user", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "another service's ARN",
             "arn:aws:s3:::some-bucket-name".to_string(),
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "an IAM policy ARN carrying a region",
             format!("arn:aws:iam:us-west-2:{}:policy/held", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "a policy ARN with no partition",
             format!("arn::iam::{}:policy/held", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
     ] {
         let (status, body) = list_tags(&router, &arn, None, None).await;

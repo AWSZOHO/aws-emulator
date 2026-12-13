@@ -542,12 +542,12 @@ async fn a_reserved_tag_key_is_refused() {
     }
 }
 
-/// `GetPolicy` distinguishes a value it cannot use as a managed-policy ARN (HTTP 400,
-/// under the code of the layer that took the form: `ValidationError` for a value that is
-/// not an ARN at all, the modelled `InvalidInputException` for an ARN naming another
-/// service or resource type) from a well-formed ARN the account does not hold (the
-/// modelled `NoSuchEntityException`, HTTP 404). Every row is at least 20 characters, so
-/// `arnType`'s own length constraint is satisfied and the handler is what answers.
+/// `GetPolicy` distinguishes a value it cannot use as a managed-policy ARN (HTTP 400
+/// `ValidationError`, the code IAM answers a wrong FORM with, whichever layer took the form
+/// — a value that is not an ARN at all, an ARN naming another service or resource type)
+/// from a well-formed ARN the account does not hold (the modelled `NoSuchEntityException`,
+/// HTTP 404). Every row is at least 20 characters, so `arnType`'s own length constraint is
+/// satisfied and the handler is what answers.
 #[tokio::test]
 async fn get_policy_separates_an_invalid_arn_from_an_unheld_one() {
     let router = router();
@@ -568,27 +568,27 @@ async fn get_policy_separates_an_invalid_arn_from_an_unheld_one() {
         (
             "a role ARN",
             &format!("arn:aws:iam::{}:role/some-role", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "a user ARN",
             &format!("arn:aws:iam::{}:user/some-user", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "another service's ARN",
             "arn:aws:s3:::some-bucket-name",
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "an IAM policy ARN carrying a region",
             &format!("arn:aws:iam:us-west-2:{}:policy/held", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "a policy ARN with no partition",
             &format!("arn::iam::{}:policy/held", account_id()),
-            "InvalidInput",
+            "ValidationError",
         ),
     ] {
         let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn)]).await;

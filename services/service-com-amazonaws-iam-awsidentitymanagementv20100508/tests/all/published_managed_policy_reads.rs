@@ -329,8 +329,10 @@ struct MissCase {
 /// of the versions in force for the identities it is attached to, `Policy <arn> version
 /// <id> does not exist or is not attachable.` for the read addressed by a version as well
 /// as an ARN), for every ARN that is
-/// a managed policy's, in the account's namespace or in AWS's; an invalid input for a
-/// value that is not a managed-policy ARN at all.
+/// a managed policy's, in the account's namespace or in AWS's. A value that is not a
+/// managed-policy ARN at all never reaches that resolution: the FORM of the member is wrong
+/// for it, which IAM answers with the query protocol's own validation fault rather than with
+/// one of the operation's modelled shapes.
 #[tokio::test]
 async fn an_unresolvable_policy_arn_is_refused_with_a_modelled_code() {
     let router = router();
@@ -376,13 +378,13 @@ async fn an_unresolvable_policy_arn_is_refused_with_a_modelled_code() {
             name: "an ARN of another service",
             arn: "arn:aws:s3:::a-bucket-named-here".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
         MissCase {
             name: "a managed-policy ARN with an empty path segment",
             arn: "arn:aws:iam::aws:policy//AdministratorAccess".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
     ];
 
@@ -398,8 +400,11 @@ async fn an_unresolvable_policy_arn_is_refused_with_a_modelled_code() {
             }
             let (status, body) = call(&router, action, &params).await;
             let code = error_code(&body);
+            // A refusal of the RESOLUTION may carry only a code the operation models; a
+            // refusal of the member's FORM is the protocol's service-common validation
+            // fault, which no operation declares.
             assert!(
-                reader.modelled_codes.contains(&code.as_str()),
+                code == "ValidationError" || reader.modelled_codes.contains(&code.as_str()),
                 "case {name:?}: {action} may answer only the codes its model declares \
                  {:?}, got {code:?} ({status}): {body}",
                 reader.modelled_codes

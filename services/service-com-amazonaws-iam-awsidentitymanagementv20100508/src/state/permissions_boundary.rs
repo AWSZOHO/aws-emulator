@@ -12,75 +12,41 @@
 //! operation that sets a boundary applies it: the two creates that carry one (`CreateUser`,
 //! `CreateRole`) and the two puts that set one on a held identity
 //! (`PutUserPermissionsBoundary`, `PutRolePermissionsBoundary`).
+//!
+//! The member is a managed policy's ARN, so its FORM is not this module's own question: it is
+//! the one every operation taking such an ARN shares
+//! ([`policy_arn_form_refusal`](super::policy_arn_form_refusal)), worded the way the members
+//! naming a policy to act ON are
+//! ([`PolicyArnWording::NamesTheValue`](super::PolicyArnWording::NamesTheValue)). What is left
+//! here is the RESOLUTION — whether the account holds a policy under the ARN — and the
+//! sentence a boundary that resolves to none is refused with.
 
 use super::ComAmazonawsIamAwsidentitymanagementv20100508State as IamState;
-use super::{arn_not_valid, boundary_scope_not_attachable, is_arn, parse_policy_arn};
+use super::{PolicyArnWording, policy_arn_form_refusal};
 
-/// Why a `PermissionsBoundary` the request supplied cannot bound an identity — the three
-/// layers a member that must be a managed policy's ARN is taken in, in the order they are
-/// decided, each answered under a different error code by the operation that reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionsBoundaryDefect {
-    /// The value is not an ARN at all ([`is_arn`]), so it names no resource of any
-    /// service: the FORM of the member is wrong, which IAM answers `ValidationError`.
-    NotAnArn,
-    /// The value IS an ARN but not a managed policy's ([`parse_policy_arn`]) — another
-    /// service's, or another IAM resource type's — so it is an "invalid … value …
-    /// supplied for an input parameter", the operation's modelled `InvalidInputException`.
-    NotAPolicyArn,
-    /// The value is a managed policy's ARN the account holds no policy under
-    /// ([`IamState::managed_policy_exists`]), so it names no policy any evaluation of the
-    /// boundary could read.
-    NoSuchPolicy,
-}
-
-impl PermissionsBoundaryDefect {
-    /// The sentence IAM refuses `permissions_boundary` with for this defect.
-    ///
-    /// The two FORM layers answer the sentence of the policy-ARN family
-    /// ([`arn_not_valid`]), which both layers share because the error CODE is what
-    /// separates them; a boundary that resolves to no policy answers the sentence of the
-    /// boundary family ([`boundary_scope_not_attachable`]), what a boundary call names
-    /// being a SCOPE on an identity's permissions rather than an attachment — so a create
-    /// that carries a dangling boundary and a put that sets one are refused in the same
-    /// words.
-    pub fn message(self, permissions_boundary: &str) -> String {
-        match self {
-            Self::NotAnArn | Self::NotAPolicyArn => arn_not_valid(permissions_boundary),
-            Self::NoSuchPolicy => boundary_scope_not_attachable(permissions_boundary),
-        }
-    }
-}
-
-/// Whether `permissions_boundary` is of the FORM a boundary is named by at all — a managed
-/// policy's ARN — without asking the account anything: the layer every operation taking the
-/// member decides before it locks the store.
-pub fn permissions_boundary_form_defect(
-    permissions_boundary: &str,
-) -> Option<PermissionsBoundaryDefect> {
-    if parse_policy_arn(permissions_boundary).is_some() {
-        return None;
-    }
-    Some(if is_arn(permissions_boundary) {
-        PermissionsBoundaryDefect::NotAPolicyArn
-    } else {
-        PermissionsBoundaryDefect::NotAnArn
-    })
-}
-
-/// Why `permissions_boundary` cannot bound an identity of this account, or `None` when it
-/// resolves to a managed policy the account holds: the form layers above, and then the
-/// account's own resolution of the policy ([`IamState::managed_policy_exists`], the ONE
-/// resolution every `PolicyArn` of this service is resolved by).
+/// How an operation setting a boundary refuses a value whose FORM is wrong for the member,
+/// or `None` when the value reads as a managed policy's ARN.
 ///
-/// A READ: the store is only consulted.
-pub fn permissions_boundary_defect(
-    store: &IamState,
+/// The shared decision, under the one code a wrong ARN form carries and in the sentence that
+/// names the value: an identifier past the length IAM publishes for a policy, a value that is
+/// no ARN at all, and an ARN naming another service or another resource type are each a form
+/// the member cannot take, and this member is read exactly as a `PolicyArn` is — so the same
+/// value cannot be refused one way by an attach and another way by a boundary.
+pub fn permissions_boundary_form_refusal<E>(
     permissions_boundary: &str,
-) -> Option<PermissionsBoundaryDefect> {
-    if let Some(defect) = permissions_boundary_form_defect(permissions_boundary) {
-        return Some(defect);
-    }
-    (!store.managed_policy_exists(permissions_boundary))
-        .then_some(PermissionsBoundaryDefect::NoSuchPolicy)
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    policy_arn_form_refusal(permissions_boundary, PolicyArnWording::NamesTheValue)
+}
+
+/// Whether the account resolves `permissions_boundary` to a managed policy it can read — the
+/// ONE resolution every `PolicyArn` of this service is resolved by
+/// ([`IamState::managed_policy_exists`]): the account's own store for a policy it created,
+/// AWS's catalog for one in AWS's namespace.
+///
+/// A READ: the store is only consulted. A value this answers `false` for bounds nothing, so
+/// the operation carrying it refuses with the boundary family's own sentence
+/// ([`boundary_scope_not_attachable`](super::boundary_scope_not_attachable)) and the modelled
+/// absence, whether a create carried the boundary or a put set it.
+pub fn permissions_boundary_resolves(store: &IamState, permissions_boundary: &str) -> bool {
+    store.managed_policy_exists(permissions_boundary)
 }

@@ -98,8 +98,10 @@ pub fn policy_arn_identifier_past_published_length(value: &str) -> bool {
 /// The parser's own statement: the sentence states the ARN it managed to read between two
 /// fixed halves, and there is no reading, so the slot renders empty ([`ARN_UNPARSEABLE`]).
 /// It carries the code IAM answers a value whose form is wrong for the member it was supplied
-/// for with, which is not the modelled "invalid … value … supplied for an input parameter" —
-/// that one is the refusal of an ARN that READS, and names another service or resource type.
+/// for with, which is the code EVERY wrong form of the member carries
+/// ([`policy_arn_form_refusal`]) — what differs between the readings is the sentence, not the
+/// class; the modelled "invalid … value … supplied for an input parameter" classifies a value
+/// that DOES name a managed policy and then fails a rule of this account's own.
 ///
 /// ONE statement for the whole family, reached by every operation that resolves a
 /// `PolicyArn`, so the parsing step cannot word its refusal one way for an attach and another
@@ -107,6 +109,63 @@ pub fn policy_arn_identifier_past_published_length(value: &str) -> bool {
 pub fn unreadable_policy_arn<E>(value: &str) -> Option<crate::scaffolded::Scaffolded<E>> {
     policy_arn_identifier_past_published_length(value)
         .then(|| crate::scaffolded::Scaffolded::validation_error(ARN_UNPARSEABLE))
+}
+
+/// WHICH sentence an operation reading a managed-policy ARN states a value it cannot read as
+/// one in — the one thing those refusals differ in across the operations taking the member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyArnWording {
+    /// The operations that must decide whether the ARN names an ATTACHABLE policy — the ones
+    /// modelling `PolicyNotAttachableException`, which read the value before anything else
+    /// can be said about it — NAME the value ([`arn_not_valid`]) whichever reading rejected
+    /// it. The members that name a POLICY to bound an identity with
+    /// (`CreateUser$PermissionsBoundary` and its peers) are worded the same way.
+    NamesTheValue,
+    /// Every other reader hands a value it cannot read as an ARN at all to IAM's generic ARN
+    /// parser, whose refusal quotes nothing of it ([`ARN_UNPARSEABLE`]); a value that IS an
+    /// ARN and names another service or resource type is named all the same.
+    GenericParser,
+}
+
+/// WHICH managed policy `value` names, or the refusal the FORM of the member earns it.
+///
+/// Every reading of that form, in the order IAM decides them, under the ONE error code a
+/// wrong ARN form carries: an identifier past the length IAM publishes for a policy
+/// ([`unreadable_policy_arn`]), a value that is not an ARN at all ([`is_arn`]) and an ARN
+/// naming another service or another resource type ([`parse_policy_arn`]) are each a value
+/// whose form the member cannot take, which the query protocol answers with its
+/// service-common validation fault ([`crate::scaffolded::Scaffolded::validation_error`]) —
+/// not with the operation's modelled "invalid … value … supplied for an input parameter",
+/// which classifies a value that DOES name a managed policy and then fails a rule of this
+/// account's own. Only the SENTENCE goes by the operation (`wording`).
+///
+/// ONE decision for the whole family, so no two operations taking the member can classify a
+/// wrong ARN form differently, and the operation that goes on to read the policy's path or
+/// its friendly name out of the ARN reads the parts this one already took.
+pub fn read_policy_arn<E>(
+    value: &str,
+    wording: PolicyArnWording,
+) -> Result<PolicyArn, crate::scaffolded::Scaffolded<E>> {
+    if let Some(refusal) = unreadable_policy_arn(value) {
+        return Err(refusal);
+    }
+    parse_policy_arn(value).ok_or_else(|| {
+        let message = if wording == PolicyArnWording::NamesTheValue || is_arn(value) {
+            arn_not_valid(value)
+        } else {
+            ARN_UNPARSEABLE.to_string()
+        };
+        crate::scaffolded::Scaffolded::validation_error(message)
+    })
+}
+
+/// [`read_policy_arn`] for an operation that needs only the refusal: `None` when `value`
+/// reads as a managed policy's ARN, the refusal its form earns it otherwise.
+pub fn policy_arn_form_refusal<E>(
+    value: &str,
+    wording: PolicyArnWording,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    read_policy_arn(value, wording).err()
 }
 
 #[cfg(test)]

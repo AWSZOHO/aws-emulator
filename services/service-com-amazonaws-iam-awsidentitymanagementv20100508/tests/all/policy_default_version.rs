@@ -443,7 +443,7 @@ async fn a_request_naming_no_held_policy_or_version_is_refused_by_its_kind() {
             arn: other_service.clone(),
             version_id: "v1".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
             message: not_valid(&other_service),
         },
         MissCase {
@@ -451,7 +451,7 @@ async fn a_request_naming_no_held_policy_or_version_is_refused_by_its_kind() {
             arn: a_role.clone(),
             version_id: "v1".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
             message: not_valid(&a_role),
         },
         MissCase {
@@ -459,7 +459,7 @@ async fn a_request_naming_no_held_policy_or_version_is_refused_by_its_kind() {
             arn: regional.clone(),
             version_id: "v1".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
             message: not_valid(&regional),
         },
         MissCase {

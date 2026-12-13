@@ -180,34 +180,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `arnType` asks only for a 20..2048 character string, so the ARN still has
         // to BE a managed policy's: `arn:<partition>:iam::<account>:policy/<path><name>`.
-        // Anything else is an invalid value supplied for an input parameter.
-        // The two layers IAM takes an ARN member's form in, exactly as this crate's
-        // `AttachRolePolicy` takes it (`crate::state::is_arn`): a value that is not an ARN
-        // at all is refused as a value whose FORM is wrong for the member, with the code
-        // IAM answers that with, and an ARN naming another service or resource type is the
-        // "invalid … value … supplied for an input parameter" this operation MODELS — one
-        // sentence for both (`crate::state::arn_not_valid`).
-        // The identifier a managed policy's ARN carries — its path and its friendly name —
-        // is read by IAM's ARN parser before any policy is resolved, so a value stating an
-        // identifier longer than IAM publishes for a policy is refused as an ARN that could
-        // not be parsed rather than carried into the lookup
-        // (`crate::state::unreadable_policy_arn`).
-        if let Some(refusal) = crate::state::unreadable_policy_arn(&input.policy_arn) {
+        // Every way a value can miss that form — an identifier past the length IAM
+        // publishes for a policy, a value that is not an ARN at all, an ARN naming another
+        // service or another resource type — is a value whose FORM is wrong for the member
+        // it was supplied for, refused with the code IAM answers a wrong form with, through
+        // the one decision the whole `PolicyArn` family shares
+        // (`crate::state::policy_arn_form_refusal`). This operation is one of those that
+        // must decide the policy's ATTACHABILITY, so its refusal NAMES the value
+        // (`crate::state::arn_not_valid`), as `AttachRolePolicy` and `AttachUserPolicy` do.
+        if let Some(refusal) = crate::state::policy_arn_form_refusal(
+            &input.policy_arn,
+            crate::state::PolicyArnWording::NamesTheValue,
+        ) {
             return Err(refusal);
-        }
-
-        if crate::state::parse_policy_arn(&input.policy_arn).is_none() {
-            if !crate::state::is_arn(&input.policy_arn) {
-                return Err(crate::scaffolded::Scaffolded::validation_error(
-                    crate::state::arn_not_valid(&input.policy_arn),
-                ));
-            }
-            return Err(AttachGroupPolicyErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(crate::state::arn_not_valid(&input.policy_arn)),
-                },
-            )
-            .into());
         }
 
         let mut store = state.lock();

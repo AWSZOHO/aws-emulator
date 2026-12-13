@@ -447,34 +447,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than a string the role carries: the boundary "defines the maximum
         // permissions that identity-based policies can grant to an entity", which is a
         // question asked of that policy's document, so a value naming no policy of the
-        // account bounds nothing and the role is not created. The resolution and the
-        // refusal are the shared ones every operation setting a boundary applies
-        // (`crate::state::permissions_boundary_defect`), so a dangling boundary is refused
-        // in the same words whether a create carried it or a put set it.
+        // account bounds nothing and the role is not created. Both readings are the shared
+        // ones every operation setting a boundary applies: the FORM of the member, under the
+        // one code a wrong managed-policy ARN form carries
+        // (`crate::state::permissions_boundary_form_refusal`), and then the account's own
+        // resolution (`crate::state::permissions_boundary_resolves`), so a dangling boundary
+        // is refused in the same words whether a create carried it or a put set it.
         if let Some(boundary) = input.permissions_boundary.as_deref() {
-            if let Some(defect) = crate::state::permissions_boundary_defect(&store, boundary) {
-                let message = defect.message(boundary);
-                return Err(match defect {
-                    crate::state::PermissionsBoundaryDefect::NotAnArn => {
-                        crate::scaffolded::Scaffolded::validation_error(message)
-                    }
-                    // A boundary that resolves to no policy of the account "referenced a
-                    // resource entity that does not exist": the code `CreateUser` answers
-                    // for the same value, widened into this operation's channel above
-                    // because its own error list does not carry the shape.
-                    crate::state::PermissionsBoundaryDefect::NoSuchPolicy => {
-                        CreateRoleErrorModeled::NoSuchEntityException(NoSuchEntityException {
-                            message: Some(message),
-                        })
-                        .into()
-                    }
-                    crate::state::PermissionsBoundaryDefect::NotAPolicyArn => {
-                        CreateRoleErrorModeled::InvalidInputException(InvalidInputException {
-                            message: Some(message),
-                        })
-                        .into()
-                    }
-                });
+            if let Some(refusal) = crate::state::permissions_boundary_form_refusal(boundary) {
+                return Err(refusal);
+            }
+            // A boundary that resolves to no policy of the account "referenced a resource
+            // entity that does not exist": the code `CreateUser` answers for the same value,
+            // widened into this operation's channel above because its own error list does
+            // not carry the shape.
+            if !crate::state::permissions_boundary_resolves(&store, boundary) {
+                return Err(CreateRoleErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::boundary_scope_not_attachable(boundary)),
+                    },
+                )
+                .into());
             }
         }
 

@@ -13,9 +13,9 @@
 //! the account's own policies AND AWS's catalog of AWS-managed policies (the
 //! `arn:aws:iam::aws:policy/` namespace, which exists in every account), reports metadata
 //! computed from state — `AttachmentCount` is the number of entities attached to the
-//! policy at that instant — and refuses an ARN it resolves no policy under with one of
-//! the codes the operation MODELS: `NoSuchEntity` for an ARN naming no policy it can
-//! report, `InvalidInput` for a value that is not a managed-policy ARN at all.
+//! policy at that instant — and refuses an ARN it resolves no policy under by the KIND of
+//! the miss: the modelled `NoSuchEntity` for an ARN naming no policy it can report, and
+//! IAM's `ValidationError` for a value that is not a managed-policy ARN at all.
 //!
 //! Each suite is a table whose rows differ along what the rule generalises over: the
 //! policy's owner (AWS or the account), the ARN's path depth, the catalog entry (every
@@ -542,12 +542,13 @@ struct MissCase {
     code: &'static str,
 }
 
-/// An ARN naming no readable policy is refused by its KIND, and always with a code
-/// this operation MODELS (`smithy_query(query="operation", operation="GetPolicy")`
-/// declares exactly `InvalidInputException`, `NoSuchEntityException` and
-/// `ServiceFailureException`): an ARN naming no policy the service can report — the
-/// account's own or an entry of AWS's catalog — is the missing entity `NoSuchEntity`
-/// is for, while a value that is not a managed-policy ARN at all is an invalid input.
+/// An ARN naming no readable policy is refused by its KIND: an ARN naming no policy the
+/// service can report — the account's own or an entry of AWS's catalog — is the missing
+/// entity `NoSuchEntity` is for, a code this operation MODELS
+/// (`smithy_query(query="operation", operation="GetPolicy")` declares exactly
+/// `InvalidInputException`, `NoSuchEntityException` and `ServiceFailureException`), while a
+/// value that is not a managed-policy ARN at all is a FORM the member cannot take, which
+/// IAM answers with its validation fault.
 #[tokio::test]
 async fn an_arn_outside_the_catalog_is_refused_by_its_kind() {
     let router = router();
@@ -590,25 +591,25 @@ async fn an_arn_outside_the_catalog_is_refused_by_its_kind() {
             name: "an ARN of another service",
             arn: "arn:aws:s3:::a-bucket-named-here".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
         MissCase {
             name: "an IAM ARN naming a role rather than a policy",
             arn: format!("arn:aws:iam::{account}:role/a-role-not-a-policy"),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
         MissCase {
             name: "a managed-policy ARN carrying a region, which IAM's never do",
             arn: "arn:aws:iam:us-east-1:aws:policy/AdministratorAccess".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
         MissCase {
             name: "a managed-policy ARN with an empty path segment",
             arn: "arn:aws:iam::aws:policy//AdministratorAccess".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
     ];
 

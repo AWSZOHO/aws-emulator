@@ -380,18 +380,18 @@ async fn removing_a_dependent_the_role_does_not_carry_is_not_found() {
     );
 }
 
-/// RULE: a `PolicyArn` that is not an IAM managed policy's ARN is refused HTTP 400 — the
-/// modelled `arnType` asks only for a 20..2048 character string, so the ARN's SHAPE is
-/// what the operation checks — under the code of the layer that took the form:
-/// `ValidationError` for a value that is not an ARN at all, the modelled `InvalidInput`
-/// for an ARN naming another service or resource type.
+/// RULE: a `PolicyArn` that is not an IAM managed policy's ARN is refused HTTP 400
+/// `ValidationError` — the modelled `arnType` asks only for a 20..2048 character string, so
+/// the ARN's SHAPE is what the operation checks, and every shape the member cannot take (a
+/// value that is not an ARN at all, an ARN naming another service or resource type) carries
+/// the code IAM answers a wrong form with.
 ///
 /// The rows are strings long enough to pass `arnType`'s length constraint that name
 /// something other than a managed policy: another IAM entity type, another service's
 /// resource, a regional (so non-IAM-shaped) policy ARN, one with an empty path segment,
 /// and a bare non-ARN.
 #[tokio::test]
-async fn a_policy_arn_that_names_no_managed_policy_is_invalid_input() {
+async fn a_policy_arn_that_names_no_managed_policy_is_refused() {
     let router = router();
     create_role(&router, "arn-checks", "/").await;
     add(
@@ -402,16 +402,22 @@ async fn a_policy_arn_that_names_no_managed_policy_is_invalid_input() {
     .await;
 
     let malformed = [
-        ("arn:aws:iam::123456789012:role/rds-proxy-role", "InvalidInput"),
-        ("arn:aws:iam::123456789012:user/engineer-one", "InvalidInput"),
-        ("arn:aws:s3:::rds-proxy-bucket-0001", "InvalidInput"),
+        (
+            "arn:aws:iam::123456789012:role/rds-proxy-role",
+            "ValidationError",
+        ),
+        (
+            "arn:aws:iam::123456789012:user/engineer-one",
+            "ValidationError",
+        ),
+        ("arn:aws:s3:::rds-proxy-bucket-0001", "ValidationError"),
         (
             "arn:aws:iam:us-east-1:123456789012:policy/Regional",
-            "InvalidInput",
+            "ValidationError",
         ),
         (
             "arn:aws:iam::123456789012:policy//EmptySegment",
-            "InvalidInput",
+            "ValidationError",
         ),
         ("AmazonS3ReadOnlyAccess-but-not-an-arn", "ValidationError"),
     ];

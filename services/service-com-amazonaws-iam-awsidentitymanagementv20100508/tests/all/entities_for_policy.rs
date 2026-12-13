@@ -601,10 +601,9 @@ async fn refuses_a_marker_it_did_not_issue_for_that_policy() {
 }
 
 /// RULE: `PolicyArn` must name a managed policy that exists — a string that cannot be
-/// used as a managed-policy ARN is refused 400, under the code of the layer that took
-/// the form (`ValidationError` for a value that is not an ARN at all, this operation's
-/// modelled `InvalidInput` for an ARN naming another service or resource type), and a
-/// well-formed ARN the account holds no policy under with 404 `NoSuchEntity`.
+/// used as a managed-policy ARN is refused 400 `ValidationError`, whichever layer took the
+/// form (a value that is not an ARN at all, an ARN naming another service or resource
+/// type), and a well-formed ARN the account holds no policy under with 404 `NoSuchEntity`.
 #[tokio::test]
 async fn refuses_an_arn_that_names_no_managed_policy() {
     let fixture = fixture().await;
@@ -616,17 +615,20 @@ async fn refuses_an_arn_that_names_no_managed_policy() {
     // to `arnType`'s 20-character floor, which the framework refuses before the
     // handler.
     for (arn, expected_code) in [
-        ("arn:aws:s3:::policy/ReadItems".to_string(), "InvalidInput"),
+        ("arn:aws:s3:::policy/ReadItems".to_string(), "ValidationError"),
         (
             format!("arn:aws:iam:us-east-1:{account}:policy/ReadItems"),
-            "InvalidInput",
+            "ValidationError",
         ),
-        (format!("arn:aws:iam::{account}:role/ReadItems"), "InvalidInput"),
+        (
+            format!("arn:aws:iam::{account}:role/ReadItems"),
+            "ValidationError",
+        ),
         (
             format!("arn:aws:iam::{account}:policy//ReadItems"),
-            "InvalidInput",
+            "ValidationError",
         ),
-        (format!("arn:aws:iam::{account}:policy/"), "InvalidInput"),
+        (format!("arn:aws:iam::{account}:policy/"), "ValidationError"),
         ("not-an-arn-at-all-but-long".to_string(), "ValidationError"),
     ] {
         let (status, body) = list(&fixture.router, &arn, &[]).await;

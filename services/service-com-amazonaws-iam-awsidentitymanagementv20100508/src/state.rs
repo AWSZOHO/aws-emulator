@@ -3079,13 +3079,13 @@ const ARN_FIELDS: usize = 6;
 ///
 /// WHICH refusal each layer carries goes by the member's own recorded answers, and the two
 /// families this crate serves split it the two opposite ways. A managed policy's ARN is
-/// refused `ValidationError` for a value that is not an ARN at all
-/// ([`crate::scaffolded::Scaffolded::validation_error`], the code IAM answers a value whose
-/// FORM is wrong for its member with) and with the operation's modelled "invalid … value …
-/// supplied for an input parameter" for an ARN naming another service or resource type
-/// ([`arn_not_valid`]). A SAML provider's ARN is recorded the other way about: the value that
-/// is no ARN carries that family's modelled invalid-input sentence, while an ARN whose
-/// resource type the member cannot address is the `ValidationError` IAM states as
+/// refused `ValidationError` in BOTH layers ([`policy_arn_form_refusal`],
+/// [`crate::scaffolded::Scaffolded::validation_error`], the code IAM answers a value whose
+/// FORM is wrong for its member with): what that member can be given is a managed policy's
+/// ARN, so neither a value that is no ARN nor an ARN naming another service or resource type
+/// is one. A SAML provider's ARN is recorded the other way about: the value that is no ARN
+/// carries that family's modelled invalid-input sentence, while an ARN whose resource type
+/// the member cannot address is the `ValidationError` IAM states as
 /// [`ARN_WRONG_RESOURCE_TYPE`]. Read the member's own family before writing a new one.
 ///
 /// ONE reading of the frame, so no two members of this service disagree about what is an
@@ -3103,10 +3103,10 @@ pub fn is_arn(value: &str) -> bool {
 /// an ATTACHABLE managed policy — the ones modelling `PolicyNotAttachableException`, which
 /// read the value themselves before anything else can be said about it — in BOTH layers of
 /// that reading ([`is_arn`]), so a caller matching IAM's text sees one sentence from them
-/// whichever layer refused the value; the layers differ in the error CODE, which is what a
-/// client branches on, not in the sentence. Every OTHER member taking an ARN hands a value
-/// it cannot read to IAM's generic ARN parser, whose refusal quotes nothing of it
-/// ([`ARN_UNPARSEABLE`]).
+/// whichever layer refused the value. Every OTHER member taking an ARN hands a value it
+/// cannot read AT ALL to IAM's generic ARN parser, whose refusal quotes nothing of it
+/// ([`ARN_UNPARSEABLE`]), and states this sentence for an ARN that reads and names another
+/// service or resource type.
 pub fn arn_not_valid(value: &str) -> String {
     format!("ARN {value} is not valid.")
 }

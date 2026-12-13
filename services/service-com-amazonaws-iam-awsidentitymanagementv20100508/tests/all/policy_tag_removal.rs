@@ -299,8 +299,8 @@ async fn repeating_an_untag_call_changes_nothing_further() {
 
 /// RULE: an untag call on a managed policy addresses it by the policy's own ARN,
 /// exactly as a read of that policy does — so the ARN the create reported untags the
-/// held policy, a value that is no managed-policy ARN at all is refused as an invalid
-/// input parameter, and an ARN in the account's namespace that names no held policy is
+/// held policy, a value that is no managed-policy ARN at all is refused as a FORM the
+/// member cannot take, and an ARN in the account's namespace that names no held policy is
 /// the missing entity. Neither refusal changes anything.
 #[tokio::test]
 async fn the_policy_is_addressed_by_its_own_arn() {
@@ -314,43 +314,46 @@ async fn the_policy_is_addressed_by_its_own_arn() {
     );
 
     // A value that cannot be used as a managed-policy ARN: `arnType` constrains only the
-    // length, so each row is 20 characters or longer and still names no policy. The code
-    // is the layer that took the form — `ValidationError` for a value that is not an ARN
-    // at all, the modelled `InvalidInput` for an ARN naming another service or resource
-    // type — and so is the sentence: this operation decides no ATTACHABILITY, so a value
-    // it cannot read as an ARN is stated by IAM's generic ARN parser, which quotes nothing
-    // of it, while an ARN that IS one is named in the refusal.
+    // length, so each row is 20 characters or longer and still names no policy. Every such
+    // value is a FORM the member cannot take — a value that is not an ARN at all as much as
+    // an ARN naming another service or resource type — and carries the code IAM answers a
+    // wrong form with. The SENTENCE still goes by the reading: this operation decides no
+    // ATTACHABILITY, so a value it cannot read as an ARN is stated by IAM's generic ARN
+    // parser, which quotes nothing of it, while an ARN that IS one is named in the refusal.
     let unparseable = "Invalid ARN:  Could not be parsed!";
-    for (case, arn, expected_code) in [
+    for (case, arn, expected_message) in [
         (
             "a bare string of the right length",
             "not-an-arn-at-all-xx".to_string(),
-            "ValidationError",
+            unparseable.to_string(),
         ),
         (
             "a role ARN",
             format!("arn:aws:iam::{}:role/some-role", account_id()),
-            "InvalidInput",
+            format!("ARN arn:aws:iam::{}:role/some-role is not valid.", account_id()),
         ),
         (
             "a user ARN",
             format!("arn:aws:iam::{}:user/some-user", account_id()),
-            "InvalidInput",
+            format!("ARN arn:aws:iam::{}:user/some-user is not valid.", account_id()),
         ),
         (
             "another service's ARN",
             "arn:aws:s3:::some-bucket-name".to_string(),
-            "InvalidInput",
+            "ARN arn:aws:s3:::some-bucket-name is not valid.".to_string(),
         ),
         (
             "an IAM policy ARN carrying a region",
             format!("arn:aws:iam:us-west-2:{}:policy/held", account_id()),
-            "InvalidInput",
+            format!(
+                "ARN arn:aws:iam:us-west-2:{}:policy/held is not valid.",
+                account_id()
+            ),
         ),
         (
             "a policy ARN with no partition",
             format!("arn::iam::{}:policy/held", account_id()),
-            "InvalidInput",
+            format!("ARN arn::iam::{}:policy/held is not valid.", account_id()),
         ),
     ] {
         let (status, body) = untag_policy(&router, &arn, &keys(&["team"])).await;
@@ -360,13 +363,9 @@ async fn the_policy_is_addressed_by_its_own_arn() {
         );
         assert_eq!(
             error_code(&body),
-            expected_code,
-            "case {case:?}: expected the code {expected_code}, got {body}"
+            "ValidationError",
+            "case {case:?}: expected ValidationError, got {body}"
         );
-        let expected_message = match expected_code {
-            "ValidationError" => unparseable.to_string(),
-            _ => format!("ARN {arn} is not valid."),
-        };
         assert_eq!(
             element(&body, "Message"),
             expected_message,

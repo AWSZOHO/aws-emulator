@@ -188,29 +188,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The boundary is "the ARN of the managed POLICY that is used to set the
         // permissions boundary", and `arnType` asks only for a 20..2048 character
         // string — so the ARN still has to BE a managed policy's,
-        // `arn:<partition>:iam::<account>:policy/<path><name>`. Anything else is an
-        // "invalid … value … supplied for an input parameter", read through the one
+        // `arn:<partition>:iam::<account>:policy/<path><name>`, read through the one
         // definition of that grammar in `crate::state`, as `AttachRolePolicy` does.
-        // The two layers IAM takes an ARN member's form in, read through the one reader
-        // every operation setting a boundary shares
-        // (`crate::state::permissions_boundary_form_defect`): a value that is not an ARN
-        // at all is refused with the code IAM answers a wrong FORM with, and an ARN naming
-        // another service or resource type is the "invalid … value … supplied for an input
-        // parameter" this operation MODELS — one sentence for both
+        // Every way a value can miss that form — an identifier past the length IAM publishes
+        // for a policy, a value that is not an ARN at all, an ARN naming another service or
+        // another resource type — is a FORM the member cannot take, refused with the code IAM
+        // answers a wrong form with, through the one reader every operation setting a boundary
+        // shares (`crate::state::permissions_boundary_form_refusal`), which is the reading
+        // every operation taking a managed policy's ARN shares — one sentence for all of them
         // (`crate::state::arn_not_valid`).
-        if let Some(defect) =
-            crate::state::permissions_boundary_form_defect(&input.permissions_boundary)
+        if let Some(refusal) =
+            crate::state::permissions_boundary_form_refusal(&input.permissions_boundary)
         {
-            let message = defect.message(&input.permissions_boundary);
-            if defect == crate::state::PermissionsBoundaryDefect::NotAnArn {
-                return Err(crate::scaffolded::Scaffolded::validation_error(message));
-            }
-            return Err(PutRolePermissionsBoundaryErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(message),
-                },
-            )
-            .into());
+            return Err(refusal);
         }
 
         let mut store = state.lock();

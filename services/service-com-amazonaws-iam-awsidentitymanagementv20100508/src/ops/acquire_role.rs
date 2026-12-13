@@ -32,10 +32,15 @@
 //!   which `GetRoleTemplateVersion` reports from the same resolution.
 //! * a disabled template or a disabled minor version: "a disabled role template cannot be
 //!   used to create new roles", `400` `<Code>RoleTemplateDisabled</Code>`.
-//! * a value the template cannot be rendered with — an ARN that is no ARN, a required
+//! * a value the template cannot be rendered with — a required
 //!   parameter nothing supplied a value for, a replacement value for a parameter the
 //!   template does not define, or a rendered name or path outside what the role's own
 //!   members admit: `400` `<Code>InvalidInput</Code>`.
+//! * a managed policy's ARN the template attaches that cannot be read as one —
+//!   `arn:<partition>:iam::<account>:policy/<path><name>`, whichever way it misses that form
+//!   — which is a FORM the member cannot take: `400` `<Code>ValidationError</Code>`
+//!   ([`crate::state::policy_arn_form_refusal`], the one decision every operation taking a
+//!   managed policy's ARN shares).
 //! * a rendered trust or inline policy that is no IAM policy document: `400`
 //!   `<Code>MalformedPolicyDocument</Code>`.
 //! * a rendered role name the account already holds a role OTHER than the one this template
@@ -677,18 +682,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .collect();
         for policy_arn in &managed_policy_arns {
-            if crate::state::parse_policy_arn(policy_arn).is_none() {
-                if !crate::state::is_arn(policy_arn) {
-                    return Err(crate::scaffolded::Scaffolded::validation_error(
-                        crate::state::arn_not_valid(policy_arn),
-                    ));
-                }
-                return Err(AcquireRoleErrorModeled::InvalidInputException(
-                    InvalidInputException {
-                        message: Some(crate::state::arn_not_valid(policy_arn)),
-                    },
-                )
-                .into());
+            // The same reading of the member's form every operation taking a managed
+            // policy's ARN shares, under the one code a wrong ARN form carries
+            // (`crate::state::policy_arn_form_refusal`); this call decides the policies'
+            // ATTACHABILITY, so the refusal names the value.
+            if let Some(refusal) = crate::state::policy_arn_form_refusal(
+                policy_arn,
+                crate::state::PolicyArnWording::NamesTheValue,
+            ) {
+                return Err(refusal);
             }
             if !store.managed_policy_exists(policy_arn) {
                 return Err(AcquireRoleErrorModeled::NoSuchEntityException(

@@ -11,10 +11,10 @@
 //! attachment and a permissions boundary exactly as for a read, so a name it carries no
 //! entry for names no policy for any of them.
 //!
-//! The second rule here is the FORM of such a member: a value that is not an ARN at all
-//! is refused with the code IAM answers a wrong form with (`ValidationError`), while an
-//! ARN that is one but names another service or resource type is the operation's own
-//! modelled `InvalidInput`; both carry IAM's one sentence for an unusable ARN.
+//! The second rule here is the FORM of such a member: a value that is not an ARN at all and
+//! an ARN that is one but names another service or resource type are each a form the member
+//! cannot take, refused with the code IAM answers a wrong form with (`ValidationError`);
+//! both carry IAM's one sentence for an unusable ARN.
 //!
 //! Every assertion drives a `MultiServiceRouter` holding this service over one shared
 //! `InMemoryEngine`, exactly as the production router does, so what is under test is the
@@ -400,10 +400,10 @@ async fn every_member_taking_a_policy_arn_resolves_the_path_alike() {
 }
 
 /// RULE: a member that must BE an ARN is taken in two layers, and both answer HTTP 400
-/// with IAM's one sentence for an unusable ARN: a value that is not an ARN at all carries
-/// the code IAM answers a wrong form with (`ValidationError`), while an ARN that names
-/// another service or another resource type carries the operation's own modelled
-/// `InvalidInput`. Nothing is attached either way.
+/// `ValidationError` — the code IAM answers a wrong form with — with IAM's one sentence for
+/// an unusable ARN: a value that is not an ARN at all and an ARN that names another service
+/// or another resource type are each a form the member cannot take. Nothing is attached
+/// either way.
 #[tokio::test]
 async fn a_value_that_cannot_be_a_policy_arn_is_refused_by_its_layer() {
     let router = router();
@@ -418,13 +418,13 @@ async fn a_value_that_cannot_be_a_policy_arn_is_refused_by_its_layer() {
     let rows = [
         ("AmazonEKSClusterPolicy", "ValidationError"),
         ("iam::aws:policy/AmazonS3ReadOnlyAccess", "ValidationError"),
-        ("arn:aws:s3:::a-bucket-named-here", "InvalidInput"),
-        ("arn:aws:iam::aws:role/NotAPolicyAtAll", "InvalidInput"),
+        ("arn:aws:s3:::a-bucket-named-here", "ValidationError"),
+        ("arn:aws:iam::aws:role/NotAPolicyAtAll", "ValidationError"),
         (
             "arn:aws:iam:us-east-1:aws:policy/AdministratorAccess",
-            "InvalidInput",
+            "ValidationError",
         ),
-        ("arn:aws:iam::aws:policy//EmptySegment", "InvalidInput"),
+        ("arn:aws:iam::aws:policy//EmptySegment", "ValidationError"),
     ];
     for (value, expected_code) in rows {
         assert!(

@@ -184,37 +184,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `arnType` constrains only the length, so a value that is not a
-        // managed-policy ARN at all is an "invalid … value … supplied for an input
-        // parameter" — a different refusal from an ARN naming a policy that is not
-        // held. The form is checked through the one definition of the ARN grammar this
-        // crate holds, the same one every operation taking a `PolicyArn` reads one with.
-        // A value this operation cannot read as an ARN at all is read by IAM's generic
-        // ARN parser, whose refusal states the reading it managed between two fixed
-        // halves and so quotes nothing of the value (`crate::state::ARN_UNPARSEABLE`);
-        // naming the value is the sentence of the operations that must decide a policy
-        // ARN's ATTACHABILITY (`PolicyNotAttachableException`), which this one does not.
-        // The identifier a managed policy's ARN carries — its path and its friendly name —
-        // is read by IAM's ARN parser before any policy is resolved, so a value stating an
-        // identifier longer than IAM publishes for a policy is refused as an ARN that could
-        // not be parsed rather than carried into the lookup
-        // (`crate::state::unreadable_policy_arn`).
-        if let Some(refusal) = crate::state::unreadable_policy_arn(&input.policy_arn) {
+        // `arnType` asks only for a 20..2048 character string, so the value still has to BE
+        // a managed policy's ARN: `arn:<partition>:iam::<account>:policy/<path><name>`.
+        // Every way it can miss that form — an identifier past the length IAM publishes for
+        // a policy, a value that is not an ARN at all, an ARN naming another service or
+        // another resource type — is a FORM the member cannot take, refused with the code
+        // IAM answers a wrong form with, through the one decision the whole `PolicyArn`
+        // family shares (`crate::state::policy_arn_form_refusal`). This operation does not
+        // decide a policy's ATTACHABILITY, so a value it cannot read as an ARN at all
+        // carries IAM's generic parse failure, which quotes nothing of the value
+        // (`crate::state::ARN_UNPARSEABLE`), while an ARN that reads and names another
+        // service or resource type is named in the refusal (`crate::state::arn_not_valid`).
+        if let Some(refusal) = crate::state::policy_arn_form_refusal(
+            &input.policy_arn,
+            crate::state::PolicyArnWording::GenericParser,
+        ) {
             return Err(refusal);
-        }
-
-        if !crate::state::is_arn(&input.policy_arn) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::ARN_UNPARSEABLE.to_string(),
-            ));
-        }
-        if crate::state::parse_policy_arn(&input.policy_arn).is_none() {
-            return Err(DeletePolicyVersionErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(crate::state::arn_not_valid(&input.policy_arn)),
-                },
-            )
-            .into());
         }
 
         // This operation changes a managed policy the ACCOUNT holds: an ARN in AWS's own

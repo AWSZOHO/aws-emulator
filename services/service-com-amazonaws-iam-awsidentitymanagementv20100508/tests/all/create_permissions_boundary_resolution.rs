@@ -148,14 +148,14 @@ fn refused_rows() -> Vec<Refused> {
             case: "an ARN of another service",
             boundary: "arn:aws:s3:::a-bucket-of-objects".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
             message: arn_not_valid("arn:aws:s3:::a-bucket-of-objects"),
         },
         Refused {
             case: "an ARN of another IAM resource type",
             boundary: format!("arn:aws:iam::{account}:user/not-a-policy"),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
             message: arn_not_valid(&format!("arn:aws:iam::{account}:user/not-a-policy")),
         },
         Refused {

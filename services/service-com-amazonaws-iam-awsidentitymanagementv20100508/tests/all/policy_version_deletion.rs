@@ -570,19 +570,19 @@ async fn an_arn_naming_no_account_policy_is_refused_by_its_kind() {
             name: "an ARN of another service",
             arn: "arn:aws:s3:::a-bucket-named-here".to_string(),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
         MissCase {
             name: "an IAM ARN naming a role rather than a policy",
             arn: format!("arn:aws:iam::{account}:role/a-role-not-a-policy"),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
         MissCase {
             name: "a managed-policy ARN carrying a region, which IAM's never do",
             arn: format!("arn:aws:iam:us-east-1:{account}:policy/HeldPolicy"),
             status: 400,
-            code: "InvalidInput",
+            code: "ValidationError",
         },
     ];
 

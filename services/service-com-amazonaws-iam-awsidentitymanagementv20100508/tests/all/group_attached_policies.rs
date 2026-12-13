@@ -517,12 +517,10 @@ async fn attaching_to_a_group_the_account_does_not_hold_is_refused() {
 
 /// RULE: `PolicyArn` must BE a managed policy's ARN —
 /// `arn:<partition>:iam::<account>:policy/<path><name>`, with an empty region segment
-/// because IAM is global — and a value that is not one is refused 400, persisting
-/// nothing. Which code it carries is the layer that took the form: a value that is not
-/// an ARN at all is refused with the code IAM answers a wrong FORM with
-/// (`ValidationError`), while an ARN naming another service or resource type is this
-/// operation's own modelled refusal (`InvalidInput`); both carry IAM's one sentence for
-/// an unusable ARN.
+/// because IAM is global — and a value that is not one is refused 400 `ValidationError`,
+/// the code IAM answers a wrong FORM with, persisting nothing: a value that is not an ARN
+/// at all and an ARN naming another service or resource type are each a form the member
+/// cannot take, and both carry IAM's one sentence for an unusable ARN.
 #[tokio::test]
 async fn attaching_an_arn_that_is_not_a_managed_policy_arn_is_refused() {
     let router = router();
@@ -540,14 +538,14 @@ async fn attaching_an_arn_that_is_not_a_managed_policy_arn_is_refused() {
     // of the grammar each, and span both layers.
     let malformed = [
         ("this-is-not-an-arn-at-all", "ValidationError"),
-        ("arn:aws:s3:::a-bucket-named-like-this", "InvalidInput"),
-        ("arn:aws:iam::aws:group/NotAPolicyAtAll", "InvalidInput"),
-        ("arn:aws:iam::aws:user/SomeUserNamedHere", "InvalidInput"),
-        ("arn:aws:iam:us-east-1:aws:policy/RegionIsSet", "InvalidInput"),
-        ("arn::iam::aws:policy/PartitionIsEmpty", "InvalidInput"),
-        ("arn:aws:iam:::policy/AccountIsEmptyHere", "InvalidInput"),
-        ("arn:aws:iam::aws:policy/service-role/", "InvalidInput"),
-        ("arn:aws:iam::aws:policy//EmptySegment", "InvalidInput"),
+        ("arn:aws:s3:::a-bucket-named-like-this", "ValidationError"),
+        ("arn:aws:iam::aws:group/NotAPolicyAtAll", "ValidationError"),
+        ("arn:aws:iam::aws:user/SomeUserNamedHere", "ValidationError"),
+        ("arn:aws:iam:us-east-1:aws:policy/RegionIsSet", "ValidationError"),
+        ("arn::iam::aws:policy/PartitionIsEmpty", "ValidationError"),
+        ("arn:aws:iam:::policy/AccountIsEmptyHere", "ValidationError"),
+        ("arn:aws:iam::aws:policy/service-role/", "ValidationError"),
+        ("arn:aws:iam::aws:policy//EmptySegment", "ValidationError"),
         ("aws:iam::aws:policy/MissingArnPrefixHere", "ValidationError"),
     ];
     for (policy_arn, expected_code) in malformed {
