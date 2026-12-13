@@ -402,14 +402,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The meeting has STARTED and every attendee this call minted has been ADDED, which
         // are "meeting and attendee events" the targets of a `NotificationsConfiguration`
-        // receive, in the order they happened.
+        // receive, in the order they happened: this call's own event first, then the events
+        // the minted ids owe, read through the one statement of them both list routes share
+        // (`crate::state::minted_attendee_events`), beside the loop that minted them.
         let mut events = vec![crate::state::MeetingEvent::MeetingStarted];
-        events.extend(
-            minted
-                .iter()
-                .filter_map(|attendee_id| stored.attendees.get(attendee_id))
-                .map(crate::state::MeetingEvent::AttendeeAdded),
-        );
+        events.extend(crate::state::minted_attendee_events(stored, &minted));
         let notifications = crate::state::meeting_notifications(stored, events, &endpoint_region);
 
         // Both guards are released here, together: the first caller to reach either store

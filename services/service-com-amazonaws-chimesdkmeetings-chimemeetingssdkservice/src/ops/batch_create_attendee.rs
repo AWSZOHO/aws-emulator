@@ -285,17 +285,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every attendee this call minted has been ADDED, which is one of the "meeting and
         // attendee events" the targets of the meeting's `NotificationsConfiguration`
         // receive: the records are rendered from the STORED meeting while the guard is held
-        // and delivered once it is released.
+        // and delivered once it is released. WHICH events the minted ids owe, and how each
+        // is named, is the one statement both list routes read
+        // (`crate::state::minted_attendee_events`), beside the loop that minted them.
         let notifications = store
             .meetings
             .get(&input.meeting_id)
             .map(|meeting| {
                 crate::state::meeting_notifications(
                     meeting,
-                    minted
-                        .iter()
-                        .filter_map(|attendee_id| meeting.attendees.get(attendee_id))
-                        .map(crate::state::MeetingEvent::AttendeeAdded),
+                    crate::state::minted_attendee_events(meeting, &minted),
                     &crate::state::request_region(ctx.parts()),
                 )
             })

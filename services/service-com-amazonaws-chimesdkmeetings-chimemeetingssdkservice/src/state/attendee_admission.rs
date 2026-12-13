@@ -46,7 +46,11 @@
 //! around the per-item rule is stated once too ([`admit_attendees`]): it walks the items,
 //! collects the attendees as stored, the ids it minted and the refusals as modelled `Errors`
 //! entries ([`AdmittedAttendees`]), and leaves each handler only the store failure to lift
-//! into its own error enum ([`MeetingAbsentForList`]).
+//! into its own error enum ([`MeetingAbsentForList`]). What those minted ids EXIST for — the
+//! attendee events the meeting's notification targets are owed — is answered here too
+//! ([`minted_attendee_events`]), for the same reason: both routes owe the same events for the
+//! same ids, so which attendees owe one and how each is named is one statement rather than a
+//! promise one handler makes about the other.
 //!
 //! # Before any item is admitted: the REQUEST
 //!
@@ -345,6 +349,30 @@ pub fn admit_attendees(
         }
     }
     Ok(admitted)
+}
+
+/// The attendee events the notification targets of `stored` are owed for the ids in
+/// `minted` — the one translation of [`AdmittedAttendees::minted`] into the events that
+/// field exists for, for the two routes that admit a LIST of items.
+///
+/// Each minted id is resolved back to the attendee the meeting HOLDS and named by that
+/// record ([`MeetingEvent::AttendeeAdded`]), in the order the ids were minted, which is the
+/// order the items were asked for. An id the meeting no longer holds owes nothing: a record
+/// names the attendee as stored, so there is no event to render for one the store does not
+/// say — and only the ids this call MINTED are here at all, since an item that resolved to an
+/// attendee the meeting already held added nobody.
+///
+/// The events are what [`meeting_notifications`] renders; a route that also owes an event
+/// about the MEETING (its create started it) puts that event before these, in the order the
+/// changes happened.
+pub fn minted_attendee_events<'a>(
+    stored: &'a StoredMeeting,
+    minted: &'a [String],
+) -> impl Iterator<Item = MeetingEvent<'a>> + 'a {
+    minted
+        .iter()
+        .filter_map(|attendee_id| stored.attendees.get(attendee_id))
+        .map(MeetingEvent::AttendeeAdded)
 }
 
 /// Admit `item` into the meeting `meeting_id` names, whose features are `features` and
