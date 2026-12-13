@@ -6,9 +6,10 @@
 //! A tag is not a resource of its own: it lives on the record of the resource it was
 //! created with, in the one map that resource lives in ([`super::Gateway::tags`],
 //! [`super::FileShare::tags`], [`super::TapePool::tags`]). So a reading of a resource's
-//! tags is a reading of that ONE record, and this module holds the one step that gets
-//! there: the resource type spelled inside the ARN says which map to look in, exactly as
-//! [`super::resource_arn`] reads it for a member that names a single type.
+//! tags — and equally a change to them — is a reading or a write of that ONE record, and
+//! this module holds the one step that gets there: the resource type spelled inside the
+//! ARN says which map to look in, exactly as [`super::resource_arn`] reads it for a member
+//! that names a single type.
 //!
 //! The tag keys of one resource are unique — a tag is a key-value PAIR, so a key names at
 //! most one value on a resource — which is what gives a reporting operation a stable total
@@ -22,6 +23,30 @@ use super::{
 };
 use crate::ops::types::{InvalidGatewayRequestException, Tag};
 
+/// Which of this service's taggable resource kinds an ARN names — the one decision that
+/// resolves a `ResourceARN` member, taken once for a reading and for a write alike.
+#[derive(Debug, Clone, Copy)]
+enum TaggedKind {
+    Gateway,
+    FileShare,
+    TapePool,
+}
+
+/// The kind of resource `resource_arn` names, or the refusal a value naming no taggable
+/// resource of this service states: a malformed parameter (see [`super::resource_arn`]).
+fn tagged_kind(resource_arn: &str) -> Result<TaggedKind, InvalidGatewayRequestException> {
+    if names_resource(resource_arn, GATEWAY_RESOURCE) {
+        return Ok(TaggedKind::Gateway);
+    }
+    if names_resource(resource_arn, FILE_SHARE_RESOURCE) {
+        return Ok(TaggedKind::FileShare);
+    }
+    if names_resource(resource_arn, TAPE_POOL_RESOURCE) {
+        return Ok(TaggedKind::TapePool);
+    }
+    Err(invalid_resource(resource_arn))
+}
+
 impl super::ComAmazonawsStoragegatewayStoragegateway20130630State {
     /// The tags the resource `resource_arn` names carries, or the refusal that ARN states.
     ///
@@ -32,28 +57,70 @@ impl super::ComAmazonawsStoragegatewayStoragegateway20130630State {
     /// on is a malformed parameter, told apart by `error.errorCode` (see
     /// [`super::resource_arn`]).
     pub fn tags_of(&self, resource_arn: &str) -> Result<&[Tag], InvalidGatewayRequestException> {
-        if names_resource(resource_arn, GATEWAY_RESOURCE) {
-            return self
+        match tagged_kind(resource_arn)? {
+            TaggedKind::Gateway => self
                 .gateways
                 .get(resource_arn)
                 .map(|gateway| gateway.tags.as_slice())
-                .ok_or_else(gateway_not_found);
-        }
-        if names_resource(resource_arn, FILE_SHARE_RESOURCE) {
-            return self
+                .ok_or_else(gateway_not_found),
+            TaggedKind::FileShare => self
                 .file_shares
                 .get(resource_arn)
                 .map(|share| share.tags.as_slice())
-                .ok_or_else(file_share_not_found);
-        }
-        if names_resource(resource_arn, TAPE_POOL_RESOURCE) {
-            return self
+                .ok_or_else(file_share_not_found),
+            TaggedKind::TapePool => self
                 .tape_pools
                 .get(resource_arn)
                 .map(|pool| pool.tags.as_slice())
-                .ok_or_else(tape_pool_not_found);
+                .ok_or_else(tape_pool_not_found),
         }
-        Err(invalid_resource(resource_arn))
+    }
+
+    /// The tags of the resource `resource_arn` names, to be CHANGED in place, or the same
+    /// refusal [`Self::tags_of`] states for that ARN.
+    ///
+    /// A tag lives on the record of its resource (see the module docs), so writing a
+    /// resource's tags is writing that one record — reached here by the same single
+    /// resolution a reading uses, so a write and a read can never disagree about which
+    /// record an ARN addresses.
+    pub fn tags_of_mut(
+        &mut self,
+        resource_arn: &str,
+    ) -> Result<&mut Vec<Tag>, InvalidGatewayRequestException> {
+        match tagged_kind(resource_arn)? {
+            TaggedKind::Gateway => self
+                .gateways
+                .get_mut(resource_arn)
+                .map(|gateway| &mut gateway.tags)
+                .ok_or_else(gateway_not_found),
+            TaggedKind::FileShare => self
+                .file_shares
+                .get_mut(resource_arn)
+                .map(|share| &mut share.tags)
+                .ok_or_else(file_share_not_found),
+            TaggedKind::TapePool => self
+                .tape_pools
+                .get_mut(resource_arn)
+                .map(|pool| &mut pool.tags)
+                .ok_or_else(tape_pool_not_found),
+        }
+    }
+
+    /// Drop from the resource `resource_arn` names exactly the tags whose key `keys` names,
+    /// leaving every other tag it carries, or state the refusal that ARN states.
+    ///
+    /// A key is removed by its KEY alone — a tag is a key-value pair, so a key names at
+    /// most one tag on a resource (see the module docs) and the value it held takes no part
+    /// in the decision. A key the resource does not carry names nothing to drop, which is
+    /// what makes a repeated removal of the same keys answer the same thing as the first.
+    pub fn remove_tags(
+        &mut self,
+        resource_arn: &str,
+        keys: &[String],
+    ) -> Result<(), InvalidGatewayRequestException> {
+        let tags = self.tags_of_mut(resource_arn)?;
+        tags.retain(|tag| !keys.contains(&tag.key));
+        Ok(())
     }
 }
 

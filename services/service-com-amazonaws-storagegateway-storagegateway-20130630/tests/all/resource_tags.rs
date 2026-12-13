@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `ListTagsForResource` reports, end to end over HTTP.
+//! What `ListTagsForResource` reports and what `RemoveTagsFromResource` changes, end to
+//! end over HTTP.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -14,6 +15,15 @@
 //! resource of its kind is refused as a missing resource of that kind, and a value naming
 //! no taggable resource of this service at all as a malformed parameter; neither is
 //! answered with an empty tag list.
+//!
+//! The second rule: `RemoveTagsFromResource` drops from the resource its `ResourceARN`
+//! names exactly the tags whose KEY its `TagKeys` names, leaving every other tag that
+//! resource carries, so a key the resource does not carry drops nothing and a repeated
+//! removal changes nothing more. It is refused for the same ARNs the reading is, and a
+//! refused call writes nothing.
+//!
+//! The request harness (`emulator`, `call`, `Answer`, `assert_not_found` and the signing
+//! constants) is the gateway suite's — see `gateway_nfs_share_lifecycle`.
 //!
 //! The request harness (`emulator`, `call`, `Answer`, `assert_not_found` and the signing
 //! constants) is the gateway suite's — see `gateway_nfs_share_lifecycle`.
@@ -513,6 +523,372 @@ async fn list_tags_for_resource_refuses_an_arn_that_names_no_stored_resource() {
             reported,
             expected_tags(&[expected]),
             "case {case}: a refused reading must leave the stored tags alone, got \
+             {reported:?}"
+        );
+    }
+}
+
+/// Create a resource of `kind` carrying `tags` and answer its ARN; a kind that lives on a
+/// gateway is created on `host`.
+async fn create_resource(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    host: &str,
+    name: &str,
+    tags: &[Value],
+) -> String {
+    match kind {
+        Kind::Gateway => activate_gateway(router, name, tags).await,
+        Kind::FileShare => create_share(router, host, name, tags).await,
+        Kind::TapePool => create_pool(router, name, tags).await,
+    }
+}
+
+/// Ask `RemoveTagsFromResource` to drop `keys` from `resource_arn`.
+async fn remove_tags(router: &MultiServiceRouter, resource_arn: &str, keys: &[String]) -> Answer {
+    call(
+        router,
+        "RemoveTagsFromResource",
+        json!({ "ResourceARN": resource_arn, "TagKeys": keys }),
+    )
+    .await
+}
+
+/// The keys `keys` names, as the request's `TagKeys` carries them.
+fn keys(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|key| (*key).to_string()).collect()
+}
+
+/// One removal row: a resource of some kind created carrying `tags`, the keys the removal
+/// names, and the tags that must be left on it afterwards.
+struct Removal {
+    name: &'static str,
+    kind: Kind,
+    tags: Vec<Value>,
+    removed: Vec<String>,
+    kept: Vec<Value>,
+}
+
+/// The rows the removal rule generalises over: every taggable resource kind this service
+/// stores, and removals differing in COUNT (none named, one, several, every key the
+/// resource carries), in whether a named key is one the resource CARRIES, and in the FORM
+/// of the key — the punctuation `TagKey`'s pattern `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` admits
+/// and its published length bounds 1..128, from `smithy_query(query="shape",shape="Tag")`.
+fn removals() -> Vec<Removal> {
+    let long_key = "k".repeat(128);
+    vec![
+        Removal {
+            name: "one key of several on a gateway",
+            kind: Kind::Gateway,
+            tags: vec![
+                tag("team", "backup"),
+                tag("cost-center", "4711"),
+                tag("env", "prod"),
+            ],
+            removed: keys(&["cost-center"]),
+            kept: vec![tag("team", "backup"), tag("env", "prod")],
+        },
+        Removal {
+            name: "several keys of several on a gateway",
+            kind: Kind::Gateway,
+            tags: vec![
+                tag("team", "backup"),
+                tag("cost-center", "4711"),
+                tag("env", "prod"),
+            ],
+            removed: keys(&["team", "env"]),
+            kept: vec![tag("cost-center", "4711")],
+        },
+        Removal {
+            name: "every key a gateway carries",
+            kind: Kind::Gateway,
+            tags: vec![tag("team", "backup"), tag("env", "prod")],
+            removed: keys(&["env", "team"]),
+            kept: vec![],
+        },
+        Removal {
+            name: "a key naming no tag on a gateway carrying none at all",
+            kind: Kind::Gateway,
+            tags: vec![],
+            removed: keys(&["team"]),
+            kept: vec![],
+        },
+        Removal {
+            name: "the only key a file share carries",
+            kind: Kind::FileShare,
+            tags: vec![tag("owner", "storage")],
+            removed: keys(&["owner"]),
+            kept: vec![],
+        },
+        Removal {
+            name: "a key whose tag holds an empty value, on a file share",
+            kind: Kind::FileShare,
+            tags: vec![tag("retain", ""), tag("env", "staging")],
+            removed: keys(&["retain"]),
+            kept: vec![tag("env", "staging")],
+        },
+        Removal {
+            name: "a key the file share does not carry, beside one it does",
+            kind: Kind::FileShare,
+            tags: vec![tag("owner", "storage"), tag("env", "staging")],
+            removed: keys(&["owner", "nothing-carries-this"]),
+            kept: vec![tag("env", "staging")],
+        },
+        Removal {
+            name: "keys carrying the punctuation TagKey admits, on a tape pool",
+            kind: Kind::TapePool,
+            tags: vec![
+                tag("backup:window", "02:00"),
+                tag("path/to/thing", "a b c"),
+                tag("plus+minus-equals=at@", "_.:/=+-@"),
+            ],
+            removed: keys(&["path/to/thing", "plus+minus-equals=at@"]),
+            kept: vec![tag("backup:window", "02:00")],
+        },
+        Removal {
+            name: "a key at TagKey's published maximum length, on a tape pool",
+            kind: Kind::TapePool,
+            tags: vec![tag(&long_key, &"v".repeat(256)), tag("x", "")],
+            removed: vec![long_key.clone()],
+            // `TagKey`'s minimum length is one character, and that tag stays.
+            kept: vec![tag("x", "")],
+        },
+        Removal {
+            name: "no key at all, on a tape pool",
+            kind: Kind::TapePool,
+            tags: vec![tag("team", "backup"), tag("env", "prod")],
+            removed: Vec::new(),
+            kept: vec![tag("team", "backup"), tag("env", "prod")],
+        },
+        Removal {
+            name: "only keys the tape pool does not carry",
+            kind: Kind::TapePool,
+            tags: vec![tag("team", "backup"), tag("env", "prod")],
+            removed: keys(&["Team", "owner", "env-prod"]),
+            kept: vec![tag("team", "backup"), tag("env", "prod")],
+        },
+    ]
+}
+
+/// RULE: a removal drops exactly the tags whose key it names and leaves every other tag
+/// the resource carries, whatever kind of resource it is — so naming a key the resource
+/// does not carry drops nothing, and removing the same keys again changes nothing more.
+#[tokio::test]
+async fn remove_tags_from_resource_drops_only_the_named_keys() {
+    let router = emulator();
+    let host = activate_gateway(&router, "removal-host-gw", &[tag("role", "host")]).await;
+
+    for (index, case) in removals().into_iter().enumerate() {
+        let Removal {
+            name,
+            kind,
+            tags,
+            removed,
+            kept,
+        } = case;
+        let resource =
+            create_resource(&router, kind, &host, &format!("removal-{index}"), &tags).await;
+
+        let answer = remove_tags(&router, &resource, &removed).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {name}: expected HTTP 200 from RemoveTagsFromResource, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.string("ResourceARN"),
+            resource,
+            "case {name}: the answer must echo the resource the tags were removed from, \
+             got {:?}",
+            answer.body
+        );
+
+        let expected = expected_tags(&kept);
+        let (reported, _) = all_tags(&router, &resource, None).await;
+        assert_eq!(
+            reported, expected,
+            "case {name}: expected the tags the removal kept, got {reported:?}"
+        );
+
+        // The same removal again: the keys it names carry no tag any more, so there is
+        // nothing left for it to drop and the resource reports the same tags.
+        let again = remove_tags(&router, &resource, &removed).await;
+        assert_eq!(
+            again.status, 200,
+            "case {name}: a repeated removal is answered too, got {} with {:?}",
+            again.status, again.body
+        );
+        let (after, _) = all_tags(&router, &resource, None).await;
+        assert_eq!(
+            after, expected,
+            "case {name}: a repeated removal must change nothing more, got {after:?}"
+        );
+    }
+
+    // The gateway every share was created on kept its own tag: a removal reaches the one
+    // resource its ARN names and no other.
+    let (host_tags, _) = all_tags(&router, &host, None).await;
+    assert_eq!(
+        host_tags,
+        expected_tags(&[tag("role", "host")]),
+        "case the host gateway: a removal elsewhere must leave its tags alone, got \
+         {host_tags:?}"
+    );
+}
+
+/// RULE: a removal reaches the one resource its `ResourceARN` names, so two resources
+/// carrying the same keys are independent.
+#[tokio::test]
+async fn remove_tags_from_resource_touches_only_the_named_resource() {
+    let router = emulator();
+    let shared = vec![tag("team", "backup"), tag("env", "prod")];
+    let gateway = activate_gateway(&router, "shared-keys-gw", &shared).await;
+    let share = create_share(&router, &gateway, "shared-keys-token", &shared).await;
+    let pool = create_pool(&router, "shared-keys-pool", &shared).await;
+
+    let answer = remove_tags(&router, &share, &keys(&["team"])).await;
+    assert_eq!(
+        answer.status, 200,
+        "expected HTTP 200 from RemoveTagsFromResource, got {} with {:?}",
+        answer.status, answer.body
+    );
+
+    for (case, resource, expected) in [
+        ("the file share the removal named", &share, vec![tag("env", "prod")]),
+        ("the gateway carrying the same keys", &gateway, shared.clone()),
+        ("the tape pool carrying the same keys", &pool, shared.clone()),
+    ] {
+        let (reported, _) = all_tags(&router, resource, None).await;
+        assert_eq!(
+            reported,
+            expected_tags(&expected),
+            "case {case}: expected the tags that resource keeps, got {reported:?}"
+        );
+    }
+}
+
+/// RULE: a removal is refused for the ARNs a reading is refused for — a missing resource
+/// of the kind the ARN spells, or a malformed parameter for a value naming no taggable
+/// resource of this service — and a refused removal writes nothing.
+#[tokio::test]
+async fn remove_tags_from_resource_refuses_an_arn_that_names_no_stored_resource() {
+    let router = emulator();
+    let kept_tags = vec![tag("team", "backup"), tag("env", "prod")];
+    let gateway = activate_gateway(&router, "removal-kept-gw", &kept_tags).await;
+    let share = create_share(&router, &gateway, "removal-kept-token", &kept_tags).await;
+    let pool = create_pool(&router, "removal-kept-pool", &kept_tags).await;
+
+    // A pool created and deleted a moment ago: the record is gone, so its ARN names no
+    // pool any more.
+    let deleted = create_pool(&router, "removal-deleted-pool", &kept_tags).await;
+    let removed = call(&router, "DeleteTapePool", json!({ "PoolARN": &deleted })).await;
+    assert_eq!(
+        removed.status, 200,
+        "the delete that sets up the deleted-pool row must succeed, got {} with {:?}",
+        removed.status, removed.body
+    );
+
+    // (case, the ARN named, the kind's not-found code, that error class's fixed message)
+    let missing: Vec<(&str, String, &str, &str)> = vec![
+        (
+            "a gateway ARN nothing activated",
+            arn("gateway/sgw-DEADBEEF"),
+            "GatewayNotFound",
+            "The specified gateway was not found.",
+        ),
+        (
+            "a file share ARN nothing created",
+            arn("share/share-DEADBEEF"),
+            "FileShareNotFound",
+            "The specified file share was not found.",
+        ),
+        (
+            "a custom tape pool ARN nothing created",
+            arn("tapepool/pool-DEADBEEF"),
+            "PoolNotFound",
+            "The specified pool was not found.",
+        ),
+        (
+            "a custom tape pool deleted a moment ago",
+            deleted.clone(),
+            "PoolNotFound",
+            "The specified pool was not found.",
+        ),
+        (
+            "a gateway ARN of another account",
+            format!("arn:aws:storagegateway:{REGION}:111122223333:gateway/sgw-0000FFFF"),
+            "GatewayNotFound",
+            "The specified gateway was not found.",
+        ),
+    ];
+
+    for (case, resource_arn, code, message) in &missing {
+        let answer = remove_tags(&router, resource_arn, &keys(&["team"])).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected HTTP 400 from RemoveTagsFromResource, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_GATEWAY_REQUEST,
+            "case {case}: expected the modelled client error, got {:?}",
+            answer.body
+        );
+        assert_not_found(&answer, case, code, message, resource_arn);
+        assert!(
+            answer.body["ResourceARN"].as_str().is_none(),
+            "case {case}: a refusal reports no resource, got {:?}",
+            answer.body
+        );
+    }
+
+    // A value that names no taggable resource of this service at all, each inside
+    // `ResourceARN`'s modelled 50..500 so the handler's own rule is what refuses it.
+    let malformed: Vec<(&str, String)> = vec![
+        ("another service's ARN", ROLE.to_string()),
+        (
+            "a resource portion carrying no type",
+            arn("sgw-DEADBEEFDEADBEEF"),
+        ),
+        (
+            "a value that is no ARN at all",
+            "gateway/sgw-DEADBEEF-is-not-an-amazon-resource-name".to_string(),
+        ),
+    ];
+
+    for (case, resource_arn) in &malformed {
+        let answer = remove_tags(&router, resource_arn, &keys(&["team"])).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected HTTP 400 from RemoveTagsFromResource, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.storage_gateway_error_code(),
+            INVALID_PARAMETERS,
+            "case {case}: expected error.errorCode {INVALID_PARAMETERS:?}, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            format!("{INVALID_RESOURCE_PREFIX}{resource_arn}"),
+            "case {case}: expected the supplied value quoted back, got {:?}",
+            answer.message()
+        );
+    }
+
+    // Every refusal wrote nothing: each stored resource still carries both its tags.
+    for (case, resource) in [
+        ("the kept gateway", &gateway),
+        ("the kept file share", &share),
+        ("the kept tape pool", &pool),
+    ] {
+        let (reported, _) = all_tags(&router, resource, None).await;
+        assert_eq!(
+            reported,
+            expected_tags(&kept_tags),
+            "case {case}: a refused removal must leave the stored tags alone, got \
              {reported:?}"
         );
     }

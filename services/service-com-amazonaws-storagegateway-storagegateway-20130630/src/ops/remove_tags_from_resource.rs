@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RemoveTagsFromResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RemoveTagsFromResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RemoveTagsFromResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Drops from the resource the request's `ResourceARN` names, in [`crate::state`], exactly
+//! the tags whose key the request's `TagKeys` names, leaving every other tag that resource
+//! carries — so a later reading reports the tags it kept.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +138,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RemoveTagsFromResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RemoveTagsFromResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RemoveTagsFromResource"))
+        // AWS decides authorization at the IAM layer, ahead of the service looking at the
+        // request's own input, so a caller whose identity-based policies do not allow this
+        // action on the resource the request NAMES is refused before the store is reached —
+        // whether or not a resource answers to that ARN, and leaving its tags alone.
+        if let Some(denied) = crate::service::authorization::denied_on(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.resource_arn,
+        ) {
+            return Err(denied);
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(RemoveTagsFromResourceErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the storage gateway store is unavailable".to_string()),
+                    error: None,
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // "Removes one or more tags from the specified resource. This operation is
+        // supported in storage gateways of all types": the resource type inside the ARN
+        // says which resource is being changed, and the tags dropped are exactly the ones
+        // on that one record whose key the request named — every other tag it carries
+        // stays. An ARN naming no stored resource of a type this service tags, or no
+        // taggable resource of this service at all, states its own refusal there and
+        // nothing is written.
+        if let Err(refusal) = store.remove_tags(&input.resource_arn, &input.tag_keys) {
+            return Err(
+                RemoveTagsFromResourceErrorModeled::InvalidGatewayRequestException(refusal).into(),
+            );
+        }
+
+        Ok(RemoveTagsFromResourceOutput {
+            // "The Amazon Resource Name (ARN) of the resource that the tags were removed
+            // from" — the resource this call changed, as the request named it.
+            resource_arn: Some(input.resource_arn),
+        })
     }
 }
