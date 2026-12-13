@@ -506,6 +506,21 @@ pub fn role_gate<Eng: Send + Sync + 'static>(
         // exactly as the invoked service refuses the whole request over the first unit it
         // may not perform.
         let asked = access_requests(call, request, &region);
+        // The resource each pair is over is the one the invoked operation RESOLVES the
+        // request's reference to, for an operation that resolves it BEFORE deciding
+        // authorization ([`super::target_resolution`]): a placement naming a bare task
+        // definition family is decided over the revision that family resolves to, which
+        // is also the resource a policy written for it names. Read before IAM's store is
+        // locked, as every other store this decision reads is.
+        let asked: Vec<(String, String)> = asked
+            .into_iter()
+            .map(|(action, resource)| {
+                let resolved =
+                    super::target_resolution::authorized_resource(&*engine, call, &resource, &region)
+                        .unwrap_or(resource);
+                (action, resolved)
+            })
+            .collect();
         let (code, status) = denied_answer(call.api, targets.denied);
         for (action, resource) in &asked {
             // The sentence reports the action as the INVOKED service's own refusal spells

@@ -182,8 +182,8 @@ async fn the_event_of_an_unmade_task_integration_carries_the_runtime_error() {
         Row {
             case: "the run-a-job pattern over an integration whose job cannot be reported",
             state: task(
-                "arn:aws:states:::ecs:runTask.sync",
-                json!({ "Cluster": "default", "TaskDefinition": "batch:1" }),
+                "arn:aws:states:::dynamodb:putItem.sync",
+                json!({ "TableName": "nightly", "Item": {} }),
             ),
         },
     ];

@@ -531,6 +531,32 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: GLUE_JOB,
         denied: None,
     },
+    // `arn:aws:states:::ecs:runTask` starts a task of the revision its `TaskDefinition`
+    // parameter names — "the family and revision (family:revision) or full ARN of the
+    // task definition to run", `@required`
+    // (`smithy_query(query="operation",operation="RunTask",model_path="services/
+    // service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/
+    // com-amazonaws-ecs-amazonec2containerservicev20141113.json")`) — which is the
+    // resource `ecs:RunTask` is taken on, the task definition being the resource type
+    // that action publishes ("Actions defined by Amazon Elastic Container Service", IAM
+    // Service Authorization Reference). The member carries the revision's NAME rather
+    // than its ARN, and such an ARN writes that name under the `task-definition`
+    // resource type — "the full Amazon Resource Name (ARN) of the task definition"
+    // (`TaskDefinition$taskDefinitionArn` of the same model, which that service mints as
+    // `task-definition/<family>:<revision>`) — so the resource an access request is over
+    // is minted from it ([`ECS_TASK_DEFINITION`]). `RunTask` MODELS the refusal of an
+    // unauthorized call — `AccessDeniedException`, HTTP 403 — so that is the error a
+    // denied run reaches the state as rather than the service's base SDK exception.
+    TargetResource {
+        integration: ECS_RUN_TASK_INTEGRATION,
+        action: None,
+        member: "TaskDefinition",
+        // The member is `@required`, so a request carrying none names no revision and
+        // is the operation's own to refuse rather than an authorization decision.
+        default: None,
+        named: ECS_TASK_DEFINITION,
+        denied: Some(ECS_ACCESS_DENIED),
+    },
     // `arn:aws:states:::aws-sdk:backup:startBackupJob` backs a resource up INTO the
     // vault its `BackupVaultName` parameter names — "the name of a logical container
     // where backups are stored"
@@ -861,6 +887,35 @@ pub(super) const ATHENA_DEFAULT_WORK_GROUP: &str = "primary";
 pub(super) const GLUE_JOB: TargetNaming = TargetNaming::Named {
     service: "glue",
     prefix: "job/",
+};
+
+/// The integration that runs an Amazon ECS task, which is also the one the calls that
+/// report and stop that task belong to ([`RunAJob::starts`]).
+///
+/// Public because the resource such a call is authorized over is RESOLVED before the
+/// decision is taken ([`super::super::target_resolution`]), which is a fact of this one
+/// integration's own operation.
+pub const ECS_RUN_TASK_INTEGRATION: &str = "ecs:runTask";
+
+/// An Amazon ECS task definition, named by the `taskDefinition` a placement takes as
+/// `family:revision` or as that revision's own ARN.
+pub(super) const ECS_TASK_DEFINITION: TargetNaming = TargetNaming::Named {
+    service: "ecs",
+    prefix: "task-definition/",
+};
+
+/// The refusal every Amazon ECS operation this emulator calls models for a call its
+/// caller is not authorized to make: `AccessDeniedException`, "you don't have
+/// authorization to perform the requested action", answered with HTTP 403 — declared by
+/// each of `RunTask`, `DescribeTasks` and `StopTask`
+/// (`smithy_query(query="operation",operation="RunTask,DescribeTasks,StopTask",
+/// model_path="services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/
+/// smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json")`), whose
+/// protocol names an error class by its shape.
+pub(super) const ECS_ACCESS_DENIED: Denied = Denied {
+    exception: "AccessDeniedException",
+    code: "AccessDeniedException",
+    status: TARGET_FORBIDDEN_STATUS,
 };
 
 /// A DynamoDB table, named by the table name one of its item-level operations takes.

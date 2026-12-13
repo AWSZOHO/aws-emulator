@@ -4900,6 +4900,7 @@ pub mod task_authorization;
 /// the external id the assume of that role presents.
 pub mod task_credentials;
 pub mod target_addressing;
+pub mod target_resolution;
 pub mod target_resource_policy;
 /// The second half of a `Wait` state: the span it delays an execution for, and the states
 /// after it, which run when that span has run out.

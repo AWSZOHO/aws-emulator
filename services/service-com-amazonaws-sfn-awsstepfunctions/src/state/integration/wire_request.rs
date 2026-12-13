@@ -23,8 +23,10 @@ use super::*;
 /// client wrote, in the SDK's own spelling; so the spelling is settled here rather than
 /// handing a service a member name its model does not carry.
 ///
-/// Only the TOP level is re-spelled. Below it a document carries a caller's DATA
-/// beside the operation's members — a DynamoDB attribute name is a map key, an
+/// Only the TOP level is re-spelled, except for an operation whose input is made of its
+/// own members throughout ([`MEMBERS_THROUGHOUT`], whose whole document is). Below the
+/// top level a document otherwise carries a caller's DATA beside the operation's
+/// members — a DynamoDB attribute name is a map key, an
 /// EventBridge detail is a caller's own document — and data is never re-spelled. A
 /// member the operation types as a STRING is carried as JSON text wherever it sits,
 /// top level or nested ([`Call::json_text_at`]), because that is a fact of the invoked
@@ -39,12 +41,16 @@ pub(super) fn wire_request(call: &Call, request: &Value) -> Value {
     let Some(members) = request.as_object() else {
         return request.clone();
     };
+    let deep = names_members_throughout(call);
     let mut wire = Map::new();
     for (member, value) in members {
         let member = model_member(call.api, member);
         let value = match call.json_text.contains(&member.as_str()) {
             true if !value.is_string() => Value::String(value.to_string()),
-            _ => value.clone(),
+            _ => match deep {
+                true => respelled(call.api, value),
+                false => value.clone(),
+            },
         };
         wire.insert(member, value);
     }
@@ -97,6 +103,65 @@ pub(super) fn model_member(api: &Api, written: &str) -> String {
 /// rule. A service whose members are plain words carries no entry: [`MemberCase`] already
 /// renders every spelling of such a member.
 const MODEL_MEMBERS: &[(&str, &[&str])] = &[(rds::RDS_NAMESPACE, rds::RDS_MODEL_MEMBERS)];
+
+/// Whether every member of `call`'s request is a member of the INVOKED operation's own
+/// input, however deep it sits — so the whole document is re-spelled into that model's
+/// spelling rather than its top level alone ([`respelled`]).
+///
+/// Keyed by the `<namespace>:<Operation>` of the invoked operation, so it holds whichever
+/// family's `Resource` named the call: what it states is a fact of that operation's own
+/// input shape.
+fn names_members_throughout(call: &Call) -> bool {
+    let named = format!("{}:{}", call.api.namespace, call.operation);
+    MEMBERS_THROUGHOUT.contains(&named.as_str())
+}
+
+/// The operations whose request carries the invoked model's own members at EVERY level.
+///
+/// Below the top level a request usually carries a caller's DATA beside the operation's
+/// members — a DynamoDB attribute name is a map key, an EventBridge detail is a caller's
+/// own document — and data is never re-spelled, which is why the general rule re-spells
+/// the top level alone ([`wire_request`]). An operation whose input shape nests only
+/// STRUCTURES, LISTS and scalars carries no such data: every member name in such a
+/// document is a member of that model, so the whole of it is the operation's to spell.
+/// Whether an input is shaped that way is a fact of the INVOKED model, which this crate
+/// cannot read, so it is stated per operation from that model's own shape closure.
+///
+/// Amazon ECS's `RunTask` is one: its input nests the overrides, the network
+/// configuration, the placement, the tags and the volume configurations, and every shape
+/// in its closure is a structure, a list or a scalar — there is no map keyed by a
+/// caller's own keys anywhere in it, the environment variables and the tags each being a
+/// list of two-member structures
+/// (`smithy_query(query="closure",operation="RunTask",model_path="services/
+/// service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/
+/// com-amazonaws-ecs-amazonec2containerservicev20141113.json")`). So a definition that
+/// writes that request in the integration's own PascalCase — `Overrides`,
+/// `ContainerOverrides`, `Environment`, `Name` and `Value` — reaches the operation under
+/// the members it declares, rather than having everything below the first level dropped
+/// as members no shape of it carries.
+const MEMBERS_THROUGHOUT: &[&str] = &["ecs:RunTask"];
+
+/// `value` with every member name in it, at every level, spelled as `api`'s model spells
+/// its own members ([`model_member`]).
+///
+/// Only ever reached for a request whose members are the invoked operation's throughout
+/// ([`names_members_throughout`]); the elements of a list are re-spelled one by one,
+/// because a list of structures carries one of them per element, and a scalar is carried
+/// as it stands — a VALUE is a caller's own and nothing here reads it.
+fn respelled(api: &Api, value: &Value) -> Value {
+    match value {
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(member, nested)| (model_member(api, member), respelled(api, nested)))
+                .collect(),
+        ),
+        Value::Array(elements) => {
+            Value::Array(elements.iter().map(|element| respelled(api, element)).collect())
+        }
+        scalar => scalar.clone(),
+    }
+}
 
 
 ///

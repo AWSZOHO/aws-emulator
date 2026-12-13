@@ -91,6 +91,12 @@ tracing = { workspace = true }
 # KMS makes about it: read out of the KMS service's own store, so this service and KMS
 # cannot disagree about what a key permits the caller of a read.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# WHICH revision of a task definition an Amazon ECS placement is authorized over: that
+# operation "resolve[s] the task definition revision before authorization", so the
+# resource a container task's access request is over is read out of that service's own
+# store (`state::target_resolution`), through its own accessor, rather than guessed from
+# the reference the state's parameters wrote.
+service-com-amazonaws-ecs-amazonec2containerservicev20141113 = { workspace = true }
 # The identity-based policies in force on a state machine's EXECUTION ROLE, which is
 # what a `Task` state's integration call is made as: read out of IAM's own store, so
 # this service judges that call against the documents IAM's handlers wrote.

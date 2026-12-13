@@ -25,12 +25,24 @@ pub struct RunAJob {
     /// The `<service>:<action>` of the `Resource` that starts the job, as the
     /// optimized integration spells it.
     pub starts: &'static str,
-    /// The member of the STARTING call's response that identifies the job.
-    pub job_id: &'static str,
+    /// Where the STARTING call's response identifies the job: the path to that
+    /// member ([`member_at`]).
+    ///
+    /// One segment for an operation that answers the identifier at the top level of
+    /// its response. An operation that answers for a BATCH of units carries each unit's
+    /// own document inside a list — Amazon ECS's `RunTask` answers `tasks` — and the
+    /// pattern starts ONE job, so the path names the element that job is and the member
+    /// of it that identifies the job.
+    pub job_id: &'static [&'static str],
     /// The operation that reports the job, and the member of its request the
     /// identifier goes in.
     pub describe: &'static str,
     pub describe_member: &'static str,
+    /// Whether the REPORTING call's identifier member is a LIST of identifiers, as that
+    /// operation's own model types it — a batched report takes the ids of several jobs,
+    /// and the one job a task started is a batch of one ([`RunAJob::stops_in_batch`] is
+    /// the same fact of the stopping call).
+    pub describes_in_batch: bool,
     /// Where the job's status sits in the reporting call's response.
     pub status_at: &'static [&'static str],
     /// Where the document the TASK REPORTS sits in that same response: the member the
@@ -93,6 +105,11 @@ pub struct RunAJob {
     /// What a refusal of the REPORTING call does to the task that started the job
     /// ([`ReportDenial`]).
     pub report_denial: ReportDenial,
+    /// What tells a job the invoked service reports as FINISHED apart from one that
+    /// ended without doing its work, for an integration whose report says so somewhere
+    /// other than the job's status ([`DidItsWork`]); `None` for an integration whose
+    /// status alone says it, which is the usual case.
+    pub did_its_work: Option<DidItsWork>,
     /// How long the invoked service holds a job it has just accepted before its own
     /// clock can have given it an outcome — the span that service's submission falls
     /// due after.
@@ -152,6 +169,72 @@ pub enum ReportDenial {
     /// ([`crate::state::JobTask::times_out_at`], which reports
     /// [`crate::state::TASK_TIMEOUT_ERROR`]) — and no failure of the task is reported.
     LeavesTheJobUnobserved,
+}
+
+/// What tells a job the invoked service reports as FINISHED apart from one that ended
+/// without doing its work.
+///
+/// For most integrations the job's own STATUS says which it was, and the two lists of
+/// values say it ([`RunAJob::succeeded`], [`RunAJob::failed`]). Some report ONE terminal
+/// status whichever way the work went — a container task STOPS whether its program
+/// succeeded or failed — and there what the job did is reported elsewhere in the same
+/// document, so where that is, is the integration's own fact and is stated per entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DidItsWork {
+    /// Every unit of the job's work ended with the exit status of a program that
+    /// succeeded: `units_at` is the path to the list of units in the reporting call's
+    /// answer ([`member_at`]) and `exit_status` the member of each unit that carries the
+    /// status its program ended with. A unit that ended with any other status is work
+    /// that failed, and one that reports no status at all produced none — nothing of it
+    /// ran — which is not work the job did either.
+    EveryUnitExitedZero {
+        units_at: &'static [&'static str],
+        exit_status: &'static str,
+    },
+}
+
+/// The status a program that did its work exits with, which is what one unit of a job's
+/// work having succeeded is read from ([`DidItsWork::EveryUnitExitedZero`]).
+const SUCCESSFUL_EXIT_STATUS: i64 = 0;
+
+impl DidItsWork {
+    /// Whether `answer` — the reporting call's own response — says the job did the work
+    /// it was submitted for.
+    fn holds(self, answer: &Value) -> bool {
+        match self {
+            Self::EveryUnitExitedZero {
+                units_at,
+                exit_status,
+            } => member_at(answer, units_at)
+                .and_then(Value::as_array)
+                .is_some_and(|units| {
+                    !units.is_empty()
+                        && units.iter().all(|unit| {
+                            unit.get(exit_status).and_then(Value::as_i64)
+                                == Some(SUCCESSFUL_EXIT_STATUS)
+                        })
+                }),
+        }
+    }
+}
+
+/// The value the member path `path` names inside `document`, where a segment that is a
+/// NUMBER indexes a list.
+///
+/// A batched operation answers for a LIST of units — Amazon ECS's `DescribeTasks`
+/// answers one entry per task asked about — and the run-a-job pattern submits and
+/// reports ONE job, so the path to that job's own document names the element it is
+/// ([`RunAJob::job_id`], [`RunAJob::status_at`], [`RunAJob::reports_at`]). `None` where
+/// the path names nothing in `document`.
+pub(super) fn member_at<'a>(document: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut node = document;
+    for member in path {
+        node = match node {
+            Value::Array(elements) => elements.get(member.parse::<usize>().ok()?)?,
+            other => other.get(*member)?,
+        };
+    }
+    Some(node)
 }
 
 impl RunAJob {
@@ -223,15 +306,26 @@ impl RunAJob {
 
     /// The value `path` names in `document`, as text.
     pub(super) fn text_at(document: &Value, path: &[&str]) -> Option<String> {
-        let mut node = document;
-        for member in path {
-            node = node.get(*member)?;
-        }
-        match node {
+        match member_at(document, path)? {
             Value::String(text) => Some(text.clone()),
             Value::Null => None,
             other => Some(other.to_string()),
         }
+    }
+
+    /// The IDENTIFIER of the job the starting call's `answer` reports
+    /// ([`RunAJob::job_id`]), and `None` for an answer that carries none — which is an
+    /// answer no job can be reported from.
+    pub fn started_job_id(&self, answer: &Value) -> Option<String> {
+        member_at(answer, self.job_id)?
+            .as_str()
+            .map(str::to_string)
+    }
+
+    /// Where the identifier was looked for, as a cause names it ([`RunAJob::job_id`]).
+    #[must_use]
+    pub fn job_id_named(&self) -> String {
+        self.job_id.join(".")
     }
 
     /// The job's status, as the reporting call's `answer` carries it.
@@ -268,7 +362,15 @@ impl RunAJob {
         execution_data: bool,
     ) -> Option<Result<Value, String>> {
         let status = self.status_of(answer)?;
-        match self.finished(&status)? {
+        // A job the invoked service reports as finished did its WORK where that
+        // service's own report says so: the status alone for an integration whose
+        // terminal statuses say which way the work went, and the reading the entry
+        // states for one whose single terminal status does not ([`DidItsWork`]).
+        let did_its_work = self.finished(&status)?
+            && self
+                .did_its_work
+                .is_none_or(|reading| reading.holds(answer));
+        match did_its_work {
             true => Some(Ok(self.reported(answer, parsed_output))),
             false => {
                 let reported = self.reported(answer, false);
@@ -307,14 +409,8 @@ impl RunAJob {
                 parse_in_place(&mut reported, path);
             }
         }
-        let mut wrapped = &reported;
-        for member in self.reports_at {
-            match wrapped.get(*member) {
-                Some(inner) => wrapped = inner,
-                None => return reported,
-            }
-        }
-        wrapped.clone()
+        let unwrapped = member_at(&reported, self.reports_at).cloned();
+        unwrapped.unwrap_or(reported)
     }
 }
 
@@ -355,9 +451,11 @@ pub const RUN_A_JOB: &[RunAJob] = &[
     // StopExecution")` on this crate's own model).
     RunAJob {
         starts: "states:startExecution",
-        job_id: "executionArn",
+        job_id: &["executionArn"],
         describe: "DescribeExecution",
         describe_member: "executionArn",
+        // `DescribeExecution` takes the one execution's ARN, not a list of them.
+        describes_in_batch: false,
         status_at: &["status"],
         // `DescribeExecution`'s answer IS the execution's own document, so there is no
         // wrapper to unwrap.
@@ -391,6 +489,9 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         // RECORDED: a nested execution whose role may not report it fails its parent's
         // task with the refusal of that report, so the pattern surfaces it here.
         report_denial: ReportDenial::FailsTheTask,
+        // `ExecutionStatus` says which way the run went on its own: `SUCCEEDED` is the
+        // execution that did its work and the three others are the ones that did not.
+        did_its_work: None,
         // A child execution is THIS service's own job, and its outcome falls due one
         // settle delay after the start that minted it
         // ([`crate::state::EXECUTION_SETTLE_DELAY`]), so that is the span it is held
@@ -407,9 +508,11 @@ pub const RUN_A_JOB: &[RunAJob] = &[
     // com-amazonaws-athena-amazonathena.json")`).
     RunAJob {
         starts: "athena:startQueryExecution",
-        job_id: "QueryExecutionId",
+        job_id: &["QueryExecutionId"],
         describe: "GetQueryExecution",
         describe_member: "QueryExecutionId",
+        // `GetQueryExecution` takes the one query's id.
+        describes_in_batch: false,
         status_at: &["QueryExecution", "Status", "State"],
         // `GetQueryExecution` answers `{"QueryExecution": …}`, which is the document
         // this integration reports — the task's result carries the wrapper, as the
@@ -435,6 +538,8 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         // RECORDED: a query whose role may not report it fails the task with the
         // refusal of that report, so this integration's poll surfaces it.
         report_denial: ReportDenial::FailsTheTask,
+        // `QueryExecutionState` says which way the query went on its own.
+        did_its_work: None,
         // A submitted query is QUEUED — "the query has been submitted to the service,
         // and Athena will execute the query as soon as resources are available" — and
         // then RUNNING before it completes, which in this emulator is the span an
@@ -453,9 +558,11 @@ pub const RUN_A_JOB: &[RunAJob] = &[
     // smithy-model/com-amazonaws-glue-awsglue.json")`).
     RunAJob {
         starts: "glue:startJobRun",
-        job_id: "JobRunId",
+        job_id: &["JobRunId"],
         describe: "GetJobRun",
         describe_member: "RunId",
+        // `GetJobRun` takes the one run's id, where `BatchStopJobRun` takes a list.
+        describes_in_batch: false,
         status_at: &["JobRun", "JobRunState"],
         // `GetJobRun` answers `{"JobRun": …}` and this integration reports the RUN
         // itself: the task's result carries the run's own members (`Id`, `JobName`,
@@ -486,9 +593,82 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         // its own terminal state in Glue, the denial being on observing it rather than
         // on running it.
         report_denial: ReportDenial::LeavesTheJobUnobserved,
+        // `JobRunState` says which way the run went on its own: `SUCCEEDED` is the run
+        // that did its work and the terminal states beside it are the ones that did not.
+        did_its_work: None,
         // A started run is STARTING before it is RUNNING, each for the span an accepted
         // submission's outcome falls due after ([`JOB_SETTLES_AFTER`]), so one span is
         // the soonest the run can have reported anything at all.
+        settles_after: JOB_SETTLES_AFTER,
+    },
+    // An Amazon ECS task: `RunTask` answers the `tasks` it placed, one `Task` per task,
+    // `DescribeTasks` reports those tasks' `lastStatus` — "the last known status for the
+    // task" — beside each one's `stopCode`, `stoppedReason` and its `containers`, each
+    // carrying the `exitCode` "returned from the container", and `StopTask` stops one.
+    // `DescribeTasks` takes the `tasks` to report as a LIST, `StopTask` the one `task`,
+    // and both name the task beside its own id by the `cluster` "that hosts the task"
+    // (`smithy_query(query="operation",operation="RunTask,DescribeTasks,StopTask",
+    // model_path="services/
+    // service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/
+    // com-amazonaws-ecs-amazonec2containerservicev20141113.json")`).
+    RunAJob {
+        starts: ECS_RUN_TASK_INTEGRATION,
+        // `RunTask` places `count` tasks and answers them as the `tasks` list; the
+        // pattern starts ONE task, which is the first of them, and `Task$taskArn` is
+        // "the Amazon Resource Name (ARN) of the task".
+        job_id: &["tasks", "0", "taskArn"],
+        describe: "DescribeTasks",
+        describe_member: "tasks",
+        // `DescribeTasksRequest$tasks` is a LIST, `@required`: the one task a `Task`
+        // state started is a batch of one.
+        describes_in_batch: true,
+        status_at: &["tasks", "0", "lastStatus"],
+        // `DescribeTasks` answers `{"tasks": […]}` and this integration reports the
+        // TASK itself: the task's result carries the task's own members (`taskArn`,
+        // `lastStatus`, `containers`, `stopCode`, `stoppedReason`) at its top level,
+        // which is what a `ResultPath` of such a task addresses and what the failure's
+        // cause carries for a task that ended without doing its work.
+        reports_at: &["tasks", "0"],
+        // A task runs until it STOPS: "the task transitions from the RUNNING state to
+        // STOPPING" and reaches `STOPPED`, the one status a task never moves out of
+        // again — whether the work it ran succeeded or failed, which is why which of
+        // the two it was is read from the containers' own exit statuses below.
+        succeeded: &["STOPPED"],
+        failed: &[],
+        json_text_at: &[],
+        stop: "StopTask",
+        stop_member: "task",
+        // `StopTaskRequest$task` is the one task, not a list of them.
+        stops_in_batch: false,
+        names_job_with: &["Cluster"],
+        // `DescribeTasks` carries the task's instants inside the task it answers with,
+        // which is not a member of the report's top level.
+        instants_at: &[],
+        // The report of a task carries no document of the task's own.
+        redacted_in_cause: &[],
+        // Both of those calls are taken on the TASK the start placed, whose ARN is the
+        // identifier it answered — the resource `ecs:DescribeTasks` and `ecs:StopTask`
+        // are taken on, which neither call's own request names as a resource.
+        acts_on: Some(JobTarget::Identifier),
+        // A task's completion is reported through `ecs:DescribeTasks`, which is one of
+        // the permissions this integration's own calls need beside `ecs:RunTask` and
+        // `ecs:StopTask`, so a role that may not report the task cannot be told what it
+        // did: the task was submitted and the pattern surfaces what the report
+        // answered, as every other integration whose poll is a report of the job does.
+        report_denial: ReportDenial::FailsTheTask,
+        // `STOPPED` is where a task ends whichever way its work went, so what the job
+        // DID is the containers' own: "if the essential parameter of a container is
+        // marked as true, and that container fails or stops for any reason, all other
+        // containers that are part of the task are stopped", and `Container$exitCode`
+        // is the status the program each container ran ended with.
+        did_its_work: Some(DidItsWork::EveryUnitExitedZero {
+            units_at: &["tasks", "0", "containers"],
+            exit_status: "exitCode",
+        }),
+        // A placed task is `PENDING` — the status Amazon ECS reports for a task that
+        // has been placed but has not started yet — before it is `RUNNING`, which in
+        // this emulator is the span an accepted submission's outcome falls due after
+        // ([`JOB_SETTLES_AFTER`]).
         settles_after: JOB_SETTLES_AFTER,
     },
 ];

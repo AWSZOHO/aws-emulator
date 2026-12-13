@@ -338,6 +338,10 @@ pub use deployment_bounds::*;
 mod task_overrides;
 pub use task_overrides::*;
 
+/// WHICH revision of a task definition a placement is authorized over, for a caller that
+/// has to name that resource before it makes the call.
+pub mod task_definition_authorization;
+
 /// The COMPUTE one task is allocated: the id every task read reports it under.
 mod task_compute;
 pub use task_compute::*;

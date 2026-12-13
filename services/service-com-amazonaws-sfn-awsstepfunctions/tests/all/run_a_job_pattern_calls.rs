@@ -15,10 +15,10 @@
 //! ([`service_com_amazonaws_sfn_awsstepfunctions::state::integration::RUN_A_JOB`]),
 //! which is the data the pattern is performed from, and vary along what the rule
 //! generalises over: whether the job's identifier names it on its own or beside
-//! another member of the starting request, whether the stopping operation takes one
-//! identifier or a batch of them, which spelling the definition wrote those members in
-//! (the integration's own PascalCase and the invoked model's lowerCamel), and whether
-//! the starting request carried them at all.
+//! another member of the starting request, whether the reporting and stopping
+//! operations take one identifier or a batch of them, which spelling the definition
+//! wrote those members in (the integration's own PascalCase and the invoked model's
+//! lowerCamel), and whether the starting request carried them at all.
 //!
 //! The last table drives the rule's boundary end to end: a state machine whose single
 //! `Task` state carries each `.sync` `Resource` is started, and what the execution
@@ -35,7 +35,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::integration::{
-    describing, read, stopping, task_result, Api, Family, JobNaming, RunAJob, RUN_A_JOB,
+    describing, read, stopping, task_result, Api, DidItsWork, Family, JobNaming, RunAJob,
+    RUN_A_JOB,
 };
 use service_com_amazonaws_sfn_awsstepfunctions::state::EVENT_TASK_SUBMITTED;
 
@@ -137,11 +138,20 @@ fn each_catalogued_job_is_reported_and_stopped_by_the_members_that_name_it() {
                 "case {label:?}: the job's report is read, so it parks at no job and carries no \
                  envelope, got {reporting:?}"
             );
+            let identifier = reported.get(entry.describe_member).unwrap_or_else(|| {
+                panic!(
+                    "case {label:?}: expected {:?} in {reported:?}",
+                    entry.describe_member
+                )
+            });
+            let expected_identifier = match entry.describes_in_batch {
+                true => json!([JOB_ID]),
+                false => json!(JOB_ID),
+            };
             assert_eq!(
-                reported.get(entry.describe_member).and_then(Value::as_str),
-                Some(JOB_ID),
-                "case {label:?}: expected the identifier under {:?}, got {reported:?}",
-                entry.describe_member
+                identifier, &expected_identifier,
+                "case {label:?}: expected the identifier as {expected_identifier:?}, got \
+                 {identifier:?}"
             );
             assert_members(&label, &reported, entry.describe_member, &naming);
 
@@ -210,10 +220,12 @@ fn assert_members(label: &str, request: &Value, identifier: &str, naming: &JobNa
 /// is WHERE it ends up, never its text.
 const BESIDE_THE_STATUS: &str = "a member of the job's own document";
 
-/// The reporting answer of `entry` for a job in `status`: the status where that entry
-/// says it sits, with a member of the job's own document beside the job's document —
+/// The reporting answer of `entry` for a job in `status` that did (`did_its_work`) or
+/// did not do the work it was submitted for: the status where that entry says it sits,
+/// the evidence an entry that reads the work's own outcome elsewhere names
+/// ([`DidItsWork`]), and a member of the job's own document beside the job's document —
 /// that is, at the top level of whatever the entry says the task reports.
-fn describe_answer(entry: &RunAJob, status: &str) -> Value {
+fn describe_answer(entry: &RunAJob, status: &str, did_its_work: bool) -> Value {
     let (last, leading) = entry
         .status_at
         .split_last()
@@ -221,6 +233,25 @@ fn describe_answer(entry: &RunAJob, status: &str) -> Value {
     let mut document = json!({ *last: status });
     for member in leading.iter().rev() {
         document = json!({ *member: document });
+    }
+    // The evidence an entry whose terminal status does not say which way the work went
+    // reads instead: one unit of the job's work, carrying the exit status of a program
+    // that succeeded or of one that failed.
+    if let Some(DidItsWork::EveryUnitExitedZero {
+        units_at,
+        exit_status,
+    }) = entry.did_its_work
+    {
+        let exited = match did_its_work {
+            true => 0,
+            false => 1,
+        };
+        write_at(
+            &mut document,
+            units_at,
+            json!([{ *exit_status: exited }]),
+            entry.starts,
+        );
     }
     // The marker goes where the job's own document is, so what a row asserts is that the
     // task reports THAT document and not the wrapper around it.
@@ -234,6 +265,26 @@ fn describe_answer(entry: &RunAJob, status: &str) -> Value {
         members.insert("Marker".to_string(), json!(BESIDE_THE_STATUS));
     }
     document
+}
+
+/// Write `value` at the member path `path` of `document`, which every segment but the
+/// last must already name an object of — the answer is built from the entry's own paths,
+/// and they share the document the job sits in.
+fn write_at(document: &mut Value, path: &[&str], value: Value, case: &str) {
+    let (last, leading) = match path.split_last() {
+        Some(split) => split,
+        None => return,
+    };
+    let mut node = document;
+    for member in leading {
+        node = node
+            .get_mut(*member)
+            .unwrap_or_else(|| panic!("case {case:?}: the answer must carry {member:?}"));
+    }
+    let members = node
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("case {case:?}: expected an object at {leading:?}"));
+    members.insert((*last).to_string(), value);
 }
 
 /// The document `path` names in `document`.
@@ -255,10 +306,24 @@ fn value_at(document: &Value, path: &[&str]) -> Value {
 /// calls finished — so an integration whose answer wraps the job's document (Glue's
 /// `GetJobRun`, which carries the run under `JobRun`) reports the RUN's own members at
 /// the top level of the task's result, and one whose answer is the job's document
-/// reports it whole.
+/// reports it whole. An entry whose single terminal status does not say which way the
+/// work went ([`DidItsWork`]) is driven BOTH ways at that status, since for it the
+/// status alone decides neither.
 #[test]
 fn a_sync_task_reports_the_document_the_service_carries_the_job_in() {
     for entry in RUN_A_JOB {
+        // Every status the entry calls finished, with whether the job then did its
+        // work: the status says it on its own for most entries, and for one that reads
+        // the work's own outcome elsewhere the same status is driven both ways.
+        let mut statuses: Vec<(&&str, bool)> = entry
+            .succeeded
+            .iter()
+            .map(|status| (status, true))
+            .chain(entry.failed.iter().map(|status| (status, false)))
+            .collect();
+        if entry.did_its_work.is_some() {
+            statuses.extend(entry.succeeded.iter().map(|status| (status, false)));
+        }
         // The pattern's second revision parses the job's own JSON text in place, so
         // both revisions are a row: the unwrapping is the same either way. And so is
         // whether the state machine includes execution data in what it reports: the
@@ -267,18 +332,13 @@ fn a_sync_task_reports_the_document_the_service_carries_the_job_in() {
         // exception to.
         for parsed_output in [false, true] {
             for execution_data in [false, true] {
-                for (status, finished_work) in entry
-                    .succeeded
-                    .iter()
-                    .map(|status| (status, true))
-                    .chain(entry.failed.iter().map(|status| (status, false)))
-                {
+                for (status, finished_work) in statuses.iter().copied() {
                     let label = format!(
-                        "{} reporting {status} with parsed_output={parsed_output} and \
-                         execution_data={execution_data}",
+                        "{} reporting {status} with finished_work={finished_work}, \
+                         parsed_output={parsed_output} and execution_data={execution_data}",
                         entry.starts
                     );
-                    let answer = describe_answer(entry, status);
+                    let answer = describe_answer(entry, status, finished_work);
                     let expected = value_at(&answer, entry.reports_at);
                     let outcome = entry
                         .outcome_of(&answer, parsed_output, execution_data)
@@ -350,7 +410,7 @@ async fn only_a_sync_resource_outside_the_catalogue_starts_nothing() {
     let uncatalogued = [
         "arn:aws:states:::dynamodb:putItem.sync",
         "arn:aws:states:::sqs:sendMessage.sync",
-        "arn:aws:states:::ecs:runTask.sync",
+        "arn:aws:states:::kinesis:putRecord.sync",
     ];
 
     let emulator = Emulator::new();

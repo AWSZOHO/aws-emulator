@@ -655,13 +655,14 @@ fn a_query_compatible_refusal_is_named_by_its_shape_and_reports_its_legacy_code(
 
 /// What one request looks like on the wire, over a TABLE spanning the two
 /// member conventions a model spells its input in, both spellings a definition
-/// may write a member under, the nested data that is NOT re-spelled, and the
+/// may write a member under, an input made of the operation's own members at every
+/// level, the nested data that is NOT re-spelled, and the
 /// member an integration documents as a document while the operation types it
 /// as a string.
 #[test]
 fn a_request_carries_each_member_as_the_invoked_model_spells_it() {
     // (case, the Resource, the document the state built, the document sent)
-    let rows: [(&str, &str, Value, Value); 6] = [
+    let rows: [(&str, &str, Value, Value); 7] = [
         (
             "a lowerCamel model's member, written in the integration's PascalCase",
             "arn:aws:states:::states:startExecution",
@@ -681,10 +682,42 @@ fn a_request_carries_each_member_as_the_invoked_model_spells_it() {
             ::serde_json::json!({"TableName": "t", "Item": {"pk": {"S": "a"}}}),
         ),
         (
+            // Every member of this operation's input is a member of its own model, at
+            // every level ([`MEMBERS_THROUGHOUT`]), so the whole document is spelled as
+            // that model spells it.
+            "an input made of the operation's own members throughout",
+            "arn:aws:states:::ecs:runTask",
+            ::serde_json::json!({
+                "TaskDefinition": "d",
+                "Overrides": {
+                    "ContainerOverrides": [
+                        {"Name": "app", "Environment": [{"Name": "K", "Value": "v"}]}
+                    ]
+                }
+            }),
+            ::serde_json::json!({
+                "taskDefinition": "d",
+                "overrides": {
+                    "containerOverrides": [
+                        {"name": "app", "environment": [{"name": "K", "value": "v"}]}
+                    ]
+                }
+            }),
+        ),
+        (
+            // The same service's REVISION registration carries a map keyed by a
+            // caller's own keys (`dockerLabels`), so it is not such an operation and
+            // nothing below its top level is re-spelled.
             "nested data is a caller's own, so no key below the top level is re-spelled",
-            "arn:aws:states:::aws-sdk:ecs:runTask",
-            ::serde_json::json!({"TaskDefinition": "d", "Overrides": {"ContainerOverrides": []}}),
-            ::serde_json::json!({"taskDefinition": "d", "overrides": {"ContainerOverrides": []}}),
+            "arn:aws:states:::aws-sdk:ecs:registerTaskDefinition",
+            ::serde_json::json!({
+                "Family": "f",
+                "ContainerDefinitions": [{"Name": "app", "DockerLabels": {"Team": "x"}}]
+            }),
+            ::serde_json::json!({
+                "family": "f",
+                "containerDefinitions": [{"Name": "app", "DockerLabels": {"Team": "x"}}]
+            }),
         ),
         (
             "the child execution's input, which the operation types as a string",
@@ -1152,7 +1185,10 @@ fn an_access_request_is_the_action_and_the_resource_the_request_names() {
     // (case, the Resource, the request the state built, the expected pair)
     let orders_bus = ::engine::emulator_arn("events", region, "event-bus/orders");
     let default_bus = ::engine::emulator_arn("events", region, "event-bus/default");
-    let rows: [AccessRow; 25] = [
+    // The revision a container task names by `family:revision`, which is the task
+    // definition that placement is taken on ([`ECS_TASK_DEFINITION`]).
+    let revision = ::engine::emulator_arn("ecs", region, "task-definition/pack:1");
+    let rows: [AccessRow; 27] = [
         (
             "a nested execution, the member in the integration's own spelling",
             "arn:aws:states:::states:startExecution",
@@ -1196,9 +1232,21 @@ fn an_access_request_is_the_action_and_the_resource_the_request_names() {
             Some(("dynamodb:GetItem", elsewhere.to_string())),
         ),
         (
-            "an integration no entry is carried for",
+            "a container task, the revision named by its family and revision",
             "arn:aws:states:::ecs:runTask",
             ::serde_json::json!({"Cluster": "orders", "TaskDefinition": "pack:1"}),
+            Some(("ecs:RunTask", revision.clone())),
+        ),
+        (
+            "the run-a-job pattern of that placement, whose action is the same one",
+            "arn:aws:states:::ecs:runTask.sync",
+            ::serde_json::json!({"Cluster": "orders", "TaskDefinition": "pack:1"}),
+            Some(("ecs:RunTask", revision)),
+        ),
+        (
+            "an integration no entry is carried for",
+            "arn:aws:states:::kinesis:putRecord",
+            ::serde_json::json!({"StreamName": "orders", "Data": "bWU="}),
             None,
         ),
         // A publication's bus is named by a member of each ENTRY, so the resource is

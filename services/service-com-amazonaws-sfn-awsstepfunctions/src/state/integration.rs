@@ -2972,7 +2972,9 @@ fn kinds_of(
 ///
 /// `naming` is what the starting call's own request said the job belongs to
 /// ([`RunAJob::naming`]), which this call carries beside the identifier for an
-/// integration whose reporting operation needs it.
+/// integration whose reporting operation needs it. The identifier goes in as the
+/// reporting operation types that member: a batched report takes a LIST of ids, and the
+/// one job a task started is a batch of one ([`RunAJob::describes_in_batch`]).
 pub fn describing(
     api: &'static Api,
     family: Family,
@@ -2989,10 +2991,20 @@ pub fn describing(
         call,
         job_request(
             job.describe_member,
-            Value::String(job_id.to_string()),
+            batched(job_id, job.describes_in_batch),
             naming,
         ),
     )
+}
+
+/// The job's identifier as one of the pattern's own calls types the member it goes in:
+/// a LIST of one for a call that takes a batch of identifiers, and the identifier itself
+/// for one that takes a single job's.
+fn batched(job_id: &str, in_batch: bool) -> Value {
+    match in_batch {
+        true => Value::Array(vec![Value::String(job_id.to_string())]),
+        false => Value::String(job_id.to_string()),
+    }
 }
 
 /// The INTEGRATION a nested execution of a state machine is started through, as the
@@ -3107,10 +3119,7 @@ pub fn stopping(
     job_id: &str,
     naming: &JobNaming,
 ) -> (Call, Value) {
-    let identifier = match job.stops_in_batch {
-        true => Value::Array(vec![Value::String(job_id.to_string())]),
-        false => Value::String(job_id.to_string()),
-    };
+    let identifier = batched(job_id, job.stops_in_batch);
     (
         pattern_call(api, family, job.stop),
         job_request(job.stop_member, identifier, naming),
