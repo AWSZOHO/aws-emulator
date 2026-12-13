@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListExperiments
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListExperiments`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListExperiments::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the account's experiments out of `crate::state` — the records
+//! `CreateExperiment` stored — filtered by the creation bounds, sorted and paginated as the
+//! model documents, and writes nothing. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -110,6 +104,18 @@ impl From<ListExperimentsErrorModeled> for ListExperimentsError {
     }
 }
 
+/// `MaxResults`' documented default for this operation ("The maximum number of experiments
+/// to return in the response. The default value is 10."), applied when the caller sends
+/// none. An explicit `MaxResults` is still capped by [`crate::state::MAX_PAGE_SIZE`].
+///
+/// `SortBy`'s and `SortOrder`'s documented defaults are [`crate::state::DEFAULT_SORT_BY`]
+/// and [`crate::state::DEFAULT_SORT_ORDER`] ("The property used to sort results. The
+/// default value is CreationTime." / "The sort order. The default value is Descending."),
+/// shared with the service's other listings; the accepted value sets are the generated
+/// `*_VALUES` slices in `super::types`, so a refusal stays in step with the model rather
+/// than with a transcription of it.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
 /// The `ListExperiments` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -146,18 +152,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListExperiments` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListExperimentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListExperiments"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !SORT_EXPERIMENTS_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                SORT_EXPERIMENTS_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        let after = input.created_after.map(crate::state::timestamp_key);
+        let before = input.created_before.map(crate::state::timestamp_key);
+
+        let store = state.lock();
+        // "Lists all the experiments in your ACCOUNT": the store is keyed by the
+        // account-unique `ExperimentName`, so the listing reports the account's experiments
+        // whatever Region each was created in, exactly as `DescribeExperiment` resolves one
+        // of them from any Region.
+        let mut matching: Vec<((i64, u32), &crate::state::Experiment)> = store
+            .experiments
+            .values()
+            // The creation instant as the comparable key both the bounds and the sort read,
+            // computed once per experiment rather than once per comparison.
+            .map(|experiment| {
+                (
+                    crate::state::timestamp_key(crate::state::timestamp(experiment.creation_time)),
+                    experiment,
+                )
+            })
+            .filter(|(created, _)| {
+                // "created after" / "created before" are applied inclusively, the way this
+                // service's other listings apply their creation bounds, so a bound naming a
+                // stored instant exactly still selects the experiment carrying it.
+                after.is_none_or(|bound| *created >= bound)
+                    && before.is_none_or(|bound| *created <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `ExperimentName`
+        // ascending in both directions — the name is unique in the account, so it orders two
+        // experiments created in the same instant the same way whichever way the page is
+        // sorted, and a `NextToken` resolved against a freshly computed result set lands on
+        // the same boundary.
+        matching.sort_by(|(left_created, left), (right_created, right)| {
+            let by_key = match sort_by {
+                "Name" => left.name.cmp(&right.name),
+                _ => left_created.cmp(right_created),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| {
+                        matching
+                            .iter()
+                            .position(|(_, experiment)| experiment.name == name)
+                    })
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // An absent `MaxResults` takes this operation's documented default of 10; an
+        // explicit one is capped by the service's own ceiling, so no single call can
+        // serialise the whole store. The token below is emitted whenever anything is left,
+        // so a paginating client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_MAX_RESULTS, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some((_, last)) if end < matching.len() => {
+                Some(crate::state::encode_page_token(&last.name))
+            }
+            _ => None,
+        };
+
+        Ok(ListExperimentsOutput {
+            // The member is always present, the empty list included: a listing that selects
+            // nothing answers an empty list rather than omitting the member.
+            experiment_summaries: Some(
+                page.iter()
+                    .map(|(_, experiment)| ExperimentSummary {
+                        experiment_name: Some(experiment.name.clone()),
+                        experiment_arn: Some(experiment.arn.clone()),
+                        // The display name as stored: the create resolved an absent one to
+                        // the experiment's own name, so a summary and `DescribeExperiment`
+                        // report the same value for one experiment.
+                        display_name: Some(experiment.display_name.clone()),
+                        // `ExperimentSource` names the SageMaker resource that created the
+                        // experiment on the caller's behalf; one created through
+                        // `CreateExperiment` has none, which is what `DescribeExperiment`
+                        // reports as `Source` for the same experiment.
+                        experiment_source: None,
+                        creation_time: Some(crate::state::timestamp(experiment.creation_time)),
+                        last_modified_time: Some(crate::state::timestamp(
+                            experiment.last_modified_time,
+                        )),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
