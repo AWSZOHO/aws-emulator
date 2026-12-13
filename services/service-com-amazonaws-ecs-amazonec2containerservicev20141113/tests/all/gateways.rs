@@ -83,12 +83,38 @@ const REFERENCE_DENIED: &str = "You are not authorized to perform this operation
 /// The error code such a refusal carries.
 const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
+/// The sentence a `gateway` member carrying no identifier a gateway could be named by is
+/// refused with, and the error code it carries: a value that spells nothing names no gateway
+/// in either of the two forms the member documents, so the read of it is refused for the
+/// identifier it carries rather than for the gateway the account does not hold.
+const GATEWAY_IDENTIFIER_INVALID: &str = "The gateway identifier is invalid";
+const INVALID_PARAMETER_CODE: &str = "InvalidParameterException";
+
 /// The sentence a repeat of a gateway name that is not the same create is refused with.
 const NOT_IDEMPOTENT: &str = "Creation of gateway was not idempotent.";
 
 /// How long a gateway name may be — `CreateGatewayRequest$name`: "The name must be unique
 /// within your account and can be up to 255 characters."
 const MAX_NAME_LENGTH: usize = 255;
+
+/// The id segment a gateway ARN of another Region or another account carries: a `gateway`
+/// reference spelled as an ARN is the WHOLE ARN of a gateway, its name and the id minted with
+/// it, so a row about the Region or the account such an ARN names carries one.
+const FOREIGN_GATEWAY_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// Whether `name` is a value a `gateway` reference may be spelled as — the character set and
+/// the length the name of a resource of this service carries, which a gateway is created under.
+///
+/// What tells the two readings of a refused create's name apart: a name a gateway COULD be held
+/// under is read back as a gateway the account does not hold, while one it could not is no
+/// identifier at all.
+fn names_a_gateway(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME_LENGTH
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
 
 /// The refusal a name outside the character set and the length a named resource of this
 /// service is spelled in earns: the rule, then the value the request spelled.
@@ -534,7 +560,9 @@ async fn a_gateway_request_the_service_cannot_serve_is_refused_and_stores_nothin
             case: "an ARN naming another Region's gateway",
             operation: "DescribeGateway",
             request: json!({
-                "gateway": format!("arn:aws:ecs:eu-west-1:{ACCOUNT}:gateway/edge"),
+                "gateway": format!(
+                    "arn:aws:ecs:eu-west-1:{ACCOUNT}:gateway/edge/{FOREIGN_GATEWAY_ID}"
+                ),
             }),
             code: "InvalidParameterException",
             message: "Invalid Region in ARN".to_string(),
@@ -543,7 +571,9 @@ async fn a_gateway_request_the_service_cannot_serve_is_refused_and_stores_nothin
             case: "an ARN naming another account's gateway",
             operation: "DescribeGateway",
             request: json!({
-                "gateway": format!("arn:aws:ecs:{SIGNED_REGION}:210987654321:gateway/edge"),
+                "gateway": format!(
+                    "arn:aws:ecs:{SIGNED_REGION}:210987654321:gateway/edge/{FOREIGN_GATEWAY_ID}"
+                ),
             }),
             code: "InvalidParameterException",
             message: "AccountIDs mismatch".to_string(),
@@ -567,14 +597,21 @@ async fn a_gateway_request_the_service_cannot_serve_is_refused_and_stores_nothin
 
         // A refused create stores nothing: the name it asked for is still free, so the
         // describe of it is refused the one sentence this surface publishes for a gateway it
-        // will not act on.
+        // will not act on — unless the name the create asked for is no gateway NAME at all,
+        // which is no identifier a gateway could be read back by either, and the read of it is
+        // refused as that instead.
         if row.operation == "CreateGateway" {
             let name = row.request["name"].as_str().unwrap_or_default().to_string();
+            let expected = if names_a_gateway(&name) {
+                (ACCESS_DENIED_CODE, REFERENCE_DENIED)
+            } else {
+                (INVALID_PARAMETER_CODE, GATEWAY_IDENTIFIER_INVALID)
+            };
             let (code, message) =
                 refusal(&router, "DescribeGateway", json!({ "gateway": name }), case).await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (ACCESS_DENIED_CODE, REFERENCE_DENIED),
+                expected,
                 "case {case:?}: expected a refused create to have stored nothing, got {code} \
                  with {message:?}"
             );

@@ -77,9 +77,19 @@ pub fn gateway_page_size_violation(max_results: i32) -> Option<String> {
     })
 }
 
+/// `ClientException$message` for a `nextToken` a gateway listing cannot resume from: a value
+/// that listing never minted ([`super::page_tokens`]).
+///
+/// RECORDED wording of this surface, naming the member and carrying nothing of the value, with
+/// no trailing period — against the sentence the long-standing listings of this API answer that
+/// condition with ([`super::INVALID_NEXT_TOKEN_MESSAGE`]). The gateway listings answer it as
+/// the `ClientException` it is, the class this surface answers a request it will not serve at
+/// all, which is why the sentence lives beside the rest of this surface's refusals rather than
+/// with theirs.
+pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
+
 /// The member every gateway listing filters by status through.
 const GATEWAY_STATUS_FILTER_MEMBER: &str = "status";
-
 /// The value sets the `status` filter of a gateway listing holds its entries to, as the model
 /// publishes them (`smithy_query(query="shape",shape="GatewayStatus,GatewayClusterAssociationStatus,GatewayRouteStatus")`)
 /// — the statuses of a gateway, of a gateway's association with a cluster, and of a gateway
@@ -418,6 +428,42 @@ pub fn gateway_name_from_reference(reference: &str) -> &str {
         },
         None => reference,
     }
+}
+
+/// `InvalidParameterException$message` for a `gateway` member whose value identifies no
+/// gateway at all.
+///
+/// RECORDED wording of this surface, with no trailing period: the whole sentence is fixed
+/// text, naming neither the member nor the value the request spelled — the same sentence
+/// whether the request carried no identifier for the gateway it acts on
+/// ([`crate::service::refusal_wording`]) or carried one that is in neither of the two forms
+/// the member documents ([`gateway_reference_violation`]), because in both cases Amazon ECS
+/// was handed nothing it could read as a gateway.
+pub const GATEWAY_IDENTIFIER_INVALID_MESSAGE: &str = "The gateway identifier is invalid";
+
+/// Whether `reference` is a value a `gateway` member takes: "The name or Amazon Resource Name
+/// (ARN) of the gateway" — the two FORMS every such member documents, a complete gateway ARN
+/// ([`super::is_gateway_arn`]) or a gateway NAME ([`super::is_valid_name`], the character set
+/// and length a gateway this account holds was created under).
+pub fn is_gateway_reference(reference: &str) -> bool {
+    super::is_gateway_arn(reference) || super::is_valid_name(reference)
+}
+
+/// The refusal a `gateway` reference earns when it is NEITHER of the two forms the member
+/// documents ([`is_gateway_reference`]), or `None` for a value that is one of them and for a
+/// request that carries no reference at all — a listing's FILTER the request leaves out names
+/// no gateway to hold the results to.
+///
+/// A value that is neither form names no gateway in any account, so there is nothing to
+/// resolve and nothing to report as absent either: Amazon ECS states it as the identifier
+/// being invalid ([`GATEWAY_IDENTIFIER_INVALID_MESSAGE`]) rather than as a gateway that merely
+/// happens not to be there ([`gateway_not_found_message`]) or as one the caller may not see
+/// ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]), which is what a WELL-FORMED reference this account
+/// resolves nothing for earns. Decided from the REQUEST alone, so it is answered before the
+/// gateway is resolved and whatever this account holds.
+pub fn gateway_reference_violation(reference: Option<&str>) -> Option<&'static str> {
+    let reference = reference?.trim();
+    (!is_gateway_reference(reference)).then_some(GATEWAY_IDENTIFIER_INVALID_MESSAGE)
 }
 
 /// The refusal a caller-supplied gateway `name` earns, or `None` for one this account could

@@ -58,7 +58,7 @@ const MAX_NAMES: usize = 10;
 const TOO_MANY_NAMES: &str = "gateway names can have at most 10 items.";
 
 /// The sentence a `nextToken` this listing never minted is refused with.
-const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
+const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 
 /// Create one gateway, with the smallest request `CreateGateway` accepts.
 async fn create_gateway(router: &MultiServiceRouter, name: &str, case: &str) {
@@ -481,31 +481,31 @@ async fn a_request_the_listing_cannot_serve_is_refused_and_changes_nothing() {
         RefusalCase {
             case: "a nextToken that is not a token at all",
             request: json!({ "nextToken": "not-a-token" }),
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a nextToken that spells nothing",
             request: json!({ "nextToken": "" }),
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a nextToken spelled as the gateway name a page could resume at",
             request: json!({ "nextToken": "alpha" }),
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a nextToken another listing of this store minted",
             request: json!({ "nextToken": other_listing_token }),
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a minted nextToken with its last byte dropped",
             request: json!({ "nextToken": minted[..minted.len() - 2].to_string() }),
-            code: INVALID_PARAMETER,
+            code: CLIENT_EXCEPTION,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {

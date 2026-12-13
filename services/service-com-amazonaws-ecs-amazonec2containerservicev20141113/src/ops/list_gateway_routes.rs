@@ -194,6 +194,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "The name or Amazon Resource Name (ARN) of a service to filter the results by. Because
+        // services can span clusters, a service name isn't necessarily unique and can match
+        // multiple services": a NAME with no cluster to read it in holds this account-wide
+        // listing to several services and so to none of them, which is the parameter the listing
+        // will not act on ([`crate::state::ambiguous_service_filter_violation`]).
+        if let Some(message) = crate::state::ambiguous_service_filter_violation(
+            input.service.as_deref(),
+            input.cluster.as_deref(),
+        ) {
+            return Err(
+                ListGatewayRoutesErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "The maximum number of results that the operation returns in a single page. The
         // default is 100": one result is the smallest page this listing hands out and that
         // default is the largest, so a value outside the range names no page it serves — the
@@ -336,9 +355,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => {
                 let Some(cursor) = crate::state::decode_page_token(&token_key, &page_scope, token)
                 else {
-                    return Err(ListGatewayRoutesErrorModeled::InvalidParameterException(
-                        InvalidParameterException {
-                            message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
+                    return Err(ListGatewayRoutesErrorModeled::ClientException(
+                        ClientException {
+                            message: Some(
+                                crate::state::GATEWAY_INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                            ),
                         },
                     )
                     .into());

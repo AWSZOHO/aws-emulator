@@ -66,27 +66,51 @@ pub fn read_input<T: DeserializableStruct>(
     T::deserialize(&mut *deserializer).ok()
 }
 
-/// The REQUIRED member `req` leaves out, as the same read reports it — `None` when the
-/// request carries every required member, and for a body that cannot be read at all for
-/// some other reason.
+/// What ONE read of a request as `T` answers: the input the dispatch sequence would be handed,
+/// the name of a required member the body leaves out, or nothing a read can take at all.
 ///
-/// A member the shape requires is found absent while the request is being READ rather than
-/// while the value that was read is walked, so it travels as the read's own error naming the
-/// member ([`aws_smithy_schema::serde::SerdeError::MissingMember`]) rather than as a
-/// violation. This answers that name, so a layer running before dispatch can state the
-/// sentence the OPERATION words such a refusal with ([`refusal_wording`]) instead of the
-/// clause the framework's walk would render from the member alone.
-pub fn absent_member<T: DeserializableStruct>(
+/// No `Debug`: the value is matched and consumed by the layer that asked for the read, never
+/// formatted, and a derive here would compile one formatting body per input shape of this
+/// service into every binary that links it.
+pub enum InputRead<T> {
+    /// The input, read exactly as the handler will be given it.
+    Input(T),
+    /// A member the shape requires and the body leaves out.
+    ///
+    /// Such a member is found absent while the request is being READ rather than while the
+    /// value that was read is walked, so it travels as the read's own error naming the member
+    /// ([`aws_smithy_schema::serde::SerdeError::MissingMember`]) rather than as a violation.
+    /// Answering that name is what lets a layer running before dispatch state the sentence the
+    /// OPERATION words such a refusal with ([`refusal_wording`]) instead of the clause the
+    /// framework's walk would render from the member alone. Where one request leaves out more
+    /// than one, the read names the first.
+    AbsentMember(String),
+    /// A body no read of this shape can take, for any other reason — the framework's own
+    /// refusal rather than a question a pre-dispatch layer answers.
+    Unreadable,
+}
+
+/// Read `req` as `T` ONCE, answering both of the things a pre-dispatch layer asks of it: the
+/// required member the body leaves out, and the values the body does carry.
+///
+/// The two questions are one read because reading twice reads the body twice AND instantiates
+/// the deserializing walk of that input shape twice, and this crate's compiled code is linked
+/// into binaries that carry every service of this emulator. [`read_input`] is the half of this
+/// read for a layer that needs the values alone.
+pub fn read_input_or_absent<T: DeserializableStruct>(
     protocol: &dyn ServerHttpProtocol,
     schema: &'static Schema,
     req: &aws_smithy_runtime_api::http::Request,
-) -> Option<String> {
-    let mut deserializer = protocol.deserialize_input(req, schema).ok()?;
+) -> InputRead<T> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
+        return InputRead::Unreadable;
+    };
     match T::deserialize(&mut *deserializer) {
+        Ok(input) => InputRead::Input(input),
         Err(aws_smithy_schema::serde::SerdeError::MissingMember { member_name }) => {
-            Some(member_name)
+            InputRead::AbsentMember(member_name)
         }
-        _ => None,
+        Err(_) => InputRead::Unreadable,
     }
 }
 

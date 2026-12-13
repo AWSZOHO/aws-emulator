@@ -68,14 +68,13 @@ const ASSOCIATION_NOT_FOUND: &str = "Gateway cluster association not found.";
 const GATEWAY_HAS_ASSOCIATIONS: &str =
     "Gateway has cluster associations. Disassociate all clusters first.";
 
-/// The sentences the listing's own members earn, and the errors they carry: a page size
-/// outside the range this listing serves and a status filter naming no status of an
-/// association are the CLIENT's action, while a cursor it never minted is a parameter it
-/// cannot act on.
+/// The sentences the listing's own members earn, and the error they carry: a page size outside
+/// the range this listing serves, a status filter naming no status of an association and a
+/// cursor it never minted are each the CLIENT's action, the one class this surface answers a
+/// request it will not serve at all.
 const PAGE_SIZE_OUT_OF_RANGE: &str = "maxResults must be between 1 and 100";
-const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
+const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 const CLIENT_EXCEPTION: &str = "ClientException";
-const INVALID_PARAMETER: &str = "InvalidParameterException";
 
 /// The ARN a cluster of `name` carries.
 fn cluster_arn(name: &str) -> String {
@@ -448,7 +447,10 @@ async fn a_reference_neither_call_can_act_on_is_refused_and_stores_nothing() {
             case: "an ARN naming another account's gateway",
             operation: "AssociateGatewayWithCluster",
             request: json!({
-                "gateway": format!("arn:aws:ecs:{SIGNED_REGION}:210987654321:gateway/edge"),
+                "gateway": format!(
+                    "arn:aws:ecs:{SIGNED_REGION}:210987654321:gateway/edge/\
+                     00000000-0000-0000-0000-000000000000"
+                ),
                 "cluster": "payments",
             }),
             code: "InvalidParameterException",
@@ -673,7 +675,7 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         (
             "a token this listing never minted",
             json!({ "nextToken": "not-a-token" }),
-            INVALID_PARAMETER,
+            CLIENT_EXCEPTION,
             INVALID_NEXT_TOKEN,
         ),
     ] {

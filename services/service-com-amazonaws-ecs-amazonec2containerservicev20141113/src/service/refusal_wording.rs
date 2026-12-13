@@ -19,7 +19,8 @@
 //! generated input schema the dispatch sequence will hand the handler ([`read_input`]), so
 //! what is judged here is exactly the value the operation would have acted on. A body that
 //! cannot be read at all is no refusal of this layer's — except where the member the read
-//! found absent is one whose absence the operation words itself ([`absent_member`]).
+//! found absent is one whose absence the operation words itself, which the same read answers
+//! ([`read_input_or_absent`]).
 //!
 //! The conditions, and why each one's words belong to its operation rather than to its
 //! member:
@@ -72,7 +73,7 @@ use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::smithy_server_runtime::ServerHttpProtocol;
 
 use crate::ops::types::*;
-use crate::service::{absent_member, read_input};
+use crate::service::{read_input, read_input_or_absent, InputRead};
 
 /// WHICH modelled error shape a refusal worded here is answered as.
 ///
@@ -562,38 +563,34 @@ fn operation_condition_refusal(
                 .or_else(|| scheduling_strategy_refusal(input.scheduling_strategy.as_deref()))
         }
         "ListServiceDeployments" => {
-            match read_input::<ListServiceDeploymentsInput>(
+            match read_input_or_absent::<ListServiceDeploymentsInput>(
                 protocol,
                 LIST_SERVICE_DEPLOYMENTS_INPUT_SCHEMA,
                 req,
             ) {
-                Some(input) => status_filter_refusal(input.status.as_deref()),
+                InputRead::Input(input) => status_filter_refusal(input.status.as_deref()),
                 // The identifier the listing requires: absent, it names no service, which is
                 // the one condition this operation words itself.
-                None => absent_member::<ListServiceDeploymentsInput>(
-                    protocol,
-                    LIST_SERVICE_DEPLOYMENTS_INPUT_SCHEMA,
-                    req,
-                )
-                .filter(|absent| absent == SERVICE_MEMBER)
-                .map(|_| SERVICE_ARN_INVALID_MESSAGE.to_string()),
+                InputRead::AbsentMember(absent) => (absent == SERVICE_MEMBER)
+                    .then(|| SERVICE_ARN_INVALID_MESSAGE.to_string()),
+                InputRead::Unreadable => None,
             }
         }
         "DescribeServices" => {
-            match read_input::<DescribeServicesInput>(protocol, DESCRIBE_SERVICES_INPUT_SCHEMA, req)
-            {
-                Some(input) => input
+            match read_input_or_absent::<DescribeServicesInput>(
+                protocol,
+                DESCRIBE_SERVICES_INPUT_SCHEMA,
+                req,
+            ) {
+                InputRead::Input(input) => input
                     .services
                     .is_empty()
                     .then(|| SERVICES_EMPTY_MESSAGE.to_string())
                     .or_else(|| duplicate_services_refusal(&input.services)),
-                None => absent_member::<DescribeServicesInput>(
-                    protocol,
-                    DESCRIBE_SERVICES_INPUT_SCHEMA,
-                    req,
-                )
-                .filter(|absent| absent == SERVICES_MEMBER)
-                .map(|_| SERVICES_EMPTY_MESSAGE.to_string()),
+                InputRead::AbsentMember(absent) => {
+                    (absent == SERVICES_MEMBER).then(|| SERVICES_EMPTY_MESSAGE.to_string())
+                }
+                InputRead::Unreadable => None,
             }
         }
         "ListTaskDefinitions" => {

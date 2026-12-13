@@ -53,6 +53,39 @@ use super::{
 /// The resource-type segment a gateway route's ARN carries.
 pub const GATEWAY_ROUTE_RESOURCE_TYPE: &str = "gateway-route";
 
+/// `InvalidParameterException$message` for a route listing's `service` filter that names a
+/// service by NAME while the request holds the listing to no cluster.
+///
+/// `ListGatewayRoutes$service`: "Because services can span clusters, a service name isn't
+/// necessarily unique and can match multiple services" — and this listing is of the ACCOUNT, so
+/// a bare name leaves the services of every cluster in scope and singles out none of them. The
+/// two identifiers that DO name one service are the ones the sentence names: a full service ARN,
+/// which carries the cluster that hosts the service (`service/<cluster>/<name>`), or a name
+/// beside the `cluster` the name is to be read in. RECORDED wording: the whole sentence is fixed
+/// text, naming neither the member nor the value the request carried.
+pub const AMBIGUOUS_SERVICE_FILTER_MESSAGE: &str =
+    "The service identifier is ambiguous; supply a full service ARN or a service name together \
+     with its cluster";
+
+/// The refusal a route listing's `service` filter earns when it names a service ambiguously, or
+/// `None` when it names ONE service — an ARN, or a name beside a cluster filter — and for a
+/// request that filters by no service at all.
+///
+/// Decided from the REQUEST alone, so it is answered before any service is resolved: a filter
+/// that names several services names none of them whatever this account holds, and a listing
+/// served for it would report the routes of a service the caller never asked about.
+pub fn ambiguous_service_filter_violation(
+    service: Option<&str>,
+    cluster: Option<&str>,
+) -> Option<&'static str> {
+    let service = service.map(str::trim).filter(|value| !value.is_empty())?;
+    let named_by_the_filter = cluster
+        .map(str::trim)
+        .is_some_and(|cluster| !cluster.is_empty());
+    let (hosted_by, _service_name) = super::cluster_and_service_from_reference(service);
+    (hosted_by.is_none() && !named_by_the_filter).then_some(AMBIGUOUS_SERVICE_FILTER_MESSAGE)
+}
+
 /// `GatewayRouteStatus` of a route that is there and carrying traffic —
 /// `GatewayRouteStatus$ACTIVE`: "The gateway route is active and routing traffic."
 pub const GATEWAY_ROUTE_ACTIVE: &str = "ACTIVE";

@@ -303,10 +303,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let Some(cursor) = crate::state::decode_page_token(&token_key, &page_scope, token)
                 else {
                     return Err(
-                        ListGatewayClusterAssociationsErrorModeled::InvalidParameterException(
-                            InvalidParameterException {
+                        ListGatewayClusterAssociationsErrorModeled::ClientException(
+                            ClientException {
                                 message: Some(
-                                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                                    crate::state::GATEWAY_INVALID_NEXT_TOKEN_MESSAGE.to_string(),
                                 ),
                             },
                         )

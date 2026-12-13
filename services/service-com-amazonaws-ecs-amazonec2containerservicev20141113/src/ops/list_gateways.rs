@@ -256,11 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => {
                 let Some(cursor) = crate::state::decode_page_token(&token_key, &page_scope, token)
                 else {
-                    return Err(ListGatewaysErrorModeled::InvalidParameterException(
-                        InvalidParameterException {
-                            message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
-                        },
-                    )
+                    return Err(ListGatewaysErrorModeled::ClientException(ClientException {
+                        message: Some(
+                            crate::state::GATEWAY_INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        ),
+                    })
                     .into());
                 };
                 matching.partition_point(|(name, _)| *name < cursor)

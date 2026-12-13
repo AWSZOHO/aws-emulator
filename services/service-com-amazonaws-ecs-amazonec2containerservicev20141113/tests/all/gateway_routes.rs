@@ -64,10 +64,16 @@ const CREATE_FAILED: &str = "CREATE_FAILED";
 
 /// The sentences and classes this listing refuses with.
 const PAGE_SIZE_OUT_OF_RANGE: &str = "maxResults must be between 1 and 100";
-const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
+const INVALID_NEXT_TOKEN: &str = "Invalid nextToken";
 const CLIENT_EXCEPTION: &str = "ClientException";
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 const GATEWAY_NOT_FOUND: &str = "GatewayNotFoundException";
+
+/// The whole sentence a `service` filter that names several services earns: this listing is of
+/// the ACCOUNT, and "because services can span clusters, a service name isn't necessarily
+/// unique and can match multiple services", so a bare name singles out none of them.
+const AMBIGUOUS_SERVICE_FILTER: &str = "The service identifier is ambiguous; supply a full \
+                                        service ARN or a service name together with its cluster";
 
 /// How many characters the id this service mints for a gateway ROUTE carries: the hyphenated form
 /// an identifier of this kind is spelled in, which a route's ARN ends with.
@@ -113,6 +119,10 @@ async fn create_gateway(
     .await;
     string(&created, "gatewayArn", case)
 }
+
+/// The second cluster of the environment, as its create names it: a service of that cluster
+/// carries the same NAME as one of the main cluster's, so a name alone names neither.
+const SECOND_CLUSTER_NAME: &str = "routes-second";
 
 /// The task-definition family every service of these suites runs: one Fargate-capable `awsvpc`
 /// revision, so a service may be created under either launch type.
@@ -247,7 +257,7 @@ struct Environment {
 async fn environment(case: &str) -> Environment {
     let router = service();
     let cluster = create_cluster(&router, "routes-main", case).await;
-    let second_cluster = create_cluster(&router, "routes-second", case).await;
+    let second_cluster = create_cluster(&router, SECOND_CLUSTER_NAME, case).await;
     let idle_cluster = create_cluster(&router, "routes-idle", case).await;
     let public_gateway = create_gateway(&router, "routes-public", "internet-facing", case).await;
     let private_gateway = create_gateway(&router, "routes-private", "internal", case).await;
@@ -496,7 +506,7 @@ async fn the_route_listing_filters_by_every_member_it_documents() {
         ),
         (
             "by cluster name",
-            json!({ "cluster": "routes-second" }),
+            json!({ "cluster": SECOND_CLUSTER_NAME }),
             expected(&[(&env.public_gateway, &env.second_web, "http")]),
         ),
         (
@@ -510,14 +520,11 @@ async fn the_route_listing_filters_by_every_member_it_documents() {
         ),
         (
             // "Because services can span clusters, a service name isn't necessarily unique and
-            // can match multiple services."
-            "by service name, which two clusters hold",
-            json!({ "service": "web" }),
-            expected(&[
-                (&env.public_gateway, &env.web, "http"),
-                (&env.private_gateway, &env.web, "http"),
-                (&env.public_gateway, &env.second_web, "http"),
-            ]),
+            // can match multiple services" — so a name selects a service only beside the cluster
+            // it is to be read in, which is one of the two identifiers that name ONE service.
+            "by service name beside the cluster that holds it",
+            json!({ "service": "web", "cluster": SECOND_CLUSTER_NAME }),
+            expected(&[(&env.public_gateway, &env.second_web, "http")]),
         ),
         (
             "by service ARN, which names one of them",
@@ -712,6 +719,96 @@ async fn a_route_goes_when_the_connector_or_the_association_does() {
 }
 
 #[tokio::test]
+async fn a_service_filter_either_names_one_service_or_is_refused_as_ambiguous() {
+    let case = "the service filter of the route listing";
+    let env = environment(case).await;
+    settled_routes(&env.router, json!({}), case).await;
+
+    // The identifiers that name ONE service, which the listing is served for: a full service
+    // ARN, which carries the cluster that hosts the service, and a service NAME beside the
+    // cluster it is to be read in — in either form that cluster reference takes. The last row
+    // names a service the cluster does not hold, which is a listing of no routes rather than a
+    // refusal: the rule is about the identifier, not about what the account holds.
+    let rows: [(&str, Value, Vec<RouteTriple>); 4] = [
+        (
+            "a full service ARN",
+            json!({ "service": env.second_web }),
+            expected(&[(&env.public_gateway, &env.second_web, "http")]),
+        ),
+        (
+            "a service name beside its cluster's name",
+            json!({ "service": "web", "cluster": SECOND_CLUSTER_NAME }),
+            expected(&[(&env.public_gateway, &env.second_web, "http")]),
+        ),
+        (
+            "a service name beside its cluster's ARN",
+            json!({ "service": "web", "cluster": env.cluster }),
+            expected(&[
+                (&env.public_gateway, &env.web, "http"),
+                (&env.private_gateway, &env.web, "http"),
+            ]),
+        ),
+        (
+            "a service name that cluster holds no service under",
+            json!({ "service": "never-made", "cluster": env.cluster }),
+            Vec::new(),
+        ),
+    ];
+    for (row, request, wanted) in rows {
+        let routes = list_routes(&env.router, request, row).await;
+        assert_eq!(
+            triples_of(&routes, row),
+            wanted,
+            "case {row:?}: expected {} route(s), got {routes:?}",
+            wanted.len()
+        );
+    }
+
+    // And the identifiers that leave several services in scope, which it refuses: a name with no
+    // cluster to read it in, whether or not the account holds a service of that name, the older
+    // single-segment service ARN form, which carries no cluster either, and a name beside a
+    // cluster filter that spells nothing.
+    for (row, reference, cluster) in [
+        ("a bare service name two clusters hold", "web".to_string(), None),
+        (
+            "a bare service name nothing holds",
+            "never-made".to_string(),
+            None,
+        ),
+        (
+            "a service ARN whose resource part names no cluster",
+            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/web"),
+            None,
+        ),
+        (
+            "a service name beside a cluster that spells nothing",
+            "web".to_string(),
+            Some(String::new()),
+        ),
+    ] {
+        let mut request = json!({ "service": reference });
+        if let Some(cluster) = cluster {
+            request["cluster"] = json!(cluster);
+        }
+        let (code, message) = refusal(&env.router, "ListGatewayRoutes", request, row).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, AMBIGUOUS_SERVICE_FILTER),
+            "case {row:?}: expected {reference:?} to be refused as an identifier naming several \
+             services, got {code}: {message}"
+        );
+    }
+
+    // Nothing the refusals touched moved: every route the environment owes is still reported.
+    let routes = list_routes(&env.router, json!({}), "after the refusals").await;
+    assert_eq!(
+        triples_of(&routes, case),
+        all_routes(&env),
+        "case {case:?}: expected the account's routes to be reported still, got {routes:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_route_listing_refuses_what_it_cannot_act_on() {
     let case = "the refusals of the route listing";
     let env = environment(case).await;
@@ -748,7 +845,7 @@ async fn the_route_listing_refuses_what_it_cannot_act_on() {
         .await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            (INVALID_PARAMETER, INVALID_NEXT_TOKEN),
+            (CLIENT_EXCEPTION, INVALID_NEXT_TOKEN),
             "case {row:?}: expected an unminted cursor to name no page, got {code}: {message}"
         );
     }
@@ -803,7 +900,7 @@ async fn the_route_listing_refuses_what_it_cannot_act_on() {
     .await;
     assert_eq!(
         (code.as_str(), message.as_str()),
-        (INVALID_PARAMETER, INVALID_NEXT_TOKEN),
+        (CLIENT_EXCEPTION, INVALID_NEXT_TOKEN),
         "case {case:?}: expected a token of another scope to name no page, got {code}: {message}"
     );
 }

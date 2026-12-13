@@ -22,7 +22,7 @@
 //! account to disagree with, and neither does an ARN whose account field is empty, so both
 //! are left to resolve as the names they are.
 
-use super::{is_valid_name, ARN_NAMESPACE};
+use super::{is_valid_name, ARN_NAMESPACE, GATEWAY_RESOURCE_TYPE};
 
 /// How many colon-separated fields an ARN is spelled in. The RESOURCE is the last one, so
 /// it keeps any colon of its own (a task-definition revision, an IAM path).
@@ -248,4 +248,22 @@ pub fn is_cluster_arn(reference: &str) -> bool {
     RequestArn::parse(reference)
         .and_then(|arn| arn.named_resource(CLUSTER_RESOURCE_TYPE))
         .is_some_and(is_valid_name)
+}
+
+/// Whether `reference` is the full ARN of a GATEWAY of this service —
+/// `arn:<partition>:ecs:<region>:<account>:gateway/<name>/<id>` — rather than a bare
+/// gateway name or an ARN of some other resource.
+///
+/// A gateway's ARN carries BOTH the gateway's name and the id minted with it
+/// ([`super::gateway_arn`]), so a value that stops at the resource type, or at the name, or
+/// that carries a further segment after the id, is not one: it is an ARN that names no
+/// gateway of any account, exactly as an ARN of another resource type or of another
+/// service's namespace is. Each of the two segments is held to the character set a name of
+/// this service is spelled in ([`is_valid_name`]), which admits the hyphenated identifier a
+/// gateway id is spelled as and no separator of its own.
+pub fn is_gateway_arn(reference: &str) -> bool {
+    RequestArn::parse(reference)
+        .and_then(|arn| arn.named_resource(GATEWAY_RESOURCE_TYPE))
+        .and_then(|resource| resource.split_once('/'))
+        .is_some_and(|(name, id)| is_valid_name(name) && is_valid_name(id))
 }
