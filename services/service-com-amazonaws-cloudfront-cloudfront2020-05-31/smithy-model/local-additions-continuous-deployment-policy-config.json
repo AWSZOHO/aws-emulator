@@ -1,0 +1,42 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.cloudfront#ContinuousDeploymentPolicyConfig": {
+      "type": "structure",
+      "members": {
+        "StagingDistributionDnsNames": { "target": "com.amazonaws.cloudfront#StagingDistributionDnsNames", "traits": { "smithy.api#required": {} } },
+        "Enabled": { "target": "com.amazonaws.cloudfront#boolean", "traits": { "smithy.api#required": {} } },
+        "TrafficConfig": { "target": "com.amazonaws.cloudfront#TrafficConfig" },
+        "Type": { "target": "com.amazonaws.cloudfront#ContinuousDeploymentPolicyType" },
+        "SingleWeightPolicyConfig": { "target": "com.amazonaws.cloudfront#ContinuousDeploymentSingleWeightConfig" },
+        "SingleHeaderPolicyConfig": { "target": "com.amazonaws.cloudfront#ContinuousDeploymentSingleHeaderConfig" }
+      }
+    },
+    "com.amazonaws.cloudfront#boolean": {
+      "type": "boolean"
+    },
+    "com.amazonaws.cloudfront#ContinuousDeploymentPolicyType": {
+      "type": "enum",
+      "members": {
+        "SingleWeight": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SingleWeight" } },
+        "SingleHeader": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SingleHeader" } }
+      }
+    },
+    "com.amazonaws.cloudfront#StagingDistributionDnsNames": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#TrafficConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#ContinuousDeploymentSingleWeightConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.cloudfront#ContinuousDeploymentSingleHeaderConfig": {
+      "type": "structure",
+      "members": {}
+    }
+  }
+}

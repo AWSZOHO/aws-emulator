@@ -1125,13 +1125,10 @@ pub struct ConnectionGroup {
     pub viewer_fallback: Option<ViewerFallback>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#ContinuousDeploymentPolicyConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct ContinuousDeploymentPolicyConfig {
-    pub staging_distribution_dns_names: StagingDistributionDnsNames,
-    pub enabled: bool,
-    pub traffic_config: Option<TrafficConfig>,
-}
+// `ContinuousDeploymentPolicyConfig` is declared in
+// `continuous_deployment_policy_config_wire`: CloudFront carries the policy's traffic
+// configuration in elements the snapshot declares nowhere on that shape, so it is declared
+// from this crate's overlay model (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#StagingDistributionDnsNames")]
 #[derive(Debug, Clone, Default)]

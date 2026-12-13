@@ -17,6 +17,7 @@
 pub mod associate_alias_types;
 pub mod associate_distribution_tenant_web_acl_types;
 pub mod associate_distribution_web_acl_types;
+pub mod continuous_deployment_policy_config_wire;
 pub mod copy_distribution_types;
 pub mod create_anycast_ip_list_types;
 pub mod create_cache_policy_types;
@@ -192,6 +193,8 @@ pub use associate_alias_types::*;
 pub use associate_distribution_tenant_web_acl_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_distribution_web_acl_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use continuous_deployment_policy_config_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use copy_distribution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -4507,6 +4507,14 @@ pub use lambda_edge_execution_role::*;
 mod continuous_deployment;
 pub use continuous_deployment::*;
 
+/// The two SPELLINGS a continuous deployment policy's traffic configuration reaches the wire
+/// in — the elements CloudFront serializes on the configuration itself and the block the
+/// model snapshot declares — reduced to the one configuration the record holds. A SUBMODULE
+/// for the same reason [`functions`] is one; `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+mod continuous_deployment_policy_config;
+pub use continuous_deployment_policy_config::*;
+
 /// The ADDRESS a distribution's edge is reached at: the loopback listener the core opens for
 /// each distribution that serves traffic of its own, and the leg that hands a viewer request
 /// it accepts to this service's own data plane. A SUBMODULE for the same reason [`functions`]

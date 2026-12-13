@@ -48,6 +48,12 @@
 //! policy nothing. `AccessDenied` is unreachable here, as it is from every other operation
 //! in this service: the emulator authorizes no caller.
 //!
+//! The pairing between a policy and the staging distribution it names FOLLOWS the stored
+//! configuration, so this write moves it: the staging distribution the policy now names names
+//! the policy back, and one it no longer names names no policy
+//! ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::record_continuous_deployment_policy_association`]),
+//! which is the same recording the create makes over the names IT stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -212,7 +218,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::store_unavailable());
         };
         let _ = ctx;
-        let config = input.continuous_deployment_policy_config;
+        // The configuration as the service will run it, resolved exactly as the create path
+        // resolves it: the traffic configuration reduced to the one member state holds it in,
+        // whichever spelling the payload carried, and written back out in both
+        // (`crate::state::resolve_continuous_deployment_policy_config`).
+        let config = crate::state::resolve_continuous_deployment_policy_config(
+            input.continuous_deployment_policy_config,
+        );
         let now = SystemTime::now();
         let mut store = state.lock();
         // Materialise whatever the clock already owes the rest of the store before this
@@ -347,8 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-
-        Ok(UpdateContinuousDeploymentPolicyOutput {
+        let answer = UpdateContinuousDeploymentPolicyOutput {
             // "A continuous deployment policy" — read from the record just written, never
             // from the request.
             continuous_deployment_policy: Some(stored.to_policy()),
@@ -356,6 +367,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // policy" — a fresh token, so the version this caller just replaced no longer
             // satisfies an `If-Match`.
             e_tag: Some(stored.etag.clone()),
-        })
+        };
+
+        // The pairing between a policy and the staging distribution it names FOLLOWS the
+        // stored configuration, so the write that replaces that configuration moves it: the
+        // staging distribution the policy now names names the policy back, and one the policy
+        // no longer names names no policy
+        // (`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::record_continuous_deployment_policy_association`,
+        // which the create path calls over the names IT stored).
+        store.record_continuous_deployment_policy_association(&input.id, &dns_names);
+
+        Ok(answer)
     }
 }

@@ -13,6 +13,13 @@
 //! [`crate::state::names_foreign_staging_distribution_domain`]): the policy moves traffic to
 //! a staging DISTRIBUTION of this account, which neither names.
 //!
+//! Creating the policy PAIRS it with the staging distribution it names: that distribution's
+//! `ContinuousDeploymentPolicyId` names the policy back
+//! ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::record_continuous_deployment_policy_association`]),
+//! which is what a client reads to see which policy covers it. Nothing else about that
+//! distribution changes, and a policy only a staging distribution names is not one
+//! "associated with a primary distribution", so it is still free to be deleted.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -171,7 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
-        let config = input.continuous_deployment_policy_config;
+        // The configuration as the service will run it: the traffic configuration reduced
+        // to the one member state holds it in, whichever of the two spellings the payload
+        // carried it in, and written back out in both — so every rule below reads one
+        // member and every later read answers in the vocabulary CloudFront serializes
+        // (`crate::state::resolve_continuous_deployment_policy_config`).
+        let config = crate::state::resolve_continuous_deployment_policy_config(
+            input.continuous_deployment_policy_config,
+        );
 
         // "The value of Quantity and the size of Items don't match." The one list wrapper
         // this configuration carries is checked before anything is minted for it.
@@ -299,6 +313,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::continuous_deployment_policy_path(&id),
         );
         store.continuous_deployment_policies.insert(id, stored);
+
+        // The policy names "the CloudFront domain name of the staging distribution" its
+        // production traffic is split to, so creating it PAIRS the two: that staging
+        // distribution names the policy back, through its own `ContinuousDeploymentPolicyId`
+        // (`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::record_continuous_deployment_policy_association`).
+        store.record_continuous_deployment_policy_association(&policy.id, &dns_names);
 
         Ok(CreateContinuousDeploymentPolicyOutput {
             // "A continuous deployment policy" — the record just persisted.

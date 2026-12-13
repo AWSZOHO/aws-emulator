@@ -93,7 +93,10 @@ const STATED_SET: &str = "s3, execute-api, lambda, mediastore, mediapackagev2";
 // =============================================================================
 
 /// The `shapes` object of one model document.
-fn model_shapes(document: &str) -> Value {
+///
+/// `pub(crate)` so a sibling suite that holds another of this crate's overlays to the
+/// snapshot reads both documents through this one reader rather than a copy of it.
+pub(crate) fn model_shapes(document: &str) -> Value {
     serde_json::from_str::<Value>(document)
         .expect("the model is JSON")
         .get("shapes")
@@ -119,7 +122,9 @@ fn read_traits(declaration: &Value) -> Map<String, Value> {
 }
 
 /// The declaration of one member, as codegen reads it: its target and the traits above.
-fn as_read(declaration: &Value) -> Value {
+///
+/// `pub(crate)` for the reason [`model_shapes`] is.
+pub(crate) fn as_read(declaration: &Value) -> Value {
     match declaration {
         Value::Null => Value::Null,
         _ => {
@@ -147,7 +152,9 @@ fn is_an_enum(declared: &Value) -> bool {
 /// The `@enumValue` of every member of one enumerated declaration, sorted — the values that
 /// reach the wire, which is what a member targeting the enum is validated and refused against.
 /// A member name is not one of them: Smithy member names cannot spell a value carrying a dash.
-fn enum_values(declared: &Value) -> Vec<String> {
+///
+/// `pub(crate)` for the reason [`model_shapes`] is.
+pub(crate) fn enum_values(declared: &Value) -> Vec<String> {
     let mut values: Vec<String> = declared["members"]
         .as_object()
         .into_iter()

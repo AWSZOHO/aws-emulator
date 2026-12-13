@@ -6,14 +6,18 @@ a third-party artefact consumed at build time by `#[smithy_macros::smithy]`, so
 an edit there would be invisible to a reader of the crate's source and lost on
 the next refresh.
 
-Two things the service's wire carries are not in the snapshot: one origin type it
-admits beyond the published value set, and two elements AWS serializes on every
-distribution summary. Each is declared in this crate's own source instead, from a
+Three things the service's wire carries are not in the snapshot: one origin type it
+admits beyond the published value set, two elements AWS serializes on every
+distribution summary, and the three elements AWS serializes a continuous
+deployment policy's traffic configuration in. Each is declared in this crate's own
+source instead, from a
 small overlay model beside the snapshot — `local-additions.json` for the origin
-type and `local-additions-distribution-summary.json` for the summary — so the
+type, `local-additions-distribution-summary.json` for the summary and
+`local-additions-continuous-deployment-policy-config.json` for the traffic
+configuration — so the
 declaration is generated the same way every modelled shape is: one member list,
 one set of constraint traits, no hand-written schema or serializer. One file per
-concern, because the two overlays state different KINDS of difference and each
+concern, because the overlays state different KINDS of difference and each
 one's suite holds it to its own rule. The same mechanism is used by
 `services/service-com-amazonaws-xray-awsxray`
 (`smithy-model/local-additions.json` +
@@ -97,4 +101,66 @@ member or changes a target fails and nothing but those two elements may be added
 and the wire, where distributions whose logging, tenancy and configuration differ
 are listed through more than one listing and every summary is read back. If the
 snapshot is ever refreshed with either element, that suite fails — and the local
+declaration should then give way to the modelled shape.
+
+## `ContinuousDeploymentPolicyConfig$Type`, `$SingleWeightPolicyConfig` and `$SingleHeaderPolicyConfig`
+
+- **What AWS does**: a continuous deployment policy's configuration carries its
+  traffic configuration — the configuration type plus that type's own parameters
+  — and CloudFront serializes the three values DIRECTLY on the configuration: a
+  `Type` (`SingleWeight` | `SingleHeader`) beside a `SingleWeightPolicyConfig`
+  (`Weight`, and a `SessionStickinessConfig` with `IdleTTL` and `MaximumTTL`
+  where the policy holds sessions) or a `SingleHeaderPolicyConfig` (`Header`,
+  `Value`). Recorded in the `simparity-wire-aws-v1` wire fixture
+  `cloudfront-traffic-policy-weight-to-header-round-trip`, whose
+  `CreateContinuousDeploymentPolicy` (201), `GetContinuousDeploymentPolicy`
+  (200), `GetContinuousDeploymentPolicyConfig` (200) and
+  `UpdateContinuousDeploymentPolicy` (200) bodies each carry them with the values
+  the request supplied, through a round trip that switches a weight policy to a
+  header one.
+- **What the snapshot declares**: `ContinuousDeploymentPolicyConfig` with
+  `StagingDistributionDnsNames`, `Enabled` and `TrafficConfig`, and the three
+  values above nested inside that `TrafficConfig` block (as `Type`,
+  `SingleWeightConfig` and `SingleHeaderConfig`) — so a client reading the
+  configuration where the service writes it finds no element, and a client
+  writing it there is understood by the service and by nothing else.
+- **Where it is declared**:
+  `src/ops/types/continuous_deployment_policy_config_wire.rs` — the one
+  `ContinuousDeploymentPolicyConfig` type of this crate, which a create and an
+  update submit and which both reads of a policy, the config-only read and every
+  listed summary report, so one declaration decides what all of them carry. It is
+  generated from `local-additions-continuous-deployment-policy-config.json`,
+  which restates the snapshot's three members against the snapshot's own target
+  shapes — `TrafficConfig` among them, so the spelling the snapshot declares is
+  still understood and still reported — and adds the three, each targeting the
+  shape the snapshot gives the same value inside `TrafficConfig`.
+- **What holds the two spellings to ONE configuration**:
+  `crate::state::resolve_continuous_deployment_policy_config`, which reduces a
+  submitted configuration to the member state holds it in before any rule reads
+  it and writes it back out in both spellings, so every answer carries the same
+  values in both and no rule of this service is written twice. Emitting the
+  snapshot's `TrafficConfig` block beside the three elements the recordings carry
+  is DELIBERATE and a superset of the recorded wire: it is what keeps a client
+  generated from the published model — every AWS SDK — able to read a policy's
+  traffic configuration at all. A later byte-level parity check will see that
+  extra block; it is this choice, not a regression.
+- **What the pairing is**:
+  `ComAmazonawsCloudfrontCloudfront20200531State::record_continuous_deployment_policy_association`
+  — the create and the update of a policy name the policy back on the STAGING
+  distribution the stored configuration names (recorded behaviour: the same
+  fixture's two `GetDistribution` reads report it), and a staging distribution the
+  policy no longer names names no policy. Not part of this overlay: both members
+  are the snapshot's own.
+- **What else is in the overlay**: only the shapes those members target, and only
+  as much of each as codegen reads — the boolean its type, the enum its values,
+  and every structure its type alone (codegen resolves a structure member through
+  the Rust field's type, which is the modelled shape in
+  `src/ops/types/shared_types.rs`).
+
+`tests/all/continuous_deployment_policy_traffic_config_wire.rs` pins both halves:
+the overlay against the snapshot, member by member, so a restatement that drops a
+member or changes a target fails and nothing but those three elements may be
+added; and the wire, where a configuration submitted in either spelling is read
+back in both through the create, both reads, a listing and an update. If the
+snapshot is ever refreshed with those elements, that suite fails — and the local
 declaration should then give way to the modelled shape.

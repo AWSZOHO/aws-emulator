@@ -191,13 +191,21 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         self.continuous_deployment_policies.get(id)
     }
 
-    /// The distribution that attaches the continuous deployment policy `id`, or `None` when
-    /// no stored distribution does.
+    /// The PRIMARY distribution that attaches the continuous deployment policy `id`, or `None`
+    /// when no stored primary distribution does.
     ///
     /// `ContinuousDeploymentPolicyInUse` is documented as "You cannot delete a continuous
     /// deployment policy that is associated with a primary distribution", and a distribution
     /// attaches one through its `ContinuousDeploymentPolicyId` — so what makes a policy in
-    /// use is a stored distribution naming it. The SAME rule
+    /// use is a stored PRIMARY distribution naming it. A STAGING distribution names the policy
+    /// that splits traffic TO it, which the create records on it
+    /// ([`Self::record_continuous_deployment_policy_association`]): that pairing is not a
+    /// primary distribution's association, so it holds no policy back — exactly as it routes
+    /// nothing (`crate::service::edge`, where only a primary routes). `DistributionConfig$
+    /// Staging` is "a Boolean that indicates whether this is a staging distribution", and a
+    /// configuration that states none describes a primary one ([`DEFAULT_STAGING`]).
+    ///
+    /// The SAME rule
     /// [`ComAmazonawsCloudfrontCloudfront20200531State::distribution_using_cache_policy`]
     /// states for the policies a cache behaviour attaches: the scan reads the STORED
     /// configurations rather than a second index beside them, so it cannot drift out of step
@@ -209,12 +217,79 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         id: &str,
     ) -> Option<&StoredDistribution> {
         self.distributions.values().find(|distribution| {
-            distribution
+            distribution.config.staging != Some(true)
+                && distribution
+                    .config
+                    .continuous_deployment_policy_id
+                    .as_deref()
+                    .is_some_and(|attached| attached == id)
+        })
+    }
+
+    /// Pair the continuous deployment policy `policy_id` with the STAGING distributions
+    /// `dns_names` names: each of them names the policy back, and a staging distribution that
+    /// named it and is no longer among them stops.
+    ///
+    /// A continuous deployment policy names "the CloudFront domain name of the staging
+    /// distribution" its production traffic is split to, and the call that stores that
+    /// configuration — the create, and the update that replaces it — is what pairs the two: the
+    /// staging distribution that domain name resolves to names the policy back, through its own
+    /// `ContinuousDeploymentPolicyId`, so a client that reads that distribution can see which
+    /// policy covers it. The pairing therefore FOLLOWS the policy's stored configuration: an
+    /// update that moves the policy onto another staging distribution moves the pairing with
+    /// it, and the staging distribution the policy no longer names names no policy.
+    ///
+    /// The pairing is with a distribution that IS a staging distribution: `DistributionConfig$
+    /// Staging` is "a Boolean that indicates whether this is a staging distribution", so a
+    /// domain name that resolves to one whose configuration says otherwise — a distribution
+    /// serving its own production traffic — names no staging distribution to pair with, and
+    /// nothing is recorded on it. Which policy a PRIMARY distribution attaches is a member of
+    /// its own configuration, written by the calls that submit one and read back by
+    /// [`Self::distribution_using_continuous_deployment_policy`], so nothing here sets or
+    /// clears it.
+    ///
+    /// WHICH policy a distribution names is all this changes: the configuration its viewers
+    /// are served under — its origins, its behaviours, its certificate — is untouched, so no
+    /// propagation is owed and no version token is minted. A version token is what an
+    /// `If-Match` is checked against, and it is minted by the calls that WRITE a
+    /// distribution's configuration; a caller that read a version before creating the policy
+    /// still holds the version its next write has to match.
+    ///
+    /// A name that resolves to no distribution of this account pairs nothing: there is no
+    /// record to name the policy on, which is the create's own refusal
+    /// ([`names_foreign_staging_distribution_domain`]).
+    ///
+    /// The walk is over the stored distributions ONCE, so its cost is linear in a bounded
+    /// collection ([`MAX_DISTRIBUTIONS`]) rather than in the two lengths multiplied.
+    pub fn record_continuous_deployment_policy_association(
+        &mut self,
+        policy_id: &str,
+        dns_names: &[String],
+    ) {
+        let named: BTreeSet<String> = dns_names
+            .iter()
+            .filter_map(|name| self.distribution_by_domain_name(name))
+            .filter(|staging| staging.config.staging == Some(true))
+            .map(|staging| staging.id.clone())
+            .collect();
+        for stored in self.distributions.values_mut() {
+            if stored.config.staging != Some(true) {
+                continue;
+            }
+            if named.contains(&stored.id) {
+                stored.config.continuous_deployment_policy_id = Some(policy_id.to_string());
+            } else if stored
                 .config
                 .continuous_deployment_policy_id
                 .as_deref()
-                .is_some_and(|attached| attached == id)
-        })
+                .is_some_and(|attached| attached == policy_id)
+            {
+                // The policy no longer names this staging distribution, so this distribution
+                // names no policy — the empty string, which is how a configuration that
+                // attaches none carries the member ([`resolve_distribution_config`]).
+                stored.config.continuous_deployment_policy_id = Some(String::new());
+            }
+        }
     }
 
     /// The policy that already routes traffic to one of `dns_names`, or `None` when no
