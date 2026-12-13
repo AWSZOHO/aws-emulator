@@ -1391,6 +1391,30 @@ pub(crate) fn minimal_template(name: &str, token: &str) -> Value {
     })
 }
 
+/// The `Lenses` a review template created with `sent` reports: the AWS Well-Architected
+/// Framework lens joins every template, so it heads the list unless the request already
+/// named some spelling of it, in which case the list is exactly what was sent.
+///
+/// The expectation is SPELLED here — the alias written out, and an ARN recognised by the
+/// `lens/<alias>` its resource part ends in — rather than read back out of the code under
+/// test, so a suite's expectation cannot follow the implementation. The one place the
+/// suites state it, so none of them restates the rule; the rule itself, over lists that
+/// name the framework lens in every position and spelling, is pinned by
+/// `super::review_template_framework_lens`.
+pub(crate) fn template_lens_set<S: AsRef<str>>(sent: &[S]) -> Vec<String> {
+    /// The alias AWS publishes the Well-Architected Framework lens under.
+    const FRAMEWORK_LENS: &str = "wellarchitected";
+
+    let mut expected: Vec<String> = sent.iter().map(|lens| lens.as_ref().to_string()).collect();
+    let already_named = expected
+        .iter()
+        .any(|lens| lens == FRAMEWORK_LENS || lens.ends_with(&format!("lens/{FRAMEWORK_LENS}")));
+    if !already_named {
+        expected.insert(0, FRAMEWORK_LENS.to_string());
+    }
+    expected
+}
+
 /// The `TemplateArn` a successful `CreateReviewTemplate` answered with, checked against
 /// the modelled `TemplateArn` pattern and its `@length(50, 250)`.
 pub(crate) fn created_arn(answer: &Answer, case: &str) -> String {

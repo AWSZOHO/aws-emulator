@@ -165,15 +165,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Note that some operations … are not permitted on Amazon Web Services official
         // lenses" (`LensAlias` doc): an official lens is AWS's own published content, so
-        // a caller cannot publish a version of it. The lens NAMED is what is refused, so
-        // this is a validation failure on `LensAlias` rather than a lookup miss — the
-        // same refusal `ImportLens` and `ExportLens` word for an official lens.
-        if crate::state::is_aws_official_lens(&input.lens_alias) {
-            return Err(field_validation(
-                "LensAlias",
-                "Member must be the ARN of a custom lens; a version of an Amazon Web \
-                 Services official lens cannot be published",
-            ));
+        // a caller cannot publish a version of it, and the lens it does publish is a
+        // custom one, which "is the lens ARN" and nothing else (same doc). The lens NAMED
+        // is what is refused, so each refusal is a validation failure on `LensAlias` rather
+        // than a lookup miss, drawn and worded by the one place this service keeps a
+        // spelling it does not accept apart from a lens it may not act on — the same
+        // refusals `ExportLens` and `CreateLensShare` answer.
+        if let Some(refusal) =
+            crate::service::lens_content_validation::custom_lens_only(&input.lens_alias)
+        {
+            return Err(CreateLensVersionErrorModeled::ValidationException(refusal).into());
         }
 
         // "Set to true if this new major lens version" (`IsMajorVersion` doc): the member
@@ -308,14 +309,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             lens_version: Some(input.lens_version),
         })
     }
-}
-
-/// The service's own modelled `ValidationException` (HTTP 400) naming the member that
-/// failed and the constraint it violated — built through the service's shared envelope so
-/// every operation words a refusal identically.
-fn field_validation(member: &str, constraint: &str) -> CreateLensVersionError {
-    CreateLensVersionErrorModeled::ValidationException(crate::state::member_constraint_exception(
-        member, constraint,
-    ))
-    .into()
 }

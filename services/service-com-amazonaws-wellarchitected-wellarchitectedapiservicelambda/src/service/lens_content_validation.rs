@@ -58,6 +58,54 @@ use crate::state;
 /// `GetAnswerInput$LensAlias`, `GetReviewTemplateLensReviewInput$LensAlias`, …).
 pub const LENS_ALIAS_MEMBER: &str = "LensAlias";
 
+/// The refusal for a `LensAlias` an operation that accepts only a lens ARN was named a
+/// bare alias in, and for one whose ARN names a lens Amazon Web Services publishes — or
+/// `None` when the name is the ARN of a lens such an operation may act on.
+///
+/// Some operations are "not permitted on Amazon Web Services official lenses" (`LensAlias`
+/// doc, which names `ExportLens` and `CreateLensShare`), and the lens they do act on is a
+/// custom one, which "is the lens ARN" and nothing else (same doc). So such an operation
+/// refuses two distinct things, and a caller that holds the ARN of the lens it named needs
+/// to tell them apart to know whether to retry with it:
+///
+/// * a name that is not an ARN at all ([`state::is_lens_arn`]) is not a spelling the
+///   operation accepts, whichever lens it happens to name ([`lens_alias_must_be_an_arn`]);
+/// * an ARN that names an AWS-official lens ([`state::is_aws_official_lens`]) is a lens the
+///   operation is not permitted on ([`official_lens_operation_unsupported`]).
+///
+/// One place, so every operation that may act only on a custom lens draws the same two
+/// distinctions and words them the same way; each still wraps what it gets back in its OWN
+/// modelled error enum.
+pub fn custom_lens_only(lens_alias: &str) -> Option<ValidationException> {
+    if !state::is_lens_arn(lens_alias) {
+        return Some(lens_alias_must_be_an_arn());
+    }
+    state::is_aws_official_lens(lens_alias).then(|| official_lens_operation_unsupported(lens_alias))
+}
+
+/// The refusal for a `LensAlias` that is not a lens ARN on an operation that accepts no
+/// other spelling: the sentence states the rule and carries nothing of the request, because
+/// the value the caller sent is not what has to be repaired — the SPELLING is.
+pub fn lens_alias_must_be_an_arn() -> ValidationException {
+    state::field_validation_exception(&[(
+        LENS_ALIAS_MEMBER.to_string(),
+        "Invalid lens alias(allowed value as alias is LensARN)".to_string(),
+    )])
+}
+
+/// The refusal for a lens ARN naming a lens Amazon Web Services publishes on an operation
+/// that is not permitted on one: the ARN the request named it by, and the fixed text saying
+/// that this operation on such a lens is not supported.
+pub fn official_lens_operation_unsupported(lens_arn: &str) -> ValidationException {
+    state::field_validation_exception(&[(
+        LENS_ALIAS_MEMBER.to_string(),
+        format!(
+            "{lens_arn} is an AWS official lens. This operation on AWS official lenses is \
+             not currently supported"
+        ),
+    )])
+}
+
 /// The refusal for a list of lenses a request asks to APPLY that the store will not
 /// apply ([`state::LensesRefusal`]).
 ///

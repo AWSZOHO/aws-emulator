@@ -34,8 +34,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    answered, assert_field_validation, official_lens_arn, review_template as template, Answer,
-    Client,
+    answered, assert_field_validation, framework_choice_ids, official_lens_arn,
+    review_template as template, Answer, Client,
 };
 
 /// The pillars of the AWS Well-Architected Framework lens, in the order the framework
@@ -424,11 +424,18 @@ async fn the_lens_review_is_derived_from_the_lens_and_the_stored_answers() {
     let mut recorded: std::collections::BTreeSet<(&str, &str)> = std::collections::BTreeSet::new();
     for (case, answers) in cases {
         for (_, question_id) in answers {
+            // A question is answered while its answer records one of the question's OWN
+            // best practices as in place, so the seeded answer selects the first choice
+            // the lens defines for it (`framework_choice_ids`).
+            let in_place = framework_choice_ids(question_id)
+                .first()
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: {question_id} must offer a choice"));
             client.record_template_answer(
                 &template_arn,
                 FRAMEWORK_LENS,
                 question_id,
-                answered(&[("choice", "SELECTED")], true, None),
+                answered(&[(&in_place, "SELECTED")], true, None),
             );
         }
         recorded.extend(answers.iter().copied());

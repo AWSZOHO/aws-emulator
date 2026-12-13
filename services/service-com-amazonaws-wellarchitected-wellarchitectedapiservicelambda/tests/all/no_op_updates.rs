@@ -148,7 +148,7 @@ fn choice_ids(answer: &Value) -> Vec<String> {
 
 /// What a row records against the question BEFORE the no-op update, so the rule is pinned
 /// over an unanswered question and over answers in each state one can be in.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seed {
     /// Nothing has answered the question.
     Nothing,
@@ -158,7 +158,7 @@ enum Seed {
     EveryChoice,
     /// The question does not apply to this review.
     NotApplicable,
-    /// The question is answered with no best practice in place.
+    /// The question carries notes with no best practice in place, which answers nothing.
     NotesOnly,
 }
 
@@ -466,8 +466,10 @@ async fn a_review_template_answer_update_that_supplies_no_member_writes_nothing(
                 timestamp(&after_review, "UpdatedAt", &case)
             );
 
-            // The other side of the rule: one supplied member, carrying nothing, answers
-            // the question and moves both instants.
+            // The other side of the rule: one supplied member, carrying nothing, is a
+            // write and moves both instants. What it records is an EMPTY selection, so the
+            // question is answered afterwards only while something else about it still is —
+            // the seed that recorded it as not applying.
             let written = client
                 .update_review_template_answer(
                     &template_arn,
@@ -480,10 +482,16 @@ async fn a_review_template_answer_update_that_supplies_no_member_writes_nothing(
                 written.status, 200,
                 "case {case:?}: expected UpdateReviewTemplateAnswer 200, got {written:?}"
             );
+            let expected_status = if seed == Seed::NotApplicable {
+                "ANSWERED"
+            } else {
+                "UNANSWERED"
+            };
             assert_eq!(
                 text(&answer_of(&written), "AnswerStatus").as_deref(),
-                Some("ANSWERED"),
-                "case {case:?}: a supplied member records the answer, got {written:?}"
+                Some(expected_status),
+                "case {case:?}: an empty selection leaves the question {expected_status}, got \
+                 {written:?}"
             );
             let written_template = template_of(&client, &template_arn, &case).await;
             assert!(

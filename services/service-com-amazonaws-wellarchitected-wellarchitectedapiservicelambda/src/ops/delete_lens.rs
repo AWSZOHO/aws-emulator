@@ -196,16 +196,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Only the owner of a lens can delete it" (this operation's doc) and "note that
         // some operations … are not permitted on Amazon Web Services official lenses"
         // (`LensAlias` doc): AWS publishes its own lenses rather than an account owning
-        // one, so a caller cannot delete one. The lens NAMED is what is refused, so this
-        // is a validation failure on `LensAlias` rather than a lookup miss — the same
-        // refusal `ImportLens`, `ExportLens` and `CreateLensVersion` word for an official
-        // lens.
-        if crate::state::is_aws_official_lens(&input.lens_alias) {
-            return Err(field_validation(
-                LENS_ALIAS_MEMBER,
-                "Member must be the ARN of a custom lens; an Amazon Web Services official \
-                 lens cannot be deleted",
-            ));
+        // one, so a caller cannot delete one, and the lens it does delete is a custom one,
+        // which "is the lens ARN" and nothing else (same doc). The lens NAMED is what is
+        // refused, so each refusal is a validation failure on `LensAlias` rather than a
+        // lookup miss, drawn and worded by the one place this service keeps a spelling it
+        // does not accept apart from a lens it may not act on — the same refusals
+        // `ExportLens` and `CreateLensShare` answer.
+        if let Some(refusal) =
+            crate::service::lens_content_validation::custom_lens_only(&input.lens_alias)
+        {
+            return Err(DeleteLensErrorModeled::ValidationException(refusal).into());
         }
 
         // "The status of the lens to be deleted": the publication state of the content
@@ -361,10 +361,6 @@ enum Deleted {
     /// `PUBLISHED`: only the versions published from the lens.
     Published,
 }
-
-/// The modelled member a refusal about the lens being deleted names
-/// (`DeleteLensInput$LensAlias`).
-const LENS_ALIAS_MEMBER: &str = "LensAlias";
 
 /// The modelled member a refusal about the publication state being deleted names
 /// (`DeleteLensInput$LensStatus`).

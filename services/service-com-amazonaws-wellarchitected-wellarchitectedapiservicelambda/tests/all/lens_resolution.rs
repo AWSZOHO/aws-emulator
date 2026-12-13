@@ -37,7 +37,7 @@ use super::custom_lens_import::{
 };
 use super::custom_lens_versions::create_version;
 use super::workload_harness::{
-    assert_unresolvable_lens, minimal_create, official_lens_arn, Answer, Client,
+    assert_unresolvable_lens, minimal_create, official_lens_arn, template_lens_set, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -165,8 +165,9 @@ async fn every_lens_of_the_official_catalog_can_be_applied() {
             let template_arn = member(&created, "TemplateArn").to_string();
             assert_eq!(
                 template_lenses(&client, &template_arn).await,
-                lenses,
-                "case {case:?}: the stored template must report the lens as sent"
+                template_lens_set(&lenses),
+                "case {case:?}: the stored template must report the lens as sent, beside the \
+                 framework lens every template carries"
             );
 
             let created = client
@@ -345,8 +346,9 @@ async fn a_custom_lens_is_applicable_only_once_a_version_is_published() {
         let template_arn = member(&created, "TemplateArn").to_string();
         assert_eq!(
             template_lenses(&client, &template_arn).await,
-            lenses,
-            "case {case:?}: the stored template must report the custom lens as sent"
+            template_lens_set(&lenses),
+            "case {case:?}: the stored template must report the custom lens as sent, beside the \
+             framework lens every template carries"
         );
 
         let created = client

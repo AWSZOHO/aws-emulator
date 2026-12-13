@@ -832,10 +832,20 @@ async fn a_review_templates_imported_lens_review_can_be_answered() {
                 notes,
                 "case {case:?}: the answer must carry the notes the request wrote, got {answer:?}"
             );
+            // A question is answered while its answer records one of its choices as in
+            // place, so a write that selects none leaves it unanswered however much else
+            // it carries.
+            let expected_status = if selected.is_empty() {
+                "UNANSWERED"
+            } else {
+                "ANSWERED"
+            };
             assert_eq!(
                 answer.get("AnswerStatus").and_then(Value::as_str),
-                Some("ANSWERED"),
-                "case {case:?}: a question the template has answered is ANSWERED, got {answer:?}"
+                Some(expected_status),
+                "case {case:?}: a question whose answer records {} choices in place is \
+                 {expected_status}, got {answer:?}",
+                selected.len()
             );
         }
     }

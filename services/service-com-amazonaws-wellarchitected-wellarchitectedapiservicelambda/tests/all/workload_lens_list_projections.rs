@@ -352,11 +352,17 @@ async fn a_review_templates_lenses_are_applied_once_beside_the_requests_own() {
             applied: vec![FRAMEWORK_LENS.to_string(), "serverless".to_string()],
         },
         TemplateMergeCase {
+            // The template carries the framework lens every review template carries, so
+            // applying it brings that lens to the workload too — after the lenses the
+            // request named, in the template's own order.
             case: "the request names as an ARN a lens the template names as its alias",
             slug: "template-alias-request-arn",
             template_lenses: vec!["devops".to_string()],
             sent: vec![official_lens_arn(SIGNED_REGION, "devops")],
-            applied: vec![official_lens_arn(SIGNED_REGION, "devops")],
+            applied: vec![
+                official_lens_arn(SIGNED_REGION, "devops"),
+                FRAMEWORK_LENS.to_string(),
+            ],
         },
         TemplateMergeCase {
             case: "the template brings a lens the request does not name",
@@ -377,7 +383,11 @@ async fn a_review_templates_lenses_are_applied_once_beside_the_requests_own() {
                 official_lens_arn("eu-west-1", "iot"),
                 "iot".to_string(),
             ],
-            applied: vec!["iot".to_string(), "machinelearning".to_string()],
+            applied: vec![
+                "iot".to_string(),
+                FRAMEWORK_LENS.to_string(),
+                "machinelearning".to_string(),
+            ],
         },
     ];
 

@@ -188,18 +188,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "Lenses provided by Amazon Web Services (Amazon Web Services Official Content)
-        // cannot be shared" (this operation's doc). The refusal is about the lens the
-        // request NAMED, so it is a validation failure on `LensAlias` rather than a lookup
-        // miss — the lens exists, it just cannot be shared. An official lens is the one
-        // named by a bare alias or by an ARN carrying no owner account
-        // (`crate::state::is_aws_official_lens`), the same distinction `ExportLens` reads
-        // for its own "cannot be exported" rule.
-        if crate::state::is_aws_official_lens(&input.lens_alias) {
-            return Err(field_validation(
-                LENS_ALIAS_MEMBER,
-                "Member must be the ARN of a custom lens; a lens provided by Amazon Web \
-                 Services cannot be shared",
-            ));
+        // cannot be shared" (this operation's doc), and the lens it shares is a custom one,
+        // which "is the lens ARN" and nothing else (`LensAlias` doc). Both refusals are
+        // about the lens the request NAMED, so each is a validation failure on `LensAlias`
+        // rather than a lookup miss, and they are kept apart — a bare alias is not a
+        // spelling this operation accepts, while an ARN naming an AWS-official lens is a
+        // lens it is not permitted on — through the one place this service draws those two
+        // distinctions, shared with `ExportLens`, the other operation the `LensAlias` doc
+        // names as not permitted on an official lens.
+        if let Some(refusal) =
+            crate::service::lens_content_validation::custom_lens_only(&input.lens_alias)
+        {
+            return Err(CreateLensShareErrorModeled::ValidationException(refusal).into());
         }
 
         // The parameters an `@idempotencyToken` retry is compared on, as this operation

@@ -175,16 +175,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The lenses this request applies, each kept once and in the order it first named
-        // them, AS SENT: a lens is one lens however it is spelled, so a list naming one
-        // twice applies ONE lens and asks for ONE lens review — resolved through the one
-        // place that identity rule lives (`crate::state::distinct_lenses`), the same rule
-        // the sibling `UpdateReviewTemplate` applies to the lenses it attaches to a stored
-        // template, so which path a template's lenses arrived through cannot change the
-        // list it reports. It is what every step below — the quota, the catalog
-        // resolution, the lens reviews and the stored record — is over, so the template's
-        // `Lenses` and its lens reviews cannot disagree about how many lenses it applies.
-        let lenses = crate::state::distinct_lenses(&input.lenses);
+        // The lenses this review template applies: the ones the request named, each kept
+        // once and in the order it first named them, AS SENT — a lens is one lens however
+        // it is spelled, so a list naming one twice applies ONE lens and asks for ONE lens
+        // review (`crate::state::distinct_lenses`, the same rule the sibling
+        // `UpdateReviewTemplate` applies to the lenses it attaches to a stored template, so
+        // which path a template's lenses arrived through cannot change the list it reports)
+        // — plus the AWS Well-Architected Framework lens, which is part of every review
+        // template whatever the request named: it "cannot be unapplied"
+        // (`UpdateReviewTemplateInput$LensesToDisassociate` doc, which is why no stored
+        // template can lose it either), so it is joined to the set here
+        // (`crate::state::with_framework_lens`) rather than left to the request to name, and
+        // the template reports it among its `Lenses` and carries its lens review — which is
+        // what a client answering or upgrading the template's framework questions reaches.
+        //
+        // It is what every step below — the quota, the catalog resolution, the lens reviews
+        // and the stored record — is over, so the template's `Lenses` and its lens reviews
+        // cannot disagree about how many lenses it applies.
+        let lenses = crate::state::with_framework_lens(crate::state::distinct_lenses(&input.lenses));
 
         // How many lenses one review template may apply is a QUOTA this emulator sets,
         // not a modelled constraint: `ReviewTemplateLenses` publishes no `@length`, so the
@@ -198,7 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports — so a request naming one lens many times is metered for the one lens it
         // applies. It is what keeps a STORED template's lens list, and the work of applying
         // that template to a workload, bounded by something other than the request body
-        // size.
+        // size, so it counts the framework lens every template carries exactly as the
+        // sibling `UpdateReviewTemplate` counts it against the same ceiling.
         if lenses.len() > crate::state::MAX_LENSES_PER_REVIEW_TEMPLATE {
             return Err(CreateReviewTemplateErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {

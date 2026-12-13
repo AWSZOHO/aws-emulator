@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    created_arn, created_id, minimal_create, minimal_template, Answer, Client,
+    created_arn, created_id, minimal_create, minimal_template, template_lens_set, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -100,7 +100,7 @@ async fn a_created_review_template_round_trips_through_get() {
             FRAMEWORK_LENS_QUESTIONS,
             None,
         ),
-        ("no-lenses", json!({ "Lenses": [] }), 0, None),
+        ("no-lenses", json!({ "Lenses": [] }), FRAMEWORK_LENS_QUESTIONS, None),
         // "For Amazon Web Services official lenses, this is either the lens alias ... or
         // the lens ARN, such as arn:aws:wellarchitected:us-east-1::lens/serverless"
         // (`LensAlias` doc), so both names resolve to the same question set.
@@ -131,7 +131,7 @@ async fn a_created_review_template_round_trips_through_get() {
         (
             "uncarried-lens-only",
             json!({ "Lenses": ["mergersandacquisitions"] }),
-            0,
+            FRAMEWORK_LENS_QUESTIONS,
             None,
         ),
         (
@@ -195,10 +195,21 @@ async fn a_created_review_template_round_trips_through_get() {
             );
         }
         // `Lenses` comes back as sent too, except that a list naming one lens several ways
-        // applies that lens once: a lens is one lens however it is spelled.
-        let expected_lenses = applied_lenses
-            .or_else(|| request.get("Lenses").cloned())
-            .unwrap_or(Value::Null);
+        // applies that lens once (a lens is one lens however it is spelled) and that the
+        // framework lens joins every template, heading the list when the request did not
+        // name it (`template_lens_set`).
+        let sent: Vec<String> = request
+            .get("Lenses")
+            .and_then(Value::as_array)
+            .map(|lenses| {
+                lenses
+                    .iter()
+                    .map(|lens| lens.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expected_lenses =
+            applied_lenses.unwrap_or_else(|| json!(template_lens_set(&sent)));
         assert_eq!(
             template.get("Lenses").cloned().unwrap_or(Value::Null),
             expected_lenses,
@@ -275,12 +286,22 @@ async fn the_lens_ceiling_bounds_a_stored_review_template() {
 
     let client = Client::new();
     // The rows need MAX_LENSES + 1 lenses that all resolve, so the quota is what the
-    // over-the-ceiling row meets rather than lens resolution.
+    // over-the-ceiling row meets rather than lens resolution. The framework lens heads the
+    // catalog the rows draw from, because every template carries it and the quota counts it:
+    // each row then applies exactly `count` lenses.
     assert!(
         state::AWS_OFFICIAL_LENS_ALIASES.len() > MAX_LENSES,
         "the AWS-official lens catalog must carry more than {MAX_LENSES} aliases to test the ceiling, got {}",
         state::AWS_OFFICIAL_LENS_ALIASES.len()
     );
+    let catalog: Vec<&str> = std::iter::once(state::FRAMEWORK_LENS_ALIAS)
+        .chain(
+            state::AWS_OFFICIAL_LENS_ALIASES
+                .iter()
+                .copied()
+                .filter(|alias| *alias != state::FRAMEWORK_LENS_ALIAS),
+        )
+        .collect();
     for (case, count) in [
         ("one-lens", 1usize),
         ("at-the-ceiling", MAX_LENSES),
@@ -288,7 +309,7 @@ async fn the_lens_ceiling_bounds_a_stored_review_template() {
     ] {
         // Distinct aliases of lenses that exist, so the row varies the COUNT and nothing
         // else.
-        let lenses: Vec<String> = state::AWS_OFFICIAL_LENS_ALIASES
+        let lenses: Vec<String> = catalog
             .iter()
             .take(count)
             .map(|alias| (*alias).to_string())
@@ -300,10 +321,15 @@ async fn the_lens_ceiling_bounds_a_stored_review_template() {
         if count <= MAX_LENSES {
             let arn = created_arn(&answer, case);
             let template = template_of(&client.get_review_template(&arn).await);
+            // The quota counts the lenses the template applies, the framework lens every
+            // template carries included, so a row that named `count` of them stores exactly
+            // `count` (`template_lens_set`).
+            let stored = template_lens_set(&lenses).len();
             assert_eq!(
                 template.get("Lenses").and_then(Value::as_array).map(Vec::len),
-                Some(count),
-                "case {case:?}: a template at or under the ceiling must store all {count} lenses, got {template:?}"
+                Some(stored),
+                "case {case:?}: a template at or under the ceiling must store all {count} \
+                 lenses it applied, got {template:?}"
             );
         } else {
             assert_eq!(

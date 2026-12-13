@@ -215,10 +215,19 @@ fn assert_records(
         notes,
         "case {case:?}: the answer must carry the notes the request wrote, got {answer:?}"
     );
+    // A question is answered while its answer records one of its choices as in place, so a
+    // write that selects none leaves it unanswered however much else it carries.
+    let expected_status = if selected.is_empty() {
+        UNANSWERED
+    } else {
+        ANSWERED
+    };
     assert_eq!(
         answer.get("AnswerStatus").and_then(Value::as_str),
-        Some(ANSWERED),
-        "case {case:?}: a question the template has answered is {ANSWERED}, got {answer:?}"
+        Some(expected_status),
+        "case {case:?}: a question whose answer records {} choices in place is \
+         {expected_status}, got {answer:?}",
+        selected.len()
     );
 }
 
@@ -322,6 +331,7 @@ async fn every_question_a_templates_imported_lens_defines_is_answerable() {
             "case {case:?}: nothing has answered the review yet"
         );
 
+        let mut answered = 0i64;
         for (position, question) in expected.iter().enumerate() {
             let choices: Vec<String> = question
                 .choices
@@ -363,9 +373,12 @@ async fn every_question_a_templates_imported_lens_defines_is_answerable() {
                  {read:?}"
             );
 
-            // Recording an answer is what makes the question ANSWERED in the review's
-            // roll-up, so the buckets move with every write.
-            let answered = position as i64 + 1;
+            // Recording that a best practice is in place is what makes the question
+            // ANSWERED in the review's roll-up, so the buckets move with every write that
+            // selects one and stay where they are for a write that selects none.
+            if !selected.is_empty() {
+                answered += 1;
+            }
             assert_eq!(
                 lens_review_counts(&client, &case, &template_arn, lens_arn).await,
                 expected_counts(answered, total - answered),

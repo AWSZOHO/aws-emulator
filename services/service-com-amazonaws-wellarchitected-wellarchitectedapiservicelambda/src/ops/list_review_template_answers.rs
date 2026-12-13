@@ -308,15 +308,11 @@ fn answer_summary(
         // A question applies unless an answer says it does not.
         is_applicable: Some(answer.is_none_or(|answer| answer.is_applicable)),
         // "The status of whether or not this question has been answered"
-        // (`ReviewTemplateAnswerSummary$AnswerStatus`): the stored answer IS that
-        // status, so a summary and the template's roll-up cannot disagree.
+        // (`ReviewTemplateAnswerSummary$AnswerStatus`): whether the stored answer answers
+        // it, so a summary and the template's roll-up cannot disagree
+        // (`crate::state::review_template_answer_status`).
         answer_status: Some(
-            if answer.is_some() {
-                crate::state::REVIEW_TEMPLATE_ANSWER_STATUS_ANSWERED
-            } else {
-                crate::state::REVIEW_TEMPLATE_ANSWER_STATUS_UNANSWERED
-            }
-            .to_string(),
+            crate::state::review_template_answer_status(question, answer).to_string(),
         ),
         // `Reason` exists only once an answer gives one.
         reason: answer.and_then(|answer| answer.reason.clone()),

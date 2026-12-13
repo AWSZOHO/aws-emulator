@@ -1502,14 +1502,42 @@ impl AnswerRecord {
             .collect()
     }
 
+    /// Whether this answer says anything at all about one of `question`'s choices: a choice
+    /// it records as in place, or one it records as not applying to this review. A choice
+    /// left [`CHOICE_STATUS_UNSELECTED`] is what every choice of a question starts out as,
+    /// so it is not something an answer says — which is why a selection a later update took
+    /// away leaves the answer saying nothing again.
+    pub fn answers_a_choice(&self, question: &ReviewQuestion) -> bool {
+        self.answered_choice_answers(question).next().is_some()
+    }
+
+    /// Whether this answer ANSWERS `question`.
+    ///
+    /// A question is answered exactly while the answer says something about it: that one of
+    /// the question's choices is in place or does not apply ([`Self::answers_a_choice`]), or
+    /// that the question itself does not apply to this review. Everything else an answer may
+    /// carry — its notes, its reason — describes a question that is still waiting to be
+    /// answered, and an answer whose selection was cleared says nothing about the question
+    /// again, so it goes back to being unanswered.
+    ///
+    /// The one place that rule lives, so the `Risk` an answer of a WORKLOAD's lens review
+    /// reports ([`Self::risk`], [`RISK_UNANSWERED`]), the `AnswerStatus` a REVIEW TEMPLATE's
+    /// answer reports ([`review_template_answer_status`]) and the roll-ups counted from
+    /// either ([`WorkloadRecord::risk_counts`], [`ReviewTemplateRecord::question_counts`])
+    /// cannot disagree about which questions are answered.
+    pub fn answers(&self, question: &ReviewQuestion) -> bool {
+        !self.is_applicable || self.answers_a_choice(question)
+    }
+
     /// The `Risk` this answer carries for the question it answers, as the LENS the
     /// question belongs to rates it ([`ReviewQuestion::risk_rating`]).
     ///
     /// Two ratings are common to both: a question the reviewed resource says does not apply
     /// is [`RISK_NOT_APPLICABLE`], and a question whose answer says nothing about any of its
     /// choices — because it selected none, or because a later update cleared the selection
-    /// it had — is [`RISK_UNANSWERED`], the same rating a question with no stored answer at
-    /// all carries. Beyond those:
+    /// it had ([`Self::answers_a_choice`]) — is [`RISK_UNANSWERED`], the same rating a
+    /// question with no stored answer at all carries. Together those two are exactly the
+    /// question this answer does not ANSWER ([`Self::answers`]). Beyond those:
     ///
     /// * [`RiskRating::LensRiskRules`] — the lens's own risk rules decide it. A rule clears
     ///   or reduces a question's risk only when the best practices it names are in place,
@@ -1535,37 +1563,27 @@ impl AnswerRecord {
         if !self.is_applicable {
             return RISK_NOT_APPLICABLE;
         }
+        if !self.answers_a_choice(question) {
+            return RISK_UNANSWERED;
+        }
         let mut in_place = 0usize;
         let mut best_practices = 0usize;
         let mut any_left_out = false;
         let mut none_of_these = false;
-        // Whether the answer says anything at all about one of the question's choices: a
-        // choice it records as in place, or one it records as not applying to this review.
-        // A choice left UNSELECTED is what every choice of a question starts out as, so it
-        // is not something an answer says.
-        let mut answers_a_choice = false;
         for choice in self.reported_choice_answers(question) {
             let terminal = question.is_none_of_these(choice.choice_id);
             if !terminal {
                 best_practices = best_practices.saturating_add(1);
             }
             if choice.status == CHOICE_STATUS_SELECTED {
-                answers_a_choice = true;
                 if terminal {
                     none_of_these = true;
                 } else {
                     in_place = in_place.saturating_add(1);
                 }
-            } else if choice.status == CHOICE_STATUS_UNSELECTED {
-                if !terminal {
-                    any_left_out = true;
-                }
-            } else {
-                answers_a_choice = true;
+            } else if choice.status == CHOICE_STATUS_UNSELECTED && !terminal {
+                any_left_out = true;
             }
-        }
-        if !answers_a_choice {
-            return RISK_UNANSWERED;
         }
         match &question.risk_rating {
             RiskRating::LensRiskRules => {
@@ -2789,7 +2807,14 @@ impl ReviewTemplateRecord {
     ) -> BTreeMap<String, i32> {
         let mut counts = empty_question_counts();
         for question in questions {
-            let bucket = if self.answer(lens, &question.question_id).is_some() {
+            // A question counts as answered exactly while the answer stored for it ANSWERS
+            // it ([`AnswerRecord::answers`]) — the one place that rule lives — so a question
+            // whose selection a later update cleared counts as unanswered again, and the
+            // roll-up and the `AnswerStatus` each answer reports cannot disagree.
+            let bucket = if self
+                .answer(lens, &question.question_id)
+                .is_some_and(|answer| answer.answers(question))
+            {
                 QUESTION_ANSWERED
             } else {
                 QUESTION_UNANSWERED
@@ -3074,6 +3099,26 @@ pub fn apply_carried_review_content(
     answers
 }
 
+/// The `ReviewTemplateAnswerStatus` of one question of a review template's lens review:
+/// `ANSWERED` exactly while the answer stored for it ANSWERS it ([`AnswerRecord::answers`]),
+/// and `UNANSWERED` otherwise — a question nothing has answered, and one whose answer says
+/// nothing about it any more because a later update cleared its selection.
+///
+/// The one place that status is derived, so the full answer
+/// ([`review_template_answer`]), the summary a listing reports and the template's own
+/// question roll-up ([`ReviewTemplateRecord::question_counts`]) cannot disagree about which
+/// questions are answered.
+pub fn review_template_answer_status(
+    question: &ReviewQuestion,
+    answer: Option<&AnswerRecord>,
+) -> &'static str {
+    if answer.is_some_and(|answer| answer.answers(question)) {
+        REVIEW_TEMPLATE_ANSWER_STATUS_ANSWERED
+    } else {
+        REVIEW_TEMPLATE_ANSWER_STATUS_UNANSWERED
+    }
+}
+
 /// The `ReviewTemplateAnswer` shape `UpdateReviewTemplateAnswer` and
 /// `GetReviewTemplateAnswer` report for ONE question of ONE lens review of a review
 /// template: "an answer of the question".
@@ -3126,16 +3171,10 @@ pub fn review_template_answer(
         choice_answers: Some(choice_answers_of(question, answer)),
         // A question applies unless an answer says it does not.
         is_applicable: Some(answer.is_none_or(|answer| answer.is_applicable)),
-        // "The status of whether or not this question has been answered": the stored
-        // answer IS that status, so an answer and the template's roll-up cannot disagree.
-        answer_status: Some(
-            if answer.is_some() {
-                REVIEW_TEMPLATE_ANSWER_STATUS_ANSWERED
-            } else {
-                REVIEW_TEMPLATE_ANSWER_STATUS_UNANSWERED
-            }
-            .to_string(),
-        ),
+        // "The status of whether or not this question has been answered": whether the
+        // stored answer answers it, so an answer and the template's roll-up cannot
+        // disagree (`review_template_answer_status`).
+        answer_status: Some(review_template_answer_status(question, answer).to_string()),
         notes: answer.and_then(|answer| answer.notes.clone()),
         reason: answer.and_then(|answer| answer.reason.clone()),
     }
@@ -3642,6 +3681,27 @@ pub fn distinct_lenses(lenses: &[String]) -> Vec<String> {
     distinct
 }
 
+/// `lenses` with the AWS Well-Architected Framework lens ([`FRAMEWORK_LENS_ALIAS`]) at the
+/// head of the list unless some spelling of it is already there.
+///
+/// The framework lens is part of every review template: it "cannot be unapplied"
+/// (`UpdateReviewTemplateInput$LensesToDisassociate` doc, which is also why a stored
+/// template can never lose it), so it is joined to the lens set the request applies rather
+/// than left to the request to name — and a template whose create named only other lenses
+/// still carries the framework lens review a client answers and upgrades. Idempotent in the
+/// SPELLING of it, because a lens is one lens however it is named ([`lens_alias`]): a list
+/// that already names the framework lens — by its alias or by an ARN — keeps that name and
+/// its position rather than gaining a second entry for one lens.
+pub fn with_framework_lens(mut lenses: Vec<String>) -> Vec<String> {
+    if !lenses
+        .iter()
+        .any(|lens| lens_alias(lens) == FRAMEWORK_LENS_ALIAS)
+    {
+        lenses.insert(0, FRAMEWORK_LENS_ALIAS.to_string());
+    }
+    lenses
+}
+
 /// The lens a `LensAlias` names, as its bare alias.
 ///
 /// "For Amazon Web Services official lenses, this is either the lens alias, such as
@@ -3682,13 +3742,26 @@ pub fn lens_identities(lenses: &[String]) -> Vec<&str> {
 /// ([`is_aws_official_lens`]) — the same classification every operation that refuses a
 /// bare name as official applies before it reaches this store.
 fn alias_names_lens(alias: &str, record: &LensRecord) -> bool {
-    if !alias.starts_with("arn:") {
+    if !is_lens_arn(alias) {
         return false;
     }
     alias == record.lens_arn
         || alias
             .strip_prefix(record.lens_arn.as_str())
             .is_some_and(|version| version.starts_with('/'))
+}
+
+/// Whether a `LensAlias` is a lens ARN rather than a bare alias.
+///
+/// "For Amazon Web Services official lenses, this is either the lens alias, such as
+/// `serverless`, or the lens ARN, such as
+/// `arn:aws:wellarchitected:us-east-1::lens/serverless`. … For custom lenses, this is the
+/// lens ARN" (`LensAlias` doc): those are the two spellings a lens is named by, and the
+/// prefix is the only thing that tells them apart. The one place that distinction is drawn,
+/// so the lookups that resolve a name and the operations that accept only the ARN form
+/// cannot disagree about which spelling a request used.
+pub fn is_lens_arn(alias: &str) -> bool {
+    alias.starts_with("arn:")
 }
 
 /// Whether a `LensAlias` names an AWS-official lens rather than a custom one.

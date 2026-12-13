@@ -252,13 +252,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(alias) => {
                 // "Note that some operations … are not permitted on Amazon Web Services
                 // official lenses" (`LensAlias` doc): an official lens is AWS's own
-                // content, so a caller cannot import over it.
+                // content, so a caller cannot import over it. Worded by the one place this
+                // service refuses a lens an operation may not act on, shared with
+                // `ExportLens` and `CreateLensShare`. Only that half of the rule applies
+                // here: this operation's `LensAlias` is optional and a name that is not an
+                // ARN asks for a NEW lens rather than being a spelling it rejects.
                 if crate::state::is_aws_official_lens(alias) {
-                    return Err(field_validation(
-                        "LensAlias",
-                        "Member must be the ARN of a custom lens; an Amazon Web Services \
-                         official lens cannot be imported over",
-                    ));
+                    return Err(ImportLensErrorModeled::ValidationException(
+                        crate::service::lens_content_validation::official_lens_operation_unsupported(
+                            alias,
+                        ),
+                    )
+                    .into());
                 }
                 let record = store.lens_by_alias_mut(alias).ok_or_else(|| {
                     ImportLensErrorModeled::ResourceNotFoundException(
@@ -361,9 +366,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// Whether a `LensAlias` is an ARN. "To update an existing custom lens, specify its ARN
 /// as the LensAlias. If no ARN is specified, a new custom lens is created"
-/// (`ImportLens` doc), so this is what tells an update from a create.
+/// (`ImportLens` doc), so this is what tells an update from a create — read through the
+/// one place this crate tells a lens ARN from a bare alias.
 fn is_arn(alias: &str) -> bool {
-    alias.starts_with("arn:")
+    crate::state::is_lens_arn(alias)
 }
 
 /// The service's own modelled `ValidationException` (HTTP 400) naming the member that

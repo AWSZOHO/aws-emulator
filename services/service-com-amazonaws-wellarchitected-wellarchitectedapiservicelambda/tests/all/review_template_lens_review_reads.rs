@@ -22,7 +22,9 @@
 
 use serde_json::{json, Value};
 
-use super::workload_harness::{answered, official_lens_arn, review_template, Client};
+use super::workload_harness::{
+    answered, framework_choice_ids, official_lens_arn, review_template, Client,
+};
 
 /// The alias of the one lens this emulator ships a question set for.
 const FRAMEWORK_LENS: &str = "wellarchitected";
@@ -180,11 +182,19 @@ async fn repeated_reads_report_the_same_review_and_change_nothing() {
             );
         }
         for question_id in answers {
+            // A question is answered while its answer records one of the question's OWN
+            // best practices as in place; a question the lens under review does not ask
+            // defines no choice, so the row that records one of those answers a question
+            // this review never counts.
+            let in_place = framework_choice_ids(question_id)
+                .first()
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: {question_id} must offer a choice"));
             client.record_template_answer(
                 &template_arn,
                 read_by,
                 question_id,
-                answered(&[("choice", "SELECTED")], true, None),
+                answered(&[(&in_place, "SELECTED")], true, None),
             );
         }
 

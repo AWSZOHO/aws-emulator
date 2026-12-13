@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::workload_harness::{created_arn, minimal_template, Answer, Client};
+use super::workload_harness::{created_arn, minimal_template, template_lens_set, Answer, Client};
 
 /// Every member `ReviewTemplateSummary` declares, from
 /// `smithy_query(query="shape", shape="ReviewTemplateSummary")`. A summary carries these
@@ -210,14 +210,31 @@ async fn every_stored_template_is_reported_as_its_modelled_summary() {
             );
         }
 
-        // The members the REQUEST set come back as sent.
-        for name in ["TemplateName", "Description", "Lenses"] {
+        // The members the REQUEST set come back as sent, `Lenses` with the framework lens
+        // every template carries at its head where the request did not name it
+        // (`template_lens_set`).
+        for name in ["TemplateName", "Description"] {
             assert_eq!(
                 summary.get(name),
                 request.get(name),
                 "case {case:?}: {name} must be reported as stored, got {summary:?}"
             );
         }
+        let sent: Vec<String> = request
+            .get("Lenses")
+            .and_then(Value::as_array)
+            .map(|lenses| {
+                lenses
+                    .iter()
+                    .map(|lens| lens.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            summary.get("Lenses").cloned().unwrap_or(Value::Null),
+            json!(template_lens_set(&sent)),
+            "case {case:?}: Lenses must be reported as stored, got {summary:?}"
+        );
 
         // The members the SERVICE computes.
         assert_eq!(

@@ -436,23 +436,43 @@ async fn unapplying_a_lens_drops_the_answers_recorded_under_it() {
     let template_arn =
         template_applying(&client, "answers-follow-the-lens", &[FRAMEWORK_LENS, SECOND_LENS]).await;
 
-    // A `QuestionId` the applied lens really asks, read from the lens's own question set
-    // rather than spelled out here, so this suite does not pin another lens's numbering.
+    // A `QuestionId` the applied lens really asks, and one of the choices it really offers,
+    // read from the lens's own question set rather than spelled out here, so this suite does
+    // not pin another lens's numbering.
     let listed = client
         .list_review_template_answers(&template_arn, SECOND_LENS, "")
         .await;
-    let question_id = listed
+    let summary = listed
         .body
         .get("AnswerSummaries")
         .and_then(Value::as_array)
         .and_then(|summaries| summaries.first())
-        .and_then(|summary| summary.get("QuestionId"))
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!("the applied lens must ask at least one question, got {listed:?}")
+        });
+    let question_id = summary
+        .get("QuestionId")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("the applied lens must ask at least one question, got {listed:?}"))
+        .unwrap_or_default()
         .to_string();
-    // Answered means a record exists for the question; which best practices it selects is
-    // what `super::review_template_answer_updates` is about, so this one selects none.
-    client.record_template_answer(&template_arn, SECOND_LENS, &question_id, answered(&[], true, None));
+    let choice_id = summary
+        .get("Choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("ChoiceId"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("the question must offer at least one choice, got {summary:?}"))
+        .to_string();
+    // A question is answered while its answer records one of the question's own choices as
+    // in place; which best practices it selects is what
+    // `super::review_template_answer_updates` is about, so this one selects the first.
+    client.record_template_answer(
+        &template_arn,
+        SECOND_LENS,
+        &question_id,
+        answered(&[(&choice_id, state::CHOICE_STATUS_SELECTED)], true, None),
+    );
 
     let answer_status = |answer: &Answer| -> String {
         answer
@@ -639,14 +659,23 @@ async fn a_lens_that_cannot_be_resolved_refuses_the_whole_revision() {
 async fn the_lens_ceiling_bounds_a_revised_template() {
     const MAX_LENSES: usize = state::MAX_LENSES_PER_REVIEW_TEMPLATE;
     // The rows need MAX_LENSES + 1 lenses that all resolve, so the ceiling is what the
-    // over-the-ceiling row meets rather than lens resolution.
+    // over-the-ceiling row meets rather than lens resolution. The framework lens heads the
+    // catalog the rows draw from, because every template carries it and the ceiling counts
+    // it: a row that starts with `start` of them applies exactly `start` lenses.
     assert!(
         state::AWS_OFFICIAL_LENS_ALIASES.len() > MAX_LENSES,
         "the AWS-official lens catalog must carry more than {MAX_LENSES} aliases to test the \
          ceiling, got {}",
         state::AWS_OFFICIAL_LENS_ALIASES.len()
     );
-    let catalog: Vec<&str> = state::AWS_OFFICIAL_LENS_ALIASES.to_vec();
+    let catalog: Vec<&str> = std::iter::once(FRAMEWORK_LENS)
+        .chain(
+            state::AWS_OFFICIAL_LENS_ALIASES
+                .iter()
+                .copied()
+                .filter(|alias| *alias != FRAMEWORK_LENS),
+        )
+        .collect();
 
     // (case, how many lenses the template starts with, the revision, expected status)
     let cases: Vec<(&str, usize, Value, u16)> = vec![

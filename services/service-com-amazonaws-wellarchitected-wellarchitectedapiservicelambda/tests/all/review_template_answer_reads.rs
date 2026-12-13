@@ -154,7 +154,11 @@ fn recorded_answer(state: Recorded, offered: &[String]) -> (Option<AnswerRecord>
     };
 
     let expected = Expected {
-        answer_status: if state == Recorded::Nothing {
+        // A question is answered while its answer says something about it: a choice it
+        // records as in place or as not applying, or the question itself recorded as not
+        // applying. An answer that records every choice UNSELECTED says nothing about the
+        // question, so it reads as unanswered exactly as a question with no answer does.
+        answer_status: if matches!(state, Recorded::Nothing | Recorded::NoChoice) {
             UNANSWERED
         } else {
             ANSWERED

@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    assert_field_validation, review_template as template, Answer, Client,
+    assert_field_validation, framework_choice_ids, review_template as template, Answer, Client,
 };
 
 /// The alias of the AWS Well-Architected Framework lens.
@@ -231,14 +231,22 @@ fn entry_of<'a>(answer: &'a mut Value, choice_id: &str) -> &'a mut Value {
 }
 
 /// Assert the answer records exactly `selected` as the choices in place: one per-choice
-/// entry per selected choice — the choices the answer ANSWERS — and the question answered
-/// and applying. A choice the selection leaves out is reported through the question's own
-/// `Choices` catalog rather than as an answer.
+/// entry per selected choice — the choices the answer ANSWERS — and the question applying,
+/// and answered exactly while it records at least one choice as in place. A choice the
+/// selection leaves out is reported through the question's own `Choices` catalog rather than
+/// as an answer.
 fn assert_records_selection(case: &str, answer: &Value, offered: &[String], selected: &[String]) {
+    let expected_status = if selected.is_empty() {
+        UNANSWERED
+    } else {
+        ANSWERED
+    };
     assert_eq!(
         member(answer, "AnswerStatus"),
-        Some(ANSWERED),
-        "case {case:?}: an answered question reports {ANSWERED}, got {answer:?}"
+        Some(expected_status),
+        "case {case:?}: an answer recording {} choices in place reports {expected_status}, got \
+         {answer:?}",
+        selected.len()
     );
     assert_eq!(
         string_list(answer, "SelectedChoices"),
@@ -410,10 +418,15 @@ async fn selected_choices_replace_the_choices_in_place() {
 
             // And the summary the listing reports cannot disagree with it.
             let summary = summary_of(&client, &template_arn, question).await;
+            let expected_status = if selected.is_empty() {
+                UNANSWERED
+            } else {
+                ANSWERED
+            };
             assert_eq!(
                 member(&summary, "AnswerStatus"),
-                Some(ANSWERED),
-                "case {case:?}: the summary of an answered question reports {ANSWERED}, \
+                Some(expected_status),
+                "case {case:?}: the summary of the question reports {expected_status}, \
                  got {summary:?}"
             );
             assert_eq!(
@@ -426,14 +439,14 @@ async fn selected_choices_replace_the_choices_in_place() {
     }
 }
 
-/// A request that supplies one member answers the question even when that member carries
-/// no value — `SelectedChoices` naming no choice records the state a newly answered
-/// question has: every choice the question offers `UNSELECTED`, nothing selected, the
-/// question applying and no reason or notes. A request that supplies NO member asks for no
-/// change and answers nothing, so the question is still `UNANSWERED` afterwards. The rows
-/// are questions of two pillars whose choice catalogs differ in size.
+/// A request that supplies NO member asks for no change and answers nothing, and a request
+/// whose `SelectedChoices` names no choice records a selection that is empty — the state a
+/// question has before anything answers it: every choice the question offers `UNSELECTED`,
+/// nothing selected, the question applying, no reason or notes, and still `UNANSWERED`,
+/// because a question is answered only while its answer records something about its
+/// choices. The rows are questions of two pillars whose choice catalogs differ in size.
 #[tokio::test]
-async fn an_empty_member_answers_the_question_and_no_member_answers_nothing() {
+async fn an_empty_selection_answers_no_question_and_no_member_writes_nothing() {
     let client = Client::new();
     let template_arn = template(&client, "empty-update-template", &[FRAMEWORK_LENS]).await;
 
@@ -491,17 +504,17 @@ async fn an_empty_member_answers_the_question_and_no_member_answers_nothing() {
         assert_eq!(
             written.get("IsApplicable").and_then(Value::as_bool),
             Some(true),
-            "case {question_id:?}: a newly answered question applies, got {written:?}"
+            "case {question_id:?}: the question still applies, got {written:?}"
         );
         assert_eq!(
             member(&written, "Reason"),
             None,
-            "case {question_id:?}: a newly answered question carries no reason, got {written:?}"
+            "case {question_id:?}: no reason was recorded, got {written:?}"
         );
         assert_eq!(
             member(&written, "Notes"),
             None,
-            "case {question_id:?}: a newly answered question carries no notes, got {written:?}"
+            "case {question_id:?}: no notes were recorded, got {written:?}"
         );
 
         let read = answer_of(
@@ -520,8 +533,8 @@ async fn an_empty_member_answers_the_question_and_no_member_answers_nothing() {
         let summary = summary_of(&client, &template_arn, question).await;
         assert_eq!(
             member(&summary, "AnswerStatus"),
-            Some(ANSWERED),
-            "case {question_id:?}: the question is answered in the listing too, got {summary:?}"
+            Some(UNANSWERED),
+            "case {question_id:?}: the question is unanswered in the listing too, got {summary:?}"
         );
     }
 }
@@ -806,8 +819,9 @@ async fn each_answer_member_is_written_independently() {
     }
 }
 
-/// Recording an answer is what makes a question `ANSWERED`, so the roll-ups the template
-/// and its lens review report move with the answers and with nothing else. The rows are
+/// Answering a question — recording that one of its best practices is in place — is what
+/// makes it `ANSWERED`, so the roll-ups the template and its lens review report move with
+/// the answers and with nothing else. The rows are
 /// questions of three different pillars, answered through the lens ARN and read back
 /// through the lens alias — the same lens review either way — and then one of them
 /// answered again, which answers no new question.
@@ -837,6 +851,13 @@ async fn the_question_rollups_follow_the_recorded_answers() {
     ];
 
     for (case, question_id, pillar_id, answered_questions) in rows {
+        // The first best practice the question asks about, read off the lens's own content
+        // (`framework_choice_ids`): a question is answered while its answer records one of
+        // its choices as in place, so that is what each row records.
+        let in_place = framework_choice_ids(question_id)
+            .first()
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the question must offer a choice"));
         // Answered by the lens's AWS-official ARN …
         let written = answer_of(
             &client
@@ -844,7 +865,10 @@ async fn the_question_rollups_follow_the_recorded_answers() {
                     &template_arn,
                     FRAMEWORK_LENS_ARN,
                     question_id,
-                    json!({ "Notes": format!("answered for {case}") }),
+                    json!({
+                        "SelectedChoices": [in_place],
+                        "Notes": format!("answered for {case}"),
+                    }),
                 )
                 .await,
             &template_arn,

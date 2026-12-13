@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 
 use super::workload_harness::{
     created_arn, created_id, encode_path_segment, member, minimal_create, minimal_template,
-    official_lens_arn, Answer, Client, SIGNED_REGION,
+    official_lens_arn, template_lens_set, Answer, Client, SIGNED_REGION,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -49,8 +49,12 @@ const FRAMEWORK_LENS: &str = "wellarchitected";
 /// SOURCE: the Lens Catalog of the AWS Well-Architected Tool user guide
 /// (<https://docs.aws.amazon.com/wellarchitected/latest/userguide/lenses.html>), the same
 /// catalog `state::AWS_OFFICIAL_LENS_ALIASES` carries — written out here so the tests pin
-/// it rather than read it back out of the code under test.
-const OFFICIAL_LENSES: [&str; 14] = [
+/// it rather than read it back out of the code under test. The framework lens heads the
+/// list because every review template carries it and the per-resource lens quota counts it,
+/// so a row that takes the first `n` of these applies exactly `n` lenses to a template as
+/// well as to a workload.
+const OFFICIAL_LENSES: [&str; 15] = [
+    FRAMEWORK_LENS,
     "connectedmobility",
     "dataanalytics",
     "devops",
@@ -312,33 +316,37 @@ async fn workload_attaching(client: &Client, slug: &str, lenses: &[String]) -> S
 
 /// Rule 1 and 2, for a REVIEW TEMPLATE: the created template reports each named lens once,
 /// in the order first named and as that naming spelled it, through `GetReviewTemplate` and
-/// `ListReviewTemplates` alike — and holds exactly one lens review per reported lens.
+/// `ListReviewTemplates` alike — beside the framework lens every template carries — and
+/// holds exactly one lens review per reported lens.
 #[tokio::test]
 async fn a_created_review_template_applies_each_named_lens_once() {
     let client = Client::new();
     for row in lens_list_cases() {
         let case = row.case;
         let template_arn = template_applying(&client, row.slug, &row.sent).await;
+        // The AWS Well-Architected Framework lens joins every review template, so the lens
+        // set a template reports is the list the request applied with that lens at its head
+        // unless the request already named it (`template_lens_set`).
+        let applied = template_lens_set(&row.applied);
 
         let template = stored_template(&client, &template_arn, case).await;
         assert_eq!(
             lenses_of(&template),
-            row.applied,
+            applied,
             "case {case:?}: sent {:?}, expected ReviewTemplate$Lenses {:?}, got {:?}",
             row.sent,
-            row.applied,
+            applied,
             lenses_of(&template)
         );
         let summarized = summarized_lenses(&client, &template_arn, case).await;
         assert_eq!(
-            summarized, row.applied,
-            "case {case:?}: expected ReviewTemplateSummary$Lenses {:?}, got {summarized:?}",
-            row.applied
+            summarized, applied,
+            "case {case:?}: expected ReviewTemplateSummary$Lenses {applied:?}, got {summarized:?}"
         );
 
         // Rule 2: every lens the list reports has a review under the name it reports, so
         // the list and the reviews agree about which lenses the template applies.
-        for lens in &row.applied {
+        for lens in &applied {
             let answer = client
                 .get_review_template_lens_review(&template_arn, lens)
                 .await;
