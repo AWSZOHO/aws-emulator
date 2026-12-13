@@ -1149,6 +1149,29 @@ pub fn propagate_tags_service_message() -> String {
     invalid_member_value_message(PROPAGATE_TAGS_MEMBER)
 }
 
+/// `InvalidParameterException$message` for a `propagateTags` naming a tag source its own
+/// enum does not publish, and `None` for a value set belonging to any other member.
+///
+/// A service or a placement names the tag source it copies from through this ONE member, and
+/// Amazon ECS answers every value that member cannot carry with the sentence that names the
+/// member and nothing else ([`invalid_member_value_message`]) — the same sentence a value its
+/// set DOES publish and the operation does not take earns
+/// ([`propagate_tags_service_message`]), so one member's two refusals cannot come to read
+/// differently. RECORDED wording. Neither the offending value nor the set is stated: a caller
+/// that sent the value has it already, and the member is what tells it which value to change.
+///
+/// Keyed on the member TOGETHER with the set its enum publishes
+/// ([`crate::ops::types::PROPAGATE_TAGS_VALUES`], the model's own `PropagateTags`), because
+/// other surfaces of this API carry a `propagateTags` of their own whose enums publish other
+/// sets — a gateway's ([`crate::state::gateway_enum_value_message`]), a daemon's and a
+/// managed-instances provider's — and each of those states the sentence that surface words it
+/// in.
+pub fn propagate_tags_value_message(member_path: &str, accepted: &[String]) -> Option<String> {
+    (member_named(member_path) == PROPAGATE_TAGS_MEMBER
+        && publishes_exactly(crate::ops::types::PROPAGATE_TAGS_VALUES, accepted))
+    .then(propagate_tags_service_message)
+}
+
 /// `InvalidParameterException$message` for a member whose value an operation will not take,
 /// where the whole sentence is the fixed words and the MEMBER as the API publishes its name:
 /// `Invalid parameter: <Member>`.

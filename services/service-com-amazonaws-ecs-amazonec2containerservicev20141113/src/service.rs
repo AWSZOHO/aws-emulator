@@ -233,7 +233,9 @@ const CAPACITY_PROVIDER_STRATEGY_SUFFIX: &str = "capacityproviderstrategy";
 /// condition differently — the member as the model spells it with the value quoted
 /// ([`crate::state::gateway_enum_value_message`]) — so a member of that surface takes their
 /// sentence, and the daemon task-definition listing's own filters state the options each
-/// takes ([`crate::state::daemon_filter_value_message`]). A `gatewayConnectors` list
+/// takes ([`crate::state::daemon_filter_value_message`]). The `propagateTags` of a service or
+/// a placement states the MEMBER alone ([`crate::state::propagate_tags_value_message`]), as
+/// every refusal of a value that member cannot carry does. A `gatewayConnectors` list
 /// longer than the one connector a service may hold states that rule in Amazon ECS's words
 /// too ([`crate::state::single_gateway_connector_message`]). Every other one keeps the
 /// framework's clause, which states the value, the position and the requirement it
@@ -270,6 +272,12 @@ fn refusal_message(violations: &[Violation]) -> String {
         // And the daemon task-definition listing's own FILTERS state the options each takes
         // ([`crate::state::daemon_filter_value_message`]).
         if let Some(message) = crate::state::daemon_filter_value_message(path, accepted) {
+            return message;
+        }
+        // The tag source a service or a placement asks for is refused by the sentence that
+        // names that member and nothing else, whichever value it was given
+        // ([`crate::state::propagate_tags_value_message`]).
+        if let Some(message) = crate::state::propagate_tags_value_message(path, accepted) {
             return message;
         }
         return crate::state::enum_value_message(path, accepted);

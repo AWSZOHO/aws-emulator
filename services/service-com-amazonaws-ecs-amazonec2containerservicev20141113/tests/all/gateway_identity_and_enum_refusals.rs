@@ -359,7 +359,10 @@ fn rows() -> Vec<EnumRow> {
                 "desiredCount": 0,
                 "propagateTags": "GATEWAY",
             }),
-            message: "propagate tags should be one of [NONE,SERVICE,TASK_DEFINITION]",
+            // That member states the member alone, whichever value it cannot carry
+            // (`crate::propagate_tags_value_refusal`), so this surface's sentence is not
+            // what a `propagateTags` of another enum earns.
+            message: "Invalid value for propagateTags",
         },
         EnumRow {
             case: "a service's schedulingStrategy",

@@ -25,7 +25,6 @@
 //! * `AvailabilityZoneRebalancing` — ENABLED, DISABLED
 //! * `Compatibility` (the element of `CompatibilityList`) — EC2, FARGATE, EXTERNAL,
 //!   MANAGED_INSTANCES
-//! * `PropagateTags` — TASK_DEFINITION, SERVICE, NONE
 //! * `SchedulingStrategy` — REPLICA, DAEMON
 //! * `DeploymentControllerType` — ECS, CODE_DEPLOY, EXTERNAL
 //! * `NetworkMode` — bridge, host, awsvpc, none
@@ -41,7 +40,9 @@
 //!
 //! `LaunchType` is NOT one of them: the launch types the sentence lists are the ones the
 //! OPERATION publishes rather than the member's modelled set, so that one is pinned by
-//! `crate::operation_worded_refusals`.
+//! `crate::operation_worded_refusals`. Neither is `PropagateTags`: every value that member
+//! cannot carry earns the sentence that names the member alone, which
+//! `crate::propagate_tags_value_refusal` pins across the operations carrying it.
 //!
 //! The closing section drives the rest of the recorded check: the refused create leaves no
 //! service behind, and the same request with the value spelled as the set spells it is
@@ -194,18 +195,6 @@ async fn a_value_outside_an_enumerated_members_set_is_refused_naming_the_member_
                 "networkConfiguration": awsvpc_with(Some(" ENABLED ")),
             }),
             ASSIGN_PUBLIC_IP,
-        ),
-        (
-            "a lower-case propagateTags on a create",
-            "CreateService",
-            json!({
-                "cluster": CLUSTER,
-                "serviceName": "lower-case-propagate",
-                "taskDefinition": FAMILY,
-                "desiredCount": 0,
-                "propagateTags": "service",
-            }),
-            "propagate tags should be one of [NONE,SERVICE,TASK_DEFINITION]",
         ),
         (
             "a lower-case schedulingStrategy on a create",

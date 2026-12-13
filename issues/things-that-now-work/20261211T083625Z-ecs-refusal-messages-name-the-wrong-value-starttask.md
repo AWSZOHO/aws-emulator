@@ -19,6 +19,27 @@ Issue-Commit: 3e867866af13ca549dba1d9044d715d163d0423b
 ## Operation
 CreateService
 
+## Resolution
+Cause 2 (the `StartTask` / `propagateTags` wording) is FIXED: every value that member cannot
+carry — one outside the set `PropagateTags` publishes, and the in-set `SERVICE` a standalone
+placement does not take — is now answered with AWS's own sentence for it, `Invalid value for
+propagateTags`, on each of the four operations whose input carries that member (CreateService,
+UpdateService, RunTask, StartTask). Its replay key passes.
+
+Cause 1 (the `CreateService` subnet-lookup refusal) is DECLINED as not a defect: the rule it
+asks for is what the code already does. `state/vpc_resolution.rs::unresolved_subnet_refusal`
+walks the requested subnet ids in request order against the Amazon EC2 store and interpolates
+the FIRST id that resolves to no subnet of the signed Region, never `subnets[0]`, and
+`tests/all/placement_resolution.rs` pins that over a table whose rows put the unresolvable id
+first, in the middle and at the sixteenth position, including the recorded step's own shape
+(eight held subnets, then ones the account holds none of -> the ninth id is quoted). The
+recorded step still diverges because the fixture establishes no subnet at all in the Region
+its request is signed for: every one of the sixteen ids it names resolves to nothing, so the
+rule necessarily quotes the first, while the recording quotes the ninth because that run's
+account already held the eight before it. Selecting the ninth would mean indexing that one
+recording's list rather than applying a rule, so the replay key
+`ecs|CreateService|4xx->4xx|$.message` is left failing deliberately.
+
 ## Description
 Two net-new ECS causes found by the wire replay of this checkout. They are bundled because both are the ecs crate's client-refusal message composition (right status, right exception type, wrong message content), but they are TWO independent root causes in two different handlers and BOTH must be closed before this issue is submitted.
 
