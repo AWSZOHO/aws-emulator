@@ -192,12 +192,13 @@ pub fn filesystem_programs(
     let (device_name, size_gib) = machine.root_device.clone()?;
     // WHICH device the kernel of this guest carries that filesystem on is the guest's own name
     // for it ([`super::guest_block_devices`]), so `df` and the guest's own `lsblk` name one
-    // device; the attachment's own device name is what a machine whose devices this emulator
-    // does not name reports.
+    // device: the PARTITION the filesystem is on, which is what a real `df /` reports, and the
+    // attachment's own device name for a machine whose devices this emulator does not name.
     let device = machine
         .block_devices
         .iter()
-        .find(|device| device.root)
+        .find(|device| device.root && device.is_partition())
+        .or_else(|| machine.block_devices.iter().find(|device| device.root))
         .map_or(device_name, super::guest_block_devices::GuestBlockDevice::path);
     Some(Box::new(FilesystemPrograms {
         device,

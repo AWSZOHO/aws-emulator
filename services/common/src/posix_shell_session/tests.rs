@@ -365,8 +365,8 @@ fn only_the_catalog_is_performed() {
     }
     assert_eq!(
         BUILT_IN_COMMANDS.len(),
-        14,
-        "case the catalog: expected the fourteen session-local utilities, got \
+        15,
+        "case the catalog: expected the fifteen session-local utilities, got \
          {BUILT_IN_COMMANDS:?}"
     );
 }
@@ -3526,6 +3526,136 @@ fn a_nested_programs_operands_are_its_positional_parameters() {
             "case {case:?}: expected the status {expected}, got {answered}"
         );
     }
+}
+
+/// RULE: `set [--] [argument…]` SETS the positional parameters to its operands — POSIX (`set`):
+/// "the positional parameters shall be set to the arguments" — so `$1` onwards, `$#`, `$@` and
+/// `$*` read the row the program just gave itself, the name it was invoked under (`$0`) is not
+/// one of them, and the form carrying `--` and nothing else "shall unset the positional
+/// parameters". `shift [n]` drops the first `n` of them ("the positional parameters shall be
+/// shifted", one where the invocation names none), and answers a non-zero status without
+/// shifting anything when `n` is more than `$#`.
+#[test]
+fn set_gives_a_program_its_positional_parameters_and_shift_drops_them() {
+    let statuses = Statuses::default();
+    // The rows differ along what the rule generalises over: how many parameters a row sets,
+    // whether the words are options or operands, which parameter is read back, and how far the
+    // row is shifted. (case, the program, the line it wrote last)
+    let written: [(&str, &str, &str); 10] = [
+        (
+            "the operands after the end of the options",
+            "set -- alpha beta; echo one=$1 two=$2",
+            "one=alpha two=beta",
+        ),
+        (
+            "a word that is no option at all starts the operands",
+            "set alpha beta gamma; echo three=$3",
+            "three=gamma",
+        ),
+        (
+            "the count is of the operands",
+            "set -- alpha beta gamma; echo count=$#",
+            "count=3",
+        ),
+        (
+            "one operand",
+            "set -- only; echo count=$# one=$1",
+            "count=1 one=only",
+        ),
+        (
+            "an operand carrying a blank is one parameter",
+            "set -- 'two words' second; echo one=[$1] two=[$2]",
+            "one=[two words] two=[second]",
+        ),
+        (
+            "the end of the options with nothing after it unsets them",
+            "set -- alpha beta; set --; echo count=$# one=[$1]",
+            "count=0 one=[]",
+        ),
+        (
+            "a row set twice is the row set last",
+            "set -- alpha beta; set -- gamma; echo count=$# one=$1",
+            "count=1 one=gamma",
+        ),
+        (
+            "all of them, joined",
+            "set -- alpha beta; echo all=$@ star=$*",
+            "all=alpha beta star=alpha beta",
+        ),
+        (
+            "one parameter shifted away",
+            "set -- alpha beta gamma; shift; echo count=$# one=$1",
+            "count=2 one=beta",
+        ),
+        (
+            "several shifted away at once",
+            "set -- alpha beta gamma; shift 2; echo count=$# one=$1",
+            "count=1 one=gamma",
+        ),
+    ];
+    for (case, program, expected) in written {
+        let mut held = working_tree_session();
+        held.run(program);
+        let wrote = held.output().last().cloned().unwrap_or_default();
+        assert_eq!(
+            wrote, expected,
+            "case {case:?}: expected {expected:?}, got {wrote:?}"
+        );
+    }
+
+    // ... and the statuses: a row is set successfully, an option word before the operands still
+    // turns its option on, and a shift past the parameters the program holds fails without
+    // shifting one. (case, the program, the status, the line it wrote last)
+    let answered_rows: [(&str, &str, i32, &str); 4] = [
+        (
+            "setting a row succeeds",
+            "set -- alpha; echo status=$?",
+            statuses.success,
+            "status=0",
+        ),
+        (
+            "an option word before the operands is still an option",
+            "set -e -- alpha; echo one=$1",
+            statuses.success,
+            "one=alpha",
+        ),
+        (
+            "a shift past the parameters held shifts nothing",
+            "set -- alpha; shift 2; echo count=$#",
+            statuses.success,
+            "count=1",
+        ),
+        (
+            "an operand that is no count at all shifts nothing",
+            "set -- alpha beta; shift two; echo count=$#",
+            statuses.success,
+            "count=2",
+        ),
+    ];
+    for (case, program, expected, wrote) in answered_rows {
+        let mut held = working_tree_session();
+        let answered = held.run(program);
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: expected the status {expected}, got {answered}"
+        );
+        let last = held.output().last().cloned().unwrap_or_default();
+        assert_eq!(
+            last, wrote,
+            "case {case:?}: expected {wrote:?}, got {last:?}"
+        );
+    }
+
+    // The status of the failing `shift` itself, read where the program reads it.
+    let mut held = working_tree_session();
+    held.run("set -- alpha; shift 2; echo shifted=$?");
+    let last = held.output().last().cloned().unwrap_or_default();
+    assert_eq!(
+        last,
+        format!("shifted={}", statuses.failure),
+        "case \"the status of a shift past the parameters held\": expected the failure a shift \
+         answers, got {last:?}"
+    );
 }
 
 /// RULE: a shell invoked with NO operand at all reads its commands from standard input —

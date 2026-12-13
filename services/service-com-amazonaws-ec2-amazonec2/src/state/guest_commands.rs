@@ -583,10 +583,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // start or stop ([`super::guest_services`]).
         let services =
             super::guest_services::GuestServices::starting_from(&instance.guest_runtime);
-        // The DEVICES this machine's guest can address, each holding the bytes its volume holds:
-        // what a command of this run reads and writes through a device goes onto the VOLUME behind
-        // it ([`super::guest_disk_io`]).
-        let disks = self.guest_disks(&machine.block_devices);
+        // The DEVICES this machine's guest can address, each holding the bytes it holds: what a
+        // command of this run reads and writes through a device goes onto the VOLUME behind it,
+        // or onto the machine itself for one of the instance type's own local devices
+        // ([`super::guest_disk_io`]).
+        let disks = self.guest_disks(instance_id, &machine.block_devices);
         // How many bytes this machine's storage may hold, which is its own bound and never more
         // than the store has room for ([`super::guest_disk_io::MAX_GUEST_DATA_BYTES`]).
         let storage_bytes = self.guest_storage_allowance(instance_id);
@@ -755,7 +756,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // `InstanceInitiatedShutdownBehavior` takes it ([`super::guest_power`]): the request is
         // on the init record this call just kept, so it is carried out here, once.
         self.apply_guest_power_request(&instance_id, ::std::time::SystemTime::now());
-        self.apply_guest_disk_writes(disks, ::std::time::SystemTime::now());
+        self.apply_guest_disk_writes(&instance_id, disks, ::std::time::SystemTime::now());
         // ... and the connections the run OPENED over the account's own network are accounted to
         // the interfaces its packets crossed, which is what a flow log of either of their
         // resources reports ([`super::flow_log_capture`]).

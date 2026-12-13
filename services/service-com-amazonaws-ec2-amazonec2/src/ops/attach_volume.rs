@@ -360,6 +360,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  already in use"
             )));
         }
+        // ... and so are the attachment points the instance type's own LOCAL devices occupy
+        // ([`crate::state::guest_instance_store`]): an instance store is hardware of the machine,
+        // so the device it is presented at is in use for as long as the instance runs and no
+        // volume can be exposed there.
+        if store
+            .instance_store_attachment_points(&input.instance_id, now)
+            .iter()
+            .any(|point| point == device)
+        {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "Invalid value '{device}' for unixDevice. Attachment point {device} is \
+                 already in use"
+            )));
+        }
         // "If you exceed the volume attachment limit for an instance type, the attachment
         // request fails with the AttachmentLimitExceeded error. For more information, see
         // Instance volume limits" — the limit is the instance type's own, and a type this

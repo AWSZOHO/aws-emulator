@@ -727,6 +727,7 @@ fn register_instances(engine: &Arc<engine::InMemoryEngine>) {
                     last_reboot_queued_at: None,
                     boots: Vec::new(),
                     guest_files: BTreeMap::new(),
+                    instance_store_data: BTreeMap::new(),
                     guest_runtime,
                     managed_ssh_keys: Vec::new(),
                     boot_due: None,

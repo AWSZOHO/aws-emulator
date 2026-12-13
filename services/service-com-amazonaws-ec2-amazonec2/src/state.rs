@@ -3007,6 +3007,18 @@ pub mod guest_clock;
 /// [`guest_memory`] is and for the same reason.
 pub mod guest_time_sync;
 
+/// What one instance's GUEST sees of the INSTANCE STORE its instance type comes with — the local
+/// devices of the host it is on, and where the bytes they hold live. A SUBMODULE for the same
+/// reason [`image_usage_reports`] is one, and re-exported the way [`guest_memory`] is and for the
+/// same reason.
+pub mod guest_instance_store;
+
+/// What one instance's GUEST reports about the MACHINE it runs on — its kernel, the name it
+/// answers to and the INSTRUCTION SET of its processor — and the programs it reports them with. A
+/// SUBMODULE for the same reason [`image_usage_reports`] is one, and re-exported the way
+/// [`guest_memory`] is and for the same reason.
+pub mod guest_uname;
+
 /// The AWS API ENDPOINT one instance's guest reaches, and what this service answers a request
 /// made to it from inside that guest. A SUBMODULE for the same reason [`image_usage_reports`]
 /// is one, and reached through its own module the way [`guest_memory`] is.

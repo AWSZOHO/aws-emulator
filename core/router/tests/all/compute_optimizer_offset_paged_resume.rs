@@ -418,6 +418,7 @@ fn register_licensed_instances(engine: &Arc<engine::InMemoryEngine>) {
                     last_reboot_queued_at: None,
                     boots: Vec::new(),
                     guest_files: std::collections::BTreeMap::new(),
+                    instance_store_data: std::collections::BTreeMap::new(),
                     guest_runtime: ec2::state::GuestRuntime::default(),
                     managed_ssh_keys: Vec::new(),
                     boot_due: None,

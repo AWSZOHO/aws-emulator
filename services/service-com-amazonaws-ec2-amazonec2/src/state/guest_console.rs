@@ -112,6 +112,12 @@ pub const GUEST_CLOUD_INIT_OUTPUT_LOG: &str = "/var/log/cloud-init-output.log";
 
 /// The directories a guest of this platform already has, so a program that writes into one
 /// of them does not have to make it first.
+///
+/// Every directory of the guest's own search path ([`GUEST_PATH`]) is one of them as well, made
+/// beside these wherever the tree is built ([`guest_volume`]): a machine whose shell resolves a
+/// name on that path is a machine those directories are ON, so a program INSTALLED into one of
+/// them — the local administrator's own `/usr/local/bin`, where a script a client puts on the
+/// machine goes — is created there rather than refused for want of the directory above it.
 pub const GUEST_DIRECTORIES: &[&str] = &[
     "/bin",
     "/etc",
@@ -126,6 +132,13 @@ pub const GUEST_DIRECTORIES: &[&str] = &[
     "/var/log",
     "/var/tmp",
 ];
+
+/// The search PATH a program of this guest is given, which is the one the init system gives one
+/// ([`guest_environment`]) and the directories the machine has for it ([`GUEST_DIRECTORIES`]).
+///
+/// The ONE statement of it, so what a shell of this guest resolves a command name against and
+/// what the machine's own tree holds cannot disagree.
+pub const GUEST_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// The kernel release a guest of this emulator runs, where its image's own name does not
 /// name one ([`image_kernel_release`]).
@@ -496,7 +509,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 .is_some_and(|root| root == device_name);
             (!root, *attached_at, device_name.clone())
         });
-        attached
+        let mut devices: Vec<super::guest_block_devices::GuestBlockDevice> = attached
             .into_iter()
             .enumerate()
             .filter_map(|(index, (_attached_at, device_name, volume_id))| {
@@ -514,9 +527,40 @@ impl ComAmazonawsEc2Amazonec2State {
                     device_name,
                     volume_id,
                     size_gib,
+                    kind: super::guest_block_devices::GuestDeviceKind::Ebs,
                 })
             })
-            .collect()
+            .collect();
+        // ... and the PARTITION the guest's root filesystem is on, which is what the kernel
+        // presents and what the mount table reports: a published image is a partitioned disk, so
+        // the device mounted at `/` is the first partition of the root device and not the whole
+        // disk ([`super::guest_block_devices::root_partition_of`]). Written right after the disk
+        // it is on, which is where a listing of the machine's devices carries it.
+        let root_partition = devices
+            .iter()
+            .position(|device| device.root)
+            .map(|at| (at, super::guest_block_devices::root_partition_of(&devices[at])));
+        // How many devices the NVMe driver presents BEFORE the machine's local ones, which is
+        // the whole disks it has and never the partitions of them.
+        let volumes = devices.len();
+        if let Some((at, partition)) = root_partition {
+            devices.insert(at.saturating_add(1), partition);
+        }
+        // ... and the LOCAL devices of the instance TYPE, which every guest of a type that has an
+        // instance store sees beside its volumes ([`super::guest_instance_store`]): they are the
+        // machine's own hardware rather than anything attached to it, so they are presented
+        // whatever the instance holds, and they are enumerated after the volumes the same driver
+        // presents.
+        let local = super::guest_instance_store::local_devices(
+            &instance.instance_id,
+            super::instance_type_record(&instance.instance_type)
+                .and_then(|record| record.instance_storage)
+                .as_ref(),
+            volumes,
+            nitro,
+        );
+        devices.extend(local);
+        devices
     }
 
     /// The RELEASE METADATA the guest of a machine launched from `image_id` publishes about
@@ -764,8 +808,8 @@ fn kernel_lines(machine: &GuestMachine, boot_id: &str) -> Vec<String> {
     let release = &machine.kernel_release;
     let mut lines = vec![
         format!(
-            "Linux version {release} (builder@emulator) #1 SMP PREEMPT_DYNAMIC {}",
-            iso8601_utc(machine.launch_time)
+            "Linux version {release} (builder@emulator) {}",
+            super::guest_uname::kernel_version(machine)
         ),
         format!("Command line: {}", guest_command_line(machine)),
         format!("DMI: Amazon EC2 {}/, BIOS 1.0 10/16/2017", machine.instance_type),
@@ -1266,6 +1310,12 @@ pub(super) fn guest_volume(
     for directory in GUEST_DIRECTORIES {
         volume.make_directories(directory);
     }
+    // ... and the directories of the guest's own search path, which a machine resolving a
+    // command name against that path HAS ([`GUEST_PATH`]): a program installed into one of them
+    // is created there rather than refused for want of the directory above it.
+    for directory in GUEST_PATH.split(':').filter(|path| !path.is_empty()) {
+        volume.make_directories(directory);
+    }
     // ... and the directories the init system LOADS UNIT FILES out of, which a machine running
     // it has: a program that deploys a workload of its own writes that workload's unit file
     // into one of them ([`super::guest_unit_files::UNIT_DIRECTORIES`], the one list of them in
@@ -1415,7 +1465,7 @@ pub(super) fn guest_environment(machine: &GuestMachine, boot: u32) -> BTreeMap<S
     BTreeMap::from([
         (
             "PATH".to_string(),
-            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
+            GUEST_PATH.to_string(),
         ),
         ("HOME".to_string(), "/root".to_string()),
         ("USER".to_string(), "root".to_string()),
@@ -1479,6 +1529,7 @@ mod tests {
                 size_gib: 8,
                 root: true,
                 major_minor: (259, 0),
+                kind: super::super::guest_block_devices::GuestDeviceKind::Ebs,
             }],
             // Nothing has pushed a key at this machine.
             managed_ssh_keys: Vec::new(),

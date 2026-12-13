@@ -45,15 +45,21 @@ impl ShellSession {
     }
 
     /// Perform `set`: turn the shell OPTIONS its words name on (`-`) or off (`+`), for the
-    /// options whose effect this session performs ([`ShellOption`]).
+    /// options whose effect this session performs ([`ShellOption`]), and set the POSITIONAL
+    /// PARAMETERS to the operands after them.
     ///
     /// `set` with no word at all writes "the names and values of all shell variables", which
-    /// is what the utility does when it is given none. Every other FORM is one no session
-    /// performs — an option whose effect it does not perform, a positional-parameter
-    /// assignment, `set --` — and fails closed as a command that could not be run, with no
-    /// option changed: the words are read first and applied only once every one of them is an
-    /// option this session performs, so a program is never left half-way between two sets of
-    /// options.
+    /// is what the utility does when it is given none. `set [--] [argument…]` sets the
+    /// parameters: "the positional parameters shall be set to the arguments" (POSIX, `set`), so
+    /// `$1` onwards, `$#` and `$@` then read the row the program just gave itself, while the
+    /// name the program was invoked under (`$0`) is not a parameter and does not change. `--`
+    /// ends the options whatever follows it, and the form carrying it and nothing else "shall
+    /// unset the positional parameters" — which is how a script written as "start from no
+    /// values" clears them. An option word with no letter at all, and one naming an option
+    /// whose effect this session does not perform, fail closed as a command that could not be
+    /// run, with no option changed and no parameter set: the words are read first and applied
+    /// only once every one of them is an option this session performs, so a program is never
+    /// left half-way between two sets of options.
     pub(super) fn run_set(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
         if arguments.is_empty() {
             let written: String = self
@@ -68,14 +74,28 @@ impl ShellSession {
             };
         }
         let mut changes: Vec<(ShellOption, bool)> = Vec::new();
+        // The operands, for an invocation that carries any: `--` ends the options, and so does
+        // the first word that is no option at all ("set a b c" sets three parameters).
+        let mut operands: Option<Vec<String>> = None;
         let mut words = arguments.iter();
         while let Some(word) = words.next() {
+            if word == OPTIONS_END {
+                operands = Some(words.cloned().collect());
+                break;
+            }
             // `-` turns the options its letters name on and `+` turns them off, which is the
             // way round the utility is specified.
             let (on, letters) = match (word.strip_prefix('-'), word.strip_prefix('+')) {
                 (Some(letters), _) => (true, letters),
                 (_, Some(letters)) => (false, letters),
-                _ => return self.config.statuses.could_not_run,
+                _ => {
+                    operands = Some(
+                        ::std::iter::once(word.clone())
+                            .chain(words.cloned())
+                            .collect(),
+                    );
+                    break;
+                }
             };
             if letters.is_empty() {
                 return self.config.statuses.could_not_run;
@@ -98,6 +118,18 @@ impl ShellSession {
                 changes.push((option, on));
             }
         }
+        // What the parameters would come to is weighed BEFORE anything changes, against the
+        // same ceilings a variable this session holds is weighed against ([`Bounds`]): a row
+        // past them is a command this session did not perform rather than a program left
+        // holding part of what it asked for.
+        if let Some(operands) = operands.as_ref() {
+            let bytes: usize = operands.iter().map(String::len).sum();
+            if operands.len() > self.config.bounds.session_variables
+                || bytes > self.config.bounds.session_bytes
+            {
+                return self.config.statuses.could_not_run;
+            }
+        }
         for (option, on) in changes {
             match option {
                 ShellOption::ErrExit => self.options.errexit = on,
@@ -105,7 +137,55 @@ impl ShellSession {
                 ShellOption::PipeFail => self.options.pipefail = on,
             }
         }
+        if let Some(operands) = operands {
+            self.set_positional_parameters(operands);
+        }
         self.config.statuses.success
+    }
+
+    /// Perform `shift`: drop the first `n` POSITIONAL PARAMETERS, so `$1` becomes what `$(n+1)`
+    /// was — "the positional parameters shall be shifted" (POSIX, `shift`), with `n` being 1
+    /// where the invocation names none.
+    ///
+    /// "If n is greater than $#, … the exit status shall be non-zero", and so is an operand
+    /// that is no count at all; neither shifts anything, which is what leaves a loop written as
+    /// "while there is a parameter left" reading the parameters it still has.
+    pub(super) fn run_shift(&mut self, arguments: &[String]) -> i32 {
+        if arguments.len() > 1 {
+            return self.config.statuses.could_not_run;
+        }
+        let count = match arguments.first() {
+            Some(operand) => match operand.parse::<usize>() {
+                Ok(count) => count,
+                Err(_) => return self.config.statuses.failure,
+            },
+            None => 1,
+        };
+        // The name the program was invoked under is not a parameter, so the parameters are
+        // what follows it ([`ShellSession::with_arguments`]).
+        let held = self.positional.len().saturating_sub(1);
+        if count > held {
+            return self.config.statuses.failure;
+        }
+        let kept: Vec<String> = self
+            .positional
+            .iter()
+            .skip(1)
+            .skip(count)
+            .cloned()
+            .collect();
+        self.set_positional_parameters(kept);
+        self.config.statuses.success
+    }
+
+    /// Hold `operands` as this session's positional parameters, keeping the name the program
+    /// was invoked under (`$0`), which is not one of them.
+    ///
+    /// The one place those parameters are replaced, so `set` and `shift` leave a program
+    /// reading one row of values rather than two notions of it.
+    fn set_positional_parameters(&mut self, operands: Vec<String>) {
+        let invoked_as = self.positional.first().cloned().unwrap_or_default();
+        self.positional = ::std::iter::once(invoked_as).chain(operands).collect();
     }
 
     /// Perform one of the commands a session working over a TREE provides

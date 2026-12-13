@@ -429,7 +429,8 @@ async fn a_guest_sees_one_block_device_per_volume_attached_to_its_instance() {
         }
 
         // The table an operator reads carries the same devices, each as a whole disk, with the
-        // root filesystem's own mount point on the device that carries it.
+        // PARTITION the root filesystem is on under the disk that carries it — which is the
+        // device the guest mounts at `/`.
         let table = blocks(&text, TABLE_BEGIN, TABLE_END);
         let latest = table
             .last()
@@ -445,11 +446,27 @@ async fn a_guest_sees_one_block_device_per_volume_attached_to_its_instance() {
         }
         assert_eq!(
             latest.len(),
-            expected.len() + 1,
-            "case {case:?}: the table must carry one row per device beside its heading, got \
-             {latest:?}"
+            expected.len() + 2,
+            "case {case:?}: the table must carry one row per device, the root device's own \
+             partition and its heading, got {latest:?}"
         );
+        // The rows, in the order the table writes them: each disk, with the root disk's
+        // partition right after it.
+        let mut rows: Vec<(String, i64, bool)> = Vec::new();
         for (index, (node, size)) in expected.iter().enumerate() {
+            rows.push((node.clone(), *size, false));
+            if index == 0 {
+                // The partition of the root device, named the way the kernel names one: a name
+                // already ending in a digit takes the kernel's own separator.
+                let separator = if node.ends_with(|last: char| last.is_ascii_digit()) {
+                    "p"
+                } else {
+                    ""
+                };
+                rows.push((format!("{node}{separator}1"), *size, true));
+            }
+        }
+        for (index, (node, size, mounted_at_root)) in rows.iter().enumerate() {
             let row = latest
                 .get(index + 1)
                 .unwrap_or_else(|| panic!("case {case:?}: the table must carry {node}: {latest:?}"));
@@ -459,16 +476,16 @@ async fn a_guest_sees_one_block_device_per_volume_attached_to_its_instance() {
                 Some(node.as_str()),
                 "case {case:?}: the row must name {node}, got {row:?}"
             );
+            let kind = if *mounted_at_root { "part" } else { "disk" };
             assert!(
-                words.contains(&format!("{size}G").as_str()) && words.contains(&"disk"),
-                "case {case:?}: the row for {node} must report {size}G and a whole disk, got \
-                 {row:?}"
+                words.contains(&format!("{size}G").as_str()) && words.contains(&kind),
+                "case {case:?}: the row for {node} must report {size}G and a {kind}, got {row:?}"
             );
             let mounted = words.last().copied() == Some("/");
             assert_eq!(
-                mounted,
-                index == 0,
-                "case {case:?}: only the root volume's device is mounted at /, got {row:?}"
+                mounted, *mounted_at_root,
+                "case {case:?}: only the partition carrying the root filesystem is mounted at \
+                 /, got {row:?}"
             );
         }
     }

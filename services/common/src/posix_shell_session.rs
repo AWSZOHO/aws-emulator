@@ -2995,6 +2995,7 @@ impl ShellSession {
                 self.config.statuses.success
             }
             SET_COMMAND => self.run_set(arguments, redirections),
+            SHIFT_COMMAND => self.run_shift(arguments),
             BREAK_COMMAND | CONTINUE_COMMAND => self.run_loop_control(name, arguments),
             RETURN_COMMAND => self.run_return(arguments, redirections),
             SEQUENCE_COMMAND => self.run_sequence(arguments, redirections),

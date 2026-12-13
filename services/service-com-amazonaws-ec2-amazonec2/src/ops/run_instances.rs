@@ -2116,6 +2116,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The guest's own storage starts empty: what is on it is what the
                 // instance's user-data program puts there, boot by boot.
                 guest_files: ::std::collections::BTreeMap::new(),
+                // ... and its LOCAL devices hold nothing: the bytes on an instance store are
+                // what the machine's own programs write through those devices
+                // ([`crate::state::guest_instance_store`]).
+                instance_store_data: ::std::collections::BTreeMap::new(),
                 // And it is running nothing: what it runs is what that program installs and
                 // starts ([`crate::state::guest_services`]).
                 guest_runtime: crate::state::GuestRuntime::default(),

@@ -1144,6 +1144,13 @@ pub fn installed_programs(
         own,
         super::guest_disk_io::disk_programs(disks),
     );
+    // ... and the ones that report the MACHINE this guest runs on — its kernel, the name it
+    // answers to and the INSTRUCTION SET of its processor ([`super::guest_uname`]) — which
+    // every machine has, asked after the programs above so nothing here can shadow one of them.
+    let own = ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_uname::system_programs(machine),
+    );
     // ... and the one that reads the machine's CLOCK ([`super::guest_clock`]), which every machine
     // has, asked after the programs above for the same reason.
     let own =
@@ -1167,8 +1174,10 @@ pub fn installed_programs(
     // (what they answer is what the session's own mount table holds), asked after the programs
     // above for the same reason — which is also what lets the FILESYSTEM form of `stat` reach
     // that module once the file form above has performed nothing of it.
-    let own =
-        ::service_common::posix_shell_session::layered(own, super::guest_mounts::mount_programs());
+    let own = ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_mounts::guest_mount_programs(machine),
+    );
     // ... and the one that reports the SOCKETS this machine is listening on
     // ([`super::guest_sockets`]), which answers out of the services it is running at the instant
     // the program runs, asked after the programs above for the same reason.

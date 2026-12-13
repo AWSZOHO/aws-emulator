@@ -74,6 +74,10 @@ const GIB_BYTES: i64 = 1024 * 1024 * 1024;
 const NVME_MAJOR: i64 = 259;
 const XEN_BLOCK_MAJOR: i64 = 202;
 
+/// The name the kernel gives a device the NVMe driver presents begins with, which is what decides
+/// whether the device has an NVMe identity to report a model out of ([`GuestBlockDevice::model`]).
+const NVME_NODE_PREFIX: &str = "nvme";
+
 /// How many MINOR numbers the Xen block front-end driver gives one device: 16 per disk, which
 /// is what makes `xvda` `202:0` and `xvdb` `202:16` — the driver's own allocation, 15 of them
 /// being that disk's partitions.
@@ -93,8 +97,24 @@ const VOLUME_ID_PREFIX: &str = "vol";
 /// device carrying it reports.
 const ROOT_MOUNTPOINT: &str = "/";
 
-/// The `TYPE` a whole device reports, as `lsblk` names it.
+/// The `TYPE` a whole device reports, as `lsblk` names it, and the one a PARTITION of such a
+/// device reports.
 const DISK_TYPE: &str = "disk";
+const PARTITION_TYPE: &str = "part";
+
+/// What the kernel puts between a device's name and the number of a PARTITION of it, for a
+/// device the NVMe driver presents: `nvme0n1` carries `nvme0n1p1`, where `xvda` carries `xvda1`
+/// — the kernel's own naming, which separates the partition number of a name already ending in a
+/// digit.
+const NVME_PARTITION_SEPARATOR: &str = "p";
+
+/// The partition of its root device a guest's ROOT FILESYSTEM is on.
+///
+/// A published Amazon EC2 image is a partitioned disk — the console's own mount line reports the
+/// root filesystem on the first partition of the root device — so the device the guest mounts at
+/// `/` is that partition and not the whole disk, which is what a program inside the guest reads
+/// when it asks what its root filesystem is on and which disk that partition belongs to.
+const ROOT_PARTITION_NUMBER: u32 = 1;
 
 /// One block device of one instance's guest: the volume attached to it, under the name the
 /// kernel inside the guest gives it.
@@ -104,11 +124,16 @@ pub struct GuestBlockDevice {
     /// and what the guest holds the device node for ([`guest_device_node`]).
     pub node: String,
     /// The device the ATTACHMENT names (`VolumeAttachment$Device`), which is the name the
-    /// request asked for rather than the one the guest sees.
+    /// request asked for rather than the one the guest sees — and, for a device of the instance
+    /// type's own local store, the VIRTUAL NAME that store's device is known by
+    /// (`BlockDeviceMapping$VirtualName`, "the virtual device name (ephemeralN)").
     pub device_name: String,
-    /// The volume attached there (`VolumeAttachment$VolumeId`).
+    /// The volume attached there (`VolumeAttachment$VolumeId`), and the EMPTY string for a
+    /// device of the local store, which is no volume: a local device is the instance type's own
+    /// hardware and has no volume record anywhere.
     pub volume_id: String,
-    /// That volume's size in GiB (`Volume$Size`).
+    /// That volume's size in GiB (`Volume$Size`), and zero for a local device, whose size is
+    /// stated in its own kind ([`GuestDeviceKind::InstanceStore`]).
     pub size_gib: i32,
     /// Whether the guest's ROOT filesystem is on this device, which is what makes it the one
     /// reported as mounted at `/`.
@@ -116,13 +141,91 @@ pub struct GuestBlockDevice {
     /// The device's major and minor numbers, as the driver presenting it allocates them
     /// ([`NVME_MAJOR`], [`XEN_BLOCK_MAJOR`]).
     pub major_minor: (i64, i64),
+    /// WHAT the device is, which is what it reports about itself ([`GuestDeviceKind`]).
+    pub kind: GuestDeviceKind,
+}
+
+/// What one block device of a guest IS: an Amazon EBS volume attached to the instance, or one of
+/// the devices of the instance type's own INSTANCE STORE.
+///
+/// The two are different hardware and report themselves differently — "the instance store
+/// volumes appear as NVMe block devices" with the EC2 NVMe Instance Storage model and a serial
+/// of their own, where an EBS device carries the volume's id — and they are different storage: a
+/// volume keeps its bytes wherever it is attached, while "the data on an instance store volume
+/// persists only during the life of the associated instance". So which one a device is is held
+/// here rather than guessed from its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuestDeviceKind {
+    /// An Amazon EBS volume, whose id the device presents as its serial.
+    Ebs,
+    /// One device of the instance type's own instance store.
+    InstanceStore {
+        /// Whether the store's devices are presented as NVMe ones
+        /// (`InstanceStorageInfo$NvmeSupport`), which is what decides the device's model and the
+        /// stable link the kernel publishes for it.
+        nvme: bool,
+        /// The SERIAL this device presents
+        /// ([`super::guest_instance_store::device_serial`]).
+        serial: String,
+        /// How many bytes the device holds, which is the size the instance type publishes for
+        /// each device of its store (`DiskInfo$SizeInGB`).
+        bytes: i64,
+    },
+    /// A PARTITION of one of the devices above, which is what a filesystem of the guest is
+    /// really on ([`ROOT_PARTITION_NUMBER`]).
+    Partition {
+        /// The kernel name of the device this is a partition OF, which is what `lsblk` reports
+        /// as the partition's parent (`PKNAME`).
+        of: String,
+    },
+}
+
+/// The name the kernel gives the partition `number` of the device `node` names.
+#[must_use]
+pub fn partition_node(node: &str, number: u32) -> String {
+    // A name already ending in a digit takes the kernel's own separator, so the partition
+    // number is told from the namespace number of an NVMe device.
+    let separator = if node.ends_with(|last: char| last.is_ascii_digit()) {
+        NVME_PARTITION_SEPARATOR
+    } else {
+        ""
+    };
+    format!("{node}{separator}{number}")
+}
+
+/// The PARTITION of `device` a guest's root filesystem is on, as the kernel inside it presents
+/// that partition: the first partition of the device, holding the whole of it.
+///
+/// The minor number is the device's own with the partition's number after it, which is how both
+/// drivers allocate a partition's minor: the NVMe driver takes the next minor of the extended
+/// block major, and the Xen front-end the next of the sixteen it gave the disk.
+#[must_use]
+pub fn root_partition_of(device: &GuestBlockDevice) -> GuestBlockDevice {
+    let (major, minor) = device.major_minor;
+    GuestBlockDevice {
+        node: partition_node(&device.node, ROOT_PARTITION_NUMBER),
+        device_name: device.device_name.clone(),
+        volume_id: device.volume_id.clone(),
+        size_gib: device.size_gib,
+        root: true,
+        major_minor: (major, minor.saturating_add(i64::from(ROOT_PARTITION_NUMBER))),
+        kind: GuestDeviceKind::Partition {
+            of: device.node.clone(),
+        },
+    }
 }
 
 impl GuestBlockDevice {
-    /// The device's size in bytes, which is the volume's size.
+    /// The device's size in bytes: the volume's size for an EBS device, and the size the
+    /// instance type publishes for each device of its store for a local one.
     #[must_use]
     pub fn size_bytes(&self) -> i64 {
-        i64::from(self.size_gib).saturating_mul(GIB_BYTES)
+        match &self.kind {
+            GuestDeviceKind::InstanceStore { bytes, .. } => *bytes,
+            GuestDeviceKind::Ebs | GuestDeviceKind::Partition { .. } => {
+                i64::from(self.size_gib).saturating_mul(GIB_BYTES)
+            }
+        }
     }
 
     /// The path of the device node in the guest: `/dev/` and the name the kernel gave it.
@@ -131,10 +234,72 @@ impl GuestBlockDevice {
         format!("/dev/{}", self.node)
     }
 
-    /// The SERIAL this device presents: the volume's id without its `-`, which is how the
-    /// volume id reaches the guest.
+    /// Whether this device is one of the instance type's own LOCAL devices rather than an
+    /// attached volume — which is what decides whether its bytes outlive a stop.
+    #[must_use]
+    pub fn is_instance_store(&self) -> bool {
+        matches!(self.kind, GuestDeviceKind::InstanceStore { .. })
+    }
+
+    /// Whether this device is a PARTITION of another rather than a whole disk.
+    #[must_use]
+    pub fn is_partition(&self) -> bool {
+        matches!(self.kind, GuestDeviceKind::Partition { .. })
+    }
+
+    /// The device this one is a partition OF, for a partition — `lsblk`'s own `PKNAME`, which is
+    /// how a program that found the device its filesystem is on finds the DISK that device is on.
+    #[must_use]
+    pub fn parent_node(&self) -> &str {
+        match &self.kind {
+            GuestDeviceKind::Partition { of } => of,
+            _ => "",
+        }
+    }
+
+    /// What this device IS, as `lsblk` names it: a whole disk, or a partition of one.
+    #[must_use]
+    pub fn device_type(&self) -> &'static str {
+        if self.is_partition() {
+            PARTITION_TYPE
+        } else {
+            DISK_TYPE
+        }
+    }
+
+    /// The MODEL this device reports: the model the NVMe device presents — an EBS volume's, and an
+    /// instance store's own — for a device the NVMe driver presents.
+    ///
+    /// A device the NVMe driver does NOT present reports no model at all: a model is the NVMe
+    /// controller's own identity, which a volume the Xen front-end presents has none of, and so
+    /// has a local store that driver does not present. Nor has a PARTITION: the model is reported
+    /// on the disk's own row.
+    #[must_use]
+    pub fn model(&self) -> &'static str {
+        if !self.node.starts_with(NVME_NODE_PREFIX) {
+            return "";
+        }
+        match &self.kind {
+            GuestDeviceKind::Ebs => EBS_DEVICE_MODEL,
+            GuestDeviceKind::InstanceStore { nvme: true, .. } => {
+                super::guest_instance_store::INSTANCE_STORE_MODEL
+            }
+            GuestDeviceKind::InstanceStore { nvme: false, .. }
+            | GuestDeviceKind::Partition { .. } => "",
+        }
+    }
+
+    /// The SERIAL this device presents: the volume's id without its `-` for an EBS device, which
+    /// is how the volume id reaches the guest, and the device's own serial for a local one
+    /// ([`super::guest_instance_store::device_serial`]).
     #[must_use]
     pub fn serial(&self) -> String {
+        match &self.kind {
+            GuestDeviceKind::InstanceStore { serial, .. } => return serial.clone(),
+            // A serial is the DEVICE's own identity, reported on the disk's row.
+            GuestDeviceKind::Partition { .. } => return String::new(),
+            GuestDeviceKind::Ebs => {}
+        }
         let digits = self
             .volume_id
             .strip_prefix(VOLUME_ID_PREFIX)
@@ -143,12 +308,24 @@ impl GuestBlockDevice {
         format!("{VOLUME_ID_PREFIX}{digits}")
     }
 
+    /// The KEY the bytes this device holds for its guest are kept under: the volume's id for an
+    /// EBS device, which is where they belong, and the device's virtual name for a local one,
+    /// which is where the INSTANCE keeps them ([`super::guest_instance_store`]).
+    #[must_use]
+    pub fn data_key(&self) -> String {
+        match &self.kind {
+            GuestDeviceKind::Ebs | GuestDeviceKind::Partition { .. } => self.volume_id.clone(),
+            GuestDeviceKind::InstanceStore { .. } => self.device_name.clone(),
+        }
+    }
+
     /// Where this device is mounted in the guest: the root filesystem's directory for the
-    /// device carrying it, and nothing for a device the guest has not mounted — an attached
-    /// volume is not mounted until something in the guest mounts it.
+    /// PARTITION carrying that filesystem, and nothing for every other device — the disk that
+    /// partition is on is not itself mounted anywhere, and an attached volume is not mounted
+    /// until something in the guest mounts it.
     #[must_use]
     pub fn mountpoint(&self) -> &str {
-        if self.root {
+        if self.root && self.is_partition() {
             ROOT_MOUNTPOINT
         } else {
             ""
@@ -216,8 +393,14 @@ pub fn published_block_device_files(devices: &[GuestBlockDevice]) -> Vec<(String
     devices
         .iter()
         .map(|device| {
+            // The kernel publishes a PARTITION's own directory UNDER the disk it is on, which is
+            // where a program reading one looks for it.
+            let directory = match device.parent_node() {
+                "" => format!("{GUEST_BLOCK_DIRECTORY}/{}", device.node),
+                parent => format!("{GUEST_BLOCK_DIRECTORY}/{parent}/{}", device.node),
+            };
             (
-                format!("{GUEST_BLOCK_DIRECTORY}/{}/size", device.node),
+                format!("{directory}/size"),
                 format!("{}\n", device.size_bytes() / SECTOR_BYTES),
             )
         })
@@ -297,6 +480,9 @@ struct Listing {
     layout: Layout,
     /// `-p`/`--paths`: "print full device paths" in the name column.
     paths: bool,
+    /// `-d`/`--nodeps`: "don't print slaves or holders", which leaves the PARTITIONS of a
+    /// device out and writes one row per whole disk.
+    whole_disks: bool,
     /// The devices the operands named, empty for an invocation about every device of the
     /// machine. A device is named by its node or by its path.
     operands: Vec<String>,
@@ -346,6 +532,9 @@ enum Column {
     Model,
     /// `SERIAL`: "disk serial number".
     Serial,
+    /// `PKNAME`: "internal parent kernel device name", which is the DISK a partition is on — how
+    /// a program that found the device its filesystem is on finds the disk behind it.
+    ParentName,
 }
 
 impl Column {
@@ -364,6 +553,7 @@ impl Column {
             "MOUNTPOINTS" => Some(Self::Mountpoints),
             "MODEL" => Some(Self::Model),
             "SERIAL" => Some(Self::Serial),
+            "PKNAME" => Some(Self::ParentName),
             _ => None,
         }
     }
@@ -383,6 +573,7 @@ impl Column {
             Self::Mountpoints => "MOUNTPOINTS",
             Self::Model => "MODEL",
             Self::Serial => "SERIAL",
+            Self::ParentName => "PKNAME",
         }
     }
 
@@ -408,10 +599,11 @@ impl Column {
             // "removable device" and "read-only device": an EBS volume attached to an
             // instance is neither.
             Self::Removable | Self::ReadOnly => "0".to_string(),
-            Self::Type => DISK_TYPE.to_string(),
+            Self::Type => device.device_type().to_string(),
             Self::Mountpoint | Self::Mountpoints => device.mountpoint().to_string(),
-            Self::Model => EBS_DEVICE_MODEL.to_string(),
+            Self::Model => device.model().to_string(),
             Self::Serial => device.serial(),
+            Self::ParentName => device.parent_node().to_string(),
         }
     }
 }
@@ -438,6 +630,7 @@ impl Listing {
             headings: true,
             layout: Layout::Columns,
             paths: false,
+            whole_disks: false,
             operands: Vec::new(),
         };
         let mut arguments = arguments.iter();
@@ -453,11 +646,12 @@ impl Listing {
                     "raw" => listing.layout = Layout::Raw,
                     "pairs" => listing.layout = Layout::Pairs,
                     "paths" => listing.paths = true,
-                    // "do not print holder devices or slaves", "use list output format" and
-                    // "also list empty devices": every device of this machine is a whole disk
-                    // with no holder and none of them is empty, so each asks for the rows
-                    // written anyway.
-                    "nodeps" | "list" | "all" => {}
+                    // "don't print slaves or holders": a partition of a device is left out, so
+                    // what is written is one row per whole disk.
+                    "nodeps" => listing.whole_disks = true,
+                    // "use list output format" and "also list empty devices": every device of
+                    // this machine is written anyway, so each asks for the rows written anyway.
+                    "list" | "all" => {}
                     "output" => {
                         let selected = match inline {
                             Some(value) => value,
@@ -478,7 +672,8 @@ impl Listing {
                         'r' => listing.layout = Layout::Raw,
                         'P' => listing.layout = Layout::Pairs,
                         'p' => listing.paths = true,
-                        'd' | 'l' | 'a' => {}
+                        'd' => listing.whole_disks = true,
+                        'l' | 'a' => {}
                         'o' => {
                             // `-o LIST`: the columns are the word after this one, so the
                             // letter is the last of its own word.
@@ -526,11 +721,15 @@ impl Listing {
     /// one device) — the link being how a program that has just attached a volume addresses the
     /// device carrying it.
     fn selected<'a>(&self, devices: &'a [GuestBlockDevice]) -> Vec<&'a GuestBlockDevice> {
-        if self.operands.is_empty() {
-            return devices.iter().collect();
-        }
-        devices
+        // "don't print slaves or holders": a partition is a child of its disk, so an invocation
+        // asking for whole disks alone is answered without one.
+        let listed = devices
             .iter()
+            .filter(|device| !(self.whole_disks && device.is_partition()));
+        if self.operands.is_empty() {
+            return listed.collect();
+        }
+        listed
             .filter(|device| {
                 let addressed = super::guest_disk_io::GuestDisk::of(device);
                 self.operands.iter().any(|operand| {
@@ -687,6 +886,7 @@ mod tests {
             volume_id: volume_id.to_string(),
             size_gib,
             root,
+            kind: GuestDeviceKind::Ebs,
         }
     }
 
@@ -739,8 +939,12 @@ mod tests {
     /// and the kernel publishes the same size in sectors.
     #[test]
     fn every_column_follows_from_the_volume_attached_there() {
+        let root = device("/dev/xvda", "vol-0123456789abcdef0", 8, 0, true, true);
         let devices = vec![
-            device("/dev/xvda", "vol-0123456789abcdef0", 8, 0, true, true),
+            root.clone(),
+            // The PARTITION the root filesystem is on, which is what carries the mount point:
+            // the disk it is on is mounted nowhere, exactly as a real listing reports it.
+            root_partition_of(&root),
             device("/dev/sdf", "vol-00fedcba9876543210", 1, 1, true, false),
         ];
         let listing = Listing::of(&["-o".to_string(), "NAME,SIZE,SERIAL,MOUNTPOINT".to_string()])
@@ -750,9 +954,10 @@ mod tests {
         assert_eq!(
             written,
             vec![
-                "NAME    SIZE SERIAL                MOUNTPOINT".to_string(),
-                "nvme0n1   8G vol0123456789abcdef0  /".to_string(),
-                "nvme1n1   1G vol00fedcba9876543210".to_string(),
+                "NAME      SIZE SERIAL                MOUNTPOINT".to_string(),
+                "nvme0n1     8G vol0123456789abcdef0".to_string(),
+                "nvme0n1p1   8G                       /".to_string(),
+                "nvme1n1     1G vol00fedcba9876543210".to_string(),
             ],
             "case \"the singular mount-point spelling\": got {written:?}"
         );
@@ -765,11 +970,43 @@ mod tests {
         assert_eq!(
             written,
             vec![
-                "NAME    MOUNTPOINTS".to_string(),
-                "nvme0n1 /".to_string(),
+                "NAME      MOUNTPOINTS".to_string(),
+                "nvme0n1".to_string(),
+                "nvme0n1p1 /".to_string(),
                 "nvme1n1".to_string(),
             ],
             "case \"the plural mount-point spelling\": got {written:?}"
+        );
+        // ... and the PARENT of that partition is the disk it is on, which is how a program that
+        // found the device its root filesystem is on finds the disk behind it.
+        let parents = Listing::of(&["-o".to_string(), "NAME,TYPE,PKNAME".to_string()])
+            .expect("the invocation is one this guest performs");
+        let selected = parents.selected(&devices);
+        let written = parents.written(&selected);
+        assert_eq!(
+            written,
+            vec![
+                "NAME      TYPE PKNAME".to_string(),
+                "nvme0n1   disk".to_string(),
+                "nvme0n1p1 part nvme0n1".to_string(),
+                "nvme1n1   disk".to_string(),
+            ],
+            "case \"the parent of each device\": got {written:?}"
+        );
+        // ... and an invocation asking for whole disks alone leaves the partition out, which is
+        // what `--nodeps` asks for.
+        let whole = Listing::of(&["-d".to_string(), "-o".to_string(), "NAME".to_string()])
+            .expect("the invocation is one this guest performs");
+        let selected = whole.selected(&devices);
+        let written = whole.written(&selected);
+        assert_eq!(
+            written,
+            vec![
+                "NAME".to_string(),
+                "nvme0n1".to_string(),
+                "nvme1n1".to_string(),
+            ],
+            "case \"whole disks alone\": got {written:?}"
         );
         // A later `--output` replaces what an earlier one selected, as the option does.
         let replaced = Listing::of(&[
@@ -782,7 +1019,12 @@ mod tests {
         let written = replaced.written(&selected);
         assert_eq!(
             written,
-            vec!["SIZE".to_string(), "  8G".to_string(), "  1G".to_string()],
+            vec![
+                "SIZE".to_string(),
+                "  8G".to_string(),
+                "  8G".to_string(),
+                "  1G".to_string()
+            ],
             "case \"a second output list\": got {written:?}"
         );
         let published = published_block_device_files(&devices);
@@ -790,6 +1032,12 @@ mod tests {
             published,
             vec![
                 ("/sys/block/nvme0n1/size".to_string(), "16777216\n".to_string()),
+                // The partition's own directory is published UNDER the disk it is on, which is
+                // where the kernel publishes it.
+                (
+                    "/sys/block/nvme0n1/nvme0n1p1/size".to_string(),
+                    "16777216\n".to_string()
+                ),
                 ("/sys/block/nvme1n1/size".to_string(), "2097152\n".to_string()),
             ],
             "case \"the published sizes\": got {published:?}"

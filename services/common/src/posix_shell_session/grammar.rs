@@ -32,6 +32,7 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     "export",
     "unset",
     SET_COMMAND,
+    SHIFT_COMMAND,
     BREAK_COMMAND,
     CONTINUE_COMMAND,
     RETURN_COMMAND,
@@ -75,8 +76,21 @@ pub(super) const SEQUENCE_COMMAND: &str = crate::posix_shell_numbers::SEQUENCE_C
 pub(super) const EXPRESSION_COMMAND: &str = crate::posix_shell_numbers::EXPRESSION_COMMAND;
 
 /// The built-in utility that changes the OPTIONS the shell performs the rest of the program
-/// under ([`ShellOption`]), which is what a script's own first line does.
+/// under ([`ShellOption`]), which is what a script's own first line does — and, in the form
+/// carrying operands, the utility that SETS the positional parameters: "set [--] [argument…]"
+/// … "the positional parameters shall be set to the arguments" (POSIX, `set`), which is how a
+/// script holds a row of values it then reads back as `$1`, `$2`, `$#` and `$@`.
 pub(super) const SET_COMMAND: &str = "set";
+
+/// The built-in utility that DROPS the first of those parameters: "the positional parameters
+/// shall be shifted", so `$1` becomes what `$2` was — the other half of how a script walks the
+/// row `set` gave it ([`SET_COMMAND`]).
+pub(super) const SHIFT_COMMAND: &str = "shift";
+
+/// The word that ends a utility's own OPTIONS: "the first `--` argument that is not an
+/// option-argument should be accepted as a delimiter indicating the end of options" (POSIX,
+/// Utility Syntax Guidelines), so every word after it is an operand whatever it starts with.
+pub(super) const OPTIONS_END: &str = "--";
 
 /// What one program of the environment a session runs in answered: the status it exited
 /// with and the lines it wrote.
@@ -1135,7 +1149,8 @@ pub(super) fn stated_seconds(operand: &str) -> Option<f64> {
 /// special built-in utilities, for which "variable assignments specified with special
 /// built-in utilities remain in effect after the built-in completes". For every other command
 /// an assignment before it is that command's environment alone.
-pub(super) const PERSISTING_COMMANDS: &[&str] = &[":", ".", "exit", "export", "unset", SET_COMMAND];
+pub(super) const PERSISTING_COMMANDS: &[&str] =
+    &[":", ".", "exit", "export", "unset", SET_COMMAND, SHIFT_COMMAND];
 
 /// One OPTION of the shell a program's `set` command turns on or off, out of the options
 /// whose effect this session performs.

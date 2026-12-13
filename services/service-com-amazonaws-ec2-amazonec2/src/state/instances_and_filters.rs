@@ -561,6 +561,13 @@ impl ComAmazonawsEc2Amazonec2State {
             Some(PendingTransition::starting_now(InstanceStateName::Stopped));
         instance.state_transition_reason = Some(user_initiated_reason(at));
         instance.state_reason = Some((reason_code.to_string(), reason_message.to_string()));
+        // The bytes the guest holds on the LOCAL devices of its instance type are gone: "the data
+        // on an instance store volume is lost" when the instance is stopped or hibernated, while
+        // the data on its attached volumes is kept (EC2 User Guide, "Amazon EC2 instance store").
+        // Written on the SAME arm as the move itself, so a second stop of an instance that moved
+        // nowhere takes nothing, and here rather than when the `stopped` falls due, because the
+        // machine itself is down from this instant.
+        instance.instance_store_data.clear();
         Some((previous, true))
     }
 

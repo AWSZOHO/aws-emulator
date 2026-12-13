@@ -81,16 +81,73 @@ const TYPE_NAME_SPECIFIER: &str = "%T";
 /// The specifier either `stat` form writes the NAME it was asked about for: "%n  file name".
 const FILE_NAME_SPECIFIER: &str = "%n";
 
-/// The programs a guest asks about its own mounts with. They need no fact of the machine: what
-/// is mounted into it is held by the session's own tree, which every program is handed.
+/// The directory a guest's ROOT filesystem is mounted at.
+const ROOT_MOUNT_POINT: &str = "/";
+
+/// The filesystem a published Amazon EC2 image's root volume carries, which is the type its
+/// guest's own mount of `/` reports — the type the console's own mount line names
+/// ([`super::guest_console`]).
+const ROOT_FILE_SYSTEM_TYPE: &str = "ext4";
+
+/// The options that mount is made with, as a mount listing writes them: a writable filesystem
+/// whose access times are kept the way a modern kernel keeps them, which is how a published
+/// image's own root mount is written.
+const ROOT_MOUNT_OPTIONS: &str = "rw,relatime";
+
+/// What a guest's own ROOT filesystem reports about itself: the filesystem of the image, on the
+/// PARTITION of the root device the kernel mounted it from
+/// ([`super::guest_block_devices::root_partition_of`]).
+///
+/// It is not in the session's mount table — that table holds the filesystems something MOUNTED
+/// into this machine ([`::service_common::posix_shell_volume::ShellVolume::mount`]), and a
+/// machine's own root filesystem is mounted by its kernel before any of them — so it is answered
+/// here, out of the machine's own devices. A machine whose root device this emulator does not
+/// name reports none, rather than a source nothing stands behind.
+#[must_use]
+fn root_file_system(machine: &super::guest_console::GuestMachine) -> Option<MountFacts> {
+    let device = machine
+        .block_devices
+        .iter()
+        .find(|device| device.root && device.is_partition())?;
+    Some(MountFacts {
+        file_system_type: ROOT_FILE_SYSTEM_TYPE.to_string(),
+        statfs_type: ROOT_FILE_SYSTEM_TYPE.to_string(),
+        source: device.path(),
+        options: ROOT_MOUNT_OPTIONS.to_string(),
+    })
+}
+
+/// The programs a guest asks about its own mounts with, for a session that was given no MACHINE:
+/// what is mounted into it is held by the session's own tree, which every program is handed.
+///
+/// For the guest of an INSTANCE, whose own root filesystem is a fact of the machine rather than of
+/// that table, [`guest_mount_programs`] is the form that carries it.
 #[must_use]
 pub fn mount_programs() -> Box<dyn EnvironmentPrograms> {
-    Box::new(MountPrograms)
+    Box::new(MountPrograms { root: None })
+}
+
+/// The programs the guest of `machine` asks about its own mounts with.
+///
+/// What is MOUNTED into the machine is held by the session's own tree, which every program is
+/// handed; the machine's own ROOT filesystem is the machine's fact ([`root_file_system`]), which is
+/// why this form is given one.
+#[must_use]
+pub fn guest_mount_programs(
+    machine: &super::guest_console::GuestMachine,
+) -> Box<dyn EnvironmentPrograms> {
+    Box::new(MountPrograms {
+        root: root_file_system(machine),
+    })
 }
 
 /// See [`mount_programs`].
 #[derive(Debug)]
-struct MountPrograms;
+struct MountPrograms {
+    /// What this machine's own root filesystem reports about itself, for a machine whose root
+    /// device this emulator names.
+    root: Option<MountFacts>,
+}
 
 impl EnvironmentPrograms for MountPrograms {
     fn run(
@@ -103,8 +160,8 @@ impl EnvironmentPrograms for MountPrograms {
         // name on `PATH` finds.
         let name = name.rsplit('/').next().unwrap_or(name);
         match name {
-            FIND_MOUNT_PROGRAM => found_mount(arguments, &*files),
-            STATUS_PROGRAM => file_system_status(arguments, &*files),
+            FIND_MOUNT_PROGRAM => found_mount(arguments, &*files, self.root.as_ref()),
+            STATUS_PROGRAM => file_system_status(arguments, &*files, self.root.as_ref()),
             _ => None,
         }
     }
@@ -117,7 +174,11 @@ impl EnvironmentPrograms for MountPrograms {
 /// which those are). Otherwise the status `findmnt` exits with: success for a path something is
 /// mounted at, and [`NOTHING_MOUNTED`] for one nothing is — which is what makes the command the
 /// way a script ASKS whether its mount is there.
-fn found_mount(arguments: &[String], files: &dyn ProgramFiles) -> Option<ProgramOutcome> {
+fn found_mount(
+    arguments: &[String],
+    files: &dyn ProgramFiles,
+    root: Option<&MountFacts>,
+) -> Option<ProgramOutcome> {
     let invocation = find_mount_invocation(arguments)?;
     let facts = match invocation.on_the_filesystem_of {
         // `-T` asks about the filesystem the path LIES ON, which is the mount holding it:
@@ -128,6 +189,14 @@ fn found_mount(arguments: &[String], files: &dyn ProgramFiles) -> Option<Program
         // nothing was found for.
         false => files.mounted_at(&invocation.target),
     };
+    // ... and the machine's OWN root filesystem, which no mount of the table holds: every path of
+    // the machine lies on it, and `/` is the mount point it is mounted at
+    // ([`root_file_system`]).
+    let facts = facts.or_else(|| {
+        let on_the_root =
+            invocation.on_the_filesystem_of || invocation.target.trim() == ROOT_MOUNT_POINT;
+        on_the_root.then(|| root.cloned()).flatten()
+    });
     let Some(facts) = facts else {
         return Some(ProgramOutcome {
             status: NOTHING_MOUNTED,
@@ -162,11 +231,20 @@ fn found_mount(arguments: &[String], files: &dyn ProgramFiles) -> Option<Program
 /// `None` for every other invocation of `stat` — the file-status form reports a file's own
 /// mode, size and times, which this emulator holds none of — and for a format naming a
 /// specifier it derives nothing for.
-fn file_system_status(arguments: &[String], files: &dyn ProgramFiles) -> Option<ProgramOutcome> {
+fn file_system_status(
+    arguments: &[String],
+    files: &dyn ProgramFiles,
+    root: Option<&MountFacts>,
+) -> Option<ProgramOutcome> {
     let invocation = status_invocation(arguments)?;
-    let Some(facts) = files.file_system_at(&invocation.target) else {
-        // The machine's own storage: this emulator holds no filesystem facts for it, so
-        // there is nothing to report rather than a type nothing stands behind.
+    // The machine's own root filesystem is what a path no mount holds lies on
+    // ([`root_file_system`]).
+    let held = files
+        .file_system_at(&invocation.target)
+        .or_else(|| root.cloned());
+    let Some(facts) = held else {
+        // A machine whose root device this emulator does not name: there is nothing to report
+        // rather than a type nothing stands behind.
         return Some(ProgramOutcome {
             status: CANNOT_STATUS,
             output: Vec::new(),

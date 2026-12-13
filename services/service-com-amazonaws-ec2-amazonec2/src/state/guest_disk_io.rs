@@ -67,6 +67,21 @@ pub const EBS_NVME_LINK_PREFIX: &str = "nvme-Amazon_Elastic_Block_Store_";
 /// link of [`DEVICE_BY_ID_DIRECTORY`] is published for.
 const NVME_NODE_PREFIX: &str = "nvme";
 
+/// The directory the kernel publishes a machine's device nodes in, which is also where the
+/// COMPATIBILITY links of an NVMe-presented volume are published ([`GuestDisk::compat_paths`]).
+const DEVICE_DIRECTORY: &str = "/dev";
+
+/// The two spellings a block device's name is written in — the name an attachment asks for and the
+/// name the Xen front-end renames it to — which are the names a compatibility link of an
+/// NVMe-presented volume is published under.
+///
+/// "The block device driver can assign NVMe device names in a different order than you specified
+/// for the volumes in the block device mapping", and the udev rules an Amazon EC2 image ships
+/// publish a link at the name the mapping asked for so that a program written for either spelling
+/// reaches the device: `/dev/sdf` and `/dev/xvdf` both lead to the namespace carrying that volume
+/// (EC2 User Guide, "Amazon EBS and NVMe on Linux instances").
+const DEVICE_NAME_SPELLINGS: &[&str] = &["sd", "xvd"];
+
 /// The program a guest copies bytes through a device with.
 pub const COPY_PROGRAM: &str = "dd";
 
@@ -175,24 +190,49 @@ const INVALID_ARGUMENT: &str = "Invalid argument";
 pub struct GuestDisk {
     /// The name the kernel gives the device — `nvme1n1`, `xvdf`.
     pub node: String,
-    /// The volume attached there (`VolumeAttachment$VolumeId`).
+    /// The KEY the bytes this device holds are kept under: the volume attached there
+    /// (`VolumeAttachment$VolumeId`), or the virtual name of one of the instance type's own
+    /// local devices ([`GuestBlockDevice::data_key`], which is where the two come from).
     pub volume_id: String,
-    /// The SERIAL the device presents, which is the volume id without its `-`
-    /// ([`GuestBlockDevice::serial`]).
+    /// The SERIAL the device presents, which is the volume id without its `-` for an EBS device
+    /// and the device's own serial for a local one ([`GuestBlockDevice::serial`]).
     pub serial: String,
-    /// How many bytes the device holds, which is the volume's own size.
+    /// How many bytes the device holds, which is the volume's own size or the size the instance
+    /// type publishes for each device of its store.
     pub capacity: usize,
+    /// What the STABLE link the kernel publishes for this device is named, for a device that
+    /// carries one — a device the NVMe driver presents, whose identity the link is named after —
+    /// and `None` for every other.
+    link_name: Option<String>,
+    /// The COMPATIBILITY links published for this device, as the paths they are published at:
+    /// the names the volume's own attachment asked for, in both spellings, for an EBS volume the
+    /// NVMe driver presents ([`DEVICE_NAME_SPELLINGS`]). Empty for every other device.
+    compat: Vec<String>,
 }
 
 impl GuestDisk {
     /// The device of the guest `device` is, with the volume's size as its capacity.
     #[must_use]
     pub fn of(device: &GuestBlockDevice) -> Self {
+        let serial = device.serial();
+        // The link is named after the device's own NVMe identity: the model it presents with its
+        // serial after it, which is what makes the link of an EBS volume name that volume and
+        // the link of a local device name that device.
+        let link_name = device.node.starts_with(NVME_NODE_PREFIX).then(|| {
+            let prefix = if device.is_instance_store() {
+                super::guest_instance_store::INSTANCE_STORE_NVME_LINK_PREFIX
+            } else {
+                EBS_NVME_LINK_PREFIX
+            };
+            format!("{prefix}{serial}")
+        });
         Self {
             node: device.node.clone(),
-            volume_id: device.volume_id.clone(),
-            serial: device.serial(),
+            volume_id: device.data_key(),
+            serial,
             capacity: usize::try_from(device.size_bytes()).unwrap_or(usize::MAX),
+            link_name,
+            compat: compat_paths(device),
         }
     }
 
@@ -202,19 +242,18 @@ impl GuestDisk {
         format!("/dev/{}", self.node)
     }
 
-    /// The name of the stable link published for this device.
+    /// The name of the stable link published for this device, for a device that carries one.
     #[must_use]
-    pub fn by_id_name(&self) -> String {
-        format!("{EBS_NVME_LINK_PREFIX}{}", self.serial)
+    pub fn by_id_name(&self) -> Option<&str> {
+        self.link_name.as_deref()
     }
 
     /// The STABLE link the kernel publishes for this device, for a device the NVMe driver presents
     /// — and `None` for every other, which carries no such link.
     #[must_use]
     pub fn by_id_path(&self) -> Option<String> {
-        self.node
-            .starts_with(NVME_NODE_PREFIX)
-            .then(|| format!("{DEVICE_BY_ID_DIRECTORY}/{}", self.by_id_name()))
+        self.by_id_name()
+            .map(|name| format!("{DEVICE_BY_ID_DIRECTORY}/{name}"))
     }
 
     /// What that link HOLDS: the device it points at, as a link of that directory names one —
@@ -224,25 +263,81 @@ impl GuestDisk {
         format!("../../{}", self.node)
     }
 
-    /// Whether `path` names this device: its node, its own path, or the stable link published for
-    /// it — by the whole path or by the link's own name, which is how a program that read that
-    /// directory names one.
+    /// The COMPATIBILITY links published for this device, as the paths they are published at.
+    #[must_use]
+    pub fn compat_paths(&self) -> &[String] {
+        &self.compat
+    }
+
+    /// What a link of this device at `path` HOLDS — the device it points at, as a link of the
+    /// directory that link is in names one — and `None` when `path` is not a link of this device
+    /// at all, the device's own node among them: a node is not a link, which is what makes
+    /// resolving it the failure a reader answers for one.
+    #[must_use]
+    pub fn link_target(&self, path: &str) -> Option<String> {
+        let named = path.trim();
+        if self
+            .by_id_path()
+            .is_some_and(|link| named == link || Some(named) == self.by_id_name())
+        {
+            return Some(self.by_id_target());
+        }
+        // A compatibility link sits in the same directory as the node it points at, so it holds
+        // the node's own name.
+        self.compat
+            .iter()
+            .any(|link| named == link || Some(named) == link.rsplit('/').next())
+            .then(|| self.node.clone())
+    }
+
+    /// Whether `path` names this device: its node, its own path, the stable link published for
+    /// it, or one of its compatibility links — by the whole path or by the link's own name, which
+    /// is how a program that read that directory names one.
     #[must_use]
     pub fn is_named_by(&self, path: &str) -> bool {
         let named = path.trim();
         if named == self.path() || named == self.node {
             return true;
         }
-        self.by_id_path()
-            .is_some_and(|link| named == link || named == self.by_id_name())
+        self.link_target(named).is_some()
     }
 }
 
+/// The paths the COMPATIBILITY links of `device` are published at: the name its own attachment
+/// asked for, in both spellings a block device's name is written in
+/// ([`DEVICE_NAME_SPELLINGS`]), for an EBS volume the NVMe driver presents.
+///
+/// None for every other device: a volume the Xen front-end presents is already AT the name the
+/// attachment asked for, and one of the instance type's own local devices was never named by an
+/// attachment at all.
+fn compat_paths(device: &GuestBlockDevice) -> Vec<String> {
+    if device.is_instance_store() || !device.node.starts_with(NVME_NODE_PREFIX) {
+        return Vec::new();
+    }
+    let named = device.device_name.trim();
+    let named = named.rsplit('/').next().unwrap_or(named);
+    // The letters after the spelling the attachment used, which are the same in both spellings:
+    // `/dev/sdf` and `/dev/xvdf` name one device.
+    let Some(letters) = DEVICE_NAME_SPELLINGS
+        .iter()
+        .find_map(|spelling| named.strip_prefix(*spelling))
+    else {
+        return Vec::new();
+    };
+    DEVICE_NAME_SPELLINGS
+        .iter()
+        .map(|spelling| format!("{DEVICE_DIRECTORY}/{spelling}{letters}"))
+        .filter(|path| *path != device.path())
+        .collect()
+}
+
 /// Every file the kernel publishes for `devices` so that a guest can ADDRESS one, as
-/// `(path, contents)`: the device node itself and the stable link that points at it.
+/// `(path, contents)`: the device node itself, the stable link that points at it and the
+/// compatibility links published at the names its attachment asked for
+/// ([`GuestDisk::compat_paths`]).
 ///
 /// The node is published with nothing in it — a block device holds no text, and what it carries is
-/// read and written through the copy program below — and the link holds the device it points at,
+/// read and written through the copy program below — and each link holds the device it points at,
 /// which is what resolving it answers ([`LINK_READER_PROGRAM`]).
 #[must_use]
 pub fn published_device_files(devices: &[GuestBlockDevice]) -> Vec<(String, String)> {
@@ -251,6 +346,10 @@ pub fn published_device_files(devices: &[GuestBlockDevice]) -> Vec<(String, Stri
         published.push((disk.path(), String::new()));
         if let Some(link) = disk.by_id_path() {
             published.push((link, disk.by_id_target()));
+        }
+        for link in disk.compat_paths() {
+            let target = disk.link_target(link).unwrap_or_else(|| disk.node.clone());
+            published.push((link.clone(), target));
         }
     }
     published
@@ -1225,15 +1324,18 @@ fn resolved_links(
     for operand in operands {
         match disks.disk_at(operand) {
             // The link of a device: the device it points at, as the invocation asked for it.
-            Some(disk) if names_a_link(operand) => output.push(if canonical {
-                disk.path()
-            } else {
-                disk.by_id_target()
-            }),
-            // A path of the machine that is not a link — a device node, a file — is answered only
-            // for a canonicalizing invocation, which writes the path itself.
-            _ if canonical && files.read(operand).is_some() => output.push(operand.to_string()),
-            _ => status = FAILED,
+            Some(disk) => match (canonical, disk.link_target(operand)) {
+                (true, _) => output.push(disk.path()),
+                (false, Some(target)) => output.push(target),
+                // A path of the machine that is not a link — the device's own node — is answered
+                // only for a canonicalizing invocation, which writes the path itself.
+                (false, None) => status = FAILED,
+            },
+            // ... and so is a path of the machine that is no device at all: a file.
+            None if canonical && files.read(operand).is_some() => {
+                output.push(operand.to_string());
+            }
+            None => status = FAILED,
         }
     }
     Some(ProgramStreams {
@@ -1243,37 +1345,63 @@ fn resolved_links(
     })
 }
 
-/// Whether `path` names a LINK of this machine rather than the device itself, which is what a
-/// non-canonicalizing `readlink` answers the target of.
-fn names_a_link(path: &str) -> bool {
-    path.trim().contains(EBS_NVME_LINK_PREFIX)
-}
-
 impl ComAmazonawsEc2Amazonec2State {
-    /// The DEVICES the guest holding `devices` can address, each starting from the bytes its volume
-    /// holds.
+    /// The DEVICES the guest of the instance `instance_id` names can address, each starting from
+    /// the bytes it holds: the bytes of the VOLUME attached there, and the bytes the INSTANCE
+    /// holds for one of the instance type's own local devices
+    /// ([`super::guest_instance_store`], which states why the two live apart).
     ///
     /// The one place a guest's devices are handed to the programs that perform I/O on them, so the
     /// boot's own program and a command something later sends the guest read and write one set of
-    /// volumes.
-    pub(super) fn guest_disks(&self, devices: &[GuestBlockDevice]) -> GuestDisks {
+    /// devices.
+    pub(super) fn guest_disks(
+        &self,
+        instance_id: &str,
+        devices: &[GuestBlockDevice],
+    ) -> GuestDisks {
+        let local = self
+            .instances
+            .get(instance_id)
+            .map(|instance| &instance.instance_store_data);
         let data: BTreeMap<String, VolumeData> = devices
             .iter()
             .filter_map(|device| {
-                let record = self.volumes.get(&device.volume_id)?;
-                Some((device.volume_id.clone(), record.guest_data.clone()))
+                let key = device.data_key();
+                if device.is_instance_store() {
+                    return Some((key.clone(), local?.get(&key).cloned()?));
+                }
+                let record = self.volumes.get(&key)?;
+                Some((key, record.guest_data.clone()))
             })
             .collect();
-        // What the STORE has room to hold for these volumes while this run writes them: its own
-        // ceiling less what it holds for the account's OTHER volumes, and what these volumes hold
-        // already is theirs to keep. What the machines' own storage holds is not in it: the two
-        // kinds of guest data are counted on their own ([`MAX_GUEST_DATA_BYTES`]), so a payload a
-        // client left on a machine's filesystem is never what refuses a write to a device.
+        // What the STORE has room to hold for these devices while this run writes them: its own
+        // ceiling less what it holds for the account's OTHER volumes and for every machine's
+        // local devices, and what these devices hold already is theirs to keep. What the
+        // machines' own storage holds is not in it: the two kinds of guest data are counted on
+        // their own ([`MAX_GUEST_DATA_BYTES`]), so a payload a client left on a machine's
+        // filesystem is never what refuses a write to a device.
         let held_here: usize = data.values().map(VolumeData::held_bytes).sum();
         let room = MAX_GUEST_DATA_BYTES
             .saturating_sub(self.volume_guest_data_bytes())
+            .saturating_sub(self.instance_store_guest_data_bytes())
             .saturating_add(held_here);
         GuestDisks::holding(devices, data).with_room(room)
+    }
+
+    /// How many bytes of CALLER-WRITTEN guest data this store holds for the machines' own LOCAL
+    /// devices, which the same ceiling the volumes' bytes are held to covers
+    /// ([`MAX_GUEST_DATA_BYTES`]): they are bytes on a device either way.
+    ///
+    /// Nothing reclaims these: the bytes on a local device are gone when the instance stops
+    /// ([`ComAmazonawsEc2Amazonec2State::begin_instance_stop_for`]) and when it is gone, which is
+    /// exactly how long such a device holds them.
+    #[must_use]
+    pub(super) fn instance_store_guest_data_bytes(&self) -> usize {
+        self.instances
+            .values()
+            .flat_map(|instance| instance.instance_store_data.values())
+            .map(VolumeData::held_bytes)
+            .sum()
     }
 
     /// How many bytes of CALLER-WRITTEN guest data this store holds for the VOLUMES now, which is
@@ -1328,13 +1456,27 @@ impl ComAmazonawsEc2Amazonec2State {
     /// What the store retains for every volume at once is brought back under its ceiling here
     /// ([`Self::reclaim_volume_guest_data`]), once the bytes this run left are on their volumes —
     /// so the room the NEXT run writes in is room this store really has.
-    pub(super) fn apply_guest_disk_writes(&mut self, written: GuestDiskWrites, at: SystemTime) {
+    pub(super) fn apply_guest_disk_writes(
+        &mut self,
+        instance_id: &str,
+        written: GuestDiskWrites,
+        at: SystemTime,
+    ) {
         let GuestDiskWrites { data, io } = written;
         // The volumes this run reached, which are the ones whose bytes it is holding for the
         // client that just wrote or read them: never the ones reclaimed below.
         let touched: ::std::collections::BTreeSet<String> = data.keys().cloned().collect();
-        for (volume_id, bytes) in data {
-            if let Some(record) = self.volumes.get_mut(&volume_id) {
+        for (key, bytes) in data {
+            // The bytes of one of the instance type's own LOCAL devices are the INSTANCE's, not a
+            // volume's ([`super::guest_instance_store`]): they are kept on the machine for as
+            // long as it runs, and there is no volume record for them to go onto.
+            if super::guest_instance_store::names_a_local_device(&key) {
+                if let Some(instance) = self.instances.get_mut(instance_id) {
+                    instance.instance_store_data.insert(key, bytes);
+                }
+                continue;
+            }
+            if let Some(record) = self.volumes.get_mut(&key) {
                 record.guest_data = bytes;
                 record.guest_data_at = Some(at);
             }
@@ -1411,6 +1553,7 @@ mod tests {
             size_gib,
             root: false,
             major_minor: (259, i64::try_from(index).unwrap_or_default()),
+            kind: super::super::guest_block_devices::GuestDeviceKind::Ebs,
         }
     }
 
