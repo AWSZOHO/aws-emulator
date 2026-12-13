@@ -15,7 +15,9 @@
 //!    carried the value (a URI label, a query parameter, a body member, a member of
 //!    a list element) and however long the value was. A member that was not there at
 //!    all is stated the same way: the member and the requirement, with no `null`
-//!    standing in for the value it never carried;
+//!    standing in for the value it never carried. This holds for the paths the model
+//!    binds under a resource name, which is every path below bar the dated ones of
+//!    rule 6;
 //! 2. an enumerated type's value set is listed in the order the set's own hash table
 //!    is walked, which is NOT the order the model declares its values in;
 //! 3. a member that broke several of its requirements states them ALL, the length
@@ -27,7 +29,11 @@
 //! 5. a requirement one of a COLLECTION's elements broke is stated at the collection
 //!    MEMBER — no position and no `member` step — with the element shape's whole
 //!    constraint set nested inside `Member must satisfy constraint: [ … ]`, while a
-//!    member inside a STRUCTURE element keeps its own path.
+//!    member inside a STRUCTURE element keeps its own path;
+//! 6. the operations the model binds under a DATED path — one whose first URI
+//!    segment is an API date rather than a resource name — are served by a frontend
+//!    of their own, and its report QUOTES the value it rejected, in the same
+//!    envelope and with the same requirement sentences.
 //!
 //! The expected strings are written out BY HAND from the model, as an independent
 //! oracle: the suite calls none of the crate's message helpers, so a seam that
@@ -103,6 +109,22 @@ fn element_set(requirements: &str) -> String {
 fn clause(member_path: &str, requirement: &str) -> String {
     format!("Value at '{member_path}' failed to satisfy constraint: {requirement}")
 }
+
+/// One clause as the frontend that QUOTES the rejected value words it: the same
+/// sentence, with the value it refused standing before the member.
+fn quoted_clause(value: &str, member_path: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{member_path}' failed to satisfy constraint: {requirement}")
+}
+
+/// The `@pattern` the model declares on `CapabilityNamespace`, verbatim
+/// (`smithy_query(query="shape", shape="CapabilityNamespace")`): a service, a
+/// capability and a version, each separated by a colon.
+const CAPABILITY_NAMESPACE_PATTERN: &str = "^[a-zA-Z]+:[a-zA-Z]+:[0-9]+$";
+
+/// The path the model binds the gateway operations to
+/// (`smithy_query(query="operation", operation="ListGateways")`): the one family of
+/// this model whose URI opens with an API date.
+const DATED_GATEWAYS: &str = "/20200301/gateways";
 
 /// The clause a member that was not there at all is stated with: the same form every
 /// other clause takes, with no `null` standing in for the value it never carried.
@@ -398,6 +420,90 @@ async fn every_constraint_class_is_refused_in_this_services_dialect() {
         assert!(
             !stated.contains("Value '") && !stated.contains("Value null"),
             "case {case:?}: the report must quote no rejected value, got {stated:?}"
+        );
+    }
+}
+
+/// Rule 6: the frontend serving the operations the model binds under a DATED path
+/// quotes the value it rejected, while the same constraint class on a path that
+/// opens with a resource name states none.
+///
+/// Rows pair each constraint class with both kinds of path, so no row passes by
+/// matching one template or one operation: the modelled `@range` on a `maxResults`
+/// (both published ends), and a `@pattern` on a member the request body carries.
+#[tokio::test]
+async fn a_dated_path_quotes_the_value_it_rejected() {
+    let router = router();
+    // (case, method, uri, body, the whole report)
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "maxResults over its published range on a dated path",
+            method: "GET",
+            uri: format!("{DATED_GATEWAYS}?maxResults=251"),
+            body: None,
+            message: report(&[quoted_clause("251", "maxResults", &value_at_most(250))]),
+        },
+        Row {
+            case: "maxResults under its published range on a dated path",
+            method: "GET",
+            uri: format!("{DATED_GATEWAYS}?maxResults=0"),
+            body: None,
+            message: report(&[quoted_clause("0", "maxResults", &value_at_least(1))]),
+        },
+        Row {
+            case: "a capabilityNamespace outside its expression on a dated path",
+            method: "POST",
+            uri: format!("{DATED_GATEWAYS}/{WELL_FORMED_ID}/capability"),
+            body: Some(json!({
+                "capabilityNamespace": "opcuacollector",
+                "capabilityConfiguration": "{}",
+            })),
+            message: report(&[quoted_clause(
+                "opcuacollector",
+                "capabilityNamespace",
+                &must_match(CAPABILITY_NAMESPACE_PATTERN),
+            )]),
+        },
+        Row {
+            case: "the same range on a path that opens with a resource name",
+            method: "GET",
+            uri: "/assets?maxResults=251".to_string(),
+            body: None,
+            message: report(&[clause("maxResults", &value_at_most(250))]),
+        },
+        Row {
+            case: "the same expression class on a path that opens with a resource name",
+            method: "GET",
+            uri: format!("/asset-models/{WELL_FORMED_ID}?assetModelVersion=active"),
+            body: None,
+            message: report(&[clause(
+                "assetModelVersion",
+                &must_match(VERSION_FILTER_PATTERN),
+            )]),
+        },
+    ];
+    for Row {
+        case,
+        method,
+        uri,
+        body,
+        message: expected,
+    } in rows
+    {
+        let (status, answered) = call(&router, method, &uri, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            INVALID_REQUEST,
+            "case {case:?}: unexpected error code in {answered}"
+        );
+        let stated = answered["message"].as_str().unwrap_or("");
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
 }

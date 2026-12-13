@@ -7,10 +7,12 @@
 //! interval grid anchored at the request's start — `start + k * interval` for
 //! `k >= 0`, so the start instant is itself on the grid — up to the last instant at
 //! or before the inclusive end, each computed from the stored readings of the named
-//! property that carry the requested quality and fall in that instant's query
-//! window: linearly between the readings around the instant, or by carrying the
-//! last reading at or before it forward. An instant whose window holds no such
-//! readings gets NO value.
+//! property that carry the requested quality: linearly between the readings around
+//! the instant, or by carrying the last reading at or before it forward. A query
+//! window bounds how far from the instant a reading may lie for the arithmetic
+//! BETWEEN two of them, so an instant whose window holds no such readings gets NO
+//! value, while a carry-forward read copies the last reading whatever the window
+//! says.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -652,6 +654,119 @@ async fn an_interval_window_bounds_the_readings_each_interval_may_use() {
                 ((1_050, 0), None),
                 ((1_080, 0), None),
                 ((1_110, 0), None),
+            ],
+        ),
+    ];
+
+    for (case, request, expected) in rows {
+        let (status, body) = call(&router, "GET", &request.uri(), None).await;
+        assert_eq!(status, 200, "case {case:?}: got {status} {body}");
+        assert_optional_doubles(case, &body, &expected);
+    }
+}
+
+#[tokio::test]
+async fn a_query_window_is_served_whichever_interpolation_type_asks_for_it() {
+    let router = router();
+    let (asset_id, properties) = asset_with_properties(&router, "Turbine11").await;
+    let temperature = property_id(&properties, "Temperature");
+    put_readings(
+        &router,
+        &asset_id,
+        &temperature,
+        &[
+            (1_000, 0, json!({"doubleValue": 10.0}), Some("GOOD")),
+            (1_030, 0, json!({"doubleValue": 40.0}), Some("GOOD")),
+        ],
+    )
+    .await;
+
+    // A window bounds how far from an interval's instant a reading may lie to be used
+    // for it, which is arithmetic BETWEEN two readings — so it bounds a linear
+    // interpolation and changes nothing for a carry-forward read, which copies the last
+    // reading at or before the instant. A window carried beside either type is served.
+    // Rows differ in the type that asks for the window and in how wide it is relative
+    // to the 30-second gap between the two readings.
+    let rows: OptionalDoubleRows = vec![
+        (
+            "carry-forward with a window wider than the gap",
+            Request {
+                kind: LOCF,
+                interval: 10,
+                end: (1_030, 0),
+                window: Some(30),
+                ..base(&asset_id, &temperature)
+            },
+            vec![
+                ((1_000, 0), Some(10.0)),
+                ((1_010, 0), Some(10.0)),
+                ((1_020, 0), Some(10.0)),
+                ((1_030, 0), Some(40.0)),
+            ],
+        ),
+        (
+            "carry-forward with a window narrower than the gap",
+            Request {
+                kind: LOCF,
+                interval: 10,
+                end: (1_030, 0),
+                window: Some(5),
+                ..base(&asset_id, &temperature)
+            },
+            vec![
+                ((1_000, 0), Some(10.0)),
+                ((1_010, 0), Some(10.0)),
+                ((1_020, 0), Some(10.0)),
+                ((1_030, 0), Some(40.0)),
+            ],
+        ),
+        (
+            "carry-forward with no window at all, which the two rows above answer as",
+            Request {
+                kind: LOCF,
+                interval: 10,
+                end: (1_030, 0),
+                ..base(&asset_id, &temperature)
+            },
+            vec![
+                ((1_000, 0), Some(10.0)),
+                ((1_010, 0), Some(10.0)),
+                ((1_020, 0), Some(10.0)),
+                ((1_030, 0), Some(40.0)),
+            ],
+        ),
+        (
+            "linear interpolation with a window wider than the gap",
+            Request {
+                kind: LINEAR,
+                interval: 10,
+                end: (1_030, 0),
+                window: Some(30),
+                ..base(&asset_id, &temperature)
+            },
+            vec![
+                ((1_000, 0), Some(10.0)),
+                ((1_010, 0), Some(20.0)),
+                ((1_020, 0), Some(30.0)),
+                ((1_030, 0), Some(40.0)),
+            ],
+        ),
+        (
+            // The window DOES bound the arithmetic: an instant whose window reaches
+            // no reading on one side carries no value.
+            "linear interpolation with a window narrower than the gap",
+            Request {
+                kind: LINEAR,
+                interval: 10,
+                end: (1_030, 0),
+                window: Some(5),
+                ..base(&asset_id, &temperature)
+            },
+            vec![
+                ((1_000, 0), Some(10.0)),
+                ((1_010, 0), None),
+                ((1_020, 0), None),
+                ((1_030, 0), Some(40.0)),
             ],
         ),
     ];
@@ -1313,26 +1428,16 @@ async fn a_request_nothing_can_be_interpolated_for_is_a_modelled_refusal() {
     let absent = "11111111-2222-3333-4444-555555555555";
 
     // Rows span the refusals the model's own documentation states: an
-    // interpolation type outside the two valid values, a window with a type other
-    // than LINEAR_INTERPOLATION, linear interpolation of a property no arithmetic
-    // applies to, a range whose end precedes its start, and the two forms that
-    // identify a property.
+    // interpolation type outside the two valid values, linear interpolation of a
+    // property no arithmetic applies to, a range whose end precedes its start, and
+    // the two forms that identify a property. A query window carried beside a
+    // carry-forward type is NOT among them: the service answers that combination
+    // (`a_query_window_is_served_whichever_interpolation_type_asks_for_it`).
     let rows: Vec<(&str, String, u16, &str)> = vec![
         (
             "unknown interpolation type",
             Request {
                 kind: "CUBIC_INTERPOLATION",
-                ..base(&asset_id, &temperature)
-            }
-            .uri(),
-            400,
-            "InvalidRequestException",
-        ),
-        (
-            "a window with LOCF_INTERPOLATION",
-            Request {
-                kind: LOCF,
-                window: Some(5),
                 ..base(&asset_id, &temperature)
             }
             .uri(),

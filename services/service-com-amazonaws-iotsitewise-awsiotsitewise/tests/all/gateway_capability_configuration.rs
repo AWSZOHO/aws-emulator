@@ -599,11 +599,15 @@ async fn an_absent_gateway_or_namespace_is_refused() {
             "ResourceNotFoundException",
             "case {unknown:?}: unexpected error code in {body}"
         );
-        // The refusal states the resource kind and the identifier the REQUEST
-        // supplied, written out by hand here as an independent oracle.
+        // The refusal states the account-qualified gateway the id named no holder
+        // of, written out by hand here as an independent oracle.
+        let absent = format!(
+            "The given Gateway {}_{unknown} doesn't exist during list",
+            engine::EMULATOR_ACCOUNT_ID
+        );
         assert_eq!(
             body["message"].as_str().unwrap_or(""),
-            format!("Gateway with ID {unknown} not found"),
+            absent,
             "case {unknown:?}: unexpected refusal message in {body}"
         );
 
@@ -619,8 +623,8 @@ async fn an_absent_gateway_or_namespace_is_refused() {
         );
         assert_eq!(
             body["message"].as_str().unwrap_or(""),
-            format!("Gateway with ID {unknown} not found"),
-            "case {unknown:?}: unexpected refusal message in {body}"
+            absent,
+            "case {unknown:?}: the write states the same absence as the read, got {body}"
         );
     }
 

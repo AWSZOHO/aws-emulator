@@ -15,9 +15,14 @@
 //! 1. a clause of a refusal from the CONTROL plane or the Monitor plane names the
 //!    member and the requirement and states NO VALUE — neither the value a present
 //!    member sent nor the `null` the framework writes for a member that was not
-//!    there at all — while the DATA endpoint's quotes the value it rejected: the
-//!    frontends word this report differently, and which of them answered is read
-//!    off the model ([`super::endpoints`]).
+//!    there at all — while the DATA endpoint's quotes the value it rejected, as does
+//!    the frontend the model binds under a dated path
+//!    ([`super::endpoints::served_under_a_dated_path`]): the frontends word this
+//!    report differently, and which of them answered is read off the model
+//!    ([`super::endpoints`]). What a quoting clause states is the value the REQUEST
+//!    carried, so where the only rendering the walk has for it is its own summary of
+//!    a value it has no text for — a collection's size, a blob's byte count — the
+//!    clause states none of it ([`summarised_by_the_walk`]).
 //! 2. an enumerated type's value set is listed in the order the set's own hash
 //!    table is walked
 //!    (`service_common::validation_message::in_hashed_enum_order`), which is not the
@@ -54,8 +59,9 @@
 use ::aws_smithy_schema::Schema;
 use ::service_common::validation::{unanchored, unanchored_at_the_close};
 use ::service_common::validation_message::{
-    aws_validation_refusal_over_elements_stating_withholding, in_hashed_enum_order,
-    in_length_floor_first_order,
+    aws_validation_refusal_over_collections_stating_quoting_withholding_violations,
+    blob_byte_count, in_hashed_enum_order, in_length_floor_first_order, list_item_count,
+    map_entry_count,
 };
 use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
@@ -164,38 +170,74 @@ fn restated(violations: &[Violation]) -> Vec<Violation> {
 ///
 /// Only the CODE is this service's as a whole: the message is the shared home's
 /// rendering of AWS's report over the violations above, in the dialect of the
-/// ENDPOINT that answered — the control and Monitor planes withhold every value and
-/// quote an expression as they publish one, the data plane states the value and
-/// quotes the expression unanchored.
+/// ENDPOINT that answered — the data plane and the dated path state the value they
+/// rejected and the other paths withhold it, and only the data plane quotes an
+/// expression without the anchors the model wraps it in.
 pub(super) fn refused(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
     Some(Refused {
         code: super::INVALID_REQUEST.to_string(),
-        message: stated_over(violations, super::input_shape::reading_the_data_endpoint()),
+        message: stated_over(
+            violations,
+            super::input_shape::reading_the_data_endpoint(),
+            super::input_shape::reading_a_report_that_states_the_value(),
+        ),
     })
+}
+
+/// Whether the frontend serving the operation that reads `input_shape_name` states
+/// the value it rejected in a constraint-violation report.
+///
+/// Two of this service's frontends do: the DATA endpoint, and the one the model binds
+/// under a dated path. The classification is the model's own
+/// ([`super::endpoints`]), so this is keyed to no operation, member or value.
+#[must_use]
+pub fn states_the_rejected_value(input_shape_name: &str) -> bool {
+    super::endpoints::serves_the_data_endpoint(input_shape_name)
+        || super::endpoints::served_under_a_dated_path(input_shape_name)
 }
 
 /// AWS's constraint-violation report over `violations`, in the dialect of the
 /// frontend that answered: the shared home's envelope and clauses over the
-/// violations [`restated`] states, with the value stated where the DATA endpoint
-/// answered and withheld where one of the other two did.
+/// violations [`restated`] states, with the value stated where the frontend that
+/// answered states one ([`states_the_rejected_value`]) and withheld where it does
+/// not, and the expression published as that frontend publishes one.
 ///
 /// The ONE place this service renders that report, so a refusal the boundary built
 /// and one an operation states about a bound of its own
 /// ([`above_documented_maximum`]) cannot word the same broken bound two ways.
-fn stated_over(violations: &[Violation], data_endpoint: bool) -> String {
-    aws_validation_refusal_over_elements_stating_withholding(
+fn stated_over(violations: &[Violation], data_endpoint: bool, states_the_value: bool) -> String {
+    aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
         &Refusal::Invalid(restated(violations)),
         |regex| published_expression_at(data_endpoint, regex),
-        |_| !data_endpoint,
+        |_| None,
+        |violation| !states_the_value || summarised_by_the_walk(violation),
         super::input_shape::element_set,
+        |_| None,
     )
     .map_or_else(
         || THE_REQUEST_IS_NOT_VALID.to_string(),
         |stated| stated.message,
     )
+}
+
+/// Whether the only rendering the constraint walk has for what `violation` rejected
+/// is its OWN summary of a value it has no text for — a collection's size, a blob's
+/// byte count — rather than anything the request carried.
+///
+/// A clause of a report that STATES the value states the value the request sent; such
+/// a summary is text no caller sent, so the clause states none of it whichever
+/// frontend answered. Which renderings are the walk's own is the shared home's
+/// reading of them, called rather than restated, so this service cannot disagree with
+/// another about what one of them says.
+fn summarised_by_the_walk(violation: &Violation) -> bool {
+    violation.value.as_deref().is_some_and(|stated| {
+        map_entry_count(stated).is_some()
+            || list_item_count(stated).is_some()
+            || blob_byte_count(stated).is_some()
+    })
 }
 
 /// The report a value above a maximum the service DOCUMENTS for an input member —
@@ -239,6 +281,7 @@ pub fn above_documented_maximum(
     submitted: i32,
 ) -> String {
     if carried_in_the_query_string(input_schema, member) {
+        let input_shape_name = input_schema.shape_id().shape_name();
         return stated_over(
             &[Violation {
                 path: member.to_string(),
@@ -246,7 +289,8 @@ pub fn above_documented_maximum(
                 value: Some(submitted.to_string()),
                 sensitive: false,
             }],
-            super::endpoints::serves_the_data_endpoint(input_schema.shape_id().shape_name()),
+            super::endpoints::serves_the_data_endpoint(input_shape_name),
+            states_the_rejected_value(input_shape_name),
         );
     }
     let limit = f64::from(maximum);
@@ -385,6 +429,130 @@ mod tests {
             control, expected,
             "the control plane: expected {expected:?}, got {control:?}"
         );
+    }
+
+    /// RULE: the frontend the model binds under a DATED path states the value it
+    /// rejected, as the data endpoint does, while a path that opens with a resource
+    /// name withholds it — whatever the requirement's class.
+    ///
+    /// Driven over the real input shapes of operations the model binds both ways
+    /// (`smithy_query(query="operation", operation="ListGateways")` — `/20200301/…`,
+    /// `maxResults` carrying `@range min 1 max 250` — and `ListAssetModels`, bound to
+    /// `/asset-models` with the same `MaxResults` member), so which dialect answers is
+    /// the model's own binding rather than anything written here.
+    #[test]
+    fn a_dated_path_states_the_value_it_rejected() {
+        // (case, the input shape read, the violation, the report)
+        let rows: [(&str, &::aws_smithy_schema::Schema, Violation, &str); 5] = [
+            (
+                "a page size past the modelled ceiling on a dated path",
+                crate::ops::types::LIST_GATEWAYS_INPUT_SCHEMA,
+                violation(
+                    "maxResults",
+                    ViolationKind::MaxValue("250".to_string()),
+                    Some("251"),
+                ),
+                "1 validation error detected: Value '251' at 'maxResults' failed to satisfy \
+                 constraint: Member must have value less than or equal to 250",
+            ),
+            (
+                "a page size under the modelled floor on a dated path",
+                crate::ops::types::LIST_GATEWAYS_INPUT_SCHEMA,
+                violation(
+                    "maxResults",
+                    ViolationKind::MinValue("1".to_string()),
+                    Some("0"),
+                ),
+                "1 validation error detected: Value '0' at 'maxResults' failed to satisfy \
+                 constraint: Member must have value greater than or equal to 1",
+            ),
+            (
+                "a name too long for its bound on a dated path",
+                crate::ops::types::CREATE_GATEWAY_INPUT_SCHEMA,
+                violation(
+                    "gatewayName",
+                    ViolationKind::MaxLength(256),
+                    Some("a gateway named at length"),
+                ),
+                "1 validation error detected: Value 'a gateway named at length' at 'gatewayName' \
+                 failed to satisfy constraint: Member must have length less than or equal to 256",
+            ),
+            (
+                "the same ceiling on a path that opens with a resource name",
+                crate::ops::types::LIST_ASSET_MODELS_INPUT_SCHEMA,
+                violation(
+                    "maxResults",
+                    ViolationKind::MaxValue("250".to_string()),
+                    Some("251"),
+                ),
+                "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                 constraint: Member must have value less than or equal to 250",
+            ),
+            (
+                "the same floor on a path that opens with a resource name",
+                crate::ops::types::LIST_ASSET_MODELS_INPUT_SCHEMA,
+                violation(
+                    "maxResults",
+                    ViolationKind::MinValue("1".to_string()),
+                    Some("0"),
+                ),
+                "1 validation error detected: Value at 'maxResults' failed to satisfy \
+                 constraint: Member must have value greater than or equal to 1",
+            ),
+        ];
+        for (case, input_schema, broken, expected) in rows {
+            let actual = stated_reading(input_schema, vec![broken]);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a clause states the value the REQUEST carried, so a value the walk has
+    /// only its own summary for — a collection's size, a blob's byte count — is
+    /// stated by neither frontend, however the frontend treats a value it does have.
+    ///
+    /// Driven over the `tags` map every create of this model carries
+    /// (`smithy_query(query="shape", shape="TagMap")`, `@length min 1 max 50`), on a
+    /// dated path and on one that opens with a resource name.
+    #[test]
+    fn a_summary_the_walk_wrote_itself_is_no_value_to_state() {
+        // (case, the input shape read, the value the walk rendered)
+        let rows: [(&str, &::aws_smithy_schema::Schema, &str); 4] = [
+            (
+                "a map over its maximum on a dated path",
+                crate::ops::types::CREATE_GATEWAY_INPUT_SCHEMA,
+                "51 entries",
+            ),
+            (
+                "a map over its maximum on a path that opens with a resource name",
+                crate::ops::types::CREATE_ASSET_MODEL_INPUT_SCHEMA,
+                "51 entries",
+            ),
+            (
+                "a list over its maximum on a dated path",
+                crate::ops::types::CREATE_GATEWAY_INPUT_SCHEMA,
+                "51 items",
+            ),
+            (
+                "a blob over its maximum on a dated path",
+                crate::ops::types::CREATE_GATEWAY_INPUT_SCHEMA,
+                "4096 bytes",
+            ),
+        ];
+        let expected = "1 validation error detected: Value at 'tags' failed to satisfy \
+                        constraint: Member must have length less than or equal to 50";
+        for (case, input_schema, rendered) in rows {
+            let actual = stated_reading(
+                input_schema,
+                vec![violation("tags", ViolationKind::MaxLength(50), Some(rendered))],
+            );
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a clause states the member and the requirement and no value — not the

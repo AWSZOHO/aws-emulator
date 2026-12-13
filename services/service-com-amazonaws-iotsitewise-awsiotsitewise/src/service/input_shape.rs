@@ -58,9 +58,13 @@ struct Declared {
     /// collection member nests)`, one per member whose ELEMENTS carry constraints.
     element_sets: Vec<(String, String)>,
     /// Whether the operation reading this shape is hosted on the service's DATA
-    /// endpoint, which is what decides the DIALECT its refusal is stated in
+    /// endpoint, which is what decides how it publishes a member's expression
     /// ([`super::endpoints`]).
     data_endpoint: bool,
+    /// Whether the frontend serving the operation reading this shape states the
+    /// value it rejected in a constraint-violation report
+    /// ([`super::validation::states_the_rejected_value`]).
+    states_the_value: bool,
 }
 
 thread_local! {
@@ -74,13 +78,13 @@ thread_local! {
 /// Record what `input_schema` declares, as the input shape this thread is now
 /// reading.
 pub(super) fn reading_input(input_schema: &Schema) {
-    // Which endpoint hosts the operation this shape is the input of: the two
-    // frontends word a constraint refusal differently, and the shape being read is
-    // what names the operation at the boundary.
+    // Which frontend serves the operation this shape is the input of: they word a
+    // constraint refusal differently, and the shape being read is what names the
+    // operation at the boundary.
+    let input_shape_name = input_schema.shape_id().shape_name();
     let mut declared = Declared {
-        data_endpoint: super::endpoints::serves_the_data_endpoint(
-            input_schema.shape_id().shape_name(),
-        ),
+        data_endpoint: super::endpoints::serves_the_data_endpoint(input_shape_name),
+        states_the_value: super::validation::states_the_rejected_value(input_shape_name),
         ..Declared::default()
     };
     for member in input_schema.members() {
@@ -174,9 +178,15 @@ fn bound(declared: f64) -> String {
 }
 
 /// Whether the operation whose input this thread is reading is hosted on the
-/// service's DATA endpoint, which is the dialect its refusal is stated in.
+/// service's DATA endpoint, which is how it publishes a member's expression.
 pub(super) fn reading_the_data_endpoint() -> bool {
     DECLARED.with(|slot| slot.borrow().data_endpoint)
+}
+
+/// Whether the frontend serving the operation whose input this thread is reading
+/// states the value it rejected in a constraint-violation report.
+pub(super) fn reading_a_report_that_states_the_value() -> bool {
+    DECLARED.with(|slot| slot.borrow().states_the_value)
 }
 
 /// Forget what this thread recorded about the shape being read.

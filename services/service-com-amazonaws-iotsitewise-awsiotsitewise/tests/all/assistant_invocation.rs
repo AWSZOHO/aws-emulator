@@ -401,12 +401,103 @@ async fn a_turn_is_served_as_an_output_event_naming_its_conversation() {
              {message:?}",
             row.case
         );
-        assert!(
-            output["citations"].is_array(),
-            "case {:?}: the answer must carry its citations, got {output:?}",
-            row.case
-        );
+        // `citations` is an OPTIONAL member of `InvocationOutput`, so the event carries
+        // it only when the answer quotes something — never as an empty list. The rule
+        // itself is driven over its own table below.
+        match output.get("citations") {
+            Some(citations) => assert!(
+                citations.as_array().is_some_and(|cited| !cited.is_empty()),
+                "case {:?}: a citations member must carry the citations it is there for, \
+                 got {output:?}",
+                row.case
+            ),
+            None => assert!(
+                message.contains("cites no dataset"),
+                "case {:?}: an event carrying no citations must have cited nothing, got \
+                 {message:?}",
+                row.case
+            ),
+        }
     }
+}
+
+/// RULE: an `output` event carries exactly the members the answer has a value for —
+/// `message` always, and `citations` only when the turn quotes a dataset, never as an
+/// empty list a consumer cannot tell from "no citations for this chunk".
+#[tokio::test]
+async fn an_output_event_carries_only_the_members_it_has_a_value_for() {
+    let router = crate::asset_lifecycle::router();
+
+    // An account holding nothing at all: there is no dataset to quote, so the first
+    // event of the turn carries the message alone.
+    let served = invoke(&router, turn("which boiler readings do you hold?", None, false)).await;
+    let output = output_event("an account holding no dataset", &served, false);
+    assert_eq!(
+        member_names("an account holding no dataset", &output),
+        vec!["message".to_string()],
+        "an account holding no dataset: got {output:?}"
+    );
+
+    let dataset = create_dataset(
+        &router,
+        "Boiler pressure",
+        Some("Hourly pressure readings from the main boiler."),
+        None,
+    )
+    .await;
+
+    // Rows: a message the stored dataset answers, and messages it answers nothing of —
+    // one naming another subject, and the shortest message the model admits, which
+    // names no term at all.
+    let rows: [(&str, &str, bool); 3] = [
+        ("a message the dataset answers", "boiler pressure please", true),
+        ("a message about something else", "turbine vibration", false),
+        ("the shortest message the model admits", "?", false),
+    ];
+    for (case, message, cites) in rows {
+        let served = invoke(&router, turn(message, None, false)).await;
+        let output = output_event(case, &served, false);
+        let members = member_names(case, &output);
+        let expected: Vec<String> = if cites {
+            vec!["citations".to_string(), "message".to_string()]
+        } else {
+            vec!["message".to_string()]
+        };
+        assert_eq!(
+            members, expected,
+            "case {case:?}: expected the members {expected:?}, got {output:?}"
+        );
+        if cites {
+            let cited = output["citations"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: expected citations, got {output:?}"));
+            assert_eq!(
+                cited.len(),
+                1,
+                "case {case:?}: the one stored dataset is cited once, got {output:?}"
+            );
+            assert_eq!(
+                cited[0]["reference"]["dataset"]["datasetArn"]
+                    .as_str()
+                    .unwrap_or_default(),
+                dataset.arn,
+                "case {case:?}: the citation must name the dataset it read, got {output:?}"
+            );
+        }
+    }
+}
+
+/// The member names an event carries, sorted, so a row states the SET rather than the
+/// order a serializer happened to write them in.
+fn member_names(case: &str, event: &Value) -> Vec<String> {
+    let mut names: Vec<String> = event
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: an event must be an object, got {event:?}"))
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
 }
 
 /// RULE: the conversation is state — a turn naming none starts one, a turn naming one
@@ -568,7 +659,9 @@ async fn the_answer_cites_the_datasets_whose_stored_text_the_message_names() {
         let citations = output["citations"]
             .as_array()
             .cloned()
-            .unwrap_or_else(|| panic!("case {:?}: expected citations, got {output:?}", row.case));
+            // An answer that quotes nothing carries no `citations` member at all, so
+            // its citation list is the empty one rather than a missing member.
+            .unwrap_or_default();
         let cited: Vec<String> = citations
             .iter()
             .map(|citation| {
@@ -733,7 +826,8 @@ async fn a_minted_id_is_matched_whole_and_a_fragment_of_one_cites_nothing() {
         let citations = output["citations"]
             .as_array()
             .cloned()
-            .unwrap_or_else(|| panic!("case {:?}: expected citations, got {output:?}", row.case));
+            // As above: an answer that quotes nothing carries no `citations` member.
+            .unwrap_or_default();
         let cited: Vec<String> = citations
             .iter()
             .map(|citation| {

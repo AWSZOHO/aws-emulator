@@ -212,8 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             UpdateGatewayCapabilityConfigurationError::Modeled(
                 UpdateGatewayCapabilityConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::not_found_message(
-                            crate::state::RESOURCE_GATEWAY,
+                        message: crate::state::gateway_not_found_for_capability_message(
                             &input.gateway_id,
                         ),
                     },

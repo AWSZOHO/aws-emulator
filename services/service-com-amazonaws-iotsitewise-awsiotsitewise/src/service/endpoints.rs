@@ -16,6 +16,11 @@
 //! the anchors that wrap it, where theirs states neither
 //! ([`super::validation`]).
 //!
+//! A fourth frontend is named not by a host but by the PATH the model binds an
+//! operation to: the operations whose URI opens with an API DATE rather than with a
+//! resource name ([`served_under_a_dated_path`]) are served by a frontend of their
+//! own, and that one states the value it rejected the way the data plane does.
+//!
 //! So the classification is what decides the dialect a refusal is stated in. It
 //! is read from the shipped Smithy model rather than listed here, so it cannot
 //! drift from the model and covers every operation the model binds — not only the
@@ -49,6 +54,10 @@ static MODEL_JSON: smithy_model_embed::CompressedModel =
 /// The Smithy trait that carries an operation's endpoint host prefix.
 const ENDPOINT_TRAIT: &str = "smithy.api#endpoint";
 
+/// The Smithy trait that carries an operation's HTTP binding, whose `uri` is the
+/// path the request is served under.
+const HTTP_TRAIT: &str = "smithy.api#http";
+
 /// The host prefix of the DATA endpoint — the time-series plane.
 ///
 /// The two other prefixes the model uses (the module docs name them) are not
@@ -57,7 +66,17 @@ const ENDPOINT_TRAIT: &str = "smithy.api#endpoint";
 /// silently read as this one.
 pub const DATA_ENDPOINT_PREFIX: &str = "data.";
 
-/// Each operation's host prefix, keyed by the short name of the shape its INPUT
+/// Where the model serves one operation: the host prefix it binds the operation to,
+/// and whether the path it binds it to opens with an API date.
+#[derive(Debug, Clone)]
+struct Served {
+    /// The operation's `@endpoint` host prefix.
+    host_prefix: String,
+    /// Whether the operation's `@http` URI opens with a DATED segment.
+    dated_path: bool,
+}
+
+/// Where each operation is served, keyed by the short name of the shape its INPUT
 /// targets (`GetAssetPropertyAggregatesRequest`), which is the name the schema a
 /// request is read against carries.
 ///
@@ -65,16 +84,15 @@ pub const DATA_ENDPOINT_PREFIX: &str = "data.";
 /// while the process runs. A document that does not parse is a broken build
 /// rather than a request-time failure, so it is not swallowed into an empty map
 /// that would quietly state every refusal in the control plane's dialect.
-static HOST_PREFIX_BY_INPUT_SHAPE: LazyLock<HashMap<String, String>> =
-    LazyLock::new(host_prefixes_by_input_shape);
+static SERVED_BY_INPUT_SHAPE: LazyLock<HashMap<String, Served>> = LazyLock::new(served_by_input_shape);
 
 /// The host prefix the model binds the operation reading `input_shape_name` to,
 /// or `None` for a shape no operation of this model takes as its input.
 #[must_use]
 pub fn host_prefix_of_input(input_shape_name: &str) -> Option<&'static str> {
-    HOST_PREFIX_BY_INPUT_SHAPE
+    SERVED_BY_INPUT_SHAPE
         .get(input_shape_name)
-        .map(String::as_str)
+        .map(|served| served.host_prefix.as_str())
 }
 
 /// Whether the operation reading `input_shape_name` is hosted on the DATA
@@ -84,9 +102,23 @@ pub fn serves_the_data_endpoint(input_shape_name: &str) -> bool {
     host_prefix_of_input(input_shape_name) == Some(DATA_ENDPOINT_PREFIX)
 }
 
-/// The census: every operation's `@endpoint` host prefix against the short name
-/// of the shape its input targets.
-fn host_prefixes_by_input_shape() -> HashMap<String, String> {
+/// Whether the model binds the operation reading `input_shape_name` to a path whose
+/// FIRST segment is an API date rather than a resource name.
+///
+/// Such a path names a frontend of its own — one API version of this service, served
+/// beside the paths that carry no date — and that frontend states a refusal in its
+/// own dialect ([`super::validation`]). Read off the model's `@http` binding, so it
+/// holds for every operation the model binds and is keyed to no operation name.
+#[must_use]
+pub fn served_under_a_dated_path(input_shape_name: &str) -> bool {
+    SERVED_BY_INPUT_SHAPE
+        .get(input_shape_name)
+        .is_some_and(|served| served.dated_path)
+}
+
+/// The census: where the model serves every operation, against the short name of the
+/// shape its input targets.
+fn served_by_input_shape() -> HashMap<String, Served> {
     let model: Value = ::serde_json::from_str(MODEL_JSON.as_str())
         .expect("MODEL_JSON is this crate's own Smithy model and parses");
     let Some(shapes) = model.get("shapes").and_then(Value::as_object) else {
@@ -103,9 +135,30 @@ fn host_prefixes_by_input_shape() -> HashMap<String, String> {
             let prefix = operation
                 .pointer(&format!("/traits/{ENDPOINT_TRAIT}/hostPrefix"))
                 .and_then(Value::as_str)?;
-            Some((input.to_string(), prefix.to_string()))
+            let dated_path = operation
+                .pointer(&format!("/traits/{HTTP_TRAIT}/uri"))
+                .and_then(Value::as_str)
+                .is_some_and(opens_with_a_date);
+            Some((
+                input.to_string(),
+                Served {
+                    host_prefix: prefix.to_string(),
+                    dated_path,
+                },
+            ))
         })
         .collect()
+}
+
+/// Whether `uri`'s first path segment is an API date: a segment of digits, which no
+/// resource name of this model is.
+fn opens_with_a_date(uri: &str) -> bool {
+    let opening = uri
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    !opening.is_empty() && opening.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The short name of a shape id: what follows the namespace.
@@ -153,7 +206,7 @@ mod tests {
                 .collect(),
             "expected the control plane, the data plane and the Monitor plane, got {classes:?}"
         );
-        let unclassified = operations.len() - HOST_PREFIX_BY_INPUT_SHAPE.len();
+        let unclassified = operations.len() - SERVED_BY_INPUT_SHAPE.len();
         assert_eq!(
             unclassified, 0,
             "every operation must carry a host prefix and an input shape, {unclassified} do not"
@@ -197,6 +250,71 @@ mod tests {
                 serves_the_data_endpoint(shape),
                 expected == Some(DATA_ENDPOINT_PREFIX),
                 "case {case:?}: the data-endpoint question must follow the prefix, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: an operation is served under a dated path when the URI the model binds
+    /// it to opens with an API date rather than with a resource name. The rows are
+    /// this model's own operations: the ones it binds under `/20200301/`, ones it
+    /// binds under a resource name on each of the three hosts, and a shape no
+    /// operation takes as input (`smithy_query(query="operation", operation="…")`
+    /// for each).
+    #[test]
+    fn an_operation_is_served_under_a_dated_path_when_the_model_binds_it_to_one() {
+        // (case, the input shape's short name, whether its URI opens with a date)
+        let rows: [(&str, &str, bool); 8] = [
+            ("the gateway listing", "ListGatewaysRequest", true),
+            ("the gateway create", "CreateGatewayRequest", true),
+            (
+                "a gateway capability read",
+                "DescribeGatewayCapabilityConfigurationRequest",
+                true,
+            ),
+            (
+                "a gateway capability write",
+                "UpdateGatewayCapabilityConfigurationRequest",
+                true,
+            ),
+            ("the asset-model listing", "ListAssetModelsRequest", false),
+            ("an asset read", "DescribeAssetRequest", false),
+            (
+                "a data-plane read",
+                "GetAssetPropertyAggregatesRequest",
+                false,
+            ),
+            ("a response shape", "ListGatewaysResponse", false),
+        ];
+        for (case, shape, expected) in rows {
+            let answered = served_under_a_dated_path(shape);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: the opening segment decides, and only a segment of digits is a date.
+    #[test]
+    fn only_a_leading_segment_of_digits_opens_a_dated_path() {
+        // (case, the URI the model binds, whether it opens with a date)
+        let rows: [(&str, &str, bool); 6] = [
+            ("a dated collection", "/20200301/gateways", true),
+            (
+                "a dated sub-resource",
+                "/20200301/gateways/{gatewayId}/capability/{capabilityNamespace}",
+                true,
+            ),
+            ("a resource collection", "/assets", false),
+            ("a nested resource", "/assets/{assetId}/assetRelationships", false),
+            ("a resource whose name holds digits", "/v2/assets", false),
+            ("the root", "/", false),
+        ];
+        for (case, uri, expected) in rows {
+            let answered = opens_with_a_date(uri);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
             );
         }
     }

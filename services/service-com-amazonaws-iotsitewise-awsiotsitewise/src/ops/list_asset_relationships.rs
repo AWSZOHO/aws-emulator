@@ -187,9 +187,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // PATH_TO_ROOT walks the hierarchy tree upwards from the asset: one HIERARCHY
         // relationship per parent -> child edge between the asset and its root, the
         // edge whose child is the asset named in the request first and the edge whose
-        // parent is the root last. An asset nobody is the parent of IS its own root, so
-        // it has no relationship to report. The visited set keeps the walk finite
-        // whatever the store holds.
+        // parent is the root last. "The asset that you specify in assetId is the first
+        // result in the list of assetRelationshipSummaries, and the root asset is the
+        // last result": the walk therefore ends with the ROOT itself, reported as the
+        // step that has no parent above it — a summary whose `hierarchyInfo` carries
+        // only the asset it is about as its `childAssetId`. An asset nobody is the
+        // parent of IS its own root, so the path of such an asset is exactly that one
+        // terminal summary. The visited set keeps the walk finite whatever the store
+        // holds.
         let mut relationships: Vec<AssetRelationshipSummary> = Vec::new();
         let mut walked: ::std::collections::HashSet<String> = ::std::collections::HashSet::new();
         let mut cursor = asset_id;
@@ -198,15 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 break;
             };
             let parent = parent.to_string();
-            relationships.push(AssetRelationshipSummary {
-                hierarchy_info: Some(AssetHierarchyInfo {
-                    parent_asset_id: Some(parent.clone()),
-                    child_asset_id: Some(cursor),
-                }),
-                relationship_type: RELATIONSHIP_TYPE_HIERARCHY.to_string(),
-            });
+            relationships.push(summary(Some(parent.clone()), cursor));
             cursor = parent;
         }
+        // The root the walk arrived at, closing the path. A store holding a cycle
+        // stops the walk on an asset already reported as a child, and that asset is
+        // where this path ends, so the terminal summary names it either way.
+        relationships.push(summary(None, cursor));
 
         // This enumeration's resume point is a relationship's child asset id, and the
         // page walk every paginated listing of this service shares takes it from there:
@@ -255,6 +258,22 @@ const _: () = assert!(ASSET_RELATIONSHIP_TYPE_VALUES.len() == 1);
 /// The page size AWS documents for this operation when the caller gives no
 /// `maxResults`.
 const DEFAULT_MAX_RESULTS: i32 = 50;
+
+/// One step of the path, as the modelled `AssetRelationshipSummary` it is reported
+/// as: the two assets a hierarchy relates, or — for the root the path ends at — the
+/// root asset alone, with no parent above it.
+///
+/// Every summary this operation reports is a HIERARCHY relationship, which is what
+/// makes `hierarchyInfo` the member that carries the step.
+fn summary(parent_asset_id: Option<String>, child_asset_id: String) -> AssetRelationshipSummary {
+    AssetRelationshipSummary {
+        hierarchy_info: Some(AssetHierarchyInfo {
+            parent_asset_id,
+            child_asset_id: Some(child_asset_id),
+        }),
+        relationship_type: RELATIONSHIP_TYPE_HIERARCHY.to_string(),
+    }
+}
 
 /// The child asset of a relationship this operation built, which is the key its
 /// `nextToken` resumes from. Every summary this handler builds carries one.

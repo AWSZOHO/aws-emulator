@@ -191,14 +191,19 @@ impl<Eng: Send + Sync + 'static> InvokeAssistant<Eng> {
             }
         }
         // One `output` event carrying the whole answer: the turn is computed in one step, so
-        // nothing here splits it into fabricated increments.
+        // nothing here splits it into fabricated increments. `citations` is optional
+        // (`smithy_query(query="shape", shape="InvocationOutput")`), so an answer that quotes
+        // nothing carries no `citations` member at all rather than an empty list: a consumer
+        // keying on the members an event holds reads an absent member as "none for this
+        // chunk", which is what it is.
         frame(
             protocol,
             &mut frames,
             OUTPUT_EVENT,
             &InvocationOutput {
                 message: Some(answer.message),
-                citations: Some(answer.citations.iter().map(cited).collect()),
+                citations: (!answer.citations.is_empty())
+                    .then(|| answer.citations.iter().map(cited).collect()),
             },
             &InvocationOutput::SCHEMA,
         )?;

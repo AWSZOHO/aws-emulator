@@ -195,6 +195,8 @@ mod store;
 mod time_series_identity;
 mod time_series_refusals;
 mod workspace_records;
+mod gateway_refusals;
+pub use gateway_refusals::*;
 
 pub use asset_model_settle::*;
 pub use asset_records::*;
@@ -2557,28 +2559,6 @@ pub fn alias_not_found_message(alias: &str) -> String {
 // with, live in `time_series_refusals`; what an identifier resolved to, and the
 // absence a property owning no stream reports, in `time_series_identity`. Both
 // are re-exported above.
-
-/// The message a READ of an absent gateway is refused with: the id that resolved
-/// to nothing, and the service's guidance to check it.
-///
-/// A gateway's `gatewayId` is modelled as a plain `ID`, so the only identifier a
-/// refusal can name is the id the request path carried.
-pub fn gateway_not_found_message(gateway_id: &str) -> String {
-    format!(
-        "No gateway with ID {gateway_id} was found. Please verify that you supplied the correct \
-         gateway ID and try again."
-    )
-}
-
-/// The message an UPDATE of an absent gateway is refused with. The service words
-/// this one differently from the read above ([`gateway_not_found_message`]), so
-/// the two are kept as the two sentences they are rather than collapsed into one.
-pub fn gateway_not_found_for_update_message(gateway_id: &str) -> String {
-    format!(
-        "A gateway with ID {gateway_id} could not be found. Please verify you supplied the \
-         correct gateway ID and try again."
-    )
-}
 
 /// The message a half-open span covering no time is refused with: a span's
 /// start must be strictly before its end, so the refusal names the two members

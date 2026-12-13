@@ -286,13 +286,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             LOCF_INTERPOLATION => true,
             other => return Err(invalid_request(unsupported_interpolation_type(other))),
         };
-        // "If you specify a value for the intervalWindowInSeconds parameter, the value
-        // for the type parameter must be LINEAR_INTERPOLATION."
-        if input.interval_window_in_seconds.is_some() && locf {
-            return Err(invalid_request(format!(
-                "intervalWindowInSeconds requires a type of {LINEAR_INTERPOLATION}."
-            )));
-        }
+        // The doc on `intervalWindowInSeconds` states "If you specify a value for the
+        // intervalWindowInSeconds parameter, the value for the type parameter must be
+        // LINEAR_INTERPOLATION", but the recorded service ANSWERS a window carried
+        // beside a carry-forward type rather than refusing it — and a window is
+        // meaningful for either type, since it bounds how far from an interval's
+        // instant a data point may lie to be used for it ("if a data point isn't found
+        // during the specified query window, IoT SiteWise won't return an interpolated
+        // value for the interval"). So nothing here is held to that sentence: the
+        // window bounds the carry-forward search exactly as it bounds the two
+        // surrounding readings a linear interpolation reads
+        // ([`Interpolation::value_at`]). The request's parameters are held only to the
+        // ranges the MODEL declares, which the framework's constraint walk has already
+        // enforced before this handler runs.
         // Linear interpolation is arithmetic on the two surrounding readings, so it is
         // defined only where the property's readings are numbers. Carrying the last
         // observation forward copies a reading and needs no arithmetic, so it is
@@ -346,8 +352,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let interval = i128::from(input.interval_in_seconds) * NANOS_PER_SECOND;
-        let window = input
-            .interval_window_in_seconds
+        // The query window bounds how far from an interval's instant a data point may
+        // lie to be used for it — "IoT SiteWise computes each interpolated value by
+        // using data points from the timestamp of each interval, minus the window to
+        // the timestamp of each interval plus the window" — and the member documents
+        // itself as a parameter of the LINEAR interpolation ("if you specify a value
+        // for the intervalWindowInSeconds parameter, the value for the type parameter
+        // must be LINEAR_INTERPOLATION"). The recorded service does not refuse a window
+        // carried beside a carry-forward type: it answers such a request exactly as it
+        // answers the same request without one, carrying the last observed reading
+        // forward whatever the window says. So the window bounds the data points only
+        // where what is computed is arithmetic BETWEEN two of them, and a carry-forward
+        // read is planned as the windowless read it is.
+        let window = (!locf)
+            .then_some(input.interval_window_in_seconds)
+            .flatten()
             .map(|seconds| i128::from(seconds) * NANOS_PER_SECOND);
 
         // "Each interval starts when the previous one ends", so the instants reported

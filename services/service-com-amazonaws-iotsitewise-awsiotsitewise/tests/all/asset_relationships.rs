@@ -5,12 +5,14 @@
 //! wire behaviour a real client sees.
 //!
 //! The rule these suites pin: a `PATH_TO_ROOT` traversal reports one `HIERARCHY`
-//! relationship per parent -> child edge of the stored hierarchy tree between the
-//! asset named in the request and its root — the edge whose `childAssetId` is that
-//! asset first, the edge whose `parentAssetId` is the root last, and nothing at all
-//! for an asset that is nobody's child. The answer is computed from the association
-//! index `AssociateAssets` writes and `DisassociateAssets` prunes, so it tracks the
-//! store and the call itself changes nothing.
+//! summary per STEP of the stored hierarchy tree from the asset named in the request
+//! up to its root — one parent -> child edge per level, the edge whose
+//! `childAssetId` is that asset first, and then the root itself as the terminal
+//! summary, whose `hierarchyInfo` carries only a `childAssetId`. An asset that is
+//! nobody's child is its own root, so it reports exactly that one terminal summary.
+//! The answer is computed from the association index `AssociateAssets` writes and
+//! `DisassociateAssets` prunes, so it tracks the store and the call itself changes
+//! nothing.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -100,9 +102,11 @@ async fn list_relationships(
     .await
 }
 
-/// The `(parentAssetId, childAssetId)` pairs a successful answer reports, in order,
-/// checking every summary is a `HIERARCHY` relationship carrying `hierarchyInfo`.
-fn edges(case: &str, body: &Value) -> Vec<(String, String)> {
+/// The `(parentAssetId, childAssetId)` steps a successful answer reports, in order,
+/// checking every summary is a `HIERARCHY` relationship carrying `hierarchyInfo`
+/// with the asset the step is about. The terminal, root-ward step names no parent,
+/// so a missing `parentAssetId` is reported as `None` rather than asserted present.
+fn steps(case: &str, body: &Value) -> Vec<(Option<String>, String)> {
     body["assetRelationshipSummaries"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: no assetRelationshipSummaries in {body}"))
@@ -113,24 +117,25 @@ fn edges(case: &str, body: &Value) -> Vec<(String, String)> {
                 "case {case:?}: expected relationshipType HIERARCHY, got {summary}"
             );
             let info = &summary["hierarchyInfo"];
-            let parent = info["parentAssetId"].as_str().unwrap_or_else(|| {
-                panic!("case {case:?}: a HIERARCHY relationship needs a parentAssetId, got {summary}")
-            });
+            let parent = info["parentAssetId"].as_str().map(str::to_string);
             let child = info["childAssetId"].as_str().unwrap_or_else(|| {
                 panic!("case {case:?}: a HIERARCHY relationship needs a childAssetId, got {summary}")
             });
-            (parent.to_string(), child.to_string())
+            (parent, child.to_string())
         })
         .collect()
 }
 
-/// The edges a `PATH_TO_ROOT` traversal from `assets[depth]` has to report, derived
-/// from the chain the test associated rather than from the code under test.
-fn expected_edges(assets: &[String], depth: usize) -> Vec<(String, String)> {
-    (0..depth)
+/// The steps a `PATH_TO_ROOT` traversal from `assets[depth]` has to report, derived
+/// from the chain the test associated rather than from the code under test: one edge
+/// per level up to the root, then the root as the terminal step.
+fn expected_path(assets: &[String], depth: usize) -> Vec<(Option<String>, String)> {
+    let mut path: Vec<(Option<String>, String)> = (0..depth)
         .rev()
-        .map(|level| (assets[level].clone(), assets[level + 1].clone()))
-        .collect()
+        .map(|level| (Some(assets[level].clone()), assets[level + 1].clone()))
+        .collect();
+    path.push((None, assets[0].clone()));
+    path
 }
 
 /// One row of the traversal table.
@@ -141,8 +146,8 @@ struct Case {
     label: String,
     /// The stored asset id that label resolves to.
     resolved: String,
-    /// The `(parentAssetId, childAssetId)` edges the answer has to report, in order.
-    expected: Vec<(String, String)>,
+    /// The `(parentAssetId, childAssetId)` steps the answer has to report, in order.
+    expected: Vec<(Option<String>, String)>,
 }
 
 #[tokio::test]
@@ -167,7 +172,7 @@ async fn path_to_root_reports_one_edge_per_level_up_to_the_root() {
             case: format!("four-level chain at depth {depth}"),
             label: deep[depth].clone(),
             resolved: deep[depth].clone(),
-            expected: expected_edges(&deep, depth),
+            expected: expected_path(&deep, depth),
         });
     }
     // The same leaf, addressed by the other `CustomID` form the member accepts.
@@ -175,21 +180,21 @@ async fn path_to_root_reports_one_edge_per_level_up_to_the_root() {
         case: "four-level leaf by externalId alias".to_string(),
         label: "externalId:deep-3".to_string(),
         resolved: deep[deep.len() - 1].clone(),
-        expected: expected_edges(&deep, deep.len() - 1),
+        expected: expected_path(&deep, deep.len() - 1),
     });
     for depth in 0..shallow.len() {
         cases.push(Case {
             case: format!("two-level chain at depth {depth}"),
             label: shallow[depth].clone(),
             resolved: shallow[depth].clone(),
-            expected: expected_edges(&shallow, depth),
+            expected: expected_path(&shallow, depth),
         });
     }
     cases.push(Case {
         case: "asset in no hierarchy".to_string(),
         label: lonely.clone(),
         resolved: lonely.clone(),
-        expected: Vec::new(),
+        expected: vec![(None, lonely.clone())],
     });
 
     for Case {
@@ -204,39 +209,53 @@ async fn path_to_root_reports_one_edge_per_level_up_to_the_root() {
             status, 200,
             "case {case:?}: expected 200, got {status} {body}"
         );
-        let actual = edges(case, &body);
+        let actual = steps(case, &body);
         assert_eq!(
             &actual, expected,
-            "case {case:?}: expected the edges up to the root, got {actual:?}"
+            "case {case:?}: expected the steps up to the root, got {actual:?}"
         );
         assert!(
             body.get("nextToken").is_none_or(Value::is_null),
-            "case {case:?}: one page holds every edge, so no nextToken is due, got {body}"
+            "case {case:?}: one page holds every step, so no nextToken is due, got {body}"
         );
         // The invariants the traversal's documentation states, checked without the
-        // table: the request's own asset is the child of the first edge, the parent of
-        // the last edge is a root (it has no path of its own), and consecutive edges
-        // share an asset.
-        if let (Some((_, first_child)), Some((last_parent, _))) = (actual.first(), actual.last()) {
+        // table: the request's own asset is the child of the first summary, the last
+        // summary names the root and carries no parent, consecutive edges share an
+        // asset, and the root's own path is that one terminal summary.
+        let (first_parent, first_child) = actual
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: a path is never empty, got {actual:?}"));
+        assert_eq!(
+            first_child, resolved,
+            "case {case:?}: the first summary must be the asset's own, got {actual:?}"
+        );
+        let (last_parent, root) = actual
+            .last()
+            .unwrap_or_else(|| panic!("case {case:?}: a path is never empty, got {actual:?}"));
+        assert_eq!(
+            last_parent, &None,
+            "case {case:?}: the terminal summary names no parent, got {actual:?}"
+        );
+        if actual.len() == 1 {
             assert_eq!(
-                first_child, resolved,
-                "case {case:?}: the first edge must be the asset's own, got {actual:?}"
-            );
-            let (status, root_body) = list_relationships(&router, last_parent, "").await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: reading the last parent's own path: got {status} {root_body}"
-            );
-            let root_edges = edges(case, &root_body);
-            assert!(
-                root_edges.is_empty(),
-                "case {case:?}: the last edge's parent must be the root, but it has \
-                 parents of its own: {root_edges:?}"
+                first_parent, &None,
+                "case {case:?}: a root's only summary is the terminal one, got {actual:?}"
             );
         }
+        let (status, root_body) = list_relationships(&router, root, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading the root's own path: got {status} {root_body}"
+        );
+        assert_eq!(
+            steps(case, &root_body),
+            vec![(None, root.clone())],
+            "case {case:?}: the root's own path is its terminal summary alone"
+        );
         for pair in actual.windows(2) {
             assert_eq!(
-                pair[0].0, pair[1].1,
+                pair[0].0.as_ref(),
+                Some(&pair[1].1),
                 "case {case:?}: consecutive edges must share an asset, got {actual:?}"
             );
         }
@@ -249,13 +268,13 @@ async fn pages_of_the_path_concatenate_to_the_whole_path() {
     let models = model_chain(&router, &["Enterprise", "Site", "Line", "Machine"]).await;
     let assets = asset_chain(&router, &models, "paged").await;
     let leaf = assets[assets.len() - 1].clone();
-    let whole = expected_edges(&assets, assets.len() - 1);
+    let whole = expected_path(&assets, assets.len() - 1);
 
-    // Rows: the page sizes around the path's own length (3 edges) — below it, equal
-    // to it, past it, and the modelled maximum.
-    for max_results in [1usize, 2, 3, 4, 250] {
+    // Rows: the page sizes around the path's own length (4 summaries — 3 edges and
+    // the terminal one) — below it, equal to it, past it, and the modelled maximum.
+    for max_results in [1usize, 2, 4, 5, 250] {
         let case = format!("maxResults={max_results}");
-        let mut collected: Vec<(String, String)> = Vec::new();
+        let mut collected: Vec<(Option<String>, String)> = Vec::new();
         let mut token: Option<String> = None;
         let mut pages = 0;
         loop {
@@ -268,10 +287,10 @@ async fn pages_of_the_path_concatenate_to_the_whole_path() {
                 status, 200,
                 "case {case:?}: page {pages}: expected 200, got {status} {body}"
             );
-            let page = edges(&case, &body);
+            let page = steps(&case, &body);
             assert!(
                 page.len() <= max_results,
-                "case {case:?}: page {pages} holds more than maxResults edges: {page:?}"
+                "case {case:?}: page {pages} holds more than maxResults summaries: {page:?}"
             );
             collected.extend(page);
             pages += 1;
@@ -338,13 +357,6 @@ async fn refuses_a_traversal_the_store_cannot_answer() {
             400,
             "InvalidRequestException",
         ),
-        (
-            "nextToken resumes from the root, which is nobody's child",
-            leaf.clone(),
-            format!("&nextToken={}", hex_token(&assets[0])),
-            400,
-            "InvalidRequestException",
-        ),
     ];
     for (case, asset, extra, expected_status, expected_code) in &cases {
         let (status, body) = list_relationships(&router, asset, extra).await;
@@ -358,6 +370,24 @@ async fn refuses_a_traversal_the_store_cannot_answer() {
             "case {case:?}: unexpected error code in {body}"
         );
     }
+
+    // The root IS a step of the path — the terminal one — so a token resuming from it
+    // names the last summary rather than nothing, and is answered.
+    let (status, body) = list_relationships(
+        &router,
+        &leaf,
+        &format!("&nextToken={}", hex_token(&assets[0])),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a token resuming from the root: expected 200, got {status} {body}"
+    );
+    assert_eq!(
+        steps("resumed at the root", &body),
+        vec![(None, assets[0].clone())],
+        "a token resuming from the root answers the terminal summary alone"
+    );
 }
 
 #[tokio::test]
@@ -372,15 +402,15 @@ async fn the_reported_path_tracks_the_stored_associations() {
     let (_, first) = list_relationships(&router, &leaf, "").await;
     let (_, again) = list_relationships(&router, &leaf, "").await;
     assert_eq!(
-        edges("read twice", &first),
-        edges("read twice", &again),
+        steps("read twice", &first),
+        steps("read twice", &again),
         "case {:?}: a report must not change what a later caller sees",
         "read twice"
     );
 
     // Rows: cutting the chain one level at a time, from the root down, leaves the
-    // leaf reporting exactly the edges still stored below the cut.
-    let whole = expected_edges(&assets, assets.len() - 1);
+    // leaf reporting exactly the steps still stored below the cut — the edges that
+    // remain, and the asset the cut made the leaf's new root.
     for cut in 1..assets.len() {
         let case = format!("disassociated level {cut}");
         let hierarchy = hierarchy_id(&router, &models[cut - 1], CHILD_HIERARCHY).await;
@@ -401,11 +431,11 @@ async fn the_reported_path_tracks_the_stored_associations() {
             status, 200,
             "case {case:?}: expected 200, got {status} {body}"
         );
-        let actual = edges(&case, &body);
-        let expected = whole[..whole.len() - cut].to_vec();
+        let actual = steps(&case, &body);
+        let expected = expected_path(&assets[cut..], assets.len() - 1 - cut);
         assert_eq!(
             actual, expected,
-            "case {case:?}: expected only the edges still stored, got {actual:?}"
+            "case {case:?}: expected only the steps still stored, got {actual:?}"
         );
     }
 }

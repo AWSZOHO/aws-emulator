@@ -187,10 +187,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of a settled capability answer the same.
         let now = ::std::time::SystemTime::now();
         let store = state.lock();
-        let gateway = store
-            .gateways
-            .get(&input.gateway_id)
-            .ok_or_else(|| not_found(crate::state::RESOURCE_GATEWAY, &input.gateway_id))?;
+        let gateway = store.gateways.get(&input.gateway_id).ok_or_else(|| {
+            not_found(crate::state::gateway_not_found_for_capability_message(
+                &input.gateway_id,
+            ))
+        })?;
         // A gateway holds one configuration per namespace, and a namespace no write to
         // this gateway has named is an ABSENT capability rather than an empty one: the
         // output's `capabilityConfiguration` is required and carries at least one
@@ -198,10 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let capability = gateway
             .capability(&input.capability_namespace)
             .ok_or_else(|| {
-                not_found(
+                not_found(crate::state::not_found_message(
                     crate::state::RESOURCE_GATEWAY_CAPABILITY,
                     &input.capability_namespace,
-                )
+                ))
             })?;
 
         Ok(DescribeGatewayCapabilityConfigurationOutput {
@@ -213,15 +214,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// HTTP 404 `ResourceNotFoundException` naming the resource kind that resolved to
-/// nothing and the identifier the request supplied for it — the gateway's id, or
-/// the capability namespace the gateway holds no configuration under.
-fn not_found(resource: &str, requested: &str) -> DescribeGatewayCapabilityConfigurationError {
+/// HTTP 404 `ResourceNotFoundException` carrying `message`: the account-qualified
+/// gateway the id named no holder of
+/// ([`crate::state::gateway_not_found_for_capability_message`]), or the capability
+/// namespace the gateway holds no configuration under, stated in the one form this
+/// service names every other absence in ([`crate::state::not_found_message`]).
+fn not_found(message: String) -> DescribeGatewayCapabilityConfigurationError {
     DescribeGatewayCapabilityConfigurationError::Modeled(
         DescribeGatewayCapabilityConfigurationErrorModeled::ResourceNotFoundException(
-            ResourceNotFoundException {
-                message: crate::state::not_found_message(resource, requested),
-            },
+            ResourceNotFoundException { message },
         ),
     )
 }
