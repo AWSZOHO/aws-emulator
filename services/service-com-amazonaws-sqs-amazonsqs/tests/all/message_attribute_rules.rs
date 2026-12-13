@@ -810,7 +810,8 @@ async fn message_system_attributes_take_only_the_trace_header() {
     // What the request SUPPLIES for the attribute is a requirement on the request: a name
     // this API does not publish, a declared type other than `String`, a value supplied in
     // the field another type names, the two list members the shape reserves for future use,
-    // and a value member that is absent altogether are each refused with nothing enqueued.
+    // and a value member that is absent or holds no byte are each refused with nothing
+    // enqueued.
     // What the supplied value MEANS is content the service either reads or does not: a
     // value this service cannot read as a correctly formatted X-Ray trace header is TAKEN
     // — this operation's model declares no refusal for it — and simply not carried on the
@@ -897,9 +898,13 @@ async fn message_system_attributes_take_only_the_trace_header() {
             false,
         ),
         (
+            // "Name, type, value and the message body must not be empty or null"
+            // (`MessageSystemAttributeValue`): a value member holding no byte is no value
+            // of the declared type, which is the same reading a sender's own attribute
+            // gets.
             "the published name with an empty value",
             json!({ "AWSTraceHeader": { "DataType": "String", "StringValue": "" } }),
-            true,
+            false,
             false,
         ),
         (

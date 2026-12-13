@@ -68,11 +68,40 @@ pub fn message_attribute_name_refusal(name: &str) -> Option<String> {
     None
 }
 
+/// How a refusal NAMES the kind of attribute it is about.
+///
+/// A send carries attributes in two maps whose values declare exactly the same members and
+/// are held to exactly the same type and value rules (`MessageSystemAttributeValue`: "for
+/// string data types, the `Value` attribute has the same restrictions on the content as the
+/// message body", and the same three logical data types on its `DataType`). So one set of
+/// rules judges both, and the only thing that differs in the sentence a refusal words is
+/// which of the two maps the value was supplied for.
+#[derive(Debug, Clone, Copy)]
+pub struct AttributeWording {
+    /// What the attribute is called where a sentence OPENS with it.
+    leading: &'static str,
+    /// What it is called inside a sentence.
+    inner: &'static str,
+}
+
+/// What a refusal calls an attribute supplied in `MessageAttributes`.
+pub const USER_ATTRIBUTE_WORDING: AttributeWording = AttributeWording {
+    leading: "Message (user) attribute",
+    inner: "message (user) attribute",
+};
+
+/// What a refusal calls an attribute supplied in `MessageSystemAttributes`.
+pub const SYSTEM_ATTRIBUTE_WORDING: AttributeWording = AttributeWording {
+    leading: "Message system attribute",
+    inner: "message system attribute",
+};
+
 /// Why this message attribute cannot be accepted, or `None` when it can: the name rules
 /// above, then the type and value rules below.
 pub fn message_attribute_refusal(name: &str, value: &MessageAttributeValue) -> Option<String> {
-    message_attribute_name_refusal(name)
-        .or_else(|| attribute_value_refusal(name, AttributeParts::from(value)))
+    message_attribute_name_refusal(name).or_else(|| {
+        attribute_value_refusal(USER_ATTRIBUTE_WORDING, name, AttributeParts::from(value))
+    })
 }
 
 /// Why Amazon SQS will not take this attribute's `DataType` and value, or `None`.
@@ -86,16 +115,26 @@ pub fn message_attribute_refusal(name: &str, value: &MessageAttributeValue) -> O
 /// carrying no byte is no value either; a `Number`'s value is a number; and a value carried
 /// as TEXT holds only the characters this API admits, the same published set a message body
 /// is held to.
-pub(super) fn attribute_value_refusal(name: &str, parts: AttributeParts<'_>) -> Option<String> {
+///
+/// Every rule is about the type the request DECLARED, so the refusal names the check that
+/// failed for that type rather than one check for every malformed value — and `wording`
+/// names the map the value was supplied for, so both maps are judged here
+/// ([`AttributeWording`]).
+pub(super) fn attribute_value_refusal(
+    wording: AttributeWording,
+    name: &str,
+    parts: AttributeParts<'_>,
+) -> Option<String> {
+    let AttributeWording { leading, inner } = wording;
     if let Some(member) = parts.list_member {
         return Some(format!(
-            "Message (user) attribute '{name}' carries {member}, which is not implemented \
+            "{leading} '{name}' carries {member}, which is not implemented \
              and is reserved for future use."
         ));
     }
     let Some(logical_type) = attribute_logical_type(parts.data_type) else {
         return Some(format!(
-            "The type of message (user) attribute '{name}' is invalid. You must use only the \
+            "The type of {inner} '{name}' is invalid. You must use only the \
              following supported type prefixes: Binary, Number, String."
         ));
     };
@@ -119,8 +158,7 @@ pub(super) fn attribute_value_refusal(name: &str, parts: AttributeParts<'_>) -> 
     };
     if in_the_other_field {
         return Some(format!(
-            "Message (user) attribute '{name}' with type '{logical_type}' must use field \
-             '{field}'."
+            "{leading} '{name}' with type '{logical_type}' must use field '{field}'."
         ));
     }
     // The two refusals name the type differently, and each names the one the caller has to
@@ -134,13 +172,13 @@ pub(super) fn attribute_value_refusal(name: &str, parts: AttributeParts<'_>) -> 
     // characters a type may.
     if carried.is_none_or(|length| length == 0) {
         return Some(format!(
-            "Message (user) attribute '{name}' must contain a non-empty value of type '{}'.",
+            "{leading} '{name}' must contain a non-empty value of type '{}'.",
             parts.data_type
         ));
     }
     if logical_type == "Number" {
         if let Some(value) = parts.string_value {
-            return number_value_refusal(name, value);
+            return number_value_refusal(wording, name, value);
         }
     }
     // A value carried as TEXT travels in the response document the way the message body
@@ -149,7 +187,7 @@ pub(super) fn attribute_value_refusal(name: &str, parts: AttributeParts<'_>) -> 
     // not text and are not held to it.
     if !binary {
         if let Some(character) = parts.string_value.and_then(invalid_body_character) {
-            return Some(invalid_attribute_character_message(name, character));
+            return Some(invalid_attribute_character_message(wording, name, character));
         }
     }
     None
@@ -162,11 +200,16 @@ pub(super) fn attribute_value_refusal(name: &str, parts: AttributeParts<'_>) -> 
 /// RECORDED: a `SendMessage` whose `String` attribute value holds a control character is
 /// refused with this sentence. The attribute NAME and the code point are its variable parts
 /// — both of them what the caller has to act on — and the value itself is never echoed.
-pub fn invalid_attribute_character_message(name: &str, character: char) -> String {
+pub fn invalid_attribute_character_message(
+    wording: AttributeWording,
+    name: &str,
+    character: char,
+) -> String {
     format!(
-        "Message (user) attribute '{name}' value contains invalid binary character \
+        "{} '{name}' value contains invalid binary character \
          '#x{:X}'. You must use only the following supported characters: #x9 | #xA | #xD | \
          [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF].",
+        wording.leading,
         character as u32
     )
 }
@@ -180,15 +223,20 @@ pub fn invalid_attribute_character_message(name: &str, character: char) -> Strin
 /// small to be one of those numbers is refused and nothing is enqueued for it. The value
 /// is reported back as the request wrote it, never as the number it names, because that is
 /// the text the caller has to fix.
-pub(super) fn number_value_refusal(name: &str, value: &str) -> Option<String> {
+pub(super) fn number_value_refusal(
+    wording: AttributeWording,
+    name: &str,
+    value: &str,
+) -> Option<String> {
+    let AttributeWording { leading, inner } = wording;
     let Some(number) = DecimalNumber::parse(value) else {
         return Some(format!(
-            "Can't cast the value of message (user) attribute '{name}' to a number."
+            "Can't cast the value of {inner} '{name}' to a number."
         ));
     };
     if number.precision_digits() > MAX_NUMBER_PRECISION_DIGITS {
         return Some(format!(
-            "Message (user) attribute '{name}' number value [{value}] must contain fewer \
+            "{leading} '{name}' number value [{value}] must contain fewer \
              than {MAX_NUMBER_PRECISION_DIGITS} precision digits."
         ));
     }
@@ -196,7 +244,7 @@ pub(super) fn number_value_refusal(name: &str, value: &str) -> Option<String> {
         // The two bounds the magnitude has to lie between, which is the one thing the
         // caller has to change the value by, and the value as the request wrote it.
         return Some(format!(
-            "Message (user) attribute '{name}' number value [{value}] must be between \
+            "{leading} '{name}' number value [{value}] must be between \
              10^-128 and 10^126."
         ));
     }
@@ -412,11 +460,18 @@ pub fn attribute_logical_type(data_type: &str) -> Option<&'static str> {
 /// sentences state two different kinds of thing, and this service answers them differently:
 ///
 /// * what the request SUPPLIES for the attribute is a requirement on the request — the
-///   name has to be the published one, the declared type has to be `String`, the value has
-///   to be supplied in the field that type names, and neither of the two list members the
-///   shape reserves for future use may carry it — and a request breaking any of them is
-///   refused with nothing enqueued. A value member that is ABSENT is one of those: the
-///   request did not supply the attribute's value at all;
+///   name has to be the published one, the value has to be one the type the request
+///   DECLARED carries, supplied in the field that type names, and the declared type has
+///   itself to be `String` — and a request breaking any of them is refused with nothing
+///   enqueued. Which value is one of the declared type's is the same question a sender's own
+///   attribute raises, and it is answered by the same rules
+///   ([`attribute_value_refusal`]), worded for this map: a value absent or empty for its
+///   declared type, one carried in the field another type names, one carrying a list member
+///   the shape reserves for future use, a `Number` that is not a number and text holding a
+///   character this API does not admit are each refused for the rule they break, rather
+///   than every one of them being reported as the same fault. The declared type is answered
+///   only once the value supplied for it is one of that type's: the one thing left to tell a
+///   caller whose value is well formed is the type this attribute carries;
 /// * what the supplied value MEANS is content the service either reads or does not. This
 ///   operation's model declares no error for a value that is not the thing the attribute
 ///   carries — "its value must be a correctly formatted X-Ray trace header string" says
@@ -434,11 +489,18 @@ pub fn message_system_attribute_refusal(
         return Some(format!("Message system attribute name '{name}' is invalid."));
     }
     let parts = AttributeParts::from(value);
-    if parts.data_type != MESSAGE_SYSTEM_ATTRIBUTE_TYPE
-        || parts.string_value.is_none()
-        || parts.binary_value.is_some()
-        || parts.list_member.is_some()
-    {
+    // Whether the request supplied a value of the type it DECLARED is judged by the rules
+    // every attribute a send carries is judged by, so a malformed value is refused for the
+    // rule it actually broke — "for the Number data type, you must use StringValue" and,
+    // for a string type, "the Value attribute has the same restrictions on the content as
+    // the message body" (`MessageSystemAttributeValue`) are the same sentences that govern
+    // a sender's own attribute.
+    if let Some(reason) = attribute_value_refusal(SYSTEM_ATTRIBUTE_WORDING, name, parts) {
+        return Some(reason);
+    }
+    // Only then the type itself: "its type must be String", so a value that is well formed
+    // for another of the logical types is still not a value this attribute carries.
+    if parts.data_type != MESSAGE_SYSTEM_ATTRIBUTE_TYPE {
         return Some(format!(
             "Message system attribute '{name}' must contain a non-empty value of type \
              '{MESSAGE_SYSTEM_ATTRIBUTE_TYPE}'."
