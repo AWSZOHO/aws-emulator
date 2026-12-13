@@ -196,8 +196,10 @@ pub const ATTACH_POINTS_UNLISTABLE_MESSAGE: &str =
     "the attach points of this account could not be resolved, so the attach points valid for \
      the requested environment could not be listed";
 
-/// The refusals an attach-point judgement can call for, in the error channel of the
-/// operation that asked for it.
+/// The further refusals an attach-point judgement that RESOLVES the identifier can call
+/// for, in the error channel of the operation that asked for it — on top of the verdict
+/// about the value itself, which every reader of the union shares
+/// ([`crate::state::AttachPointValueRefusal`]).
 ///
 /// Every operation of this service carries its own modelled error enum, so the rules
 /// deciding WHICH refusal a verdict calls for and what it says live once — in
@@ -206,13 +208,7 @@ pub const ATTACH_POINTS_UNLISTABLE_MESSAGE: &str =
 /// ARN's resource — and an operation that resolves an attach point supplies only this:
 /// which variant of its own channel each refusal travels in. A handler therefore cannot
 /// classify or word one of these refusals differently from its neighbour.
-pub trait AttachPointRefusal: Sized {
-    /// The value the union carries is not one the member it arrived in may hold, so the
-    /// request itself is at fault and nothing is resolved for it: the modelled
-    /// `InterconnectValidationException` (HTTP 400), the same class a malformed ARN gets
-    /// from every other operation addressed by one.
-    fn invalid_attach_point(message: String) -> Self;
-
+pub trait AttachPointRefusal: crate::state::AttachPointValueRefusal {
     /// The account's attach points were read and the identifier is not one of them: the
     /// modelled `ResourceNotFoundException`, under the status this service answers a
     /// fault in the request with (`crate::scaffolded::wire_status`).

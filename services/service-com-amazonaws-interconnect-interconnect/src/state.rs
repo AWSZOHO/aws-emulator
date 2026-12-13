@@ -748,6 +748,38 @@ pub fn provider_violation(provider: &Provider) -> Option<String> {
     })
 }
 
+/// The refusal a PROVIDER-VALUE verdict can call for, in the error channel of the
+/// operation that asked for it.
+///
+/// Every operation of this service carries its own modelled error enum, so the rule
+/// deciding WHICH refusal a verdict about the value a `Provider` member carries calls
+/// for and what it says lives once — in [`judge_provider_value`], over
+/// [`provider_violation`] — and an operation that reads this union supplies only this:
+/// which variant of its own channel that refusal travels in. A handler therefore cannot
+/// classify or word this refusal differently from its neighbour.
+pub trait ProviderRefusal: Sized {
+    /// The value the union carries is not one the member it arrived in may hold, so the
+    /// REQUEST is at fault and nothing is resolved or compared for it: the modelled
+    /// `InterconnectValidationException` (HTTP 400), the same class the sibling union's
+    /// own value verdict travels in
+    /// ([`AttachPointValueRefusal::invalid_attach_point`]).
+    fn invalid_provider(message: String) -> Self;
+}
+
+/// Judge the VALUE a `Provider` carries against its own member's modelled constraints
+/// ([`provider_violation`]), through the refusal channel the calling operation declares.
+///
+/// The one place that verdict becomes a refusal, the way the sibling union's value
+/// verdict has [`judge_attach_point_value`]: the judgement stays in one place, so the
+/// same value is refused the same way and worded the same way whichever operation
+/// carried the union.
+pub fn judge_provider_value<E: ProviderRefusal>(provider: &Provider) -> Result<(), E> {
+    match provider_violation(provider) {
+        Some(message) => Err(E::invalid_provider(message)),
+        None => Ok(()),
+    }
+}
+
 /// Which member of the `Provider` union a value arrived in, and the name it carries.
 ///
 /// The two things that identify a provider: what [`provider_eq`] compares, what a refusal
@@ -950,6 +982,29 @@ pub fn attach_point_violation(attach_point: &AttachPoint) -> Option<String> {
     }
 }
 
+/// The refusal an ATTACH-POINT VALUE verdict can call for, in the error channel of the
+/// operation that asked for it.
+///
+/// Every operation of this service carries its own modelled error enum, so the rule
+/// deciding WHICH refusal a verdict about the value an `AttachPoint` member carries
+/// calls for and what it says lives once — in [`judge_attach_point_value`], over
+/// [`attach_point_violation`] — and an operation that reads this union supplies only
+/// this: which variant of its own channel that refusal travels in. A handler therefore
+/// cannot classify or word this refusal differently from its neighbour.
+///
+/// This is the half EVERY reader of the union needs, whether or not it resolves the
+/// identifier the value carries; an operation that resolves one declares the further
+/// refusals of [`direct_connect::AttachPointRefusal`] on top, the way
+/// [`ArnResourceRefusal`] extends [`ArnRefusal`] for the operations that act on the
+/// resource their ARN names.
+pub trait AttachPointValueRefusal: Sized {
+    /// The value the union carries is not one the member it arrived in may hold, so the
+    /// request itself is at fault and nothing is resolved for it: the modelled
+    /// `InterconnectValidationException` (HTTP 400), the same class a malformed ARN gets
+    /// from every other operation addressed by one.
+    fn invalid_attach_point(message: String) -> Self;
+}
+
 /// Judge the VALUE an `AttachPoint` carries against its own member's modelled
 /// constraints ([`attach_point_violation`]), through the refusal channel the calling
 /// operation declares: the half of [`judge_attach_point_in_store`] that needs no store
@@ -962,7 +1017,7 @@ pub fn attach_point_violation(attach_point: &AttachPoint) -> Option<String> {
 /// is not a well-formed one to begin with. The judgement itself stays in one place, so
 /// the same malformed value is refused the same way and worded the same way whichever
 /// operation carried it.
-pub fn judge_attach_point_value<E: direct_connect::AttachPointRefusal>(
+pub fn judge_attach_point_value<E: AttachPointValueRefusal>(
     attach_point: &AttachPoint,
 ) -> Result<(), E> {
     match attach_point_violation(attach_point) {
@@ -1098,7 +1153,7 @@ pub fn arn_attach_point_descriptors(
 ///
 /// * the value the union carries, against the member's OWN modelled constraints
 ///   ([`attach_point_violation`]) — a value outside them is invalid input
-///   ([`direct_connect::AttachPointRefusal::invalid_attach_point`]), never an identifier
+///   ([`AttachPointValueRefusal::invalid_attach_point`]), never an identifier
 ///   resolved against state, so neither member reaches a store lookup or a cross-service
 ///   walk as something that is not an identifier of its kind;
 /// * then, for the `arn` member only, the resource it names: the ARN has to be one of the

@@ -121,18 +121,23 @@ impl From<CreateConnectionErrorModeled> for CreateConnectionError {
     }
 }
 
-/// Which variant of this operation's error channel each attach-point refusal travels
-/// in. WHICH refusal a verdict calls for, and how it is worded, is
-/// `crate::state::judge_attach_point_in_store`'s and
-/// `crate::state::direct_connect::judge_attach_point`'s to say.
-impl crate::state::direct_connect::AttachPointRefusal for CreateConnectionError {
+/// Which variant of this operation's error channel the attach-point VALUE refusal
+/// travels in. WHICH refusal a verdict about the value an `AttachPoint` carries calls
+/// for, and how it is worded, is `crate::state::judge_attach_point_value`'s to say.
+impl crate::state::AttachPointValueRefusal for CreateConnectionError {
     fn invalid_attach_point(message: String) -> Self {
         CreateConnectionErrorModeled::InterconnectValidationException(
             InterconnectValidationException { message },
         )
         .into()
     }
+}
 
+/// Which variant of this operation's error channel each attach-point RESOLUTION refusal
+/// travels in. WHICH refusal a verdict calls for, and how it is worded, is
+/// `crate::state::judge_attach_point_in_store`'s and
+/// `crate::state::direct_connect::judge_attach_point`'s to say.
+impl crate::state::direct_connect::AttachPointRefusal for CreateConnectionError {
     fn not_an_attach_point(message: String) -> Self {
         CreateConnectionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
             message: Some(message),

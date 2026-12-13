@@ -121,6 +121,33 @@ impl crate::state::CursorRefusal for ListConnectionsError {
     }
 }
 
+/// Which variant of this operation's error channel the attach-point VALUE refusal
+/// travels in. WHICH refusal a verdict about the value an `AttachPoint` carries calls
+/// for, and how it is worded, is `crate::state::judge_attach_point_value`'s to say —
+/// the same mapping the two writers of a connection's attach point go through. This
+/// listing declares only the value half of the attach-point judgement: it resolves no
+/// identifier, it filters on one.
+impl crate::state::AttachPointValueRefusal for ListConnectionsError {
+    fn invalid_attach_point(message: String) -> Self {
+        ListConnectionsErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
+/// Which variant of this operation's error channel the provider-value refusal travels
+/// in. WHICH refusal a verdict about the value a `Provider` carries calls for, and how
+/// it is worded, is `crate::state::judge_provider_value`'s to say.
+impl crate::state::ProviderRefusal for ListConnectionsError {
+    fn invalid_provider(message: String) -> Self {
+        ListConnectionsErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `ListConnections` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -172,34 +199,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // members are constrained in the model while nothing before the handler holds a
         // member one level down to those constraints: a value that is not an
         // attach-point identifier of its kind is a fault in the REQUEST, refused as
-        // invalid input by the one rule every reader of an `AttachPoint` applies
-        // (`crate::state::attach_point_violation`), rather than compared against every
-        // stored connection and answered with the empty page it can never match.
-        if let Some(message) = input
-            .attach_point
-            .as_ref()
-            .and_then(crate::state::attach_point_violation)
-        {
-            return Err(ListConnectionsErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into());
+        // invalid input through the one place this crate turns that verdict into the
+        // calling operation's refusal (`crate::state::judge_attach_point_value`, which
+        // both writers of a connection's attach point go through), rather than compared
+        // against every stored connection and answered with the empty page it can never
+        // match. Only the VALUE is judged here: this filter resolves no identifier.
+        if let Some(attach_point) = input.attach_point.as_ref() {
+            crate::state::judge_attach_point_value::<ListConnectionsError>(attach_point)?;
         }
 
         // The `provider` filter is the other union on this input, and the same rule
         // decides it: its members are constrained in the model too, so a value the
-        // member cannot hold is refused by the one rule every reader of a `Provider`
-        // applies (`crate::state::provider_violation`) rather than compared against
-        // every stored connection.
-        if let Some(message) = input
-            .provider
-            .as_ref()
-            .and_then(crate::state::provider_violation)
-        {
-            return Err(ListConnectionsErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into());
+        // member cannot hold is refused through the one place that verdict becomes a
+        // refusal (`crate::state::judge_provider_value`, which the other reader of this
+        // union goes through) rather than compared against every stored connection.
+        if let Some(provider) = input.provider.as_ref() {
+            crate::state::judge_provider_value::<ListConnectionsError>(provider)?;
         }
 
         // The `environmentId` filter is NOT resolved in the Environment catalog, unlike

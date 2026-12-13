@@ -116,6 +116,19 @@ impl crate::state::CursorRefusal for ListEnvironmentsError {
     }
 }
 
+/// Which variant of this operation's error channel the provider-value refusal travels
+/// in. WHICH refusal a verdict about the value a `Provider` carries calls for, and how
+/// it is worded, is `crate::state::judge_provider_value`'s to say — the same mapping the
+/// other reader of this union goes through.
+impl crate::state::ProviderRefusal for ListEnvironmentsError {
+    fn invalid_provider(message: String) -> Self {
+        ListEnvironmentsErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `ListEnvironments` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -177,18 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The `provider` filter carries a union whose members are constrained in the
         // model, and nothing before the handler holds a member one level down to those
         // constraints: a value the member cannot hold is a fault in the REQUEST, refused
-        // as invalid input by the one rule every reader of a `Provider` applies
-        // (`crate::state::provider_violation`), rather than compared against every
+        // as invalid input through the one place this crate turns that verdict into the
+        // calling operation's refusal (`crate::state::judge_provider_value`, which the
+        // other reader of this union goes through), rather than compared against every
         // seeded environment and answered with the empty page it can never match.
-        if let Some(message) = input
-            .provider
-            .as_ref()
-            .and_then(crate::state::provider_violation)
-        {
-            return Err(ListEnvironmentsErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into());
+        if let Some(provider) = input.provider.as_ref() {
+            crate::state::judge_provider_value::<ListEnvironmentsError>(provider)?;
         }
 
         // The catalog of the called Region. Environments are AWS-managed — the model
