@@ -1040,6 +1040,32 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 describe_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // That service's own read of the resource this physical id names: the workspace, the
+            // detector or the namespace beneath one, or the policy attached to one
+            // ([`aps_resources`]). Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::ApsWorkspace => {
+                Box::pin(describe_aps_workspace(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsAnomalyDetector => {
+                Box::pin(describe_aps_anomaly_detector(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::ApsResourcePolicy => {
+                Box::pin(describe_aps_resource_policy(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsRuleGroupsNamespace => {
+                Box::pin(describe_aps_rule_groups_namespace(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // That service's own read of the budget this name is keyed by, and of the action
             // the pair in this physical id addresses.
             Self::BudgetsBudget => {

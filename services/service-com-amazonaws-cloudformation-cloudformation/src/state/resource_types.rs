@@ -443,6 +443,15 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // two Regions, created in that service itself (`super::provisioner`): `CreatePlan`, which
     // answers the ARN it minted for it.
     crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN,
+    // Amazon Managed Service for Prometheus. The WORKSPACE is the container metrics are
+    // ingested into and queried from, and the ANOMALY DETECTOR, the RESOURCE POLICY and the
+    // RULE GROUPS NAMESPACE each live on one; all four are created in the owning service
+    // (`super::provisioner::aps_resources`) by its own `CreateWorkspace`,
+    // `CreateAnomalyDetector`, `PutResourcePolicy` and `CreateRuleGroupsNamespace`.
+    crate::state::template::APS_WORKSPACE,
+    crate::state::template::APS_ANOMALY_DETECTOR,
+    crate::state::template::APS_RESOURCE_POLICY,
+    crate::state::template::APS_RULE_GROUPS_NAMESPACE,
     // Amazon Athena
     crate::state::provisioning::athena_resources::ATHENA_CAPACITY_RESERVATION,
     "AWS::Athena::DataCatalog",

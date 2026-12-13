@@ -594,6 +594,53 @@ impl Provisioner {
                 )
                 .await
             }
+            // `CreateWorkspace` answers the workspace `CREATING` — "Workspace is being created.
+            // Deletion is disallowed until status is ACTIVE" — and Amazon Managed Service for
+            // Prometheus refuses a rule groups namespace, an alert manager definition, a logging
+            // configuration and a workspace configuration while the workspace is not `ACTIVE`, so
+            // the workspace is held open until it reports it there; that is also the one moment
+            // the sub-resources the declaration asks for can be written, which is why this arm
+            // reads the declaration ([`aps_resources::aps_workspace_readiness`]).
+            Self::ApsWorkspace => {
+                Box::pin(aps_workspace_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    declared,
+                ))
+                .await
+            }
+            // A detector, a policy and a namespace are each answered in a transient status by
+            // their own create — a detector and a namespace `CREATING`, a policy `CREATING`
+            // ("Update/Deletion is disallowed until Resource-based Policy is ACTIVE and Workspace
+            // is ACTIVE") — and in it the detector evaluates nothing, the namespace's rules are
+            // not loaded and the grant is not in force, so each is held open until that service
+            // reports it `ACTIVE`. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::ApsAnomalyDetector => {
+                Box::pin(aps_anomaly_detector_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::ApsResourcePolicy => {
+                Box::pin(aps_resource_policy_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::ApsRuleGroupsNamespace => {
+                Box::pin(aps_rule_groups_namespace_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -897,6 +944,18 @@ impl Provisioner {
             // ([`eb_environment_ready_attributes`]).
             Self::ElasticBeanstalkEnvironment => {
                 Box::pin(eb_environment_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // A workspace publishes the Prometheus endpoint that service serves it at, which no
+            // create answers — the endpoint is that service's own address for the workspace — so
+            // the type's attributes are read off the workspace once it reports it `ACTIVE`
+            // ([`aps_resources::aps_workspace_ready_attributes`]).
+            Self::ApsWorkspace => {
+                Box::pin(aps_workspace_ready_attributes(
                     ctx,
                     region,
                     physical_resource_id,
@@ -1249,6 +1308,29 @@ impl Provisioner {
             // `ScheduleState` models no deleting value at all.)
             Self::SchedulerScheduleGroup => {
                 Box::pin(schedule_group_removal(ctx, region, physical_resource_id)).await
+            }
+            // Every delete of the Amazon Managed Service for Prometheus family leaves the resource
+            // `DELETING` — "Workspace is being deleted. Deletions are allowed only when status is
+            // ACTIVE", and the namespace, the detector and the policy each carry that same status
+            // of their own — so the resource is still there when the delete answers and the
+            // deletion is finished once that service no longer holds it. Which is what keeps a
+            // teardown from deleting the WORKSPACE while a child of it is still being removed.
+            Self::ApsWorkspace => {
+                Box::pin(aps_workspace_removal(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsAnomalyDetector => {
+                Box::pin(aps_anomaly_detector_removal(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsResourcePolicy => {
+                Box::pin(aps_resource_policy_removal(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsRuleGroupsNamespace => {
+                Box::pin(aps_rule_groups_namespace_removal(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             _ => Ok(Removal::Gone),
         }

@@ -229,6 +229,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // ("Ref returns the spending limit ARN"), which is the handle every spending-limit
         // API takes — the type declares no name a client could name one by.
         BRAKET_SPENDING_LIMIT => "SpendingLimitArn",
+        // The three Amazon Managed Service for Prometheus resources identified by the ARN that
+        // service holds the resource under ("Ref returns the ARN"): a WORKSPACE, whose `Alias`
+        // is only what it is called and need not be unique, an ANOMALY DETECTOR, whose `Alias`
+        // is the same, and a RULE GROUPS NAMESPACE, whose `Name` identifies it only inside its
+        // workspace. (A RESOURCE POLICY falls through to the convention below: it is identified
+        // by the `WorkspaceArn` its own declaration states.)
+        APS_WORKSPACE | APS_ANOMALY_DETECTOR | APS_RULE_GROUPS_NAMESPACE => APS_ARN_ATTRIBUTE,
         // An AWS HealthOmics RUN GROUP, identified by the `Id` that service minted for it ("Ref
         // returns the run group id"), which is the `id` every run-group API takes as its URI
         // label; its own `Name` is only what the group is called, and two groups may share one.

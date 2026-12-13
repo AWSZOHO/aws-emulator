@@ -2831,6 +2831,22 @@ pub(crate) fn return_values(
         IVSCHAT_ROOM | IVSCHAT_LOGGING_CONFIGURATION => {
             ivschat_resources::ivschat_return_values(resource_type, region, name, attributes)
         }
+        // Amazon Managed Service for Prometheus: the workspace, the anomaly detector inside one
+        // and the rule groups namespace inside one, whose rows live beside each other
+        // ([`aps_resources`]) rather than inline here. (An `AWS::APS::ResourcePolicy` has no row
+        // at all: its identity is the `WorkspaceArn` its declaration states, which is what the
+        // default below already gives it, and it publishes no attribute.)
+        APS_WORKSPACE | APS_ANOMALY_DETECTOR | APS_RULE_GROUPS_NAMESPACE => {
+            aps_resources::aps_return_values(
+                resource_type,
+                properties,
+                region,
+                name,
+                scope,
+                budget,
+                attributes,
+            )
+        }
         // AWS Elemental MediaPackage v2: the channel group, the channel and the origin endpoint
         // the three NAMED `AWS::MediaPackageV2::*` types declare, whose rows live beside each
         // other ([`mediapackagev2_rows`]) rather than inline here.

@@ -1484,8 +1484,42 @@ fn refusal_naming(
 /// headers it needs and they are read off the answer here, where the response still exists.
 /// One entry per named header the answer actually had, keyed by the name as the caller
 /// spelled it.
+///
+/// The work is done inside a BOXED future, so this function's own future is a pointer however
+/// much the signing, the request and the answer need: every provisioning arm of this crate
+/// reaches an owning service through here, so the size of this future is paid by the future of
+/// every arm that calls it and, through those, by the deployment walk that awaits them — and
+/// the stack that walk shares with everything it runs is the scarce resource (the per-type arms
+/// are boxed for the same reason). One allocation per in-process call is nothing beside the
+/// request it carries.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn dispatch(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    method: &'static str,
+    uri: &str,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+    answered: &[&str],
+) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), String> {
+    Box::pin(dispatched(
+        ctx,
+        signing_name,
+        region,
+        method,
+        uri,
+        headers,
+        body,
+        answered,
+    ))
+    .await
+}
+
+/// The call [`dispatch`] boxes: everything that function documents, done here so that its own
+/// future holds only the pointer to this one.
+#[allow(clippy::too_many_arguments)]
+async fn dispatched(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     signing_name: &str,
     region: &str,

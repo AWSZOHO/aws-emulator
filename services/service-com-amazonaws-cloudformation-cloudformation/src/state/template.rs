@@ -3269,6 +3269,16 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     APPLICATION_SIGNALS_SERVICE_LEVEL_OBJECTIVE,
     APPLICATION_SIGNALS_GROUPING_CONFIGURATION,
     APPLICATION_SIGNALS_INSTRUMENTATION_CONFIG,
+    // The three Amazon Managed Service for Prometheus types that publish a return value of
+    // their own: the WORKSPACE, publishing the ARN its `Ref` returns, the id that service
+    // minted inside it and the Prometheus endpoint it serves the workspace at; the ANOMALY
+    // DETECTOR inside one, publishing that service's ARN and the id inside it; and the RULE
+    // GROUPS NAMESPACE inside one, publishing the ARN it is held under. (An
+    // `AWS::APS::ResourcePolicy` has no entry: it is the document attached to one workspace and
+    // publishes no attribute, its `Ref` returning the `WorkspaceArn` its declaration states.)
+    APS_WORKSPACE,
+    APS_ANOMALY_DETECTOR,
+    APS_RULE_GROUPS_NAMESPACE,
     // The account's own ARC Zonal Shift AUTOSHIFT OBSERVER NOTIFICATION STATUS, publishing the
     // account and the Region whose setting it is — the two read-only properties its schema
     // declares as its primary identifier. (The ZONAL AUTOSHIFT CONFIGURATION beside it has no

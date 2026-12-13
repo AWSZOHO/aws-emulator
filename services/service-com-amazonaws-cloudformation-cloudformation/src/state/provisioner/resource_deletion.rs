@@ -1072,6 +1072,27 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 delete_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // Each delete addresses the resource by what this resource's physical id carries: the
+            // workspace's own id, the workspace and the detector or the namespace beneath it, or —
+            // for the policy — the workspace it is attached to ([`aps_resources`]). Boxed, as the
+            // arms that reach a service through another of this emulator's own are.
+            Self::ApsWorkspace => {
+                Box::pin(delete_aps_workspace(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsAnomalyDetector => {
+                Box::pin(delete_aps_anomaly_detector(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsResourcePolicy => {
+                Box::pin(delete_aps_resource_policy(ctx, region, physical_resource_id)).await
+            }
+            Self::ApsRuleGroupsNamespace => {
+                Box::pin(delete_aps_rule_groups_namespace(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // The delete addresses the budget by the name it was created under, and the
             // action by the pair AWS Budgets addresses one by — both this resource's
             // physical id.

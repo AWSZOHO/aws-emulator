@@ -319,6 +319,13 @@ service-com-amazonaws-inspector2-inspector2 = { workspace = true }
 # must have its owning service mounted beside CloudFormation, or the create is refused and the
 # stack fails — and the branch the stack published is read back through that service's own wire.
 service-com-amazonaws-amplify-amplify = { workspace = true }
+# Amazon Managed Service for Prometheus, for the `AWS::APS::Workspace` a stack really creates
+# there and the `AWS::APS::AnomalyDetector`, `AWS::APS::ResourcePolicy` and
+# `AWS::APS::RuleGroupsNamespace` it makes on one (`state::provisioner::aps_resources`): a suite
+# that deploys one must have its owning service mounted beside CloudFormation, or the create is
+# refused and the stack fails — and the resources the stack published are read back through that
+# service's own wire.
+service-com-amazonaws-amp-amazonprometheusservice = { workspace = true }
 # Amazon EKS, for the `AWS::EKS::Cluster` a stack really creates there and the
 # `AWS::EKS::Addon` and `AWS::EKS::Nodegroup` it installs on that cluster
 # (`state::provisioner::eks_cluster_workloads`): a suite that deploys one must have its

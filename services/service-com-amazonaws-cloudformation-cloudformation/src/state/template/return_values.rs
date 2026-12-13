@@ -835,6 +835,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // naming rules compute a stand-in for, the rest reaching the resource off that
         // service's own description of the created cluster.
         CLOUDHSM_CLUSTER => CLOUDHSM_CLUSTER_ATTRIBUTES,
+        // The three Amazon Managed Service for Prometheus types that publish a return value of
+        // their own: a WORKSPACE's ARN, the id that service minted inside it and the Prometheus
+        // endpoint it serves the workspace at; an ANOMALY DETECTOR's ARN and the id inside it;
+        // and a RULE GROUPS NAMESPACE's ARN. (An `AWS::APS::ResourcePolicy` publishes none: it is
+        // the document attached to one workspace, and the `WorkspaceArn` its own declaration
+        // states is the identity its `Ref` returns.)
+        APS_WORKSPACE => APS_WORKSPACE_ATTRIBUTES,
+        APS_ANOMALY_DETECTOR => APS_ANOMALY_DETECTOR_ATTRIBUTES,
+        APS_RULE_GROUPS_NAMESPACE => APS_RULE_GROUPS_NAMESPACE_ATTRIBUTES,
         // A hypervisor publishes the ARN Backup Gateway minted for it, which is the one return
         // value these naming rules compute a stand-in for before it exists.
         BACKUP_GATEWAY_HYPERVISOR => BACKUP_GATEWAY_HYPERVISOR_ATTRIBUTES,
@@ -1493,6 +1502,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == WAFV2_IP_SET
         || resource_type == WAFV2_REGEX_PATTERN_SET
         || resource_type == GRAFANA_WORKSPACE
+        // The three Amazon Managed Service for Prometheus types whose identity that service
+        // mints are three more. `CreateWorkspace` takes no identifier at all — a template
+        // declares an alias, which is only what the workspace is CALLED and need not be unique
+        // — and answers the `ws-`-prefixed `workspaceId` it drew, which the ARN its `Ref`
+        // returns carries; `CreateAnomalyDetector` answers the `ad-`-prefixed
+        // `anomalyDetectorId` it drew, whose ARN carries that workspace id beside it; and a rule
+        // groups namespace's ARN is `rulegroupsnamespace/<workspaceId>/<name>`, so it carries
+        // that minted workspace id too. (An `AWS::APS::ResourcePolicy` is NOT one of them: its
+        // identity is the `WorkspaceArn` its own declaration states.)
+        || resource_type == APS_WORKSPACE
+        || resource_type == APS_ANOMALY_DETECTOR
+        || resource_type == APS_RULE_GROUPS_NAMESPACE
         || resource_type == EMR_CLUSTER
         // An Amazon EMR STUDIO is one more: `CreateStudio` takes no identifier — a template
         // declares the Studio's `Name`, the network it runs in and the roles it assumes —

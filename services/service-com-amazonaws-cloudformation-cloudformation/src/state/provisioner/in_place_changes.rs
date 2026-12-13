@@ -764,6 +764,34 @@ impl Provisioner {
             Self::BraketSpendingLimit => update_braket_spending_limit(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // A workspace's alias, its alert manager definition, its two logging configurations
+            // and its workspace configuration are each written by a call of that service's own,
+            // so a changed declaration of one reaches the workspace rather than replacing it; a
+            // detector's and a namespace's own PUT takes every property of its create but the
+            // ones that address it; and `PutResourcePolicy` is documented "Creates or updates a
+            // resource-based policy", so the call that created the attachment applies a changed
+            // document to it ([`aps_resources`]). Each arm is BOXED, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::ApsWorkspace => Box::pin(update_aps_workspace(ctx, region, resource, declared))
+                .await
+                .map(Some),
+            Self::ApsAnomalyDetector => {
+                Box::pin(update_aps_anomaly_detector(ctx, region, resource, declared))
+                    .await
+                    .map(Some)
+            }
+            Self::ApsResourcePolicy => {
+                Box::pin(update_aps_resource_policy(ctx, region, resource, declared))
+                    .await
+                    .map(Some)
+            }
+            Self::ApsRuleGroupsNamespace => {
+                Box::pin(update_aps_rule_groups_namespace(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
             // `UpdateBudget` takes the whole budget under the name it is keyed by, and
             // `UpdateBudgetAction` an action's configuration beside the pair that addresses
             // it, so a changed declaration of either reaches the resource rather than

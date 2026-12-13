@@ -343,6 +343,16 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
     router.register_service(
         service_com_amazonaws_amplify_amplify::EmulatedService::new(Arc::clone(&engine)),
     );
+    // Amazon Managed Service for Prometheus, for the `AWS::APS::Workspace` a stack really
+    // creates there and the `AWS::APS::AnomalyDetector`, `AWS::APS::ResourcePolicy` and
+    // `AWS::APS::RuleGroupsNamespace` it makes ON that workspace, so a suite that deploys the
+    // estate reads every one of them back through that service's own wire, by the identities
+    // the stack publishes.
+    router.register_service(
+        service_com_amazonaws_amp_amazonprometheusservice::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
     // Amazon EKS, for the `AWS::EKS::Cluster` a stack really creates there and for the
     // `AWS::EKS::Addon` and `AWS::EKS::Nodegroup` it installs ON that cluster, so a suite that
     // deploys one reads the add-on and the node group back through that service's own wire, by

@@ -1743,6 +1743,30 @@ pub(super) enum Provisioner {
     /// the `spendingLimitArn` the type publishes — the handle every spending-limit API takes
     /// — so it is read off that create's own answer and is the identity a `Ref` resolves to.
     BraketSpendingLimit,
+    /// `AWS::APS::Workspace`: the Amazon Managed Service for Prometheus workspace metrics are
+    /// ingested into and queried from, which `CreateWorkspace` makes, `UpdateWorkspaceAlias`
+    /// renames and `DeleteWorkspace` removes. That service MINTS the `workspaceId` the ARN this
+    /// type publishes carries, so the identity is read off the create's own answer, and the
+    /// workspace's alert manager definition, its two logging configurations and its workspace
+    /// configuration are each written by a call of their own once it is `ACTIVE`
+    /// ([`aps_resources`]).
+    ApsWorkspace,
+    /// `AWS::APS::AnomalyDetector`: the detector that evaluates one Random Cut Forest query
+    /// inside such a workspace, which `CreateAnomalyDetector` makes, `PutAnomalyDetector`
+    /// changes and `DeleteAnomalyDetector` removes. That service MINTS the `anomalyDetectorId`
+    /// the type's ARN carries beside the workspace's own id.
+    ApsAnomalyDetector,
+    /// `AWS::APS::ResourcePolicy`: the resource-based policy `PutResourcePolicy` attaches to
+    /// one such workspace and `DeleteResourcePolicy` removes. The one call is the type's create
+    /// and its update alike, and the resource IS the attachment, so its physical id is the ARN
+    /// of the workspace the policy is on.
+    ApsResourcePolicy,
+    /// `AWS::APS::RuleGroupsNamespace`: the namespace of recording and alerting rules
+    /// `CreateRuleGroupsNamespace` makes inside such a workspace under the name the declaration
+    /// states, which `PutRuleGroupsNamespace` changes and `DeleteRuleGroupsNamespace` removes.
+    /// The ARN that service holds it under carries the minted workspace id beside that name, so
+    /// the identity is read off the create's own answer.
+    ApsRuleGroupsNamespace,
     /// `AWS::Budgets::Budget`: the budget AWS Budgets' own `CreateBudget` makes under the
     /// name the template states, `UpdateBudget` changes and `DeleteBudget` removes — the
     /// name being the one handle every call of that service on a budget takes, so nothing
@@ -2520,6 +2544,15 @@ mod bedrock_inference_profiles;
 /// the return-value catalogue key their entries for those types by.
 pub(crate) mod sagemaker_resources;
 mod braket_spending_limits;
+/// The Amazon Managed Service for Prometheus arms: the workspace an `AWS::APS::Workspace`
+/// declares and the anomaly detector, the resource policy and the rule groups namespace that
+/// live on one, each created in the service that owns it so a client's own `DescribeWorkspace`,
+/// `DescribeAnomalyDetector`, `DescribeResourcePolicy` and `DescribeRuleGroupsNamespace` resolve
+/// the identities the stack publishes and the metrics plane really serves the workspace.
+/// Visible to the rest of this service's state because the properties it reads and the reading
+/// of a workspace ARN are what the naming rules and the return-value catalogue key their entries
+/// for those types by.
+pub(crate) mod aps_resources;
 /// The Amazon Polly pronunciation lexicon an `AWS::Polly::Lexicon` declares: the one type of
 /// that service a template deploys, stored under the name the declaration states.
 mod polly_lexicons;
@@ -3068,6 +3101,7 @@ use sagemaker_resources::*;
 mod directconnect_resources;
 use directconnect_resources::*;
 use braket_spending_limits::*;
+use aps_resources::*;
 use polly_lexicons::*;
 use aiops_investigation_groups::*;
 /// The AWS HealthLake arms: the FHIR data store an `AWS::HealthLake::FHIRDatastore` declares

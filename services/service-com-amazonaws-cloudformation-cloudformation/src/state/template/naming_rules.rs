@@ -1412,6 +1412,15 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         MSK_CLUSTER_POLICY => {
             Some(crate::state::provisioner::MSK_CLUSTER_POLICY_CLUSTER_ARN)
         }
+        // An `AWS::APS::ResourcePolicy` declares no name either: the resource IS the attachment
+        // of one document to one Amazon Managed Service for Prometheus workspace, and every call
+        // of that service on it carries that workspace's id — so the `WorkspaceArn` its
+        // declaration states is what identifies it (the type's primary identifier, which is what
+        // its `Ref` returns), and a generated `<stack>-<logical id>-<unique id>` would name no
+        // attachment.
+        crate::state::template::APS_RESOURCE_POLICY => {
+            Some(crate::state::provisioner::aps_resources::APS_WORKSPACE_ARN_PROPERTY)
+        }
         // Amazon Location Service spells each resource's name member with the resource's own
         // noun rather than with the CloudFormation type's last segment: `CreatePlaceIndex`
         // takes an `IndexName`, `CreateRouteCalculator` a `CalculatorName`,

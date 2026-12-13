@@ -3860,3 +3860,78 @@ pub const LOCATION_TRACKER_CONSUMER: &str = "AWS::Location::TrackerConsumer";
 /// See [`LOCATION_TRACKER_CONSUMER`]: the pair an association's identity is composed of, in
 /// the order they are joined in.
 pub const LOCATION_TRACKER_CONSUMER_IDENTITY: &[&str] = &["TrackerName", "ConsumerArn"];
+
+/// The `AWS::APS::<Resource>` types of the AMAZON MANAGED SERVICE FOR PROMETHEUS resources a
+/// template declares: the WORKSPACE metrics are ingested into and queried from, the ANOMALY
+/// DETECTOR that evaluates a query inside one, the RESOURCE POLICY that grants another
+/// principal access to one, and the RULE GROUPS NAMESPACE that holds one workspace's
+/// recording and alerting rules.
+///
+/// The namespace is `APS`, as the "AWS resource and property types reference" publishes it —
+/// not that model's own service shape name (`AmazonPrometheusService`): the type is what a
+/// template spells, the same position [`ECR_PUBLIC_REPOSITORY`] is in. Its own
+/// `WorkspaceArn`/`RuleGroupsNamespaceArn` shapes name these very types in their
+/// `arnReference` traits (`AWS::APS::Workspace`, `AWS::APS::RuleGroupsNamespace`), which is
+/// where the spelling of the first and the last is read from.
+///
+/// Three of the four carry an identity that service MINTS, so
+/// [`identity_is_service_assigned`] names them: `CreateWorkspace` takes no identifier at all
+/// and answers the `ws-`-prefixed `workspaceId` it drew with the `workspace/<id>` ARN around
+/// it; `CreateAnomalyDetector` answers the `ad-`-prefixed `anomalyDetectorId` it drew with
+/// the `anomalydetector/<workspaceId>/<id>` ARN around it; and a rule groups namespace's own
+/// ARN is `rulegroupsnamespace/<workspaceId>/<name>`, which carries that minted workspace id
+/// beside the name the declaration states. A RESOURCE POLICY is not one of them: it is the
+/// document attached to ONE workspace, addressed by that workspace's ARN alone, which is the
+/// `WorkspaceArn` its own declaration states.
+pub const APS_WORKSPACE: &str = "AWS::APS::Workspace";
+pub const APS_ANOMALY_DETECTOR: &str = "AWS::APS::AnomalyDetector";
+pub const APS_RESOURCE_POLICY: &str = "AWS::APS::ResourcePolicy";
+pub const APS_RULE_GROUPS_NAMESPACE: &str = "AWS::APS::RuleGroupsNamespace";
+
+/// That service's ARN namespace (its model's own `awsService.arnNamespace`, `aps`) and the
+/// resource paths its ARNs carry — the three forms that service builds
+/// (`workspace/<id>`, `anomalydetector/<workspaceId>/<id>`,
+/// `rulegroupsnamespace/<workspaceId>/<name>`), so the identity computed for a declaration
+/// and the one that service answers are built the same way.
+pub const APS_ARN_NAMESPACE: &str = "aps";
+pub const APS_WORKSPACE_PATH: &str = "workspace";
+pub const APS_ANOMALY_DETECTOR_PATH: &str = "anomalydetector";
+pub const APS_RULE_GROUPS_NAMESPACE_PATH: &str = "rulegroupsnamespace";
+
+/// The prefixes the two minted identifiers of that service carry, which its own
+/// `WorkspaceId`/`AnomalyDetectorId` shapes and their ARN patterns require
+/// (`…:anomalydetector/ws-.+/ad-.+$`).
+pub(super) const APS_WORKSPACE_ID_PREFIX: &str = "ws-";
+pub(super) const APS_ANOMALY_DETECTOR_ID_PREFIX: &str = "ad-";
+
+/// Every `Fn::GetAtt` attribute an [`APS_WORKSPACE`] publishes, in the sorted order a
+/// resource's own attribute map holds them in: the ARN the type's `Ref` also returns, the
+/// address that service serves the workspace's Prometheus API at, and the id it minted.
+///
+/// The endpoint is that service's alone — it is "the Prometheus endpoint available for this
+/// workspace", an address a client has to be able to reach — so it stands in until the
+/// deployment has read it off that service's own report of the workspace
+/// ([`crate::state::provisioner::aps_resources`]), exactly as a CloudHSM cluster's `State`
+/// does.
+pub(super) const APS_WORKSPACE_ATTRIBUTES: &[&str] = &[
+    APS_ARN_ATTRIBUTE,
+    APS_PROMETHEUS_ENDPOINT_ATTRIBUTE,
+    APS_WORKSPACE_ID_ATTRIBUTE,
+];
+
+/// Every `Fn::GetAtt` attribute an [`APS_ANOMALY_DETECTOR`] publishes: the ARN that service
+/// built for the detector — which is also what the type's `Ref` returns — and the id inside
+/// it.
+pub(super) const APS_ANOMALY_DETECTOR_ATTRIBUTES: &[&str] =
+    &[APS_ANOMALY_DETECTOR_ID_ATTRIBUTE, APS_ARN_ATTRIBUTE];
+
+/// Every `Fn::GetAtt` attribute an [`APS_RULE_GROUPS_NAMESPACE`] publishes: the ARN that
+/// service holds the namespace under, which is also what the type's `Ref` returns.
+pub(super) const APS_RULE_GROUPS_NAMESPACE_ATTRIBUTES: &[&str] = &[APS_ARN_ATTRIBUTE];
+
+/// The attributes above, each named where both the catalogue and the arms that provision the
+/// types read it.
+pub const APS_ARN_ATTRIBUTE: &str = "Arn";
+pub const APS_ANOMALY_DETECTOR_ID_ATTRIBUTE: &str = "AnomalyDetectorId";
+pub const APS_WORKSPACE_ID_ATTRIBUTE: &str = "WorkspaceId";
+pub const APS_PROMETHEUS_ENDPOINT_ATTRIBUTE: &str = "PrometheusEndpoint";

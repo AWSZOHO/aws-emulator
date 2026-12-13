@@ -455,6 +455,29 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // the limit's amount and its period and no device at all, so a declaration naming
         // another device asks for a different limit.
         BRAKET_SPENDING_LIMIT => &["DeviceArn"],
+        // An Amazon Managed Service for Prometheus WORKSPACE keeps the customer managed key its
+        // data is encrypted with: `CreateWorkspace` takes the `kmsKeyArn` and no call of that
+        // service re-keys a workspace that exists, so a declaration naming another key asks for
+        // a DIFFERENT workspace. Its `Alias`, its alert manager definition, its logging
+        // configurations and its workspace configuration are each applied in place
+        // ([`crate::state::provisioner::aps_resources`]).
+        APS_WORKSPACE => &["KmsKeyArn"],
+        // An ANOMALY DETECTOR keeps the workspace it evaluates inside and the ALIAS it is known
+        // by: `PutAnomalyDetector` takes the detector's interval, its missing-data action, its
+        // configuration and its labels, addressed by the workspace and the detector's own id,
+        // and takes no alias at all — so a declaration restating either asks for a different
+        // detector.
+        APS_ANOMALY_DETECTOR => &[
+            crate::state::provisioner::aps_resources::APS_ALIAS_PROPERTY,
+            crate::state::provisioner::aps_resources::APS_WORKSPACE_PROPERTY,
+        ],
+        // A RULE GROUPS NAMESPACE keeps the workspace it lives in: `PutRuleGroupsNamespace` takes
+        // the namespace's `data` under the workspace and the name that address it, so a
+        // declaration naming another workspace asks for a different namespace. (Its `Name` is in
+        // that same position through [`name_is_create_only`], that call addressing one by it.)
+        APS_RULE_GROUPS_NAMESPACE => {
+            &[crate::state::provisioner::aps_resources::APS_WORKSPACE_PROPERTY]
+        }
         // An Amazon IVS real-time ENCODER CONFIGURATION keeps the video settings its create
         // fixed: that service publishes no update of one at all — `CreateEncoderConfiguration`
         // takes the name and the `video` settings, and the only calls on a configuration

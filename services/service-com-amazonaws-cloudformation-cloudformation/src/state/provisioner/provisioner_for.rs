@@ -331,6 +331,10 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::BedrockAgentCoreWorkloadIdentity)
         }
         BRAKET_SPENDING_LIMIT => Some(Provisioner::BraketSpendingLimit),
+        template::APS_WORKSPACE => Some(Provisioner::ApsWorkspace),
+        template::APS_ANOMALY_DETECTOR => Some(Provisioner::ApsAnomalyDetector),
+        template::APS_RESOURCE_POLICY => Some(Provisioner::ApsResourcePolicy),
+        template::APS_RULE_GROUPS_NAMESPACE => Some(Provisioner::ApsRuleGroupsNamespace),
         budgets::BUDGETS_BUDGET => Some(Provisioner::BudgetsBudget),
         budgets::BUDGETS_ACTION => Some(Provisioner::BudgetsAction),
         AIOPS_INVESTIGATION_GROUP => Some(Provisioner::AiOpsInvestigationGroup),

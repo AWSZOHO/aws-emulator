@@ -71,6 +71,10 @@ mod network_manager;
 /// The four AWS Transfer Family rows beside the server's, carried in a file of their own for
 /// the same reason.
 mod transfer_identities;
+/// The three Amazon Managed Service for Prometheus rows that publish an ARN — the workspace,
+/// the anomaly detector and the rule groups namespace — carried in a file of their own for the
+/// same reason.
+mod aps_resources;
 /// The per-type TABLE itself — the one `match` the rows above are reached from — carried in a
 /// file of its own for the same reason, and re-exported so this module stays the one path every
 /// caller of it uses.

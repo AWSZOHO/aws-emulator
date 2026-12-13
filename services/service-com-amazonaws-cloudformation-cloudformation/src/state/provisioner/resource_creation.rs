@@ -1320,6 +1320,39 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 create_braket_spending_limit(ctx, region, resource, propagated).await
             }
+            // The three taggable Amazon Managed Service for Prometheus types each publish `Tags`
+            // as the MAP their creates' own `tags` member takes, so each resource a stack creates
+            // carries the tags CloudFormation gives it beside the ones its declaration asks for.
+            // A RESOURCE POLICY publishes no `Tags` and `PutResourcePolicy` takes none: the
+            // resource is a document attached to a workspace, so no tag is propagated to one, and
+            // the create is the put of the document the declaration states. Each arm is BOXED, as
+            // the deeper arms of this match are: a workspace's create reaches that service through
+            // another of this emulator's own, and the stack it shares with the provisioning walk
+            // above it is the scarce resource.
+            Self::ApsWorkspace => {
+                Box::pin(create_aps_workspace(ctx, region, resource, propagated)).await
+            }
+            Self::ApsAnomalyDetector => {
+                Box::pin(create_aps_anomaly_detector(ctx, region, resource, propagated)).await
+            }
+            Self::ApsRuleGroupsNamespace => {
+                Box::pin(create_aps_rule_groups_namespace(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
+            Self::ApsResourcePolicy => {
+                Box::pin(put_aps_resource_policy(
+                    ctx,
+                    region,
+                    resource,
+                    &resource.properties,
+                ))
+                .await
+            }
             // Both AWS Budgets types publish `ResourceTags` as the `[{Key, Value}]` list
             // their creates' own `ResourceTags` member takes, so each resource a stack
             // creates carries the tags CloudFormation gives it beside the ones its
@@ -1971,6 +2004,15 @@ impl Provisioner {
         let refuses_reserved_keys = matches!(
             self,
             Self::IamRole
+                // Amazon Managed Service for Prometheus refuses a tag key in the reserved
+                // namespace on every call that takes tags — the `tags` map of `CreateWorkspace`,
+                // `CreateAnomalyDetector` and `CreateRuleGroupsNamespace` as much as
+                // `TagResource`, in the one check its own crate makes ("Keys must not begin with
+                // aws:") — so each of those resources carries the stack's own tags without the
+                // three.
+                | Self::ApsWorkspace
+                | Self::ApsAnomalyDetector
+                | Self::ApsRuleGroupsNamespace
                 | Self::IamUser
                 | Self::CodePipelinePipeline
                 // CodePipeline refuses a tag key in the reserved namespace on
