@@ -32,6 +32,7 @@ pub mod native;
 pub mod owning_api;
 mod primary_identifiers;
 mod registry_schema;
+mod reported_instants;
 mod request_listing;
 
 pub use primary_identifiers::{
@@ -39,6 +40,7 @@ pub use primary_identifiers::{
     identifier_properties, model_identifier, COMPOUND_IDENTIFIER_DELIMITER,
 };
 pub use registry_schema::model_validation_failure;
+pub use reported_instants::reported_instant;
 pub use request_listing::{
     decode_request_page_token, request_page_token, RequestFilter, RequestPosition,
     INVALID_NEXT_TOKEN,
@@ -2711,13 +2713,13 @@ pub fn progress_event(record: &RequestRecord) -> crate::ops::types::ProgressEven
         hooks_request_token: None,
         operation: Some(record.operation.clone()),
         operation_status: Some(record.operation_status.clone()),
-        event_time: Some(::aws_smithy_types::DateTime::from(record.event_time)),
+        // Reported at the resolution this API states an instant to, never at the host
+        // clock's own ([`reported_instant`]).
+        event_time: Some(reported_instant(record.event_time)),
         resource_model: record.resource_model.clone(),
         status_message: record.status_message.clone(),
         error_code: record.error_code.clone(),
-        retry_after: record
-            .retry_after
-            .map(::aws_smithy_types::DateTime::from),
+        retry_after: record.retry_after.map(reported_instant),
     }
 }
 
