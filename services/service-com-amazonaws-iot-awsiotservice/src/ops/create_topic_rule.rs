@@ -199,6 +199,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // An action is configured ONCE and performed for every message its rule selects, so a
+        // target the action could never deliver to is refused BEFORE anything is recorded: an
+        // `sqs` action cannot send to a FIFO queue at all — such a queue takes a message only
+        // with the `MessageGroupId` ordering it, which the action has no member to carry — so
+        // the write naming one answers the modelled `InvalidRequestException` (HTTP 400) with
+        // this family's fixed sentence ([`crate::state::rule_action_target`]) rather than
+        // storing a rule that would drop every message.
+        if crate::state::rule_action_target::names_a_fifo_queue(&input.topic_rule_payload) {
+            return Err(CreateTopicRuleErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(
+                        crate::state::rule_action_target::SQS_FIFO_QUEUE_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         // Each action of a rule is performed AS the role it names, so a role this service
         // cannot assume is refused BEFORE anything is recorded: AWS IoT validates every
         // `roleArn` the payload names against that role's trust policy at create time, and

@@ -3295,6 +3295,7 @@ pub const RESERVED_TOPIC_PREFIX: char = '$';
 // a handler reaches them as `crate::state::<name>`. Declared beside the store accessor,
 // away from the import list, the constants and the records above.
 pub mod rule_action_role;
+pub mod rule_action_target;
 pub mod rule_expression;
 pub mod rule_sql;
 pub mod rules_engine;

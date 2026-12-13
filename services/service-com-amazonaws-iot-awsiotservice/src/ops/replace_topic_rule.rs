@@ -231,6 +231,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The target gate the create runs, in the same place in the order: an `sqs` action cannot
+        // send to a FIFO queue at all, so a payload naming one replaces nothing and the rule the
+        // store holds is left exactly as it was
+        // ([`crate::state::rule_action_target::names_a_fifo_queue`]).
+        if crate::state::rule_action_target::names_a_fifo_queue(&input.topic_rule_payload) {
+            return Err(ReplaceTopicRuleErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(
+                        crate::state::rule_action_target::SQS_FIFO_QUEUE_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         // The role gate, stated in AWS's own words for a role it cannot assume: the modelled
         // `InvalidRequestException` (HTTP 400) naming the offending role ARN.
         if let Some(role_arn) = unassumable {
