@@ -8,13 +8,13 @@
 //! that named the connector.
 //!
 //! The RULE asserted: a `MetricDataResult` that reports a REFUSAL instead of data — `StatusCode`
-//! `Forbidden`, no time stamps and no values — still carries the `Label` its query resolves, the
-//! caller's own or the query's `Id` for an expression, because the label names the query the
-//! result answers and a result that reports a failure of that query still answers it
-//! (`smithy_query(query="shape",shape="MetricDataResult")`); and it explains itself through
-//! exactly one `MessageData` whose `Code` is that status: "A message returned by the
-//! GetMetricData API, including a code and a description […] fails with a code of Forbidden and a
-//! value of" the service's access-denied sentence
+//! `Forbidden`, no time stamps and no values — carries NO `Label`, whatever the request asked
+//! for, because "the human-readable label associated with the data"
+//! (`smithy_query(query="shape",shape="MetricDataResult")`) is the name of data that was served
+//! and a refused query served none; WHICH query was refused is its `Id`, which the result does
+//! carry. It explains itself through exactly one `MessageData` whose `Code` is that status: "A
+//! message returned by the GetMetricData API, including a code and a description […] fails with a
+//! code of Forbidden and a value of" the service's access-denied sentence
 //! (`smithy_query(query="shape",shape="MessageData")`). So a client can tell a permission failure
 //! from a series that simply has no datapoints, and can still say WHICH of its queries failed.
 //!
@@ -23,8 +23,8 @@
 //! larger expression, and HOW the invocation comes to be refused (a connector granting the data
 //! source nothing at all, and one whose grant is scoped to another account). The GRANTED
 //! connector is read in the same request as the control: its result carries the label its series
-//! was served under, so the label a refusal reports is the refused query's own and not the
-//! served one's.
+//! was served under, so a refused result's missing label is that query's own answer and not the
+//! whole request's.
 
 use serde_json::{json, Value};
 
@@ -229,21 +229,23 @@ async fn a_refused_data_source_result_names_its_query_and_says_access_was_denied
             "case {:?}: expected the StatusCode {FORBIDDEN:?}, got {refused}",
             row.case
         );
-        // The label the refused result reports: the one the caller asked for where it asked for
-        // one, and otherwise the query's own `Id` — the default CloudWatch generates for an
-        // expression. A result that reports no data resolves no placeholder of a DYNAMIC label
-        // from it, so such a label is reported as the request wrote it.
-        let labelled = refused
-            .get("Label")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let expected_label = row.label.unwrap_or(row.id);
-        assert_eq!(
-            labelled, expected_label,
-            "case {:?}: a refused result names the query it answers, expected the Label \
-             {expected_label:?}, got {labelled:?} in {refused}",
+        // No `Label` at all: a refused query served no data, so nothing is reported under the
+        // member that names served data — neither the query's own `Id` (the default CloudWatch
+        // generates for an expression) nor a label the request asked for. WHICH query was
+        // refused is the `Id` the result is found by.
+        let labelled = refused.get("Label");
+        assert!(
+            labelled.is_none_or(Value::is_null),
+            "case {:?}: a refused result carries no Label, got {labelled:?} in {refused}",
             row.case
+        );
+        assert_eq!(
+            refused.get("Id").and_then(Value::as_str),
+            Some(row.id),
+            "case {:?}: a refused result names the query it answers, expected the Id {:?}, got \
+             {refused}",
+            row.case,
+            row.id
         );
         for member in ["Timestamps", "Values"] {
             let listed = refused
@@ -266,8 +268,8 @@ async fn a_refused_data_source_result_names_its_query_and_says_access_was_denied
         );
 
         // The control query of the SAME request is answered: its result carries the series the
-        // connector served and the label it served them under, so the label on the refused
-        // result above is that query's own rather than this one's.
+        // connector served and the label it served them under, so the refused result above is
+        // unlabelled because ITS query was refused and not because this request served nothing.
         let served = result_for(&body, "served");
         assert_eq!(
             served.get("StatusCode"),

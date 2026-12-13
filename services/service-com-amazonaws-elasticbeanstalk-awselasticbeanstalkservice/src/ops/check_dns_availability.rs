@@ -6,9 +6,10 @@
 //! prefix ([`crate::state::environment_holding_cname_prefix`]: the environment
 //! answering at the name it forms, whether its own launch took it or a swap handed
 //! it over), and the prefix can form a DNS
-//! label at all — and, for a prefix that is free, the ADDRESS this emulator answers
-//! the name it would reserve at. Reserves nothing: this is a report on the store,
-//! not a claim on the name. This is the ONLY file to touch for this operation.
+//! label at all — and, for a prefix that is free, the fully qualified DNS NAME it
+//! would reserve ([`crate::state::fully_qualified_cname`]). Reserves nothing: this
+//! is a report on the store, not a claim on the name. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -138,14 +139,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the Elastic Beanstalk store is unavailable",
             )
         })?;
-        // WHERE this emulator answers the traffic of the name a free prefix would
-        // reserve ([`crate::state::published_addressing`]): the report hands the
-        // caller the address it would dial, so the socket that answers there is
-        // resolved the way a launch resolves it — the same socket, so the value
-        // reported here and the `CNAME` the environment taking the prefix then
-        // publishes are one string. It reaches the core and so cannot happen while
-        // the store is held.
-        let addressing = crate::state::published_addressing(&*self.engine, ctx).await;
         let mut store = state.lock();
         // A CNAME held by an environment whose termination the clock has already
         // completed is free again, so settle the owed transitions before reading.
@@ -179,18 +172,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // name label can carry, reserves nothing, and the report carries no
             // name for it rather than one belonging to whoever holds it.
             //
-            // The value is the ONE ADDRESS this service publishes for a prefix
-            // ([`crate::state::published_environment_address`]): the same string
-            // the environment that takes the prefix then reports as its `CNAME`
-            // and the same string a launch asking for a prefix in use is refused
-            // for.
-            fully_qualified_cname: available.then(|| {
-                crate::state::published_environment_address(
-                    &addressing.plane_authority,
-                    &region,
-                    &input.cname_prefix,
-                )
-            }),
+            // The value is the fully qualified DNS NAME that prefix forms in this
+            // Region ([`crate::state::fully_qualified_cname`]): the prefix as the
+            // first label, the Region as the second and this service's own zone
+            // behind them — a NAME, carrying no scheme, no port and no path,
+            // because what a client does with it is resolve it, write it into a
+            // DNS record or a certificate, or read the prefix back off its leading
+            // label. It is the same string a launch asking for a prefix already in
+            // use is refused for ([`crate::state::stated_cname_prefix_refusal`]),
+            // and the name the environment that takes the prefix then answers at,
+            // which it publishes under a label of its own
+            // ([`crate::state::published_environment_cname`]).
+            fully_qualified_cname: available
+                .then(|| crate::state::fully_qualified_cname(&region, &input.cname_prefix)),
         })
     }
 }

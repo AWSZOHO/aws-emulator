@@ -6,15 +6,16 @@
 //! The rule under test: the member reports the ONE value this service publishes
 //! as the fully qualified CNAME of a prefix — "the fully qualified CNAME to
 //! reserve when CreateEnvironment is called with the provided prefix"
-//! (`smithy_query(operation="CheckDNSAvailability")`) — which is the ADDRESS this
-//! emulator answers the traffic of the name that prefix forms at, and so the very
-//! string the environment that takes the prefix then publishes as its own `CNAME`.
-//! A client reads the value, writes it into a configuration and sends its traffic
-//! there, so one prefix in one Region has one such value: it reads back as exactly
-//! that prefix in that Region, it leads back to this process rather than into a
-//! zone Amazon Web Services serves, it is within the member's modelled length
-//! (`DNSCname` @length 1..255), and it does not change between calls. That the
-//! environment taking the prefix publishes the same value is
+//! (`smithy_query(operation="CheckDNSAvailability")`) — which is the fully
+//! qualified DNS NAME that prefix forms in the Region asked about: that prefix as
+//! the first label, the Region as the second and Elastic Beanstalk's own zone
+//! behind them. A client reads the value and RESOLVES it, writes it into a DNS
+//! record or a certificate, or reads the prefix back off its leading label, so one
+//! prefix in one Region has one such value: it reads back as exactly that prefix in
+//! that Region, it carries no scheme, no port and no path, it is within the
+//! member's modelled length (`DNSCname` @length 1..255), and it does not change
+//! between calls. WHERE this emulator answers that name's traffic is what the
+//! environment taking the prefix publishes as its own `CNAME`, which is
 //! `published_cname_agreement.rs`.
 //!
 //! `dns_availability.rs` holds the `Available` rule; this suite holds the value's
@@ -42,12 +43,12 @@ struct FormCase<'a> {
 }
 
 /// The zone Elastic Beanstalk publishes a prefix's own DNS name in — spelled out
-/// here because what this suite holds is that the REPORTED value does not sit in
-/// it: a client of this emulator resolves no such name.
+/// here because what this suite holds is that the REPORTED value sits in it: the
+/// member names the name the prefix reserves, and that name is this service's own.
 const PUBLISHED_CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 #[tokio::test]
-async fn fully_qualified_cname_is_the_address_published_for_the_prefix() {
+async fn fully_qualified_cname_is_the_name_the_prefix_reserves() {
     let emulator = Emulator::new();
 
     // One live environment, so the rows below can ask about a prefix that is
@@ -143,14 +144,14 @@ async fn fully_qualified_cname_is_the_address_published_for_the_prefix() {
             value.len()
         );
         // The ONE value this service publishes for this prefix in this Region:
-        // the address it answers that name's traffic at, which reads back as
-        // exactly that prefix and that Region.
+        // the DNS name it forms, which reads back as exactly that prefix and that
+        // Region.
         assert_reserved_cname(case.name, &value, case.region, case.prefix);
-        // And it leads back to THIS process, whichever Region it names.
+        // And it is a name of THIS SERVICE's own zone, whichever Region it names.
         assert!(
-            !value.contains(PUBLISHED_CNAME_ZONE),
-            "case {:?}: expected an address this emulator answers at rather than a name in \
-             {PUBLISHED_CNAME_ZONE}, got {value:?}",
+            value.ends_with(&format!(".{PUBLISHED_CNAME_ZONE}")),
+            "case {:?}: expected the name the prefix reserves in {PUBLISHED_CNAME_ZONE}, got \
+             {value:?}",
             case.name
         );
     }

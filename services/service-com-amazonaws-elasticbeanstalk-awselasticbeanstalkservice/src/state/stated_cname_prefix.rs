@@ -45,11 +45,11 @@ pub const PUBLISHED_CNAME_PREFIX_LENGTH: ::std::ops::RangeInclusive<usize> = 4..
 /// verdict, so `CheckDNSAvailability` cannot report a name free that a launch is
 /// refused for.
 ///
-/// The refusal names the ADDRESS this emulator publishes for the stated prefix in
-/// that Region ([`published_environment_address`]) — the very value
-/// `CheckDNSAvailability` reported that prefix would reserve while it was still
-/// free, and the one the environment holding it now publishes as its `CNAME`, so
-/// the name a caller is refused for is the one it reads off that environment.
+/// The refusal names the fully qualified DNS NAME the stated prefix forms in that
+/// Region ([`fully_qualified_cname`]) — the very value `CheckDNSAvailability`
+/// reported that prefix would reserve while it was still free, and the name the
+/// environment holding it now answers at, so the name a caller is refused for is
+/// the one it read off that report.
 pub fn stated_cname_prefix_refusal(
     store: &ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,
@@ -65,9 +65,10 @@ pub fn stated_cname_prefix_refusal(
     // environment holds cannot be taken — the one its own launch took, and the
     // one a swap may since have handed it.
     environment_holding_cname_prefix(store, region, cname_prefix)?;
-    Some(cname_prefix_unavailable_message(
-        &published_environment_address(store.plane_authority(), region, cname_prefix),
-    ))
+    Some(cname_prefix_unavailable_message(&fully_qualified_cname(
+        region,
+        cname_prefix,
+    )))
 }
 
 /// The message a launch is refused with for a prefix no host name label can
@@ -99,8 +100,7 @@ pub fn unpublishable_cname_prefix_message(cname_prefix: &str) -> String {
 }
 
 /// The message a launch is refused with for a DNS name something already holds,
-/// naming the address that name is published at: "the specified CNAME is not
-/// available".
+/// naming the name itself: "the specified CNAME is not available".
 pub fn cname_prefix_unavailable_message(cname: &str) -> String {
     format!("DNS name ({cname}) is not available.")
 }

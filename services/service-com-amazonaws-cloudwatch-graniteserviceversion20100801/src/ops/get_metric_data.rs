@@ -740,12 +740,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // "The human-readable label associated with the data"
                     // (`MetricDataResult$Label`): the label the query resolves —
                     // the caller's own, the one the value carries, or the query's
-                    // `Id` for an expression ([`reported_series`]) — reported
-                    // whatever STATUS the result carries, because the label names
-                    // the query this result answers and a result that reports a
-                    // failure of that query still answers it. What went wrong is
-                    // read off `StatusCode` and `Messages` beside it.
-                    label: Some(series.label),
+                    // `Id` for an expression ([`reported_series`]) — for a result
+                    // that CARRIES data. A result whose status reports a refusal
+                    // instead of data ([`reports_a_refusal`]) carries none: there
+                    // is no data for a human-readable label to be the name of, and
+                    // WHY nothing was served is read off `StatusCode` and
+                    // `Messages`, exactly as a result refused for the account it
+                    // named reports it ([`forbidden_result`]).
+                    label: (!reports_a_refusal(&status)).then_some(series.label),
                     timestamps: Some(timestamps),
                     values: Some(values),
                     status_code: Some(status),
@@ -830,9 +832,23 @@ const STATUS_COMPLETE: &str = "Complete";
 /// were returned".
 const STATUS_PARTIAL_DATA: &str = "PartialData";
 
-/// `Forbidden`, one of the modelled `StatusCode` values: the data a query asked for is in an
-/// account the caller's own is not linked to read.
+/// `Forbidden`, one of the modelled `StatusCode` values: the data a query asked for could not be
+/// read at all for want of a grant — the account the caller's own is not linked to, or the
+/// connector it may not invoke.
 const STATUS_FORBIDDEN: &str = "Forbidden";
+
+/// Whether a result carrying `status` reports a REFUSAL rather than data: the read was not
+/// allowed, so no datapoint of the query was served and none could have been.
+///
+/// `Forbidden` is the one modelled `StatusCode` that says so — `Complete` and `PartialData`
+/// report how much of the range came back, and `InternalError` a failure the caller is told to
+/// retry ([`STATUS_FORBIDDEN`], the model's `StatusCode` enum). It is what decides whether the
+/// result carries a `Label`: "the human-readable label associated with the data"
+/// (`MetricDataResult$Label`) is the name of data that was served, and a refused query served
+/// none, so a refused result is reported unlabelled wherever the refusal came from.
+fn reports_a_refusal(status: &str) -> bool {
+    status == STATUS_FORBIDDEN
+}
 
 /// The request member the scan order arrives on, as a refusal names it
 /// (`GetMetricDataInput$ScanBy`).
@@ -955,8 +971,9 @@ fn operation_messages(
 /// request itself is answered — every other query of it is resolved — and THIS query reports the
 /// refusal, with no values at all beside it.
 ///
-/// Unlabelled, like every result that reports a refusal rather than data: no series was served,
-/// so there is nothing a label would be the human-readable name of.
+/// Unlabelled, like every result that reports a refusal rather than data
+/// ([`reports_a_refusal`]): no series was served, so there is nothing a label would be the
+/// human-readable name of.
 fn forbidden_result(id: &str) -> MetricDataResult {
     MetricDataResult {
         id: Some(id.to_string()),

@@ -768,20 +768,44 @@ pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
 }
 
 /// Hold `cname` to what `CheckDNSAvailability$FullyQualifiedCNAME` reports for a
-/// FREE prefix: the ADDRESS this emulator answers the name that prefix would
-/// reserve at.
+/// FREE prefix: the fully qualified DNS NAME that prefix forms in `region`.
 ///
 /// "The fully qualified CNAME to reserve when CreateEnvironment is called with the
-/// provided prefix" — so the value a client reads here is the one the environment
-/// that then takes the prefix publishes as its `CNAME`
-/// ([`assert_published_cname`], which is the same rule and the same string):
-/// ONE value for one prefix in one Region, and an address a client here can dial,
-/// since it resolves no name in Elastic Beanstalk's own zone. The DNS name a prefix
-/// forms in that zone is a name a client may point here itself, which the plane
-/// serves for the environment carrying the prefix (`published_cname_agreement.rs`,
-/// `environment_cname_dns_name.rs`).
+/// provided prefix" — a NAME, which is what a client does something with: it
+/// resolves it, writes it into a DNS record or a certificate, or recovers the
+/// prefix back off its leading label. So the value is that prefix as the FIRST
+/// label, the Region as the second and Elastic Beanstalk's own zone
+/// ([`CNAME_ZONE`]) behind them, carrying no scheme, no port and no path, none of
+/// which a name can. The prefix is folded through the workspace's own reading of a
+/// DNS label (`service_common::data_plane_addressing::dns_label`), since DNS
+/// compares labels case-insensitively.
+///
+/// The form is spelled out here rather than read off the crate, so every suite
+/// holds the service to the same one. What the environment TAKING that prefix
+/// publishes as its `CNAME` is the address this emulator answers that name's
+/// traffic at ([`assert_published_cname`]), because a client of this emulator
+/// resolves no DNS; that the two reads name one prefix in one Region is
+/// `published_cname_agreement.rs`, and that the plane serves a request stating the
+/// name is `environment_cname_dns_name.rs`.
 pub(crate) fn assert_reserved_cname(case: &str, cname: &str, region: &str, prefix: &str) {
-    assert_published_cname(case, cname, region, prefix);
+    let label = service_common::data_plane_addressing::dns_label(prefix);
+    assert_eq!(
+        cname,
+        format!("{label}.{region}.{CNAME_ZONE}"),
+        "case {case:?}: the reserved CNAME is this prefix, then this Region, then the service's \
+         own zone, got {cname:?}"
+    );
+    assert!(
+        !cname.contains("://") && !cname.contains(':') && !cname.contains('/'),
+        "case {case:?}: the reserved CNAME is a name, so it carries no scheme, no port and no \
+         path, got {cname:?}"
+    );
+    assert_eq!(
+        eb::state::environment_address_parts(cname),
+        Some((region, label.as_str())),
+        "case {case:?}: the reserved CNAME reads back as this prefix in this Region, got \
+         {cname:?}"
+    );
 }
 
 /// A timestamp this service rendered, as the INSTANT it names.
