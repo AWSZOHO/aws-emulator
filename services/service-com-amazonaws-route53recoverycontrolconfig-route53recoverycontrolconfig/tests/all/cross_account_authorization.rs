@@ -691,6 +691,196 @@ async fn a_safety_rule_arn_of_another_account_is_refused_before_the_store_is_rea
     }
 }
 
+/// The sentence a create is refused with when an ARN it REFERENCES names no stored
+/// resource, restated here independently of the service's own code: the kind of resource
+/// the request referenced and the ARN it carried.
+fn does_not_exist(resource: &str, arn: &str) -> String {
+    format!("{resource} {arn} does not exist.")
+}
+
+/// An `AssertionRule` create body: the control panel the rule is scoped to and the routing
+/// controls it asserts (`smithy_query(query="shape",shape="NewAssertionRule")`).
+fn assertion_body(panel_arn: &str, asserted: &[&str]) -> Value {
+    json!({
+        "AssertionRule": {
+            "AssertedControls": asserted,
+            "ControlPanelArn": panel_arn,
+            "Name": "cross-account-create",
+            "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+            "WaitPeriodMs": 5000
+        }
+    })
+}
+
+/// A `GatingRule` create body: the control panel the rule is scoped to, the routing
+/// controls that gate and the routing controls they gate
+/// (`smithy_query(query="shape",shape="NewGatingRule")`).
+fn gating_body(panel_arn: &str, gating: &[&str], target: &[&str]) -> Value {
+    json!({
+        "GatingRule": {
+            "ControlPanelArn": panel_arn,
+            "GatingControls": gating,
+            "Name": "cross-account-create",
+            "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "AND" },
+            "TargetControls": target,
+            "WaitPeriodMs": 5000
+        }
+    })
+}
+
+/// RULE, on the write that only REFERENCES the resources it names and against resources
+/// this service REALLY MINTED: the account every ARN a request carries names is read from
+/// the REQUEST before any of them is resolved, so swapping only the account segment of a
+/// control panel or a routing control that does resolve turns the create into the same 403
+/// — naming the ARN it refused — and nothing is stored.
+///
+/// The rows span what the rule generalises over on this create: both carriers of the rule
+/// (`AssertionRule` and `GatingRule`), every ARN member either carrier has (the control
+/// panel the rule is scoped to, the asserted controls, the gating controls and the controls
+/// they target), a foreign ARN sitting beside one of the caller's own in the same list, and
+/// three foreign accounts.
+///
+/// The closing rows are the gate's boundaries here: an ARN that names no OTHER account —
+/// the caller's own, and one with no account to compare — is left to the lookup, which
+/// refuses a referenced resource this account does not hold as this create's own INPUT
+/// (400 `ValidationException`) and not as a denial; and the same request carrying the
+/// caller's own ARNs is created and reads back, so the account segment is the only thing
+/// that differed.
+#[tokio::test]
+async fn a_referenced_arn_of_another_account_is_refused_before_the_create_reads_the_store() {
+    let router = router();
+    let (panel_arn, controls) = panel_with_controls(&router, "cross-account-create", 2).await;
+    let first = controls[0].as_str();
+    let second = controls[1].as_str();
+
+    for account in FOREIGN_ACCOUNTS {
+        let foreign_panel = panel_arn.replace(CALLER_ACCOUNT, account);
+        let foreign_control = controls[0].replace(CALLER_ACCOUNT, account);
+        // (which ARN member the request carries for another account, the body it sends, the
+        // ARN its refusal names)
+        let rows: Vec<(&str, Value, &str)> = vec![
+            (
+                "AssertionRule.ControlPanelArn",
+                assertion_body(&foreign_panel, &[first]),
+                foreign_panel.as_str(),
+            ),
+            (
+                "GatingRule.ControlPanelArn",
+                gating_body(&foreign_panel, &[first], &[second]),
+                foreign_panel.as_str(),
+            ),
+            (
+                "AssertionRule.AssertedControls",
+                assertion_body(&panel_arn, &[foreign_control.as_str()]),
+                foreign_control.as_str(),
+            ),
+            (
+                // A foreign ARN beside one of the caller's own in the same list: every
+                // entry is read, not only the first.
+                "AssertionRule.AssertedControls (after an ARN of the caller's own)",
+                assertion_body(&panel_arn, &[second, foreign_control.as_str()]),
+                foreign_control.as_str(),
+            ),
+            (
+                "GatingRule.GatingControls",
+                gating_body(&panel_arn, &[foreign_control.as_str()], &[second]),
+                foreign_control.as_str(),
+            ),
+            (
+                "GatingRule.TargetControls",
+                gating_body(&panel_arn, &[first], &[foreign_control.as_str()]),
+                foreign_control.as_str(),
+            ),
+        ];
+
+        for (carried, body, refused) in &rows {
+            let case = format!("CreateSafetyRule carrying {carried} of {account}");
+            let (status, answer) = call(&router, "POST", "/safetyrule", Some(body.clone())).await;
+            let actual = message(&answer);
+            let expected = not_authorized("CreateSafetyRule", refused);
+            assert_eq!(
+                (status, error_code(&answer).as_str(), actual.as_str()),
+                (403, "AccessDeniedException", expected.as_str()),
+                "case {case}: expected 403 AccessDeniedException {expected:?}, got {status} \
+                 {answer:?}"
+            );
+        }
+    }
+
+    let unstored_panel = arn(
+        CALLER_ACCOUNT,
+        "controlpanel/00000000-0000-0000-0000-000000000000",
+    );
+    let accountless_panel = arn("", "controlpanel/00000000-0000-0000-0000-000000000000");
+    let unstored_control =
+        format!("{panel_arn}/routingcontrol/00000000-0000-0000-0000-000000000000");
+    // (case, the body it sends, the sentence its 400 states)
+    let boundaries: Vec<(&str, Value, String)> = vec![
+        (
+            "an unstored control panel of the caller's own account",
+            assertion_body(&unstored_panel, &[first]),
+            does_not_exist("Control Panel", &unstored_panel),
+        ),
+        (
+            "a control panel ARN with no account to compare",
+            assertion_body(&accountless_panel, &[first]),
+            does_not_exist("Control Panel", &accountless_panel),
+        ),
+        (
+            "an unstored routing control of the caller's own control panel",
+            gating_body(&panel_arn, &[unstored_control.as_str()], &[second]),
+            does_not_exist("Routing Control", &unstored_control),
+        ),
+    ];
+
+    for (case, body, expected) in &boundaries {
+        let (status, answer) = call(&router, "POST", "/safetyrule", Some(body.clone())).await;
+        let actual = message(&answer);
+        assert_eq!(
+            (status, error_code(&answer).as_str(), actual.as_str()),
+            (400, "ValidationException", expected.as_str()),
+            "case {case}: expected 400 ValidationException {expected:?}, got {status} {answer:?}"
+        );
+    }
+
+    // Not one of the refusals above stored a rule: each was answered before the create
+    // reached the store.
+    let (status, listed) = call(
+        &router,
+        "GET",
+        &format!("/controlpanel/{}/safetyrules", enc(&panel_arn)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the panel's rules after the refusals: expected 200, got {status} {listed:?}"
+    );
+    assert_eq!(
+        listed["SafetyRules"],
+        json!([]),
+        "case the panel's rules after the refusals: expected none, got {:?}",
+        listed["SafetyRules"]
+    );
+
+    // And the same create carrying the caller's OWN ARNs is created and reads back.
+    let created = create_rule(
+        &router,
+        "AssertionRule",
+        "created-after-the-refusals",
+        &panel_arn,
+        first,
+    )
+    .await;
+    let (status, name) = read_rule(&router, "AssertionRule", &created).await;
+    assert_eq!(
+        (status, name.as_str()),
+        (200, "created-after-the-refusals"),
+        "case the create carrying the caller's own ARNs: expected 200 named \
+         \"created-after-the-refusals\", got {status} {name:?}"
+    );
+}
+
 /// The status the front door refuses a caller it could not verify with, the wire error code
 /// that refusal names and the whole sentence it states — none of them a shape this
 /// service's model declares (`smithy_query(query="shape",shape="UnauthorizedException")`
