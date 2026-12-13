@@ -17,8 +17,11 @@
 //! > names) therefore runs no function and leaves NO backend answer for an integration response
 //! > to map: the request is answered the way every integration the stage could not perform is,
 //! > through the api's `API_CONFIGURATION_ERROR` gateway response — `500` with
-//! > `{"message": "Internal server error"}` — and the refusal is stated as the configuration
-//! > error of the request's own execution log, never in the body the client is served.
+//! > `{"message": "Internal server error"}` — and the configuration error is stated in the
+//! > request's own execution log, never in the body the client is served. That error is the ONE
+//! > permissions sentence API Gateway words for a function it may not invoke, whichever record
+//! > withheld the invocation: it names neither the deciding document, nor the role, nor the
+//! > function.
 //!
 //! The rows span what the rule generalises over: WHICH shape of the role's permissions
 //! withholds the invocation (a grant on another function, a grant of another action, an explicit
@@ -53,6 +56,10 @@ use crate::rest_api_lifecycle::{
     create_api, gateway_with_iam_logs_and_lambda, resource_under, Gateway,
 };
 use crate::stage_access_logging::{execution_log_group, gate_execution_logging, trace_of};
+// The phrase API Gateway names the configuration error of an invocation that may not be made
+// by is one sentence for the class, read from the suite that publishes it rather than spelled
+// again here.
+use crate::test_invoke_method_lambda_permission::INVALID_PERMISSIONS;
 
 /// The stage each api is deployed to.
 const STAGE: &str = "live";
@@ -404,9 +411,9 @@ async fn a_role_that_may_not_invoke_the_function_earns_the_configuration_error()
                     answered.body
                 );
             }
-            // And the stage's own execution log states the configuration error, naming the
-            // invocation that was withheld: the action, the function it addressed and the role it
-            // would have been made under.
+            // And the stage's own execution log states the configuration error as API Gateway
+            // words it for a function the method may not invoke — one sentence for the class,
+            // naming neither the deciding document nor any record of the api.
             assert_eq!(
                 refusals.len(),
                 1,
@@ -414,11 +421,16 @@ async fn a_role_that_may_not_invoke_the_function_earns_the_configuration_error()
                  this request, got {trace:?}"
             );
             let stated = refusals[0];
-            for named in [INVOKE_ACTION, function_arn.as_str(), permissions.role_name()] {
+            assert!(
+                stated.contains(INVALID_PERMISSIONS),
+                "case {case:?}: expected the configuration error {INVALID_PERMISSIONS:?}, got \
+                 {stated:?}"
+            );
+            for unnamed in [INVOKE_ACTION, function_arn.as_str(), permissions.role_name()] {
                 assert!(
-                    stated.contains(named),
-                    "case {case:?}: expected the configuration error to name {named:?}, got \
-                     {stated:?}"
+                    !stated.contains(unnamed),
+                    "case {case:?}: expected the configuration error to name no {unnamed:?}, \
+                     got {stated:?}"
                 );
             }
         }

@@ -975,9 +975,10 @@ fn invocation_failed() -> IntegratedResponse {
 /// ROLE has the call made under that role, so the role has to be one this service can take on
 /// at all ([`role_unassumable`]) and then the role's own permissions admit the invocation
 /// ([`role_unpermitted`]); one naming none has it made as this service's own principal, so the
-/// FUNCTION's resource-based policy admits it. The phrase a refusal carries is the one AWS
-/// states in the execution log of a method whose integration's function admits it nothing
-/// ([`INVALID_PERMISSIONS_REASON`]).
+/// FUNCTION's resource-based policy admits it. The phrase a refusal carries is the same
+/// whichever of them withheld the invocation: the one AWS states in the execution log of a
+/// method whose integration may not invoke its function ([`INVALID_PERMISSIONS_REASON`]), with
+/// the deciding record's own diagnosis kept on the process log instead.
 ///
 /// The two role readings are answered through DIFFERENT gateway responses: a role that could
 /// not be ASSUMED is a failure API Gateway places in no specific response type
@@ -998,9 +999,21 @@ async fn unpermitted(
         let function_arn = resolved_function_arn(client, function).await;
         return role_unpermitted(ctx, region, role_arn, &function_arn)
             .await
-            .map(|reason| UnservedIntegration {
-                refusal: API_CONFIGURATION_ERROR,
-                reason,
+            .map(|withheld| {
+                // The DIAGNOSIS the role's own permissions earned is this emulator's, carried
+                // on the process log; what the execution log states is the configuration error
+                // API Gateway words for a function it may not invoke, the same sentence the
+                // function's own resource policy and Lambda's own refusal earn below — one
+                // question, one answer, however the invocation came to be withheld.
+                ::tracing::warn!(
+                    withheld,
+                    "the proxy integration's role may not invoke the function, so no \
+                     invocation was made"
+                );
+                UnservedIntegration {
+                    refusal: API_CONFIGURATION_ERROR,
+                    reason: INVALID_PERMISSIONS_REASON.to_string(),
+                }
             });
     }
     // A call that names no method at all leaves a grant's `aws:SourceArn` nothing to be

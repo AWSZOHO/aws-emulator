@@ -81,10 +81,10 @@
 //! the caller is served ([`invocation_withheld`]). That is the one outcome of the role's own
 //! permissions here, of the function's resource-based policy, and of Lambda's own refusal of the
 //! invocation that was issued — and the same one the proxy type takes from the same records
-//! ([`super::super::lambda_proxy`]). What each states as that error is its own: the DENIAL IAM
-//! worded where the role withheld the call, and the permissions error API Gateway words a
-//! function it cannot invoke with ([`INVALID_PERMISSIONS_REASON`]) where the grant on the
-//! function, or Lambda's own answer, did.
+//! ([`super::super::lambda_proxy`]). What that error STATES is one sentence whichever of them
+//! withheld it — the permissions error API Gateway words a function it cannot invoke with
+//! ([`INVALID_PERMISSIONS_REASON`]) — because all three answer the one question it reports on:
+//! whether this function may be invoked at all.
 
 use std::time::Duration;
 
@@ -204,28 +204,31 @@ impl Call {
 /// What a method whose integration's role may not make this INVOCATION earns: no backend
 /// answer at all, so the request is answered through the api's own `API_CONFIGURATION_ERROR`
 /// gateway response (`500` with the `Internal server error` sentence, [`unanswered`]) and the
-/// DENIAL is what the stage's execution log states that configuration error as.
+/// configuration error the stage's execution log states is API Gateway's ONE permissions
+/// sentence for a function it may not invoke ([`INVALID_PERMISSIONS_REASON`]).
 ///
-/// The sentence is the one IAM words an unauthorized call with, through the tree's one
-/// formatter for it ([`::service_common::iam_authorization::not_authorized_by_identity_policy`]):
-/// it names the principal the call would have been made as, the action it asked for, the
-/// function it addressed and the clause closing an implicit deny. That is a line of the LOG and
-/// never a body the caller is served — an invocation that was refused ran no function, so there
-/// is nothing an integration response could map and nothing of it to pass through (see the
-/// module docs).
+/// WHICH record withheld the invocation does not change that sentence: the permissions in force
+/// on the role the integration names, the function's own resource-based policy and Lambda's own
+/// refusal of the invocation that was issued are three readings of one question — may this
+/// function be invoked — and API Gateway words the answer to it one way. So the DENIAL the
+/// deciding record worded is this emulator's own diagnostic, carried on the process log, and
+/// never the execution log's: the execution log, and with it the `log` a simulated invocation
+/// reports, states the configuration error as the service states it.
 ///
 /// `principal` is the identity the call would have been made as: a session of the role the
 /// integration names ([`super::acting_principal`]).
 pub(super) fn invocation_withheld(call: &Call, principal: &str) -> UnservedIntegration {
     let action = call.iam_action();
-    unanswered(
-        &::service_common::iam_authorization::not_authorized_by_identity_policy(
+    ::tracing::warn!(
+        denial = %::service_common::iam_authorization::not_authorized_by_identity_policy(
             principal,
             action,
             &call.function_arn(),
             &::service_common::iam_authorization::no_identity_policy_allows(action),
         ),
-    )
+        "the AWS integration's role may not invoke the function, so no invocation was made"
+    );
+    unanswered(INVALID_PERMISSIONS_REASON)
 }
 
 /// What `integration`'s `uri` addresses when it names AWS Lambda's function-invoking action:
@@ -517,8 +520,9 @@ mod tests {
     }
 
     /// RULE: an invocation the integration's role may not make is an integration that could
-    /// not be performed — the api's own configuration-error gateway response, with the denial
-    /// IAM worded as the error the execution log states — and not a backend answer to map.
+    /// not be performed — the api's own configuration-error gateway response, with API
+    /// Gateway's one permissions sentence for a function it may not invoke as the error the
+    /// execution log states — and not a backend answer to map.
     #[test]
     fn an_invocation_that_is_withheld_leaves_no_backend_answer_to_map() {
         const ROLE: &str = "arn:aws:iam::000000000000:role/apigateway-integration";
@@ -532,15 +536,21 @@ mod tests {
             withheld.refusal.response_type()
         );
         assert_eq!(
-            withheld.reason,
-            format!(
-                "User: {ROLE} is not authorized to perform: {INVOKE_FUNCTION_ACTION} on \
-                 resource: {function} because no identity-based policy allows the \
-                 {INVOKE_FUNCTION_ACTION} action"
-            ),
-            "expected the sentence IAM words an authorization failure in, got {:?}",
+            withheld.reason, INVALID_PERMISSIONS_REASON,
+            "expected the permissions error API Gateway words a function it may not invoke \
+             with, got {:?}",
             withheld.reason
         );
+        // The sentence names no record of the api and nothing of the deciding document: not
+        // the role the call would have been made under, not the action it asked for and not
+        // the function it addressed.
+        for named in [ROLE, function, INVOKE_FUNCTION_ACTION, "not authorized"] {
+            assert!(
+                !withheld.reason.contains(named),
+                "expected {named:?} to stay out of the configuration error, got {:?}",
+                withheld.reason
+            );
+        }
     }
 
     /// RULE: a run that errored is matched against the error it REPORTED — the message of the
