@@ -52,6 +52,48 @@ fn settled() -> Duration {
     2 * QUERY_STEP + Duration::from_millis(200)
 }
 
+/// How long [`listed_once_settled`] keeps looking before it gives up: generous,
+/// because it bounds a transition that is already due on the clock. Nothing asserts
+/// on how much of it was used.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long that poll waits between two looks.
+const SETTLE_POLL: Duration = Duration::from_millis(10);
+
+/// The whole listing of `workspace` once every query it reports stands in a
+/// TERMINAL `QueryStatus`.
+///
+/// A started query settles on the clock, so a suite that reads what its run settled
+/// at waits for the CONDITION rather than for a span: this looks again until no
+/// listed query is still on its way, or a generous deadline passes, so it holds on a
+/// host of any speed.
+async fn listed_once_settled(router: &MultiServiceRouter, workspace: &str) -> Value {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let body = listed(router, workspace, "maxResults=10000").await;
+        let going: Vec<String> = body["queries"]
+            .as_array()
+            .expect("a queries list")
+            .iter()
+            .filter(|summary| {
+                !matches!(
+                    summary["status"].as_str().unwrap_or_default(),
+                    "COMPLETED" | "FAILED" | "CANCELED"
+                )
+            })
+            .map(|summary| summary["queryId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        if going.is_empty() {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the queries {going:?} never settled, got {body}"
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+}
+
 /// `/workspaces/{workspaceName}/queries`, as `OPERATIONS.md` reports the route of
 /// both `StartQuery` (POST) and `ListQueries` (GET).
 fn queries_uri(workspace: &str) -> String {
@@ -326,9 +368,7 @@ async fn a_summary_reports_the_status_the_clock_has_made_due() {
         "two listings of one store must report the same queries in the same order"
     );
 
-    tokio::time::sleep(settled()).await;
-
-    let settled_body = listed(&router, WORKSPACE, "maxResults=10000").await;
+    let settled_body = listed_once_settled(&router, WORKSPACE).await;
     for summary in settled_body["queries"].as_array().expect("a queries list") {
         let query_id = summary["queryId"].as_str().unwrap_or_default().to_string();
         assert_eq!(
@@ -342,28 +382,21 @@ async fn a_summary_reports_the_status_the_clock_has_made_due() {
             completed_at >= submitted_at && submitted_at > 0.0,
             "case {query_id}: completedAt {completed_at} precedes submittedAt {submitted_at}"
         );
-        // The same query, read on its own: a listing and a read of one stored query
-        // cannot disagree about its status or its instants.
+        // The same query, addressed on its own: the published read of ONE query
+        // resolves exactly the queries the listing reports, so a listing cannot
+        // report a query no read can reach. (The read that reported a query's own
+        // status, `DescribeQuery`, is one of the routes this service's data endpoint
+        // does not publish — `unpublished_data_operations`.)
         let (status, read) = call(
             &router,
             "GET",
-            &format!("{}/{query_id}", queries_uri(WORKSPACE)),
+            &format!("{}/{query_id}/results", queries_uri(WORKSPACE)),
             None,
         )
         .await;
-        assert_eq!(status, 200, "case {query_id}: describe got {status} {read}");
         assert_eq!(
-            (
-                read["status"].as_str(),
-                read["submittedAt"].as_f64(),
-                read["completedAt"].as_f64()
-            ),
-            (
-                summary["status"].as_str(),
-                summary["submittedAt"].as_f64(),
-                summary["completedAt"].as_f64()
-            ),
-            "case {query_id}: the summary {summary} disagrees with the read {read}"
+            status, 200,
+            "case {query_id}: GetQueryResults on a listed query got {status} {read}"
         );
     }
     assert_eq!(

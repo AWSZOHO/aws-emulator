@@ -12,8 +12,10 @@
 //! wrote that scope and reading never changes what a later caller sees.
 //!
 //! Every workspace scope these cases address is opened first, so what each one
-//! reports is about the SETTING; the refusal a workspace nobody opened earns is
-//! the sibling `logging_options_workspace_scope` suite's subject.
+//! reports is about the SETTING; what a scope whose workspace nobody opened
+//! reports — the read carries its `workspaceName` in the query string and does not
+//! resolve it, so it answers rather than refusing — is the sibling
+//! `logging_options_workspace_scope` suite's subject.
 //!
 //! Where the sibling `logging_options` suite drives the setting through the two
 //! modelled operations, these cases seed the store DIRECTLY and read it back over

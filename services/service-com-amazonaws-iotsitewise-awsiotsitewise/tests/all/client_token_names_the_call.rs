@@ -36,12 +36,12 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::application_lifecycle::{
     create as create_application, create_workspace, describe as describe_application,
 };
-use crate::asset_lifecycle::{call, error_code, router};
+use crate::asset_lifecycle::{call, error_code, router, router_with_engine};
 use crate::client_token_idempotency::{client_token, with_token};
 use crate::client_token_spent_by_another_request::merge;
 use crate::workspace_lifecycle::{
     create as create_workspace_request, default_encryption, describe as describe_workspace,
-    expected_arn as workspace_arn, kms_encryption, settle,
+    expected_arn as workspace_arn, kms_encryption, registry_names, settled_workspace,
 };
 
 /// `GET /applications`, as `OPERATIONS.md` reports the route: the listing spans
@@ -196,25 +196,6 @@ async fn listed_applications(router: &MultiServiceRouter) -> Vec<String> {
         .collect();
     ids.sort();
     ids
-}
-
-/// The workspace names `ListWorkspaces` reports, sorted.
-async fn listed_workspaces(router: &MultiServiceRouter) -> Vec<String> {
-    let (status, body) = call(router, "GET", WORKSPACES, None).await;
-    assert_eq!(status, 200, "ListWorkspaces: got {status} {body}");
-    let mut names: Vec<String> = body["workspaceSummaries"]
-        .as_array()
-        .unwrap_or_else(|| panic!("ListWorkspaces: no workspaceSummaries in {body}"))
-        .iter()
-        .map(|summary| {
-            summary["name"]
-                .as_str()
-                .unwrap_or_else(|| panic!("ListWorkspaces: a summary without a name: {summary}"))
-                .to_string()
-        })
-        .collect();
-    names.sort();
-    names
 }
 
 /// `DeleteApplication` on `(workspace, id)`, which the model answers 204.
@@ -390,7 +371,7 @@ async fn an_application_token_stays_spent_once_its_application_is_deleted() {
 
 #[tokio::test]
 async fn a_workspace_token_stays_spent_once_its_workspace_is_deleted() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     let case = "the deleted workspace";
     let spent_on = "plant-a";
     let token = client_token("create-workspace-outlives-its-workspace");
@@ -402,8 +383,8 @@ async fn a_workspace_token_stays_spent_once_its_workspace_is_deleted() {
     let (status, created) = create_workspace_request(&router, with_token(&request, &token)).await;
     assert_eq!(status, 200, "case {case:?}: the create got {status} {created}");
     // A workspace is deleted only once the transition its create owes has fallen
-    // due, so the delete below addresses a settled workspace.
-    tokio::time::sleep(settle()).await;
+    // due, so this waits for that CONDITION before the delete below addresses it.
+    settled_workspace(&router, spent_on).await;
     delete_workspace(&router, spent_on).await;
 
     // A DIFFERENT request reusing the token is the modelled conflict, naming the
@@ -427,7 +408,7 @@ async fn a_workspace_token_stays_spent_once_its_workspace_is_deleted() {
         (spent_on, workspace_arn(spent_on).as_str()),
         "case {case:?}: the conflict names the workspace the token's call made, got {refused}"
     );
-    let held = listed_workspaces(&router).await;
+    let held = registry_names(&engine);
     assert!(
         held.is_empty(),
         "case {case:?}: the refused create must mint nothing, the store holds {held:?}"
@@ -445,7 +426,7 @@ async fn a_workspace_token_stays_spent_once_its_workspace_is_deleted() {
         status, 200,
         "case {case:?}: the remade workspace must read back, got {status} {described}"
     );
-    let held = listed_workspaces(&router).await;
+    let held = registry_names(&engine);
     assert_eq!(
         held,
         vec![spent_on.to_string()],

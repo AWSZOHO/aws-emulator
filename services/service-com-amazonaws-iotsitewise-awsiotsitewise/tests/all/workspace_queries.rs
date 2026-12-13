@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end cover for the asynchronous query slice of a workspace
-//! (`StartQuery` -> `DescribeQuery`), driven over HTTP through the same
-//! `MultiServiceRouter` the emulator boots with, so every assertion is about the
-//! wire behaviour a real client sees.
+//! (`StartQuery` -> `ListQueries` -> `GetQueryResults`), driven over HTTP through
+//! the same `MultiServiceRouter` the emulator boots with, so every assertion is
+//! about the wire behaviour a real client sees.
+//!
+//! The per-query read (`DescribeQuery`) is one of the operations this service's
+//! data endpoint publishes NO route for — the `unpublished_data_operations` suite
+//! pins what it answers — so these suites read a query back through the published
+//! enumeration of its workspace ([`summary_of`]) and take what no published
+//! operation reports, the statistics of a run and the message of a failed one, off
+//! the shared store the handler wrote them to ([`run_of`]).
 //!
 //! The rules these suites pin:
 //!
@@ -79,9 +86,71 @@ fn queries_uri(workspace: &str) -> String {
     format!("/workspaces/{workspace}/queries")
 }
 
-/// `GET /workspaces/{workspaceName}/queries/{queryId}`.
-pub(crate) fn query_uri(workspace: &str, query_id: &str) -> String {
-    format!("/workspaces/{workspace}/queries/{query_id}")
+/// `GET /workspaces/{workspaceName}/queries` — `ListQueries`, the published
+/// enumeration of a workspace's queries.
+pub(crate) async fn list_in(router: &MultiServiceRouter, workspace: &str) -> (u16, Value) {
+    call(router, "GET", &queries_uri(workspace), None).await
+}
+
+/// The summary `ListQueries` reports for `query_id` in `workspace`, and `None`
+/// when that workspace lists no such query.
+///
+/// A `QuerySummary` carries the `queryId`, the `status`, the `submittedAt` and the
+/// `completedAt` (`smithy_query(query="shape", shape="QuerySummary")`), which is
+/// every member of a query's lifecycle a published operation of this service
+/// reports.
+pub(crate) async fn summary_in(
+    router: &MultiServiceRouter,
+    workspace: &str,
+    query_id: &str,
+) -> Option<Value> {
+    let (status, body) = list_in(router, workspace).await;
+    assert_eq!(
+        status, 200,
+        "ListQueries in {workspace}: got {status} {body}"
+    );
+    body["queries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListQueries in {workspace}: no queries list in {body}"))
+        .iter()
+        .find(|summary| summary["queryId"].as_str() == Some(query_id))
+        .cloned()
+}
+
+/// The summary of a query of [`WORKSPACE`], asserting the workspace lists it.
+pub(crate) async fn summary_of(router: &MultiServiceRouter, query_id: &str) -> Value {
+    summary_in(router, WORKSPACE, query_id)
+        .await
+        .unwrap_or_else(|| panic!("ListQueries must report the query {query_id}"))
+}
+
+/// What the shared store holds about the RUN of one query of [`WORKSPACE`]: its
+/// `statistics` and its `errorMessage`, as the record derives them at the instant
+/// of the read.
+///
+/// Read off the store because no published operation of this service reports
+/// either member — the read that modelled them is one of the unpublished routes —
+/// while the run itself is what the handler measured and persisted.
+pub(crate) fn run_of(engine: &engine::InMemoryEngine, query_id: &str) -> Value {
+    let state = service_state(engine).expect("the IoT SiteWise store");
+    let store = state.lock();
+    let now = SystemTime::now();
+    let record = store
+        .queries
+        .get(&(WORKSPACE.to_string(), query_id.to_string()))
+        .unwrap_or_else(|| panic!("the store must hold the query {query_id}"));
+    let statistics = record.statistics(now).map(|statistics| {
+        json!({
+            "rowCount": statistics.row_count,
+            "bytesScanned": statistics.bytes_scanned,
+            "executionTimeInMillis": statistics.execution_time_in_millis,
+        })
+    });
+    json!({
+        "status": record.status(now),
+        "statistics": statistics,
+        "errorMessage": record.error_message(now),
+    })
 }
 
 /// `StartQuery` with `statement` and, when given, a `clientToken`.
@@ -128,19 +197,14 @@ pub(crate) async fn start(router: &MultiServiceRouter, statement: &str) -> Strin
     query_id
 }
 
-/// `DescribeQuery` on a query of [`WORKSPACE`].
-pub(crate) async fn describe(router: &MultiServiceRouter, query_id: &str) -> (u16, Value) {
-    call(router, "GET", &query_uri(WORKSPACE, query_id), None).await
+/// `GET /workspaces/{workspaceName}/queries/{queryId}/results` — `GetQueryResults`,
+/// the published read that ADDRESSES one query of a workspace, which is how a suite
+/// asks whether a query is reachable through a given `(workspace, queryId)` pair.
+pub(crate) fn query_results_uri(workspace: &str, query_id: &str) -> String {
+    format!("/workspaces/{workspace}/queries/{query_id}/results")
 }
 
-/// `DescribeQuery`, asserting it answered, and the body it answered with.
-pub(crate) async fn described(router: &MultiServiceRouter, query_id: &str) -> Value {
-    let (status, body) = describe(router, query_id).await;
-    assert_eq!(status, 200, "describe {query_id}: got {status} {body}");
-    body
-}
-
-/// How long [`settled_query`] waits for a run to reach a terminal status.
+/// How long [`settled_summary`] waits for a run to reach a terminal status.
 ///
 /// Generous on purpose: it bounds a transition that is already due on the clock,
 /// so a loaded or slow host must not turn a settled query into a failed
@@ -150,7 +214,7 @@ const QUERY_SETTLE_DEADLINE: Duration = Duration::from_secs(30);
 /// How long [`settled_query`] waits between two looks.
 const QUERY_SETTLE_POLL: Duration = Duration::from_millis(10);
 
-/// The `DescribeQuery` body of `query_id` once its run has reached a TERMINAL
+/// The `ListQueries` summary of `query_id` once its run has reached a TERMINAL
 /// `QueryStatus` — `COMPLETED`, `FAILED` or `CANCELED`
 /// (`crate::ops::types::QUERY_STATUS_VALUES`).
 ///
@@ -158,13 +222,13 @@ const QUERY_SETTLE_POLL: Duration = Duration::from_millis(10);
 /// settled at waits for the CONDITION rather than for a span: this looks again
 /// until the query is terminal or a generous deadline passes, so it holds on a
 /// host of any speed.
-async fn settled_query(router: &MultiServiceRouter, query_id: &str) -> Value {
+pub(crate) async fn settled_summary(router: &MultiServiceRouter, query_id: &str) -> Value {
     let deadline = std::time::Instant::now() + QUERY_SETTLE_DEADLINE;
     loop {
-        let body = described(router, query_id).await;
-        let status = body["status"].as_str().unwrap_or_default().to_string();
+        let summary = summary_of(router, query_id).await;
+        let status = summary["status"].as_str().unwrap_or_default().to_string();
         if matches!(status.as_str(), "COMPLETED" | "FAILED" | "CANCELED") {
-            return body;
+            return summary;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -199,9 +263,9 @@ async fn rows_through_execute_query(router: &MultiServiceRouter, statement: &str
         .len()
 }
 
-/// How many queries the store holds, across every workspace — the only way to
-/// observe that a refused request started nothing, since no reader enumerates a
-/// workspace's queries yet.
+/// How many queries the store holds, across every workspace — the one way to
+/// observe that a refused request started nothing, since a listing is scoped to one
+/// workspace.
 pub(crate) fn queries_held(engine: &engine::InMemoryEngine) -> usize {
     let state = service_state(engine).expect("the IoT SiteWise store");
     let store = state.lock();
@@ -323,7 +387,7 @@ fn query_cases() -> Vec<QueryCase> {
 
 #[tokio::test]
 async fn a_started_query_reports_what_its_run_over_the_store_produced() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     fixture(&router).await;
 
     // Every row's query is started first, and each is read straight away: a query
@@ -334,7 +398,7 @@ async fn a_started_query_reports_what_its_run_over_the_store_produced() {
     for case in &cases {
         let expected_rows = rows_through_execute_query(&router, case.statement).await;
         let query_id = start(&router, case.statement).await;
-        let body = described(&router, &query_id).await;
+        let body = summary_of(&router, &query_id).await;
         let status = body["status"].as_str().unwrap_or_default().to_string();
         assert!(
             !TERMINAL_STATUSES.contains(&status.as_str()),
@@ -346,18 +410,20 @@ async fn a_started_query_reports_what_its_run_over_the_store_produced() {
             "case {:?}: a query that has not finished reports no completedAt, got {body}",
             case.label
         );
+        let run = run_of(&engine, &query_id);
         assert!(
-            body["statistics"].is_null(),
-            "case {:?}: statistics are a COMPLETED query's, got {body}",
+            run["statistics"].is_null(),
+            "case {:?}: statistics are a COMPLETED query's, got {run}",
             case.label
         );
         started.push((case, query_id, expected_rows));
     }
 
-    tokio::time::sleep(settled()).await;
-
+    // Each query settles on the CLOCK, so the reads below wait for the CONDITION
+    // rather than for a span: [`settled_summary`] polls until the run has reached a
+    // terminal status, which holds on a host of any speed.
     for (case, query_id, expected_rows) in &started {
-        let body = described(&router, query_id).await;
+        let body = settled_summary(&router, query_id).await;
         assert_eq!(
             body["status"].as_str(),
             Some("COMPLETED"),
@@ -367,12 +433,20 @@ async fn a_started_query_reports_what_its_run_over_the_store_produced() {
         assert_eq!(
             body["queryId"].as_str(),
             Some(query_id.as_str()),
-            "case {:?}: a read answers the query it addressed, got {body}",
+            "case {:?}: a listing reports the query under the id it was started with, got \
+             {body}",
             case.label
         );
+        let run = run_of(&engine, query_id);
         assert!(
-            body["errorMessage"].is_null(),
-            "case {:?}: a completed query carries no errorMessage, got {body}",
+            run["errorMessage"].is_null(),
+            "case {:?}: a completed query carries no errorMessage, got {run}",
+            case.label
+        );
+        assert_eq!(
+            run["status"].as_str(),
+            body["status"].as_str(),
+            "case {:?}: the run's status and the listed one must agree, got {run} and {body}",
             case.label
         );
         let submitted_at = body["submittedAt"]
@@ -386,11 +460,11 @@ async fn a_started_query_reports_what_its_run_over_the_store_produced() {
             "case {:?}: completedAt {completed_at} precedes submittedAt {submitted_at}",
             case.label
         );
-        let statistics = &body["statistics"];
+        let statistics = &run["statistics"];
         assert_eq!(
             statistics["rowCount"].as_i64(),
             Some(*expected_rows as i64),
-            "case {:?}: the row count is the run's own, got {body}",
+            "case {:?}: the row count is the run's own, got {run}",
             case.label
         );
         // Every view this fixture queries holds rows, so a run over one scanned
@@ -398,16 +472,16 @@ async fn a_started_query_reports_what_its_run_over_the_store_produced() {
         // SCAN's and not the answer's.
         assert!(
             statistics["bytesScanned"].as_i64().unwrap_or(-1) > 0,
-            "case {:?}: a run over a view that holds rows scanned bytes, got {body}",
+            "case {:?}: a run over a view that holds rows scanned bytes, got {run}",
             case.label
         );
         assert!(
             statistics["executionTimeInMillis"].as_i64().unwrap_or(-1) >= 0,
-            "case {:?}: the execution time is a measured duration, got {body}",
+            "case {:?}: the execution time is a measured duration, got {run}",
             case.label
         );
         // A read reports; it does not move the query on.
-        let again = described(&router, query_id).await;
+        let again = summary_of(&router, query_id).await;
         assert_eq!(
             again, body,
             "case {:?}: two reads of one query must agree",
@@ -576,14 +650,18 @@ async fn a_query_is_reachable_only_inside_the_workspace_it_was_started_in() {
     }
 
     // A query id the workspace does not hold, and the id of a query of ANOTHER
-    // workspace: both address no query of the workspace the read names.
+    // workspace: both address no query of the workspace the read names. Addressed
+    // through `GetQueryResults`, the published read of one query of a workspace.
     let unknown = format!("{query_id}-other");
     for (case, uri) in [
-        ("an id no query carries", query_uri(WORKSPACE, &unknown)),
-        ("another workspace", query_uri("Plant2", &query_id)),
+        (
+            "an id no query carries",
+            query_results_uri(WORKSPACE, &unknown),
+        ),
+        ("another workspace", query_results_uri("Plant2", &query_id)),
         (
             "a workspace this service does not hold",
-            query_uri("Plant9", &query_id),
+            query_results_uri("Plant9", &query_id),
         ),
     ] {
         let (status, body) = call(&router, "GET", &uri, None).await;
@@ -597,6 +675,17 @@ async fn a_query_is_reachable_only_inside_the_workspace_it_was_started_in() {
             "case {case:?}: unexpected error code in {body}"
         );
     }
+
+    // And the listing of each workspace reports the query only where it was
+    // started: the enumeration and the addressed read agree about where it lives.
+    assert!(
+        summary_in(&router, WORKSPACE, &query_id).await.is_some(),
+        "the workspace the query was started in must list it"
+    );
+    assert!(
+        summary_in(&router, "Plant2", &query_id).await.is_none(),
+        "another workspace must not list a query started in {WORKSPACE}"
+    );
 }
 
 #[tokio::test]
@@ -710,9 +799,16 @@ async fn a_retry_carrying_the_same_client_token_starts_no_second_query() {
 
     // The replayed query is the one the FIRST request started, so what it reports is
     // that request's own run: the row count of `SELECT asset_name FROM asset`, not
-    // of the statement any later request under that token carried.
-    tokio::time::sleep(settled()).await;
-    let replayed = described(&router, &by_token[first]).await;
+    // of the statement any later request under that token carried. The query settles
+    // on the CLOCK, so this polls for that condition rather than waiting a span.
+    let replayed_id = &by_token[first];
+    let listed = settled_summary(&router, replayed_id).await;
+    assert_eq!(
+        listed["status"].as_str(),
+        Some("COMPLETED"),
+        "a replayed query settles like any other, got {listed}"
+    );
+    let replayed = run_of(&engine, replayed_id);
     let expected = rows_through_execute_query(&router, "SELECT asset_name FROM asset").await;
     assert_eq!(
         replayed["statistics"]["rowCount"].as_i64(),
@@ -788,23 +884,24 @@ async fn a_run_that_outruns_the_engines_budget_is_a_failed_query() {
     // … so the asynchronous path ACCEPTS the request and reports the failure of the
     // run through the query's own status, with the message saying why.
     let query_id = start(&router, statement).await;
-    let described = settled_query(&router, &query_id).await;
+    let listed = settled_summary(&router, &query_id).await;
     assert_eq!(
-        described["status"].as_str(),
+        listed["status"].as_str(),
         Some("FAILED"),
-        "a run that did not finish leaves the query FAILED, got {described}"
+        "a run that did not finish leaves the query FAILED, got {listed}"
     );
-    let message = described["errorMessage"].as_str().unwrap_or_default();
+    assert!(
+        !listed["completedAt"].is_null(),
+        "a FAILED query has reached a terminal state, got {listed}"
+    );
+    let run = run_of(&engine, &query_id);
+    let message = run["errorMessage"].as_str().unwrap_or_default();
     assert!(
         !message.is_empty() && message.len() <= 1024,
-        "a failed query carries a modelled errorMessage, got {described}"
+        "a failed query carries a modelled errorMessage, got {run}"
     );
     assert!(
-        described["statistics"].is_null(),
-        "statistics are a COMPLETED query's, got {described}"
-    );
-    assert!(
-        !described["completedAt"].is_null(),
-        "a FAILED query has reached a terminal state, got {described}"
+        run["statistics"].is_null(),
+        "statistics are a COMPLETED query's, got {run}"
     );
 }

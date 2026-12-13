@@ -21,11 +21,14 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. THIS service uses it for one thing: `InvokeAssistant` answers a
+//!   correctly. THIS service uses it for two things. `InvokeAssistant` answers a
 //!   `vnd.amazon.eventstream` body, which the generated shim of a `@streaming`-output
 //!   operation declines rather than serializes, so this seam routes it to the
-//!   hand-authored handler in [`crate::ops::invoke_assistant`]. Every other request
-//!   resolves through the generated routing table.
+//!   hand-authored handler in [`crate::ops::invoke_assistant`]. And the operations this
+//!   service's data endpoint publishes no route for are answered that endpoint's own
+//!   unknown-operation answer from the request line alone, ahead of the generated routing
+//!   table — the rule and the census live in [`unserved_operations`]. Every other request
+//!   resolves through that table.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -57,6 +60,7 @@
 
 pub mod endpoints;
 mod input_shape;
+pub mod unserved_operations;
 mod unapplied_patterns;
 mod unset_string_members;
 pub mod validation;
@@ -103,6 +107,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: unset_string_members::UnsetStringMembersRestJson,
+    /// Answers every request naming an operation this service's data endpoint publishes no
+    /// route for ([`unserved_operations`]). Held here because
+    /// [`Service::override_operation`] hands back a borrow; it carries no state, so the one
+    /// value answers for every such request.
+    unserved: unserved_operations::UnpublishedOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -114,6 +123,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             invoke_assistant: EventStreamRoute(InvokeAssistant::new(Arc::clone(&engine))),
             entry: crate::ServiceDefinition::new(engine),
             protocol: unset_string_members::UnsetStringMembersRestJson::new(),
+            unserved: unserved_operations::UnpublishedOperation,
         }
     }
 }
@@ -150,6 +160,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // drift from the URI the model binds. Every other request answers `None` and
         // resolves through that same table.
         let key = self.entry.protocol().routing_key(req).ok()?;
+        // An operation this service's data endpoint publishes no route for is answered
+        // that endpoint's unknown-operation answer here, from the routing key alone: the
+        // request is never deserialized, no constraint is measured and no resource is
+        // resolved, because on this service's wire nothing of that request is read.
+        if unserved_operations::is_unpublished(key) {
+            return Some(&self.unserved as &dyn ErasedOperation);
+        }
         (key == crate::ops::invoke_assistant::INVOKE_ASSISTANT)
             .then_some(&self.invoke_assistant as &dyn ErasedOperation)
     }

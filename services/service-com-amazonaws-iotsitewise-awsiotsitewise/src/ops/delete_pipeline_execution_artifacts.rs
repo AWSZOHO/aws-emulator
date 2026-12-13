@@ -2,6 +2,14 @@
 
 //! @op DeletePipelineExecutionArtifacts
 //!
+//! NOT PUBLISHED BY THIS ENDPOINT: the data endpoint hosting this operation binds
+//! no route for it, so no request reaches this handler — every one is answered the
+//! endpoint's unknown-operation answer at the routing seam
+//! ([`crate::service::unserved_operations`], which holds the rule and the census;
+//! this operation is in it because the only operation that mints a pipeline
+//! execution is unpublished too). What is below is this operation's modelled
+//! behaviour, kept whole for the day that endpoint publishes it.
+//!
 //! Implemented: the handler below records the deletion of a failed pipeline
 //! execution's retained artifacts and reports the deletion status the stored
 //! record derives. The deletion "is asynchronous", so the instant it is recorded

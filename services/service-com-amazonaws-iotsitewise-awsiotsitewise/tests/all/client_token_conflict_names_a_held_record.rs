@@ -92,8 +92,16 @@ struct Row {
     first: fn(&str, &str) -> Value,
     /// The same operation differing in ONE member, so it repeats no call.
     second: fn(&str, &str) -> Value,
-    /// The operation's own describe, given the workspace and the record's id.
+    /// The operation's own published read, given the workspace and the record's id.
+    /// For the asynchronous query that is the read of its RESULTS: the read of the
+    /// query itself is one of the routes this service's data endpoint does not
+    /// publish (`unpublished_data_operations`).
     read: fn(&str, &str) -> String,
+    /// Whether that read ECHOES the record's own id back. Every row's read resolves
+    /// the record — a 404 before it exists and a 200 once it does — and all but the
+    /// query's report the record itself, so only those can be asserted to name it:
+    /// `GetQueryResults` answers a query's ROWS, which carry no identifier.
+    echoes_id: bool,
 }
 
 /// The rows: one per kind of record a workspace's delete drops with it.
@@ -107,6 +115,7 @@ fn rows() -> Vec<Row> {
             first: |_, _| json!({ "queryStatement": "turbine vibration last week" }),
             second: |_, _| json!({ "queryStatement": "pump pressure yesterday" }),
             read: |workspace, id| format!("/workspaces/{workspace}/searches/{id}"),
+            echoes_id: true,
         },
         Row {
             case: "an asynchronous query",
@@ -115,7 +124,8 @@ fn rows() -> Vec<Row> {
             id_member: "queryId",
             first: |_, _| json!({ "queryStatement": "SELECT asset_name FROM asset" }),
             second: |_, _| json!({ "queryStatement": "SELECT asset_id FROM asset_property" }),
-            read: |workspace, id| format!("/workspaces/{workspace}/queries/{id}"),
+            read: |workspace, id| format!("/workspaces/{workspace}/queries/{id}/results"),
+            echoes_id: false,
         },
         Row {
             case: "an enrichment job",
@@ -152,6 +162,7 @@ fn rows() -> Vec<Row> {
                 })
             },
             read: |workspace, id| format!("/workspaces/{workspace}/enrichment-jobs/{id}"),
+            echoes_id: true,
         },
         Row {
             case: "a dataset export job",
@@ -173,6 +184,7 @@ fn rows() -> Vec<Row> {
                 })
             },
             read: |workspace, id| format!("/workspaces/{workspace}/dataset-export-jobs/{id}"),
+            echoes_id: true,
         },
     ]
 }
@@ -324,12 +336,15 @@ async fn a_spent_token_conflicts_only_while_the_store_holds_what_it_was_spent_on
              {read_back}",
             row.case
         );
-        assert_eq!(
-            read_back[row.id_member].as_str().unwrap_or(""),
-            second_id,
-            "case {:?}: the read must report the record the served call produced, got {read_back}",
-            row.case
-        );
+        if row.echoes_id {
+            assert_eq!(
+                read_back[row.id_member].as_str().unwrap_or(""),
+                second_id,
+                "case {:?}: the read must report the record the served call produced, got \
+                 {read_back}",
+                row.case
+            );
+        }
 
         // STATE 3 — that served call is what the token names now, so repeating it
         // replays the record it produced instead of producing a second.

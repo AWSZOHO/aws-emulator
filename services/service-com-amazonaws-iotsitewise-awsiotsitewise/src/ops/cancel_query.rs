@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelQuery
+//!
+//! NOT PUBLISHED BY THIS ENDPOINT: the data endpoint hosting this operation binds
+//! no route for it, so no request reaches this handler — every one is answered the
+//! endpoint's unknown-operation answer at the routing seam
+//! ([`crate::service::unserved_operations`], which holds the rule and the census).
+//! What is below is this operation's modelled behaviour, kept whole for the day
+//! that endpoint publishes it.
+//!
 //! IMPLEMENTED: this operation records a cancellation on the query the shared engine
 //! store holds under the workspace and id the request names, and reports the status
 //! that cancellation leaves it in; this is the ONLY file to touch for this operation.

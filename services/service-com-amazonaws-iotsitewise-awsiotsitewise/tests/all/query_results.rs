@@ -27,15 +27,21 @@
 //!   changes what the next read of it sees.
 //!
 //! The HTTP harness (`call`, `router`, `error_code`, `hex_token`) and the query
-//! helpers (`fixture`, `start`, `described`, …) are the ones the asset and
-//! workspace-query suites already define; this suite reuses them rather than
-//! growing a second.
+//! helpers (`fixture`, `start`, `settled_summary`, `run_of`, …) are the ones the
+//! asset and workspace-query suites already define; this suite reuses them rather
+//! than growing a second.
+
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::asset_lifecycle::{call, error_code, hex_token, router};
-use crate::workspace_queries::{create_workspace, described, fixture, settled, start, WORKSPACE};
+use service_com_amazonaws_iotsitewise_awsiotsitewise::state::service_state;
+
+use crate::asset_lifecycle::{call, error_code, hex_token, router, router_with_engine};
+use crate::workspace_queries::{
+    create_workspace, fixture, run_of, settled, settled_summary, start, WORKSPACE,
+};
 
 /// A second workspace, so a read can be shown to reach a query only inside the
 /// workspace it was started in.
@@ -271,7 +277,7 @@ fn result_cases() -> Vec<ResultCase> {
 
 #[tokio::test]
 async fn the_results_of_a_query_are_the_rows_its_statement_answers() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     fixture(&router).await;
 
     // Every row's query is started first and read straight away: a query the clock
@@ -301,7 +307,12 @@ async fn the_results_of_a_query_are_the_rows_its_statement_answers() {
         started.push((case, query_id, oracle));
     }
 
-    tokio::time::sleep(settled()).await;
+    // Each query settles on the CLOCK, so this waits for the condition rather than
+    // for a span: every started query is polled until its run has reached a terminal
+    // status, which holds on a host of any speed.
+    for (_, query_id, _) in &started {
+        settled_summary(&router, query_id).await;
+    }
 
     for (case, query_id, oracle) in &started {
         let body = read(&router, query_id, &[]).await;
@@ -325,7 +336,7 @@ async fn the_results_of_a_query_are_the_rows_its_statement_answers() {
         );
         // The query's own statistics count the rows of the same run, so the two
         // readers of one query cannot disagree about how many rows it answered.
-        let read_back = described(&router, query_id).await;
+        let read_back = run_of(&engine, query_id);
         assert_eq!(
             read_back["statistics"]["rowCount"].as_i64(),
             Some(expected_rows.len() as i64),
@@ -342,7 +353,7 @@ async fn the_results_of_a_query_are_the_rows_its_statement_answers() {
         );
         assert_eq!(
             read_back,
-            described(&router, query_id).await,
+            run_of(&engine, query_id),
             "case {:?}: reading a result leaves the query where it was",
             case.label
         );
@@ -666,22 +677,28 @@ async fn a_page_token_is_honoured_only_against_the_enumeration_that_issued_it() 
 
 #[tokio::test]
 async fn a_query_that_has_not_completed_has_no_results() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     fixture(&router).await;
 
-    // A query that is still going, and one a cancel took to its terminal status
-    // without a result: neither has rows to page, whatever its statement would have
-    // answered. The cancelled one is set up FIRST, so the one left going is read as
-    // soon as it has been started.
+    // A query that is still going, and one a cancellation took to its terminal
+    // status without a result: neither has rows to page, whatever its statement
+    // would have answered.
+    //
+    // The cancellation is RECORDED STRAIGHT IN THE STORE, at the instant a cancel
+    // would have recorded it: `CancelQuery` is one of the operations this service's
+    // data endpoint publishes no route for (`unpublished_data_operations`), so no
+    // call can put a query in this state, while the state itself is one a stored
+    // query can stand in and one this read has to answer for.
     let cancelled = start(&router, FOUR_ROWS).await;
-    let (status, body) = call(
-        &router,
-        "POST",
-        &format!("/workspaces/{WORKSPACE}/queries/{cancelled}/cancel"),
-        None,
-    )
-    .await;
-    assert_eq!(status, 202, "cancel {cancelled}: got {status} {body}");
+    {
+        let state = service_state(&*engine).expect("the IoT SiteWise store");
+        let mut store = state.lock();
+        let record = store
+            .queries
+            .get_mut(&(WORKSPACE.to_string(), cancelled.clone()))
+            .expect("the started query");
+        record.cancel_requested_at = Some(SystemTime::now());
+    }
 
     let going = start(&router, FOUR_ROWS).await;
     let body = read(&router, &going, &[]).await;
@@ -690,12 +707,13 @@ async fn a_query_that_has_not_completed_has_no_results() {
         "a query that is still going answers an empty page, got {body}"
     );
 
-    tokio::time::sleep(settled()).await;
-    let read_back = described(&router, &cancelled).await;
+    // Both queries settle on the CLOCK, so each is polled until its run has reached
+    // a terminal status rather than waited on for a span.
+    let read_back = settled_summary(&router, &cancelled).await;
     assert_eq!(
         read_back["status"].as_str(),
         Some("CANCELED"),
-        "the cancel must have fallen due, got {read_back}"
+        "the cancellation must have fallen due, got {read_back}"
     );
     let body = read(&router, &cancelled, &[]).await;
     assert!(
@@ -709,6 +727,7 @@ async fn a_query_that_has_not_completed_has_no_results() {
 
     // The query that was left going completes on its own, and reading its results
     // while it was going changed nothing about the rows it then answers.
+    settled_summary(&router, &going).await;
     let body = read(&router, &going, &[]).await;
     assert_eq!(
         page_rows(&body),

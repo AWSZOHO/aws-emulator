@@ -28,11 +28,11 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::asset_lifecycle::{call, error_code, router};
+use crate::asset_lifecycle::{call, error_code, router, router_with_engine};
 use crate::client_token_idempotency::{client_token, with_token};
 use crate::pipeline_lifecycle::{node, pipelines_uri};
 use crate::task_lifecycle::{minimal_container, tasks_uri};
-use crate::workspace_lifecycle::{create_settled, default_encryption, settle};
+use crate::workspace_lifecycle::{create_settled, default_encryption, registry_names, settle};
 
 /// `POST|GET /workspaces`, as `OPERATIONS.md` reports the route.
 const WORKSPACES_URI: &str = "/workspaces";
@@ -327,7 +327,7 @@ async fn a_token_one_create_spent_refuses_a_different_create_and_mints_nothing()
     for row in rows() {
         // A router per row, so the listings below report exactly what this row's
         // own calls left behind.
-        let router = router();
+        let (router, engine) = router_with_engine();
         for workspace in &row.workspaces {
             crate::support::ensure_workspace(&router, workspace).await;
         }
@@ -400,7 +400,14 @@ async fn a_token_one_create_spent_refuses_a_different_create_and_mints_nothing()
         // The refused create persisted nothing: every listing reports exactly what
         // the accepted call made.
         for (path, expected) in &row.listings {
-            let held = listed(&router, path, row.kind).await;
+            // This service does not serve the account-and-region-wide workspace
+            // enumeration (`list_workspaces` pins that refusal), so a workspace row
+            // reads the registry off the shared store the creates write; every other
+            // kind is enumerated over the wire.
+            let held = match row.kind {
+                Kind::Workspace => registry_names(&engine),
+                Kind::Pipeline | Kind::Task => listed(&router, path, row.kind).await,
+            };
             assert_eq!(
                 held, *expected,
                 "case {:?}: the refused create must mint nothing, {path} holds {held:?}",

@@ -3,14 +3,17 @@
 //! Every operation whose route nests a resource inside `/workspaces/{name}`
 //! resolves the path's resources OUTSIDE IN, so the refusal names the OUTERMOST
 //! resource the request got wrong: the workspace when the store holds no
-//! workspace of that name, and only then the pipeline, task, query, search,
-//! export job or pipeline execution inside it.
+//! workspace of that name, and only then the pipeline, task, query, search or
+//! export job inside it.
 //!
 //! The rows span that whole class of routes — the reads, the writes and the
 //! deletes, at every nesting depth the service has (one, two and three path
 //! resources) — rather than the one request an issue happened to record, and each
 //! row carries its own identifier so the expected message is built from what the
-//! row sent.
+//! row sent. The routes this service's data endpoint publishes NOTHING for — the
+//! query's own read and cancel, and the whole pipeline-execution surface — resolve
+//! no resource at all, so they are the `unpublished_data_operations` suite's and
+//! not here.
 //!
 //! A consequence the last three suites below pin for the asynchronous query and
 //! search slice, where several operations address the SAME resource: all of them
@@ -30,9 +33,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::asset_lifecycle::{call, error_code, router};
 use super::hierarchies_etags_and_refusals::error_message;
-use super::pipeline_executions::{
-    create_pipeline, create_task, create_workspace, start_plain, Node,
-};
+use crate::pipeline_lifecycle::node;
+use crate::support::ensure_workspace;
+use crate::task_lifecycle::{minimal_container, PROCESSING_TYPES, PROCESSING_UNITS};
 
 /// The workspace the fixture opens, so a row can be wrong only INSIDE it.
 const WORKSPACE: &str = "resolution-workspace";
@@ -52,10 +55,7 @@ const UNKNOWN_WORKSPACES: [&str; 3] = [
 ];
 
 /// An `ID` (len 36..36, lower-case hex groups) no pipeline execution was ever
-/// started under, and which is not the identifier the pattern excludes.
-const UNKNOWN_EXECUTION: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-
-/// A `DatasetExportJobId` (the same 36-character form) no export job holds.
+/// started under, kept for the rows that address a job of the same form.
 const UNKNOWN_JOB: &str = "11111111-2222-3333-4444-555555555555";
 
 /// A `QueryId` (len 1..64, pattern `^[a-zA-Z0-9-]+$`) no query holds.
@@ -73,7 +73,6 @@ const UNKNOWN_TASK: &str = "no-such-task";
 /// them.
 const WORKSPACE_KIND: &str = "Workspace";
 const PIPELINE_KIND: &str = "Pipeline";
-const PIPELINE_EXECUTION_KIND: &str = "Pipeline Execution";
 const TASK_KIND: &str = "Task";
 const QUERY_KIND: &str = "Query";
 const SEARCH_KIND: &str = "Search";
@@ -88,21 +87,34 @@ fn absent(kind: &str, identifier: &str) -> String {
     format!("{kind} with ID {identifier} not found")
 }
 
-/// A workspace holding one task and one pipeline, with one execution of that
-/// pipeline started, so every row below is wrong in exactly the place it says.
-async fn fixture(router: &MultiServiceRouter) -> String {
-    create_workspace(router, WORKSPACE).await;
-    create_task(router, WORKSPACE, TASK, &[], &[]).await;
-    let (status, body) = create_pipeline(
+/// A workspace holding one task and one pipeline, so every row below is wrong in
+/// exactly the place it says.
+///
+/// No pipeline EXECUTION is started in it: the whole pipeline-execution surface is
+/// one this service's data endpoint publishes no route for, which the
+/// `unpublished_data_operations` suite covers.
+async fn fixture(router: &MultiServiceRouter) {
+    ensure_workspace(router, WORKSPACE).await;
+    let (status, body) = crate::task_lifecycle::create(
         router,
         WORKSPACE,
-        PIPELINE,
-        &[],
-        &[Node::new("only", TASK)],
+        json!({
+            "taskName": TASK,
+            "taskConfiguration": minimal_container(PROCESSING_TYPES[0], PROCESSING_UNITS[0]),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "create task: got {status} {body}");
+    let (status, body) = crate::pipeline_lifecycle::create(
+        router,
+        WORKSPACE,
+        json!({
+            "pipelineName": PIPELINE,
+            "computations": [node("only", TASK, &[])],
+        }),
     )
     .await;
     assert_eq!(status, 200, "create pipeline: got {status} {body}");
-    start_plain(router, WORKSPACE, PIPELINE).await
 }
 
 /// Drive `rows` and assert each is the modelled 404 stating the absence the row
@@ -130,7 +142,7 @@ async fn assert_rows(router: &MultiServiceRouter, rows: Vec<Row>) {
 #[tokio::test]
 async fn a_workspace_this_service_does_not_hold_is_the_absence_every_route_under_it_reports() {
     let router = router();
-    let execution = fixture(&router).await;
+    fixture(&router).await;
 
     // Each row names a workspace the store holds no record of. The rest of the
     // path is sometimes right and sometimes wrong, which changes nothing: the
@@ -139,50 +151,6 @@ async fn a_workspace_this_service_does_not_hold_is_the_absence_every_route_under
     // so the expected message is built from the identifier the row sent.
     let [first, second, third] = UNKNOWN_WORKSPACES;
     let rows: Vec<Row> = vec![
-        (
-            "DescribePipelineExecution, the execution's own pipeline and id",
-            "GET",
-            format!("/workspaces/{first}/pipelines/{PIPELINE}/executions/{execution}"),
-            None,
-            absent(WORKSPACE_KIND, first),
-        ),
-        (
-            "DescribePipelineExecution, wrong in all three resources",
-            "GET",
-            format!(
-                "/workspaces/{second}/pipelines/{UNKNOWN_PIPELINE}/executions/{UNKNOWN_EXECUTION}"
-            ),
-            None,
-            absent(WORKSPACE_KIND, second),
-        ),
-        (
-            "DescribePipelineExecution, a workspace name at the modelled maximum length",
-            "GET",
-            format!("/workspaces/{third}/pipelines/{PIPELINE}/executions/{execution}"),
-            None,
-            absent(WORKSPACE_KIND, third),
-        ),
-        (
-            "CancelPipelineExecution, the same three values",
-            "POST",
-            format!("/workspaces/{first}/pipelines/{PIPELINE}/executions/{execution}/cancel"),
-            Some(json!({})),
-            absent(WORKSPACE_KIND, first),
-        ),
-        (
-            "ListPipelineExecutions",
-            "GET",
-            format!("/workspaces/{second}/pipelines/{PIPELINE}/executions"),
-            None,
-            absent(WORKSPACE_KIND, second),
-        ),
-        (
-            "StartPipelineExecution",
-            "POST",
-            format!("/workspaces/{third}/pipelines/{PIPELINE}/executions"),
-            Some(json!({})),
-            absent(WORKSPACE_KIND, third),
-        ),
         (
             "DescribePipeline",
             "GET",
@@ -240,9 +208,9 @@ async fn a_workspace_this_service_does_not_hold_is_the_absence_every_route_under
             absent(WORKSPACE_KIND, second),
         ),
         (
-            "DescribeQuery",
+            "GetQueryResults",
             "GET",
-            format!("/workspaces/{third}/queries/{UNKNOWN_QUERY}"),
+            format!("/workspaces/{third}/queries/{UNKNOWN_QUERY}/results"),
             None,
             absent(WORKSPACE_KIND, third),
         ),
@@ -260,63 +228,12 @@ async fn a_workspace_this_service_does_not_hold_is_the_absence_every_route_under
 #[tokio::test]
 async fn a_workspace_that_resolves_refuses_the_resource_inside_it_the_path_names() {
     let router = router();
-    let execution = fixture(&router).await;
+    fixture(&router).await;
 
     // Each row names the workspace the fixture opened, so the outermost resource
     // the request gets wrong is the one INSIDE it: the pipeline, the task, the
-    // query, the export job, or — with the workspace and the pipeline both right —
-    // the execution itself.
+    // query or the export job.
     let rows: Vec<Row> = vec![
-        (
-            "DescribePipelineExecution, a pipeline nothing created",
-            "GET",
-            format!(
-                "/workspaces/{WORKSPACE}/pipelines/{UNKNOWN_PIPELINE}/executions/{execution}"
-            ),
-            None,
-            absent(PIPELINE_KIND, UNKNOWN_PIPELINE),
-        ),
-        (
-            "DescribePipelineExecution, an execution id nothing started",
-            "GET",
-            format!(
-                "/workspaces/{WORKSPACE}/pipelines/{PIPELINE}/executions/{UNKNOWN_EXECUTION}"
-            ),
-            None,
-            absent(PIPELINE_EXECUTION_KIND, UNKNOWN_EXECUTION),
-        ),
-        (
-            "CancelPipelineExecution, a pipeline nothing created",
-            "POST",
-            format!(
-                "/workspaces/{WORKSPACE}/pipelines/{UNKNOWN_PIPELINE}/executions/{execution}/cancel"
-            ),
-            Some(json!({})),
-            absent(PIPELINE_KIND, UNKNOWN_PIPELINE),
-        ),
-        (
-            "CancelPipelineExecution, an execution id nothing started",
-            "POST",
-            format!(
-                "/workspaces/{WORKSPACE}/pipelines/{PIPELINE}/executions/{UNKNOWN_EXECUTION}/cancel"
-            ),
-            Some(json!({})),
-            absent(PIPELINE_EXECUTION_KIND, UNKNOWN_EXECUTION),
-        ),
-        (
-            "ListPipelineExecutions, a pipeline nothing created",
-            "GET",
-            format!("/workspaces/{WORKSPACE}/pipelines/{UNKNOWN_PIPELINE}/executions"),
-            None,
-            absent(PIPELINE_KIND, UNKNOWN_PIPELINE),
-        ),
-        (
-            "StartPipelineExecution, a pipeline nothing created",
-            "POST",
-            format!("/workspaces/{WORKSPACE}/pipelines/{UNKNOWN_PIPELINE}/executions"),
-            Some(json!({})),
-            absent(PIPELINE_KIND, UNKNOWN_PIPELINE),
-        ),
         (
             "DescribePipeline, a pipeline nothing created",
             "GET",
@@ -353,9 +270,9 @@ async fn a_workspace_that_resolves_refuses_the_resource_inside_it_the_path_names
             absent(TASK_KIND, UNKNOWN_TASK),
         ),
         (
-            "DescribeQuery, a query nothing started",
+            "GetQueryResults, a query nothing started",
             "GET",
-            format!("/workspaces/{WORKSPACE}/queries/{UNKNOWN_QUERY}"),
+            format!("/workspaces/{WORKSPACE}/queries/{UNKNOWN_QUERY}/results"),
             None,
             absent(QUERY_KIND, UNKNOWN_QUERY),
         ),
@@ -373,22 +290,14 @@ async fn a_workspace_that_resolves_refuses_the_resource_inside_it_the_path_names
 #[tokio::test]
 async fn resolving_outside_in_still_serves_every_path_the_store_does_hold() {
     let router = router();
-    let execution = fixture(&router).await;
+    fixture(&router).await;
 
     // The added resolution refuses nothing that resolves: each row is the same
     // route as a refusal above, with every resource on it present.
-    let served: [(&str, String); 5] = [
-        (
-            "DescribePipelineExecution",
-            format!("/workspaces/{WORKSPACE}/pipelines/{PIPELINE}/executions/{execution}"),
-        ),
+    let served: [(&str, String); 3] = [
         (
             "DescribePipeline",
             format!("/workspaces/{WORKSPACE}/pipelines/{PIPELINE}"),
-        ),
-        (
-            "ListPipelineExecutions",
-            format!("/workspaces/{WORKSPACE}/pipelines/{PIPELINE}/executions"),
         ),
         (
             "DescribeTask",
@@ -401,24 +310,24 @@ async fn resolving_outside_in_still_serves_every_path_the_store_does_hold() {
         assert_eq!(status, 200, "case {case:?}: got {status} {body}");
     }
 
-    // And the execution the fixture started is still the one its own path reports.
+    // And the pipeline the fixture created is still the one its own path reports.
     let (status, body) = call(
         &router,
         "GET",
-        &format!("/workspaces/{WORKSPACE}/pipelines/{PIPELINE}/executions/{execution}"),
+        &format!("/workspaces/{WORKSPACE}/pipelines/{PIPELINE}"),
         None,
     )
     .await;
-    assert_eq!(status, 200, "the execution's own path: got {status} {body}");
+    assert_eq!(status, 200, "the pipeline's own path: got {status} {body}");
     assert_eq!(
-        body["pipelineExecutionId"].as_str(),
-        Some(execution.as_str()),
-        "the execution's own path reports it, expected {execution}, got {body}"
+        body["pipelineName"].as_str(),
+        Some(PIPELINE),
+        "the pipeline's own path reports it, expected {PIPELINE}, got {body}"
     );
     assert_eq!(
         body["workspaceName"].as_str(),
         Some(WORKSPACE),
-        "the execution's own path reports its workspace, expected {WORKSPACE}, got {body}"
+        "the pipeline's own path reports its workspace, expected {WORKSPACE}, got {body}"
     );
 }
 
@@ -455,11 +364,14 @@ struct Route {
     served: &'static [u16],
 }
 
-/// Every operation of a workspace's asynchronous query and search slice, as
-/// `OPERATIONS.md` reports its route: the read, the results read, the cancel, the
-/// listing and the start of a query, and the read, the results read, the listing
-/// and the start of a search. `query` and `search` are the identifiers each row
-/// addresses inside `workspace`.
+/// Every operation of a workspace's asynchronous query and search slice that this
+/// service's data endpoint PUBLISHES, as `OPERATIONS.md` reports its route: the
+/// results read, the listing and the start of a query, and the read, the results
+/// read, the listing and the start of a search. `query` and `search` are the
+/// identifiers each row addresses inside `workspace`.
+///
+/// The query's own read and its cancel are not here: they are two of the routes this
+/// endpoint publishes nothing for (`unpublished_data_operations`).
 ///
 /// Several of these rows address the SAME resource, which is the point: a request
 /// is wrong about ONE resource, so every operation that takes it must say the same
@@ -467,28 +379,12 @@ struct Route {
 fn query_and_search_family(workspace: &str, query: &str, search: &str) -> Vec<Route> {
     vec![
         Route {
-            label: "DescribeQuery",
-            method: "GET",
-            uri: format!("/workspaces/{workspace}/queries/{query}"),
-            body: None,
-            inner: Some((QUERY_KIND, query.to_string())),
-            served: &[200],
-        },
-        Route {
             label: "GetQueryResults",
             method: "GET",
             uri: format!("/workspaces/{workspace}/queries/{query}/results"),
             body: None,
             inner: Some((QUERY_KIND, query.to_string())),
             served: &[200],
-        },
-        Route {
-            label: "CancelQuery",
-            method: "POST",
-            uri: format!("/workspaces/{workspace}/queries/{query}/cancel"),
-            body: Some(json!({})),
-            inner: Some((QUERY_KIND, query.to_string())),
-            served: &[202, 409],
         },
         Route {
             label: "ListQueries",
@@ -545,8 +441,8 @@ fn query_and_search_family(workspace: &str, query: &str, search: &str) -> Vec<Ro
 /// started search, and the identifiers they were minted under — so every row
 /// below is wrong in exactly the place it says.
 async fn async_resource_fixture(router: &MultiServiceRouter) -> (String, String) {
-    create_workspace(router, WORKSPACE).await;
-    create_workspace(router, OTHER_WORKSPACE).await;
+    ensure_workspace(router, WORKSPACE).await;
+    ensure_workspace(router, OTHER_WORKSPACE).await;
 
     let (status, started) = call(
         router,
@@ -605,29 +501,20 @@ async fn every_reader_of_one_query_or_search_names_the_unheld_workspace_it_was_a
         assert_rows(&router, rows).await;
     }
 
-    // A refused request changed nothing it named: the query was not cancelled, and
-    // the two starts among the rows above started nothing — the workspace that
-    // holds them still holds exactly the one query and the one search the fixture
-    // started.
-    let (status, described) = call(
+    // A refused request changed nothing it named: the two starts among the rows
+    // above started nothing — the workspace that holds them still holds exactly the
+    // one query and the one search the fixture started, and the query is still
+    // readable through the published read of its results.
+    let (status, read) = call(
         &router,
         "GET",
-        &format!("/workspaces/{WORKSPACE}/queries/{query}"),
+        &format!("/workspaces/{WORKSPACE}/queries/{query}/results"),
         None,
     )
     .await;
     assert_eq!(
         status, 200,
-        "DescribeQuery after the refusals: got {status} {described}"
-    );
-    // `status` is a REQUIRED member of `DescribeQueryOutput`, so a body without it
-    // fails here rather than satisfying the inequality below by default.
-    let reported = described["status"]
-        .as_str()
-        .unwrap_or_else(|| panic!("DescribeQuery: no status in {described}"));
-    assert!(
-        reported != "CANCELED" && reported != "CANCELING",
-        "a refused CancelQuery cancels nothing: the query reports {reported:?} in {described}"
+        "GetQueryResults after the refusals: got {status} {read}"
     );
 
     let (status, listed) = call(
@@ -730,15 +617,18 @@ async fn resolving_outside_in_still_serves_the_query_and_search_the_workspace_ho
     let (status, body) = call(
         &router,
         "GET",
-        &format!("/workspaces/{WORKSPACE}/queries/{query}"),
+        &format!("/workspaces/{WORKSPACE}/queries"),
         None,
     )
     .await;
-    assert_eq!(status, 200, "DescribeQuery: got {status} {body}");
-    assert_eq!(
-        body["queryId"].as_str(),
-        Some(query.as_str()),
-        "DescribeQuery reports the query it was addressed with, expected {query}, got {body}"
+    assert_eq!(status, 200, "ListQueries: got {status} {body}");
+    assert!(
+        body["queries"]
+            .as_array()
+            .is_some_and(|queries| queries
+                .iter()
+                .any(|summary| summary["queryId"].as_str() == Some(query.as_str()))),
+        "the workspace must still list the query it holds, expected {query}, got {body}"
     );
 
     let (status, body) = call(

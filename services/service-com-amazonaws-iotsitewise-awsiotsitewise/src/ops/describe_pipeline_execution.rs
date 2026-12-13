@@ -2,6 +2,13 @@
 
 //! @op DescribePipelineExecution
 //!
+//! NOT PUBLISHED BY THIS ENDPOINT: the data endpoint hosting this operation binds
+//! no route for it, so no request reaches this handler — every one is answered the
+//! endpoint's unknown-operation answer at the routing seam
+//! ([`crate::service::unserved_operations`], which holds the rule and the census).
+//! What is below is this operation's modelled behaviour, kept whole for the day
+//! that endpoint publishes it.
+//!
 //! Implemented: the handler below reports the stored pipeline execution the
 //! request's `workspaceName`, `pipelineName` and `pipelineExecutionId` together
 //! name — its status, the pipeline version it ran against, the priority and the

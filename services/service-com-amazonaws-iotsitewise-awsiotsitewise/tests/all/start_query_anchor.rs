@@ -29,7 +29,7 @@
 //!    Every racer still reports the one query, at the status due at its own anchor.
 //!
 //! The HTTP harness (`call`, `router_with_engine`), the query helpers (`start_in`,
-//! `create_workspace`, `queries_held`, `query_uri`) and the `race` helper are the
+//! `create_workspace`, `queries_held`, `summary_in`) and the `race` helper are the
 //! ones the sibling suites already define; this suite reuses them rather than
 //! growing a second copy.
 
@@ -40,9 +40,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::QUERY_STEP;
 
-use crate::asset_lifecycle::{call, error_code, router_with_engine};
+use crate::asset_lifecycle::{error_code, router_with_engine};
 use crate::simultaneous_writes::race;
-use crate::workspace_queries::{create_workspace, queries_held, query_uri, start_in};
+use crate::workspace_queries::{create_workspace, queries_held, start_in, summary_in};
 
 /// The workspace every query below is started in.
 const WORKSPACE: &str = "AnchorPlant";
@@ -208,14 +208,14 @@ async fn a_retry_reports_the_status_due_at_the_instant_its_request_was_anchored(
         );
         // And the reader of that query agrees with the retry: both derive the one
         // status the clock has made due, so a read taken after the retry reports the
-        // same status or a later one in the lifecycle, never an earlier one.
-        let (read, described) = call(&router, "GET", &query_uri(WORKSPACE, &query_id), None).await;
+        // same status or a later one in the lifecycle, never an earlier one. The
+        // read is the workspace's published enumeration, `ListQueries`: the
+        // per-query read is one of the routes this service's data endpoint does not
+        // publish (`unpublished_data_operations`).
+        let described = summary_in(&router, WORKSPACE, &query_id)
+            .await
+            .unwrap_or_else(|| panic!("case {:?}: ListQueries must report the query", case.label));
         let read_answered = Instant::now();
-        assert_eq!(
-            read, 200,
-            "case {:?}: DescribeQuery got {read} {described}",
-            case.label
-        );
         let reported = described["status"].as_str().unwrap_or_default();
         let due_to_reader = statuses_due_between(
             retry_sent.saturating_duration_since(answered),

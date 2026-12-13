@@ -2,11 +2,11 @@
 
 //! @op ListWorkspaces
 //!
-//! Implemented: the handler below enumerates the workspaces `CreateWorkspace`
-//! persisted, in a stable total order, and answers the page the request's
-//! `maxResults` and `nextToken` select — a pure read, with every reported member
-//! taken off the stored record and the status DERIVED from the instant the
-//! workspace's owed transition falls due.
+//! Implemented: this service does not serve the account-and-region-wide workspace
+//! enumeration. Its wire refuses the call with the modelled client-input error and
+//! the one sentence [`FEATURE_NOT_SUPPORTED`], so nothing of the workspace registry
+//! is read and nothing is projected into a page — see the note on the handler for
+//! why an enumeration answered as success is the worse answer.
 //!
 //! ## Shape of an operation
 //!
@@ -121,6 +121,11 @@ impl From<ListWorkspacesErrorModeled> for ListWorkspacesError {
 /// crate names no concrete engine type: a migrated service that needs state picks a
 /// concrete engine where it mounts the service, not here.
 pub struct ListWorkspaces<Eng> {
+    /// The shared engine every operation of this service is constructed from. This
+    /// operation answers a refusal that reads no state, so nothing stored reaches
+    /// it; the field stays because the generated constructor hands every operation
+    /// the engine.
+    #[allow(dead_code)]
     engine: ::std::sync::Arc<Eng>,
 }
 
@@ -147,90 +152,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        _input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let state = crate::state::service_state(&*self.engine)
-            .ok_or_else(|| internal_failure("the IoT SiteWise store is unavailable".to_string()))?;
-        let now = ::std::time::SystemTime::now();
-
-        // A read: every member reported below is read off the stored record, and the
-        // status is DERIVED from the instant the transition the workspace owes falls
-        // due, so this listing moves no workspace on and a listed workspace and a
-        // described one cannot disagree.
-        let store = state.lock();
-
-        // Every workspace the store holds: this operation is account-and-region wide
-        // and models no filter, so nothing is excluded.
-        let mut workspaces: Vec<&crate::state::WorkspaceRecord> =
-            store.workspaces.values().collect();
-        // A stable total order is what makes `nextToken` resumable: oldest first, ties
-        // broken by name so two workspaces created in the same instant still order
-        // deterministically.
-        workspaces.sort_by(|left, right| {
-            left.creation_date
-                .cmp(&right.creation_date)
-                .then_with(|| left.name.cmp(&right.name))
-        });
-
-        // This enumeration's resume point is a workspace's name — what identifies one
-        // in this account and region — and the page walk every paginated listing of
-        // this service shares takes it from there: it resumes at the token's
-        // workspace, refusing a token whose resume point is not in this enumeration
-        // rather than answering an empty page, which would report absence as success;
-        // it cuts the page at `maxResults`, defaulting to the size this operation's
-        // `maxResults` documents; and it mints "the token for the next set of results,
-        // or null if there are no additional results" off the workspace that follows
-        // the page.
-        let page = crate::state::page_of(
-            &workspaces,
-            input.next_token.as_deref(),
-            input.max_results,
-            DEFAULT_MAX_RESULTS,
-            |record| record.name.as_str(),
-        )
-        .ok_or_else(invalid_token)?;
-
-        Ok(ListWorkspacesOutput {
-            workspace_summaries: workspaces[page.start..page.end]
-                .iter()
-                .map(|record| summary(record, now))
-                .collect(),
-            next_token: page.next_token,
-        })
+        // The enumeration is not served. Its output member `workspaceSummaries` is
+        // `@required`, so the only success this operation has is a LIST — and a list
+        // this service answered without serving the enumeration says "this account
+        // holds no workspaces", which is a different fact from "the enumeration is not
+        // available here" and the one a caller would act on. So the call is refused
+        // with the client-input error this operation models, carrying the sentence this
+        // service states for a feature it does not serve yet, and the workspace
+        // registry is not read at all: no page, no token and no state behind them.
+        Err(not_supported())
     }
 }
 
-/// The page size this operation's `maxResults` documents when the caller sends none.
-const DEFAULT_MAX_RESULTS: i32 = 50;
+/// The sentence this service refuses a call on a feature it does not serve yet with:
+/// fixed text in full, with no variable part — nothing of the request, and no
+/// resource, reaches it.
+pub const FEATURE_NOT_SUPPORTED: &str = "This feature is not supported yet";
 
-/// One stored workspace as the summary this operation reports, read straight off the
-/// record `CreateWorkspace` persisted and `UpdateWorkspace` writes to, so a listed
-/// workspace and a described one never disagree.
-fn summary(
-    record: &crate::state::WorkspaceRecord,
-    now: ::std::time::SystemTime,
-) -> WorkspaceSummary {
-    WorkspaceSummary {
-        name: record.name.clone(),
-        arn: record.arn.clone(),
-        // Derived from the stored due instant, so this read reports the state the
-        // clock owes the workspace without writing anything.
-        status: record.status(now),
-        created_at: crate::state::to_resource_date(record.creation_date),
-        updated_at: crate::state::to_resource_date(record.last_update_date),
-    }
-}
-
-/// HTTP 400 `InvalidRequestException` for a `nextToken` this operation never issued.
-fn invalid_token() -> ListWorkspacesError {
+/// HTTP 400 `InvalidRequestException` stating that this service does not serve the
+/// call yet. `InvalidRequestException` is the client-input error this operation
+/// models and the one this service answers every refusal of a request it will not act
+/// on with ([`crate::service::validation`]).
+fn not_supported() -> ListWorkspacesError {
     ListWorkspacesErrorModeled::InvalidRequestException(InvalidRequestException {
-        message: "The nextToken is not a token this operation issued.".to_string(),
+        message: FEATURE_NOT_SUPPORTED.to_string(),
     })
     .into()
-}
-
-/// HTTP 500 `InternalFailureException` carrying `message`.
-fn internal_failure(message: String) -> ListWorkspacesError {
-    ListWorkspacesErrorModeled::InternalFailureException(InternalFailureException { message }).into()
 }

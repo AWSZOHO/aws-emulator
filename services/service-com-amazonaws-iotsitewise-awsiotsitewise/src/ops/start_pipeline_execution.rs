@@ -2,6 +2,15 @@
 
 //! @op StartPipelineExecution
 //!
+//! NOT PUBLISHED BY THIS ENDPOINT: the data endpoint hosting this operation binds
+//! no route for it, so no request reaches this handler — every one is answered the
+//! endpoint's unknown-operation answer at the routing seam
+//! ([`crate::service::unserved_operations`], which holds the rule and the census).
+//! Nothing can therefore bring a pipeline execution into existence, which is why
+//! every other operation addressing one is in that census too. What is below is
+//! this operation's modelled behaviour, kept whole for the day that endpoint
+//! publishes it.
+//!
 //! Implemented: the handler below records a pipeline execution against the stored
 //! pipeline's current version. It resolves, per compute node and ONCE here, the
 //! DAG order the pipeline's `dependsOn` edges define, the task each node runs,

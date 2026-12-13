@@ -2,6 +2,13 @@
 
 //! @op ListPipelineExecutions
 //!
+//! NOT PUBLISHED BY THIS ENDPOINT: the data endpoint hosting this operation binds
+//! no route for it, so no request reaches this handler — every one is answered the
+//! endpoint's unknown-operation answer at the routing seam
+//! ([`crate::service::unserved_operations`], which holds the rule and the census).
+//! What is below is this operation's modelled behaviour, kept whole for the day
+//! that endpoint publishes it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

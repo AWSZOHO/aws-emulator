@@ -65,6 +65,23 @@ pub(crate) fn kms_arn(resource: &str) -> String {
     )
 }
 
+/// The workspace names the registry holds, sorted.
+///
+/// This service does not serve the account-and-region-wide workspace enumeration —
+/// `ListWorkspaces` is refused, which the `list_workspaces` suite pins — so a suite
+/// that has to observe the registry as a WHOLE (that a refused create minted
+/// nothing, say) reads it off the shared store the handlers write, beside the
+/// `DescribeWorkspace` reads it takes over the wire. One definition of that step, so
+/// the suites that need it cannot drift.
+pub(crate) fn registry_names(engine: &engine::InMemoryEngine) -> Vec<String> {
+    let state = service_com_amazonaws_iotsitewise_awsiotsitewise::state::service_state(engine)
+        .expect("the iotsitewise store");
+    let store = state.lock();
+    let mut names: Vec<String> = store.workspaces.keys().cloned().collect();
+    names.sort();
+    names
+}
+
 /// The `state` of the `workspaceStatus` in a response body — the member every
 /// workspace operation reports its status under.
 pub(crate) fn state(body: &Value) -> &str {
@@ -91,6 +108,39 @@ async fn update(router: &MultiServiceRouter, name: &str, body: Value) -> (u16, V
 /// `DescribeWorkspace` on `name`.
 pub(crate) async fn describe(router: &MultiServiceRouter, name: &str) -> (u16, Value) {
     call(router, "GET", &workspace_uri(name), None).await
+}
+
+/// How long [`settled_workspace`] keeps looking before it gives up: generous,
+/// because it bounds a transition that is already due on the clock. Nothing asserts
+/// on how much of it was used.
+const WORKSPACE_SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long that poll waits between two looks.
+const WORKSPACE_SETTLE_POLL: Duration = Duration::from_millis(10);
+
+/// Wait until the workspace `name` reports the `ACTIVE` its last write settles into.
+///
+/// A create and an update both owe a transition the CLOCK makes due, so a suite that
+/// needs a settled workspace waits for the CONDITION rather than for a span: this
+/// looks again until the workspace is no longer settling, or a generous deadline
+/// passes, so it holds on a host of any speed.
+pub(crate) async fn settled_workspace(router: &MultiServiceRouter, name: &str) {
+    let deadline = std::time::Instant::now() + WORKSPACE_SETTLE_DEADLINE;
+    loop {
+        let (status, described) = describe(router, name).await;
+        assert_eq!(
+            status, 200,
+            "describe {name} while waiting for it to settle: got {status} {described}"
+        );
+        if state(&described) == "ACTIVE" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the workspace {name} never settled: it reports {described}"
+        );
+        tokio::time::sleep(WORKSPACE_SETTLE_POLL).await;
+    }
 }
 
 /// The service's default encryption configuration: no key of the caller's own.

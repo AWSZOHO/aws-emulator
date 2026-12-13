@@ -36,6 +36,7 @@ use crate::asset_lifecycle::{call, error_code, router, router_with_engine};
 use crate::hierarchies_etags_and_refusals::error_message;
 use crate::logging_options::{describe, put_level, reported_level};
 use crate::support::ensure_workspace;
+use crate::workspace_lifecycle::registry_names;
 
 /// The resource KIND this service words a workspace absence with, as the wire
 /// reports it.
@@ -54,18 +55,6 @@ async fn describe_workspace(router: &MultiServiceRouter, name: &str) -> (u16, Va
 /// `DELETE /workspaces/{name}`.
 async fn delete_workspace(router: &MultiServiceRouter, name: &str) -> (u16, Value) {
     call(router, "DELETE", &format!("/workspaces/{name}"), None).await
-}
-
-/// The names `GET /workspaces` lists.
-async fn listed_workspaces(router: &MultiServiceRouter) -> Vec<String> {
-    let (status, body) = call(router, "GET", "/workspaces", None).await;
-    assert_eq!(status, 200, "ListWorkspaces: got {status} {body}");
-    body["workspaceSummaries"]
-        .as_array()
-        .unwrap_or_else(|| panic!("workspaceSummaries must be a list, got {body}"))
-        .iter()
-        .map(|summary| summary["name"].as_str().unwrap_or("").to_string())
-        .collect()
 }
 
 /// Assert `answer` is the modelled refusal for the absent workspace `workspace`.
@@ -88,7 +77,7 @@ fn assert_workspace_absent(label: &str, workspace: &str, status: u16, answer: &V
 }
 
 /// A put the registry refuses writes NOTHING: the workspace it named is still
-/// absent from `DescribeWorkspace` and from `ListWorkspaces`, and the scope it
+/// absent from `DescribeWorkspace` and from the registry itself, and the scope it
 /// would have configured is not in the store.
 ///
 /// The rows span the levels the model carries and the `WorkspaceName` forms the
@@ -104,7 +93,7 @@ async fn a_refused_put_opens_no_workspace_and_stores_no_scope() {
     // One workspace that IS held, so the registry below is not simply empty.
     let held = "Registry_1-west";
     ensure_workspace(&router, held).await;
-    let listed_before = listed_workspaces(&router).await;
+    let listed_before = registry_names(&engine);
     let scopes_before = state.lock().logging_options.len();
 
     let longest = "n".repeat(64);
@@ -137,7 +126,7 @@ async fn a_refused_put_opens_no_workspace_and_stores_no_scope() {
         );
     }
 
-    let listed_after = listed_workspaces(&router).await;
+    let listed_after = registry_names(&engine);
     assert_eq!(
         listed_after, listed_before,
         "the refused puts changed the workspace registry: expected {listed_before:?}, got \

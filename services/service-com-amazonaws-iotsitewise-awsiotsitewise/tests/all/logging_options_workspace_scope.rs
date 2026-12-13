@@ -4,23 +4,30 @@
 //! one: `DescribeLoggingOptions` (`GET /logging?workspaceName=…`) and
 //! `PutLoggingOptions` (`PUT /logging`).
 //!
-//! The rule: an operation whose request names a `workspaceName` resolves that
-//! workspace through the workspace registry BEFORE the setting scoped to it, so a
-//! request naming a workspace this service does not hold is refused with the
-//! modelled `ResourceNotFoundException` (HTTP 404) stating the resource KIND and
-//! the identifier the request supplied, and neither reports nor stores a setting
-//! for it. A request naming NO workspace addresses the account-and-region-wide
-//! scope, which belongs to no workspace and is always served.
+//! The rule: the two operations treat the `workspaceName` they carry differently,
+//! because the model binds it differently.
 //!
-//! The rows span the whole class rather than the one request an issue recorded:
-//! both operations, workspace names spanning the modelled `WorkspaceName` form,
-//! a workspace that is held, one that was never opened, and one deleted since —
-//! and, for the read, a name whose scope the store was seeded with directly, so
-//! the refusal cannot be passing for "nothing configured".
+//! * On the READ it is an OPTIONAL `@httpQuery` parameter of a route that addresses
+//!   no resource (`GET /logging`, the account's own configuration), so it NARROWS
+//!   the read rather than identifying a resource: the read is never refused for the
+//!   value it carries, and a scope this service holds no options for — one no put
+//!   has named, including a name no workspace of this account answers to — reports
+//!   the level an unconfigured scope reports.
+//! * On the WRITE it names the scope the setting is STORED under, so the write
+//!   resolves it through the workspace registry and a request naming a workspace
+//!   this service does not hold is refused with the modelled
+//!   `ResourceNotFoundException` (HTTP 404) stating the resource KIND and the
+//!   identifier the request supplied, storing nothing for it.
 //!
-//! The expected message is written out BY HAND as an independent oracle: this
-//! suite never calls the crate's message helpers, so a handler that drifts to a
-//! template of its own cannot agree with itself.
+//! The rows span the whole class rather than one request: both operations,
+//! workspace names spanning the modelled `WorkspaceName` form, a workspace that is
+//! held, one that was never opened, and one deleted since — and, for the read, a
+//! name whose scope the store was seeded with directly, so what it reports cannot be
+//! passing for "nothing configured".
+//!
+//! The expected message is written out BY HAND as an independent oracle: this suite
+//! never calls the crate's message helpers, so a handler that drifts to a template
+//! of its own cannot agree with itself.
 //!
 //! Everything is driven over HTTP through the same `MultiServiceRouter` the
 //! emulator boots with, so every assertion is about the wire behaviour a client
@@ -90,15 +97,30 @@ fn assert_workspace_absent(label: &str, workspace: &str, status: u16, answer: &V
     );
 }
 
-/// Both operations refuse a `workspaceName` no workspace holds, over every name
-/// form the model admits, while the account-wide scope and a workspace that IS
-/// held keep answering.
+/// Assert the read answered `workspace` with `level` rather than refusing it.
+fn assert_reads_level(label: &str, workspace: &str, status: u16, answer: &Value, level: &str) {
+    assert_eq!(
+        status, 200,
+        "{label} on the workspace {workspace:?}: the read is never refused for the \
+         workspaceName it carries, got {status} {answer}"
+    );
+    assert_eq!(
+        reported_level(answer),
+        level,
+        "{label} on the workspace {workspace:?}: expected {level}, got {answer}"
+    );
+}
+
+/// A `workspaceName` no workspace holds is SERVED by the read — at the level an
+/// unconfigured scope reports — and REFUSED by the write, over every name form the
+/// model admits, while the account-wide scope and a workspace that IS held keep
+/// answering what their puts stored.
 #[tokio::test]
-async fn an_unheld_workspace_is_refused_on_both_operations() {
+async fn an_unheld_workspace_is_served_by_the_read_and_refused_by_the_write() {
     let (router, engine) = router_with_engine();
     let state = service_state(&*engine).expect("the iotsitewise store");
 
-    // One workspace that IS held, so a refusal below can be wrong only about the
+    // One workspace that IS held, so an answer below can be wrong only about the
     // workspace it names and not about the route or the setting.
     let held = "Plant_1-east";
     ensure_workspace(&router, held).await;
@@ -110,12 +132,19 @@ async fn an_unheld_workspace_is_refused_on_both_operations() {
     let configured_before = state.lock().logging_options.len();
 
     for workspace in UNHELD_WORKSPACES {
-        // The read is refused for the workspace, not answered with a level.
+        // The read answers the scope's level — nothing has configured it, so the
+        // unconfigured default — rather than refusing the name.
         let (status, answer) = describe(&router, Some(workspace)).await;
-        assert_workspace_absent("DescribeLoggingOptions", workspace, status, &answer);
+        assert_reads_level(
+            "DescribeLoggingOptions",
+            workspace,
+            status,
+            &answer,
+            DEFAULT_LOGGING_LEVEL,
+        );
 
-        // So is the write, for every level the model carries — and it stores
-        // nothing, so no scope is left behind for a workspace nothing holds.
+        // The write IS refused, for every level the model carries, and it stores
+        // nothing — so no scope is left behind for a workspace nothing holds.
         for level in LOGGING_LEVEL_VALUES {
             let (status, answer) = put_level(&router, Some(workspace), level).await;
             assert_workspace_absent(
@@ -127,16 +156,16 @@ async fn an_unheld_workspace_is_refused_on_both_operations() {
         }
         assert!(
             !state.lock().logging_options.contains_key(workspace),
-            "the refused calls left a logging scope stored for the unheld workspace \
-             {workspace:?}"
+            "the refused put and the served read left a logging scope stored for the unheld \
+             workspace {workspace:?}"
         );
     }
 
     let configured_after = state.lock().logging_options.len();
     assert_eq!(
         configured_after, configured_before,
-        "the refused calls changed the number of stored logging scopes from \
-         {configured_before} to {configured_after}"
+        "the calls changed the number of stored logging scopes from {configured_before} to \
+         {configured_after}"
     );
 
     // The scopes that DO exist still answer with what the puts stored.
@@ -145,29 +174,30 @@ async fn an_unheld_workspace_is_refused_on_both_operations() {
         assert_eq!(
             status,
             200,
-            "describe {} after the refusals: got {status} {body}",
+            "describe {} after the calls: got {status} {body}",
             scope_label(scope)
         );
         assert_eq!(
             reported_level(&body),
             level,
-            "describe {} after the refusals: expected {level}, got {body}",
+            "describe {} after the calls: expected {level}, got {body}",
             scope_label(scope)
         );
     }
 }
 
-/// A scope the STORE carries for a workspace the registry does not hold is still
-/// refused: the read resolves the workspace, so it cannot be passing for "nothing
-/// configured".
+/// A scope the STORE carries for a workspace the registry does not hold is
+/// REPORTED by the read and refused by the write: the read follows the setting it
+/// addresses, so what it answers cannot be passing for "nothing configured", while
+/// the write still resolves the workspace it would store under.
 #[tokio::test]
-async fn a_stored_scope_without_its_workspace_is_still_refused() {
+async fn a_stored_scope_without_its_workspace_is_read_but_not_written() {
     let (router, engine) = router_with_engine();
     let state = service_state(&*engine).expect("the iotsitewise store");
 
     // Seeded straight into the store — the state a workspace-less scope would be,
-    // at a level no unconfigured scope reports, so an answer of any kind would be
-    // visibly the stored one.
+    // at a level no unconfigured scope reports, so the answer is visibly the stored
+    // one.
     let orphan = "orphaned-scope";
     let level = LOGGING_LEVEL_VALUES
         .iter()
@@ -182,15 +212,16 @@ async fn a_stored_scope_without_its_workspace_is_still_refused() {
     );
 
     let (status, answer) = describe(&router, Some(orphan)).await;
-    assert_workspace_absent("DescribeLoggingOptions", orphan, status, &answer);
+    assert_reads_level("DescribeLoggingOptions", orphan, status, &answer, level);
 
     let (status, answer) = put_level(&router, Some(orphan), level).await;
     assert_workspace_absent("PutLoggingOptions", orphan, status, &answer);
 }
 
 /// A workspace deleted since loses its scope with it: what the put configured
-/// while the workspace was held is refused once it is gone, and the account-wide
-/// scope — which belongs to no workspace — is untouched by the delete.
+/// while the workspace was held is gone once it is, so the read reports the
+/// unconfigured default again and the write is refused — and the account-wide
+/// scope, which belongs to no workspace, is untouched by the delete.
 #[tokio::test]
 async fn a_deleted_workspace_takes_its_scope_with_it() {
     let router = router();
@@ -228,8 +259,16 @@ async fn a_deleted_workspace_takes_its_scope_with_it() {
             "delete the workspace {workspace}: got {status} {body}"
         );
 
+        // The scope went with the workspace, so the read reports the unconfigured
+        // default: the setting is gone, and the read still answers.
         let (status, answer) = describe(&router, Some(workspace)).await;
-        assert_workspace_absent("DescribeLoggingOptions", workspace, status, &answer);
+        assert_reads_level(
+            "DescribeLoggingOptions",
+            workspace,
+            status,
+            &answer,
+            DEFAULT_LOGGING_LEVEL,
+        );
         let (status, answer) = put_level(&router, Some(workspace), level).await;
         assert_workspace_absent("PutLoggingOptions", workspace, status, &answer);
     }
@@ -244,8 +283,8 @@ async fn a_deleted_workspace_takes_its_scope_with_it() {
 }
 
 /// A workspace that is held reports and takes its own setting, and a newly opened
-/// one starts at the unconfigured default: resolving the workspace does not stand
-/// in the way of the scopes that exist.
+/// one starts at the unconfigured default: the scope a read addresses is the one it
+/// reports.
 #[tokio::test]
 async fn a_held_workspace_reports_and_takes_its_own_setting() {
     let router = router();

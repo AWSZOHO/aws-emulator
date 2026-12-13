@@ -86,8 +86,11 @@ async fn start_query(router: &MultiServiceRouter, workspace: &str, statement: &s
         .to_string()
 }
 
-/// `DescribeQuery` on a query of `workspace`.
-async fn describe_query(
+/// `GetQueryResults` on a query of `workspace` — the published read that ADDRESSES
+/// one query, so a 404 from it is how a suite observes that the query is gone. (The
+/// per-query read, `DescribeQuery`, is one of the routes this service's data
+/// endpoint does not publish — `unpublished_data_operations`.)
+async fn read_query(
     router: &MultiServiceRouter,
     workspace: &str,
     query_id: &str,
@@ -95,7 +98,7 @@ async fn describe_query(
     call(
         router,
         "GET",
-        &format!("/workspaces/{workspace}/queries/{query_id}"),
+        &format!("/workspaces/{workspace}/queries/{query_id}/results"),
         None,
     )
     .await
@@ -518,7 +521,7 @@ async fn a_delete_removes_the_named_workspace_with_what_ran_in_it_and_nothing_el
             case.label
         );
         for query in &doomed_queries {
-            let (status, body) = describe_query(&router, &case.name, query).await;
+            let (status, body) = read_query(&router, &case.name, query).await;
             assert_eq!(
                 (status, error_code(&body)),
                 (404, "ResourceNotFoundException"),
@@ -537,7 +540,7 @@ async fn a_delete_removes_the_named_workspace_with_what_ran_in_it_and_nothing_el
                 case.label
             );
         }
-        let (status, body) = describe_query(&router, NEIGHBOUR, &neighbour_query).await;
+        let (status, body) = read_query(&router, NEIGHBOUR, &neighbour_query).await;
         assert_eq!(
             status, 200,
             "case {:?}: the neighbour's query must still read back, got {status} {body}",
@@ -888,7 +891,7 @@ async fn a_delete_of_a_workspace_this_service_does_not_hold_is_a_modelled_not_fo
         vec![HELD.to_string()],
         "the store must hold exactly the one workspace that was never deleted"
     );
-    let (status, body) = describe_query(&router, HELD, &query).await;
+    let (status, body) = read_query(&router, HELD, &query).await;
     assert_eq!(
         status, 200,
         "a refused delete must leave the held workspace's query readable, got {status} {body}"

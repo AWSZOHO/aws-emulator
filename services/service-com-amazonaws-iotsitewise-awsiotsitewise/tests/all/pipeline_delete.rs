@@ -18,16 +18,28 @@
 //! * a delete is addressed by `(workspaceName, pipelineName)`, so it removes
 //!   only the pipeline that pair names: the same name in another workspace
 //!   survives, a name no pipeline holds is the modelled 404, and another
-//!   pipeline's executions stay readable.
+//!   pipeline's executions stay stored.
+//!
+//! The executions those two rules need are RECORDED STRAIGHT IN THE STORE, at the
+//! state a start would have recorded them in: every route that reaches a pipeline
+//! execution is one this service's data endpoint publishes no route for (see the
+//! `unpublished_data_operations` suite), so no call can produce one, while the
+//! record itself is what this delete reads.
 //!
 //! The HTTP harness (`call`, `router`, `error_code`, `is_modelled_id`) is the one
 //! the asset suite already has; this suite reuses it rather than growing a
 //! second.
 
+use std::time::SystemTime;
+
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::asset_lifecycle::{call, error_code, is_modelled_id, router, REGION};
+use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
+    service_state, PipelineExecutionRecord, EXECUTION_STATE_NOT_STARTED, FIRST_PIPELINE_VERSION,
+};
+
+use crate::asset_lifecycle::{call, error_code, is_modelled_id, router, router_with_engine, REGION};
 
 /// The workspace every suite below works in unless it is about workspace
 /// scoping.
@@ -145,56 +157,52 @@ async fn delete(router: &MultiServiceRouter, workspace: &str, name: &str) -> (u1
     call(router, "DELETE", &pipeline_uri(workspace, name), None).await
 }
 
-/// `StartPipelineExecution` with `body`, returning the raw `(status, body)`.
-async fn start_execution(
-    router: &MultiServiceRouter,
+/// Record one pipeline execution of `(workspace, pipeline)` in the store, in the
+/// state a start would have recorded it in, and return its id.
+///
+/// The id is built here in the `ID` form the model declares (36 characters, the
+/// UUID form, never the nil UUID), so the record is addressable exactly as a
+/// started one would be.
+fn seed_execution(
+    engine: &engine::InMemoryEngine,
     workspace: &str,
     pipeline: &str,
-    body: Value,
-) -> (u16, Value) {
-    call(
-        router,
-        "POST",
-        &format!("/workspaces/{workspace}/pipelines/{pipeline}/executions"),
-        Some(body),
-    )
-    .await
-}
-
-/// Start an execution and return its id.
-async fn start(
-    router: &MultiServiceRouter,
-    workspace: &str,
-    pipeline: &str,
-    body: Value,
+    at: usize,
 ) -> String {
-    let (status, answer) = start_execution(router, workspace, pipeline, body).await;
-    assert_eq!(status, 202, "start execution: got {status} {answer}");
-    let id = answer["pipelineExecutionId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    assert!(
-        is_modelled_id(&id),
-        "start execution: {id:?} is not a modelled ID"
+    let state = service_state(engine).expect("the IoT SiteWise store");
+    let mut store = state.lock();
+    let id = format!("{at:08x}-1111-4111-8111-{at:012x}");
+    assert!(is_modelled_id(&id), "{id:?} is not a modelled ID");
+    let now = SystemTime::now();
+    store.pipeline_executions.insert(
+        id.clone(),
+        PipelineExecutionRecord {
+            id: id.clone(),
+            workspace_name: workspace.to_string(),
+            pipeline_name: pipeline.to_string(),
+            pipeline_version: FIRST_PIPELINE_VERSION.to_string(),
+            run_state: EXECUTION_STATE_NOT_STARTED.to_string(),
+            execution_priority: 0,
+            request_environment_variables: Default::default(),
+            request_mount_overrides: None,
+            accepted_at: now,
+            start_time: None,
+            end_time: None,
+            cancel_requested_at: None,
+            cancel_reason: None,
+            compute_nodes: Vec::new(),
+            artifacts_persistence_configuration: None,
+            artifacts_deletion_requested_at: None,
+        },
     );
     id
 }
 
-/// `DescribePipelineExecution`.
-async fn describe_execution(
-    router: &MultiServiceRouter,
-    workspace: &str,
-    pipeline: &str,
-    id: &str,
-) -> (u16, Value) {
-    call(
-        router,
-        "GET",
-        &format!("/workspaces/{workspace}/pipelines/{pipeline}/executions/{id}"),
-        None,
-    )
-    .await
+/// Whether the store still holds the execution `id`.
+fn execution_held(engine: &engine::InMemoryEngine, id: &str) -> bool {
+    let state = service_state(engine).expect("the IoT SiteWise store");
+    let store = state.lock();
+    store.pipeline_executions.contains_key(id)
 }
 
 /// The `state` of a `ResourceStatus` in a response body.
@@ -446,36 +454,20 @@ async fn a_delete_removes_the_pipeline_it_names() {
 
 #[tokio::test]
 async fn a_pipeline_with_an_unfinished_execution_is_not_deleted() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     create_workspace(&router, WORKSPACE).await;
     create_task(&router, WORKSPACE).await;
 
-    // The rows differ in how many executions the pipeline carries and in what
-    // the starts sent, so the refusal is pinned over a set of inputs rather
-    // than over one.
-    let cases: Vec<(&str, Vec<Value>)> = vec![
-        ("one-plain-execution", vec![json!({})]),
-        (
-            "one-execution-with-a-client-token",
-            vec![json!({ "clientToken": "4ddc4d31-2f9b-4b0b-9a1e-8b8d6c3f0a11" })],
-        ),
-        (
-            "two-executions",
-            vec![json!({}), json!({ "executionPriority": 1 })],
-        ),
-        (
-            "three-executions",
-            vec![
-                json!({}),
-                json!({ "executionPriority": 2 }),
-                json!({
-                    "executionEnvironmentVariableOverrides": { "global": { "STAGE": "test" } }
-                }),
-            ],
-        ),
+    // The rows differ in how many executions the pipeline carries, so the refusal
+    // is pinned over a set of inputs rather than over one.
+    let cases: Vec<(&str, usize)> = vec![
+        ("one-execution", 1),
+        ("two-executions", 2),
+        ("three-executions", 3),
     ];
 
-    for (label, starts) in cases {
+    let mut seeded = 0_usize;
+    for (label, executions) in cases {
         let (status, created) = create(
             &router,
             WORKSPACE,
@@ -492,8 +484,9 @@ async fn a_pipeline_with_an_unfinished_execution_is_not_deleted() {
         );
 
         let mut ids = Vec::new();
-        for body in &starts {
-            ids.push(start(&router, WORKSPACE, label, body.clone()).await);
+        for _ in 0..executions {
+            seeded += 1;
+            ids.push(seed_execution(&engine, WORKSPACE, label, seeded));
         }
 
         let (status, refused) = delete(&router, WORKSPACE, label).await;
@@ -537,13 +530,11 @@ async fn a_pipeline_with_an_unfinished_execution_is_not_deleted() {
             "case {label:?}: the refused delete must not touch the DAG, got {survivor}"
         );
 
-        // And it left every execution readable.
+        // And it left every execution stored.
         for id in &ids {
-            let (status, execution) = describe_execution(&router, WORKSPACE, label, id).await;
-            assert_eq!(
-                status, 200,
-                "case {label:?}: execution {id} must survive the refused delete, \
-                 got {status} {execution}"
+            assert!(
+                execution_held(&engine, id),
+                "case {label:?}: execution {id} must survive the refused delete"
             );
         }
     }
@@ -571,7 +562,7 @@ async fn a_pipeline_with_an_unfinished_execution_is_not_deleted() {
 
 #[tokio::test]
 async fn a_delete_removes_only_the_workspace_and_name_it_addresses() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     // One pipeline name, held in two workspaces: a pipeline name is unique only
     // within its workspace, so the pair is what the delete addresses.
     let name = "shared-name";
@@ -596,7 +587,7 @@ async fn a_delete_removes_only_the_workspace_and_name_it_addresses() {
 
     // `plant-b`'s pipeline carries an execution, so this also pins that
     // deleting one pipeline leaves ANOTHER pipeline's executions alone.
-    let kept = start(&router, "plant-b", name, json!({})).await;
+    let kept = seed_execution(&engine, "plant-b", name, 101);
 
     let (status, deleted) = delete(&router, "plant-a", name).await;
     assert_eq!(
@@ -614,10 +605,9 @@ async fn a_delete_removes_only_the_workspace_and_name_it_addresses() {
         "plant-b",
         "case \"other workspace\": plant-b/{name} must keep its own configuration, got {survivor}"
     );
-    let (status, execution) = describe_execution(&router, "plant-b", name, &kept).await;
-    assert_eq!(
-        status, 200,
-        "case \"other workspace\": plant-b's execution must survive, got {status} {execution}"
+    assert!(
+        execution_held(&engine, &kept),
+        "case \"other workspace\": plant-b's execution must survive"
     );
 
     // A pipeline no create ever made: an unknown name in a workspace that holds
