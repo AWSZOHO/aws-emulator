@@ -3,9 +3,10 @@
 //! End-to-end wire tests for the ML compute instance type a production variant may name.
 //!
 //! The rule under test: an endpoint that SUPPORTS INFERENCE COMPONENTS — one whose variant
-//! carries the members that hosting is configured with, the managed instance scaling the
-//! placement grows the fleet by or the routing that spreads invocations across the copies on
-//! it — cannot be sized from an instance type of the BURSTABLE generation, so
+//! names no model of its own, so what it hosts arrives as inference components, or carries
+//! the members that hosting is configured with, the managed instance scaling the placement
+//! grows the fleet by or the routing that spreads invocations across the copies on it —
+//! cannot be sized from an instance type of the BURSTABLE generation, so
 //! `CreateEndpointConfig` refuses such a variant with HTTP 400 `ValidationException` and
 //! stores the configuration NOWHERE: the name it asked for stays free, and no reader replays
 //! it. A PLAIN model-hosted variant carries no such configuration and is held to no such
@@ -56,14 +57,25 @@ const HOSTED_INSTANCE_TYPES: [&str; 4] = [
 ];
 
 /// The FORMS a variant takes beyond its instance type, and whether each one configures the
-/// variant for INFERENCE COMPONENTS: a plain model-hosted one does not, and the ones
-/// carrying the members an endpoint hosting inference components is configured with do — the
+/// variant for INFERENCE COMPONENTS: a plain model-hosted one does not, and the ones that do
+/// are a variant naming NO model at all — `ProductionVariant$ModelName` is optional, so such
+/// a variant hosts whatever inference components are placed on its fleet — and the ones
+/// carrying the members an endpoint hosting inference components is configured with: the
 /// managed instance scaling the placement grows and shrinks the fleet by, and the routing
 /// that spreads invocations across the copies on it. The rule is a property of the pair, so
 /// each form is one row of it.
 fn variant_forms() -> Vec<(&'static str, Value, bool)> {
     vec![
         ("a plain model-hosted variant", json!({}), false),
+        ("no model named at all", json!({ "ModelName": null }), true),
+        (
+            "no model named beside managed instance scaling",
+            json!({
+                "ModelName": null,
+                "ManagedInstanceScaling": { "Status": "ENABLED", "MaxInstanceCount": 3 },
+            }),
+            true,
+        ),
         (
             "managed instance scaling",
             json!({
@@ -92,7 +104,8 @@ fn variant_forms() -> Vec<(&'static str, Value, bool)> {
 }
 
 /// A one-variant configuration body: the variant names `instance_type` and carries the
-/// members of `form`.
+/// members of `form` — a member of `form` whose value is `null` is REMOVED from the variant,
+/// which is how a row states a variant that names no model.
 fn config_body(name: &str, instance_type: &str, form: &Value) -> Value {
     let mut variant = json!({
         "VariantName": "AllTraffic",
@@ -101,7 +114,14 @@ fn config_body(name: &str, instance_type: &str, form: &Value) -> Value {
         "InstanceType": instance_type,
     });
     for (member, value) in form.as_object().into_iter().flatten() {
-        variant[member] = value.clone();
+        if value.is_null() {
+            variant
+                .as_object_mut()
+                .expect("the variant is an object")
+                .remove(member);
+        } else {
+            variant[member] = value.clone();
+        }
     }
     json!({ "EndpointConfigName": name, "ProductionVariants": [variant] })
 }

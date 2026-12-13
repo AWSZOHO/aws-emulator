@@ -37,18 +37,16 @@ const GET: &str = "network-migration/GetNetworkMigrationDefinition";
 
 /// Every member of the modelled `NetworkMigrationDefinition` output shape that a create
 /// request can set and that the record reports back exactly as the request named it, so a
-/// row asserts the whole echoed surface rather than a few members. `targetDeployment` is
-/// one of them: the service maintains no value of its own for it, so it comes back exactly
-/// as the request named it and stays ABSENT when the request named none. The members the
-/// service does maintain a value for — `vpcProvisioningStrategy`, the target network's
-/// service-provisioned CIDRs and the `tags` container — are asserted beside this list.
+/// row asserts the whole echoed surface rather than a few members. The members the
+/// service maintains a value for — `vpcProvisioningStrategy`, `targetDeployment`, the target
+/// network's service-provisioned CIDRs and the `tags` container — are asserted beside this
+/// list.
 /// Source: `smithy_query(query="shape",shape="NetworkMigrationDefinition")`.
-const CONFIGURED_MEMBERS: [&str; 7] = [
+const CONFIGURED_MEMBERS: [&str; 6] = [
     "name",
     "description",
     "sourceConfigurations",
     "targetS3Configuration",
-    "targetDeployment",
     "cidrMappings",
     "scopeTags",
 ];
@@ -58,7 +56,11 @@ const CONFIGURED_MEMBERS: [&str; 7] = [
 /// pins a value rather than reading the implementation's.
 const MAINTAINED_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
-/// What the record must report for the setting the service maintains and for the tag
+/// The `TargetDeployment` a definition created without one is maintained under, re-stated
+/// here from the SPEC side for the same reason.
+const MAINTAINED_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
+
+/// What the record must report for the settings the service maintains and for the tag
 /// container, given the create `request`: the value the request named, the service's own
 /// value where it named none, and the tag container as the map it is — empty rather than
 /// absent — because the definition is a resource the tag API addresses.
@@ -72,6 +74,7 @@ fn maintained_members(request: &Value) -> Value {
             "vpcProvisioningStrategy",
             MAINTAINED_VPC_PROVISIONING_STRATEGY,
         ),
+        "targetDeployment": value_or("targetDeployment", MAINTAINED_TARGET_DEPLOYMENT),
         "tags": match request["tags"].clone() {
             Value::Null => json!({}),
             named => named,

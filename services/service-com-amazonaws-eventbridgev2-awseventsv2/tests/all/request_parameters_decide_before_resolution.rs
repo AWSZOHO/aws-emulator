@@ -371,10 +371,10 @@ async fn a_bad_parameter_is_refused_whether_or_not_the_bus_it_names_resolves() {
 // ---------------------------------------------------------------------------
 
 /// RULE 2 over every create of this service and over each class of value a request can state
-/// for the token: the member omitted (refused for the member itself), a value of zero length,
+/// for the token: a value of zero length,
 /// a value outside the member's grammar and one past its length maximum (refused in the
 /// constraint envelope), each of them before the bus the request names is resolved, and a
-/// usable value (served).
+/// usable value — or no member at all — (served).
 #[tokio::test]
 async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved() {
     let wire = Wire::new();
@@ -466,14 +466,13 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
             String::new(),
         ),
         (
-            // The member stated NOT AT ALL is refused for the MEMBER: the model leaves it
-            // optional but this service requires the value, and the sentence naming it is
-            // not a constraint clause — the whole rule is
-            // `crate::a_call_states_its_idempotency_token`.
+            // The member stated NOT AT ALL is served: the model leaves it optional and
+            // documents the SDK filling it in, so such a create is idempotent on nothing —
+            // the whole rule is `crate::a_call_states_its_idempotency_token`.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),
-            "ClientToken is required".to_string(),
+            String::new(),
         ),
     ];
 
@@ -501,22 +500,18 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
     // refusals carried are not in the store and the served ones are.
     let case = "what the refused creates left behind";
     let buses = bus_names(&wire, case).await;
-    for refused in [
-        "empty-token-bus",
-        "spaced-token-bus",
-        "long-token-bus",
-        "tokenless-bus",
-    ] {
+    for refused in ["empty-token-bus", "spaced-token-bus", "long-token-bus"] {
         assert!(
             !buses.contains(&refused.to_string()),
             "case {case:?}: the refused create of {refused:?} must mint no bus, got {buses:?}"
         );
     }
-    let served = "usable-token-bus";
-    assert!(
-        buses.contains(&served.to_string()),
-        "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
-    );
+    for served in ["usable-token-bus", "tokenless-bus"] {
+        assert!(
+            buses.contains(&served.to_string()),
+            "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
+        );
+    }
     let sources = source_names(&wire, case, &bus).await;
     assert!(
         sources.is_empty(),

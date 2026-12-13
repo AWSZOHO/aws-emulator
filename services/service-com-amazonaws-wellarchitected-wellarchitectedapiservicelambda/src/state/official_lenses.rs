@@ -133,11 +133,10 @@ macro_rules! authored_question {
     };
 }
 
-/// The segment that names this service's LENS GUIDANCE plane — where the per-question
-/// documents of the lenses whose content this service publishes are addressed — behind the
-/// reserved namespace segment every plane this emulator addresses at its own front door is
-/// addressed under (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`):
-/// `/_aws/wellarchitected-lens-guidance/{release}/TypeII/en/{alias}/{document}`.
+/// The first path segment the guidance documents of the lenses whose content this service
+/// publishes are addressed under — the segment AWS's own published documents carry, so the
+/// address differs from AWS's in its HOST alone:
+/// `/wellarchitected/{release}/TypeII/en/{alias}/{document}`.
 ///
 /// `Answer$HelpfulResourceUrl` and `$ImprovementPlanUrl` are documents of the LENS, served
 /// under the release of the lens content they belong to
@@ -148,12 +147,14 @@ macro_rules! authored_question {
 /// The address is composed under the endpoint the REQUEST reached
 /// ([`super::QuestionDocument::address`]), never under a host of AWS's own: a client that
 /// follows an address this emulator announces has to arrive back at this emulator, and a
-/// documentation host of AWS's is one nothing inside the emulated account resolves. This
+/// documentation host of AWS's is one nothing inside the emulated account resolves. The PATH
+/// is the one AWS publishes, because that path is what IDENTIFIES the document a client was
+/// handed: the release, the lens and the question it belongs to. This
 /// emulator serves no document at that address — a guidance page is a surface no caller can
 /// authenticate, and the lens content behind it is reported through the modelled API
-/// (`Answer$QuestionDescription`, `$Choices`) — so the plane is addressed here and claimed
+/// (`Answer$QuestionDescription`, `$Choices`) — so the path is addressed here and claimed
 /// by nothing.
-pub const LENS_GUIDANCE_PLANE_SEGMENT: &str = "wellarchitected-lens-guidance";
+pub const LENS_GUIDANCE_PATH_SEGMENT: &str = "wellarchitected";
 
 /// The part of a question document's address that is the same for every lens, every
 /// question and every release: the form the lens content is served in, and the language it
@@ -175,7 +176,7 @@ pub const HELPFUL_RESOURCES_DOCUMENT: &str = "helpful-resources";
 pub const IMPROVEMENT_PLAN_DOCUMENT: &str = "improvement-plan";
 
 /// The PATH the `document` `lens` publishes for its question `question_id` is addressed at:
-/// `/_aws/wellarchitected-lens-guidance/<content release>/TypeII/en/<alias>/<alias>.<QuestionId>.<document>.en.html`.
+/// `/wellarchitected/<content release>/TypeII/en/<alias>/<alias>.<QuestionId>.<document>.en.html`.
 ///
 /// A path rather than a whole address, because the HOST a client fetches it at is the
 /// endpoint that client reached this emulator at, which only the request being served knows
@@ -199,9 +200,8 @@ pub fn lens_question_document_path(
         .filter(|question| question.publishes_content())?;
     let alias = lens.alias;
     Some(format!(
-        "/{}/{LENS_GUIDANCE_PLANE_SEGMENT}/{release}/{LENS_DOCUMENT_CONTENT_PATH}/{alias}/\
-         {alias}.{question_id}.{document}.{LENS_DOCUMENT_EXTENSION}",
-        ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
+        "/{LENS_GUIDANCE_PATH_SEGMENT}/{release}/{LENS_DOCUMENT_CONTENT_PATH}/{alias}/\
+         {alias}.{question_id}.{document}.{LENS_DOCUMENT_EXTENSION}"
     ))
 }
 

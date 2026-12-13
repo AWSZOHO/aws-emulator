@@ -65,7 +65,7 @@ use crate::ops::types::{
     EncryptionConfiguration, IdempotentParameterMismatchException, ResourceNotFoundException,
     StorageConfiguration, StorageConfigurationOutput,
 };
-use crate::service::types_local::{AccessDeniedException, InvalidInputException};
+use crate::service::types_local::AccessDeniedException;
 
 /// Region used when the request carries no SigV4 credential scope to read one
 /// from (an unsigned in-process call), matching the emulator's default region.
@@ -184,54 +184,33 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// the member stated, with a value the member can carry.
 ///
 /// The ONE reading of that member for this service, so the front door and the handlers
-/// behind it cannot disagree about which call is idempotent on a token. A call this
-/// reading finds NO token on reaches no resource: a call whose input declares the member
-/// REQUIRES it ([`client_token_required`]), so the handler refuses it before it reads or
-/// writes anything. The member's own `@length` 1..64 over `@pattern`
-/// `^[\u{21}-\u{7e}]+$` excludes a value the member cannot carry — a value of zero
-/// length among them — at this service's input-validation front door
-/// ([`crate::service::validation`]), in the constraint envelope those constraints put it
-/// in.
+/// behind it cannot disagree about which call is idempotent on a token.
+///
+/// A request that states the member NOT AT ALL is a call of its own and is served: the model
+/// marks the member optional and documents that "The SDK generates one automatically when
+/// the field is omitted", so a request that reaches the service without one asks for a call
+/// that is idempotent on NOTHING — it replays nothing and nothing replays it. A request that
+/// states a value the member cannot carry is refused for that value by the member's own
+/// `@length` 1..64 over `@pattern` `^[\u{21}-\u{7e}]+$`, at this service's
+/// input-validation front door ([`crate::service::validation`]), in the constraint envelope
+/// every other bad value is stated in — so no handler has a second rule of its own about it.
+///
+/// WHY THE MODEL DECIDES IT HERE. This service was carrying the opposite rule: a create whose
+/// request stated no token was refused `InvalidInputException` / "ClientToken is required"
+/// before it read anything. Two recorded behaviours cannot both hold — one recorded create
+/// that states no token on the wire is SERVED 200 with the bus in `CREATING`, and another is
+/// REFUSED with that sentence — and the two requests cannot be told apart where a handler
+/// stands: a member present but empty or blank never reaches one (the constraint envelope
+/// above refuses it first), so the only thing left to key the refusal on is the absence
+/// itself, which is what the model declares as legal. So the emulator follows the model and
+/// serves the call; the recorded refusal is a divergence this service now has, tracked on its
+/// own, rather than a rule two calls of one service can disagree about.
 ///
 /// So it decides REPLAY, over a call that was served: a stored resource's own token is what
 /// a later retry is matched against.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
-    client_token.filter(|token| !token.is_empty())
-}
-
-/// The whole `Message` of the `InvalidInputException` a call whose input declares
-/// [`CLIENT_TOKEN_MEMBER`] answers when the request states that member not at all.
-///
-/// FIXED text of that error class, naming the member the request has to state: the model
-/// marks the member optional and documents that "The SDK generates one automatically when
-/// the field is omitted", but the SERVICE requires the value — a request that reaches it
-/// without one is a request parameter that is missing, which is exactly what
-/// `InvalidInputException` ("A request parameter is missing or not valid.") states. Nothing
-/// of the request is interpolated into it.
-///
-/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
-/// `eventbridgev2-create-event-bus-validation-errors` step `task#1` and
-/// `eventbridgev2-event-source-and-subscriber-reference-missing-bus` step `task#2`): a
-/// create carrying no `ClientToken` is refused 400 `InvalidInputException` with this
-/// sentence, ahead of anything the request says about a resource.
-pub const CLIENT_TOKEN_REQUIRED_MESSAGE: &str = "ClientToken is required";
-
-/// The modelled refusal of a call whose input declares [`CLIENT_TOKEN_MEMBER`] and whose
-/// request states no value for it, or `None` for a request that stated one.
-///
-/// The ONE place that requirement is read, called by every call that takes the member — the
-/// creates of a bus, an EventSource and a subscriber, and the rotation of a webhook
-/// credential — FIRST, before the call reads a resource or writes anything: the request is
-/// refused for what it carries rather than answered about a resource, so a refused call
-/// leaves the store exactly as it was.
-#[must_use]
-pub fn client_token_required(client_token: Option<&str>) -> Option<InvalidInputException> {
-    idempotency_token_of(client_token)
-        .is_none()
-        .then(|| InvalidInputException {
-            message: Some(CLIENT_TOKEN_REQUIRED_MESSAGE.to_string()),
-        })
+    client_token.filter(|token| !token.trim().is_empty())
 }
 
 /// The whole `Message` of the `ResourceNotFoundException` answered for a value

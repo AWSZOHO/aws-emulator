@@ -159,9 +159,10 @@ pub(crate) enum Due {
     AtOnce,
     /// Only once [`SHORT_INTERVAL`] has passed.
     AfterItsInterval,
-    /// On the window the service chooses, because the destination states no buffering of its
-    /// own: the case waits that window out too.
-    OnTheChosenWindow,
+    /// On the interval the SERVICE applies, because the destination states no buffering of
+    /// its own: the case drives that window rather than waiting it out
+    /// ([`Emulator::bring_buffer_due`]).
+    OnTheServiceInterval,
     /// Not while the case runs: the row asks for a minutes-long interval and its records never
     /// reach its size, so its buffer is still held when every window the case waits out has
     /// been written.
@@ -233,7 +234,7 @@ fn rows() -> Vec<Row> {
             hints: None,
             records: (1, 0),
             put: Put::OneBatch,
-            due: Due::OnTheChosenWindow,
+            due: Due::OnTheServiceInterval,
         },
         Row {
             case: "the documented default interval stated beside a size of the caller's own",
@@ -380,10 +381,20 @@ pub(crate) async fn assert_window_rule(bucket: &str, stream_prefix: &str, rows: 
     // interval their member admits, are objects now.
     await_delivered(&emulator, &watches(&legs, Due::AtOnce)).await;
 
-    // The buffers configured with the short interval become objects once it has elapsed, and so
-    // do the ones whose configuration stated no buffering of its own.
+    // The buffers configured with the short interval become objects once it has elapsed.
     await_delivered(&emulator, &watches(&legs, Due::AfterItsInterval)).await;
-    await_delivered(&emulator, &watches(&legs, Due::OnTheChosenWindow)).await;
+
+    // The ones whose configuration stated no buffering of its own are held for the interval
+    // the SERVICE applies in its place — the documented default of five minutes — so the case
+    // drives that clock rather than waiting it out, and the flush it then makes is the one
+    // the emulator would have made when the interval passed.
+    for leg in legs
+        .iter()
+        .filter(|leg| leg.due == Due::OnTheServiceInterval)
+    {
+        emulator.bring_buffer_due(&leg.stream);
+    }
+    await_delivered(&emulator, &watches(&legs, Due::OnTheServiceInterval)).await;
 
     // And the ones asking for a minutes-long interval are STILL holding their records now that
     // those windows have been written: the configured interval is the whole wait its records

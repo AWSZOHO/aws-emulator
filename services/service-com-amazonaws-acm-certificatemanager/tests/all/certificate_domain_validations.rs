@@ -352,16 +352,15 @@ async fn summaries_project_every_stored_domain_validation() {
                 .get(domain)
                 .unwrap_or_else(|| panic!("case {case}: {domain} is not a described domain"));
             assert_summary_matches_record(&format!("{case}/{domain}"), summary, record, method);
-            // This row holds ACM's creation of the DNS CNAME out, so a DNS-validated
-            // name's challenge names the arm and carries no record yet; WHEN it starts
-            // carrying it is `crate::dns_validation_challenge_publication`.
+            // A DNS-validated name's challenge carries the CNAME ACM minted with it — the
+            // very record the certificate's own detail reports for that name.
             if *method == "DNS" {
                 assert_eq!(
                     summary["RequestedValidationConfiguration"]["ValidationChallenge"]
-                        ["DnsValidationChallenge"],
-                    json!({}),
-                    "case {case}/{domain}: with the creation held out the arm carries no \
-                     record, got {summary}"
+                        ["DnsValidationChallenge"]["ResourceRecord"],
+                    record["ResourceRecord"],
+                    "case {case}/{domain}: the arm carries the record the detail reports, \
+                     got {summary}"
                 );
             }
             assert_eq!(

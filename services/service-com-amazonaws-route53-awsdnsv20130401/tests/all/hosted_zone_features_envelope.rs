@@ -2177,15 +2177,16 @@ pub(crate) const PUBLISHED_GUARDRAILS: [&str; 6] = [
     "ACTIVE_DELEGATION_CHECK",
 ];
 
-/// The guardrails Route 53 has turned ON for a zone it has just created.
+/// The guardrails Route 53 has turned ON for a zone it has just created: NONE.
 ///
 /// Pinned here rather than taken from the service's own set, for the same reason
 /// [`PUBLISHED_GUARDRAILS`] is. Source: the `ChangeGuardrails` container Route 53 answers
-/// a newly created zone's projection with, which reports these two on and the rest off.
+/// a newly created zone's projection with, which reports every published guardrail off — a
+/// guardrail is an opt-in check, "the optional Change Guardrails to turn on for the hosted
+/// zone" (`CreateHostedZone$ChangeGuardrails`).
 ///
 /// `pub(crate)` so the sibling guardrail suite expects the same starting set.
-pub(crate) const GUARDRAILS_ON_A_NEW_ZONE: [&str; 2] =
-    ["NS_FORMAT_CHECK", "NS_DELEGATION_AUTHORITY_CHECK"];
+pub(crate) const GUARDRAILS_ON_A_NEW_ZONE: [&str; 0] = [];
 
 /// Turn one change guardrail ON for one zone of the store, as whatever enables a guardrail
 /// leaves it.
@@ -2376,8 +2377,8 @@ async fn the_status_of_each_guardrail_is_read_off_the_zone_it_is_turned_on_for()
         );
         let untouched_id = bare_zone_id(&untouched);
         turn_guardrail_on(&engine, &configured_id, guardrail);
-        // The zone starts with the guardrails Route 53 creates one with, so the set it
-        // reports is those plus the one turned on here.
+        // The zone starts with no guardrail on, so the set it reports is the one turned on
+        // here and nothing else.
         let mut on: Vec<&str> = GUARDRAILS_ON_A_NEW_ZONE.to_vec();
         if !on.contains(guardrail) {
             on.push(guardrail);

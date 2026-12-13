@@ -197,6 +197,18 @@ pub const DEFAULT_DEFINITION_TYPE: &str = "MIGRATION";
 /// `state/target_network_cidrs.rs`.
 pub const DEFAULT_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
+/// The `TargetDeployment` a network migration definition is maintained under when the
+/// request that created it named none.
+///
+/// A definition always migrates INTO something, so the service maintains a deployment
+/// target on every definition and every read of one reports it, the same way
+/// [`DEFAULT_DEFINITION_TYPE`] and [`DEFAULT_VPC_PROVISIONING_STRATEGY`] are maintained:
+/// of the two values the model declares
+/// (`smithy_query(query="shape",shape="TargetDeployment")`: `MULTI_ACCOUNT` |
+/// `SINGLE_ACCOUNT`), `SINGLE_ACCOUNT` is the one that needs nothing beyond the account the
+/// definition itself lives in, while `MULTI_ACCOUNT` names other accounts to deploy into.
+pub const DEFAULT_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
+
 /// How many `[0-9a-zA-Z]` characters follow the prefix of a `SourceServerID`
 /// (model pattern `^s-[0-9a-zA-Z]{17}$`, length 19..19).
 const SOURCE_SERVER_ID_BODY_LEN: usize = 17;
@@ -1492,9 +1504,9 @@ pub struct NetworkMigrationDefinitionConfiguration {
     pub target_s3_configuration: TargetS3Configuration,
     pub target_network: TargetNetwork,
     /// One of the model's `TargetDeployment` values (`SINGLE_ACCOUNT`,
-    /// `MULTI_ACCOUNT`): what the caller named, and ABSENT when the caller named none —
-    /// the service maintains no deployment target of its own, so a definition created
-    /// without one carries none and every read of it reports none.
+    /// `MULTI_ACCOUNT`): what the caller named, or [`DEFAULT_TARGET_DEPLOYMENT`] for a
+    /// request that named none — the service maintains a deployment target on every
+    /// definition, so every read of one reports it.
     pub target_deployment: Option<String>,
     /// One of the model's `VpcProvisioningStrategy` values (`CREATE_NEW`,
     /// `USE_EXISTING`), resolved by [`Self::with_service_defaults`] for a request that
@@ -1509,16 +1521,14 @@ pub struct NetworkMigrationDefinitionConfiguration {
 
 impl NetworkMigrationDefinitionConfiguration {
     /// This configuration with the settings the service maintains a value for resolved:
-    /// `definitionType` and `vpcProvisioningStrategy` are optional on the request, so one
-    /// the caller named none for takes the service's own value
-    /// ([`DEFAULT_DEFINITION_TYPE`], [`DEFAULT_VPC_PROVISIONING_STRATEGY`]).
+    /// `definitionType`, `vpcProvisioningStrategy` and `targetDeployment` are optional on the
+    /// request, so one the caller named none for takes the service's own value
+    /// ([`DEFAULT_DEFINITION_TYPE`], [`DEFAULT_VPC_PROVISIONING_STRATEGY`],
+    /// [`DEFAULT_TARGET_DEPLOYMENT`]).
     ///
-    /// `targetDeployment` is NOT among them: the service maintains no value of its own
-    /// for it, so a request that named none leaves it unset and every read of the
-    /// definition reports it absent — a caller can tell "no deployment target chosen"
-    /// from a target it chose. Neither are the target network's service-provisioned
-    /// subnets, which are handed out of the space they come from rather than defaulted to
-    /// one value (`state/target_network_cidrs.rs`).
+    /// The target network's service-provisioned subnets are NOT among them: they are handed
+    /// out of the space they come from rather than defaulted to one value
+    /// (`state/target_network_cidrs.rs`).
     ///
     /// Applied where a definition is CREATED, so the stored record carries the setting
     /// the definition is maintained under rather than the absence the request left: every
@@ -1530,6 +1540,8 @@ impl NetworkMigrationDefinitionConfiguration {
             .get_or_insert_with(|| DEFAULT_DEFINITION_TYPE.to_string());
         self.vpc_provisioning_strategy
             .get_or_insert_with(|| DEFAULT_VPC_PROVISIONING_STRATEGY.to_string());
+        self.target_deployment
+            .get_or_insert_with(|| DEFAULT_TARGET_DEPLOYMENT.to_string());
         self
     }
 

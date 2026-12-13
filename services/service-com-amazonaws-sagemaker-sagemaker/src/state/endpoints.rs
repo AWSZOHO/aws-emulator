@@ -602,17 +602,22 @@ pub fn instance_type_not_supported_for_hosting(instance_type: &str) -> String {
     )
 }
 
-/// Whether `variant` is configured for INFERENCE COMPONENTS: it carries one of the members
-/// that configure that hosting — the managed instance scaling the component copies are
-/// scaled by, or the routing configuration requests reach them through
-/// (`smithy_query(query="shape",shape="ProductionVariant")`).
+/// Whether `variant` is configured for INFERENCE COMPONENTS: it names NO model of its own,
+/// or it carries one of the members that configure that hosting — the managed instance
+/// scaling the component copies are scaled by, or the routing configuration requests reach
+/// them through (`smithy_query(query="shape",shape="ProductionVariant")`).
 ///
-/// That is what makes the endpoint an "inference component supported endpoint" the refusal
-/// sentence names: a variant carrying neither member asks for a plain model-hosted fleet,
+/// `ProductionVariant$ModelName` is "the name of the model that you want to host" and is
+/// OPTIONAL: a variant that names none hosts no model of its own, so what it hosts arrives as
+/// inference components placed on its fleet. That, and the two members above, are what make
+/// the endpoint an "inference component supported endpoint" the refusal sentence names; a
+/// variant that names a model and carries neither member asks for a plain model-hosted fleet,
 /// whatever instance type it names.
 #[must_use]
 pub fn configured_for_inference_components(variant: &ProductionVariant) -> bool {
-    variant.managed_instance_scaling.is_some() || variant.routing_config.is_some()
+    variant.model_name.is_none()
+        || variant.managed_instance_scaling.is_some()
+        || variant.routing_config.is_some()
 }
 
 /// The refusal `variants` earn, if any: the sentence for the FIRST variant that is

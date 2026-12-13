@@ -22,8 +22,7 @@
 //! projection and every write reads them from here:
 //!
 //! * which guardrails a NEW zone has on ([`ENABLED_BY_DEFAULT`]) — a zone is created with
-//!   the checks Route 53 applies to every hosted zone already turned on, and the create's
-//!   own list is applied OVER that set;
+//!   every guardrail OFF, and the create's own list is applied OVER that set;
 //! * which guardrails the SERVICE manages itself ([`MANAGED_BY_ROUTE53`]) — a check Route 53
 //!   applies for its own sake is not one a request can turn on or off for a zone;
 //! * which guardrails the zone's TIER lets a request turn on or off ([`available_in_tier`]) —
@@ -73,16 +72,15 @@ pub const NS_DELEGATION_AUTHORITY_CHECK: &str = "NS_DELEGATION_AUTHORITY_CHECK";
 /// to configure, and is refused ([`managed_guardrail_message`]).
 pub const MANAGED_BY_ROUTE53: &[&str] = &[NS_FORMAT_CHECK];
 
-/// The guardrails a hosted zone is CREATED with turned on.
+/// The guardrails a hosted zone is CREATED with turned on: NONE of them.
 ///
-/// The two checks on the NS records a zone publishes — that an NS value naming a Route 53
-/// name server really is one, and that a delegation hands a subdomain to name servers that
-/// host it — are the checks Route 53 applies to a hosted zone it has just created: a new
-/// zone's projections report them on, so they are the status a zone HOLDS before any
-/// request configures a guardrail, and `CreateHostedZone$ChangeGuardrails` ("the optional
-/// Change Guardrails to turn on for the hosted zone") is applied over them. The remaining
-/// guardrails are optional checks a request turns on.
-pub const ENABLED_BY_DEFAULT: &[&str] = &[NS_FORMAT_CHECK, NS_DELEGATION_AUTHORITY_CHECK];
+/// A Change Guardrail is an OPT-IN check: `CreateHostedZone$ChangeGuardrails` is "the
+/// optional Change Guardrails to turn on for the hosted zone" and
+/// `UpdateHostedZoneFeatures$ChangeGuardrails` is what turns one on afterwards, so a zone
+/// nothing has configured a guardrail for reports every one of the service's catalog
+/// DISABLED — the status a newly created zone's projection carries for all six — and the
+/// create's own list is applied over that empty set.
+pub const ENABLED_BY_DEFAULT: &[&str] = &[];
 
 /// Whether `guardrail` is one Route 53 manages itself ([`MANAGED_BY_ROUTE53`]).
 pub fn is_managed(guardrail: &str) -> bool {

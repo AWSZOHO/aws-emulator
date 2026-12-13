@@ -47,16 +47,14 @@
 //!
 //! # The model's rules, and nothing else
 //!
-//! This door states the MODEL's own rules and adds none of its own. In particular the
-//! requirement that a call whose input declares the idempotency token (`ClientToken`,
-//! `@idempotencyToken`) STATE it is not one of them: the member is optional in the model, so
-//! the requirement is the SERVICE's, and it is read where the call is served
-//! (`crate::state::client_token_required`, called first by each of the four calls that take
-//! the member) rather than here.
-//!
-//! A value the member cannot carry — one of zero length, or one outside its `@length` 1..64
-//! or its `@pattern` — is excluded by the member's OWN constraints, so it is refused in the
-//! constraint envelope every other bad value is stated in, by this door.
+//! This door states the MODEL's own rules and adds none of its own — the idempotency token
+//! (`ClientToken`, `@idempotencyToken`) included: the member is optional in the model and
+//! documented as one the SDK fills in when a request omits it, so a request that states no
+//! token is served (it is idempotent on nothing), and one that states a value the member
+//! cannot carry — outside its `@length` 1..64 or its `@pattern` — is refused by the member's
+//! OWN constraints, in the constraint envelope every other bad value is stated in, by this
+//! door. No handler carries a second rule about the member
+//! (`crate::state::idempotency_token_of` is the one reading of it).
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::Violation;
@@ -369,8 +367,7 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
     // Every operation the model declares, each served through the same front door — the
     // creates that take an idempotency token (`CreateEventBus`, `CreateEventSource`,
     // `CreateSubscriber`) and the rotation that takes one included, since that member's own
-    // constraints are read here and the requirement to STATE it where each call is served
-    // (`crate::state::client_token_required`).
+    // constraints are the only rule about it and they are read here.
     register!(
         create_event_bus::CreateEventBus,
         create_event_source::CreateEventSource,

@@ -100,17 +100,14 @@ fn create(name: &str) -> CreateEventBusInput {
     }
 }
 
-/// A create naming `name` and stating no idempotency token at all, which this service
-/// requires ([`crate::a_call_states_its_idempotency_token`]).
+/// A create naming `name` and stating no idempotency token at all, which the model leaves
+/// optional ([`crate::a_call_states_its_idempotency_token`]).
 fn create_stating_no_token(name: &str) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
         ..Default::default()
     }
 }
-
-/// The whole `Message` the refusal of a create that states no idempotency token carries.
-const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
 
 // ---------------------------------------------------------------------------
 // The served half: every create the model accepts
@@ -418,24 +415,20 @@ async fn a_create_answers_400_only_for_an_input_the_model_refuses() {
         }
     }
 
-    // The member the model leaves OPTIONAL and this SERVICE requires: a create stating no
-    // idempotency token at all is refused for that member
-    // (`crate::a_call_states_its_idempotency_token`), which is a refusal about the REQUEST
-    // and so leaves the store as it was.
+    // The member the model leaves OPTIONAL: a create stating no idempotency token at all is
+    // SERVED (`crate::a_call_states_its_idempotency_token`) — it is idempotent on nothing — so
+    // it is no part of the refused rows above, and the bus it mints is held afterwards.
     let case = "a create stating no idempotency token at all";
     let name = "no-token-at-all";
-    let (status, body) = wire
-        .call::<CreateEventBus<InMemoryEngine>>(&create_stating_no_token(name))
+    let served = wire
+        .ok::<CreateEventBus<InMemoryEngine>>(case, &create_stating_no_token(name))
         .await;
-    assert_refused(
-        case,
-        status,
-        &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(CLIENT_TOKEN_REQUIRED),
+    assert_eq!(
+        served.name.as_deref(),
+        Some(name),
+        "case {case:?}: the served create must report the name it asked for, got {:?}",
+        served.name
     );
-    asked_for.push(name.to_string());
 
     // A refused create mints nothing, so every well-formed name a refused row asked for is
     // still free afterwards.

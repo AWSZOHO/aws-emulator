@@ -576,8 +576,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let id = store.mint_zone_id();
         // The guardrail statuses the create asks for, applied to the set a new zone starts
-        // with: the guardrails Route 53 turns on for every hosted zone it creates
-        // (`change_guardrails::ENABLED_BY_DEFAULT`). Held against the tier every new zone
+        // with: no guardrail at all (`change_guardrails::ENABLED_BY_DEFAULT`), since a
+        // guardrail is an opt-in check. Held against the tier every new zone
         // is created in and named by the id the zone would carry, through the ONE helper
         // the features update applies a list with — so what a create may ask for and what
         // an update may ask for cannot drift apart.

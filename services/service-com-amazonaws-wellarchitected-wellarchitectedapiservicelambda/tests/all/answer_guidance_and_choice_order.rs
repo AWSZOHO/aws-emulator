@@ -47,17 +47,17 @@ const UNSERVED_BASE: &str = smithy_server_runtime::UNSERVED_URL_BASE;
 
 /// The PATH a lens's per-question guidance document is addressed at, spelled out here in
 /// full rather than assembled from the crate's own constants, so this suite pins the FORM:
-/// the `_aws` namespace segment, the lens-guidance plane behind it, the `TypeII/en` segments
+/// the `wellarchitected` segment AWS's own documents carry, the `TypeII/en` segments
 /// and the `.en.html` extension are the same for every one of them, and the lens's content
 /// release, its alias, the `QuestionId` and which of the two documents it is are what vary.
 ///
 /// SOURCE: the document addresses this service reports for a question of a lens AWS
 /// publishes; the Smithy model states no URL for `Answer$HelpfulResourceUrl` or
 /// `$ImprovementPlanUrl` (`smithy_query(query="shape", shape="Answer")`), so only the
-/// length bound is modelled and the address is this service's own.
+/// length bound is modelled and the HOST is this emulator's own.
 fn guidance_path(release: &str, alias: &str, question_id: &str, document: &str) -> String {
     format!(
-        "/_aws/wellarchitected-lens-guidance/{release}/TypeII/en/{alias}/\
+        "/wellarchitected/{release}/TypeII/en/{alias}/\
          {alias}.{question_id}.{document}.en.html"
     )
 }

@@ -351,10 +351,10 @@ async fn every_reported_instant_is_published_at_millisecond_granularity() {
     );
 }
 
-/// RULE 2: `targetDeployment` is reported exactly as the request named it, and by no read
-/// at all when the request named none.
+/// RULE 2: `targetDeployment` is reported exactly as the request named it, and as the value
+/// the service maintains for a definition whose request named none.
 #[tokio::test]
-async fn an_unnamed_target_deployment_is_reported_by_no_read() {
+async fn an_unnamed_target_deployment_is_reported_as_the_maintained_default() {
     // The modelled values plus the absence
     // (`smithy_query(query="shape",shape="TargetDeployment")`: SINGLE_ACCOUNT |
     // MULTI_ACCOUNT).
@@ -370,10 +370,9 @@ async fn an_unnamed_target_deployment_is_reported_by_no_read() {
         if let Some(named) = named {
             request["targetDeployment"] = json!(named);
         }
-        let want = match named {
-            Some(named) => json!(named),
-            None => Value::Null,
-        };
+        // A request that named none is maintained under the service's own value, so every
+        // read of the definition reports a deployment target.
+        let want = json!(named.unwrap_or("SINGLE_ACCOUNT"));
 
         let created = create_definition(&mgn, case, &request).await;
         let definition_id = definition_id_of(case, &created);
@@ -400,9 +399,9 @@ async fn an_unnamed_target_deployment_is_reported_by_no_read() {
             fetched["targetDeployment"]
         );
 
-        // The setting the service DOES maintain is reported whether or not the request
-        // named it, so the rule above is about the member and not about optional members
-        // in general. (`ListNetworkMigrationDefinitions` is not asserted here: its
+        // The settings the service maintains are reported whether or not the request named
+        // them, and an update that names none of them keeps every one.
+        // (`ListNetworkMigrationDefinitions` is not asserted here: its
         // `NetworkMigrationDefinitionSummary` declares neither member —
         // `smithy_query(query="shape",shape="NetworkMigrationDefinitionSummary")`.)
         assert_eq!(
@@ -410,6 +409,29 @@ async fn an_unnamed_target_deployment_is_reported_by_no_read() {
             Some("CREATE_NEW"),
             "case {case:?}: the maintained provisioning strategy must be reported, got {:?}",
             created["vpcProvisioningStrategy"]
+        );
+
+        // A PARTIAL update — one naming only an unrelated member — keeps the deployment
+        // target the definition is maintained under and still reports it.
+        let (status, updated) = mgn
+            .call(
+                "network-migration/UpdateNetworkMigrationDefinition",
+                &json!({
+                    "networkMigrationDefinitionID": definition_id,
+                    "description": "a partial update that names nothing else",
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: UpdateNetworkMigrationDefinition expected 200, got {status} with \
+             {updated:?}"
+        );
+        assert_eq!(
+            updated["targetDeployment"], want,
+            "case {case:?}: the partial update must report targetDeployment as {want:?}, got \
+             {:?}",
+            updated["targetDeployment"]
         );
     }
 }

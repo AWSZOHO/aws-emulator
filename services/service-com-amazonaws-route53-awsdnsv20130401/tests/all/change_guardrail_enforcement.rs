@@ -716,7 +716,7 @@ const GUARDRAIL_GATES: [(&str, Gate, &str); 6] = [
         Gate::Configurable,
         CHANGE_GUARDRAIL_DISABLED,
     ),
-    ("NS_FORMAT_CHECK", Gate::Managed, CHANGE_GUARDRAIL_ENABLED),
+    ("NS_FORMAT_CHECK", Gate::Managed, CHANGE_GUARDRAIL_DISABLED),
     ("ALIAS_TARGET_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
     ("ACTIVE_RECORD_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
     (
@@ -906,10 +906,13 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_loses
     );
     for (guardrail, gate, _) in GUARDRAIL_GATES {
         let held = reported_status(&router, &zone_id, guardrail).await;
-        let expected = if gate == Gate::AdvancedOnly {
-            CHANGE_GUARDRAIL_DISABLED
-        } else {
+        // A guardrail the new tier does not offer is turned off by the move, and the one the
+        // SERVICE manages was never turned on at all; every other one stays as the update
+        // above left it.
+        let expected = if gate == Gate::Configurable {
             CHANGE_GUARDRAIL_ENABLED
+        } else {
+            CHANGE_GUARDRAIL_DISABLED
         };
         assert_eq!(
             held, expected,

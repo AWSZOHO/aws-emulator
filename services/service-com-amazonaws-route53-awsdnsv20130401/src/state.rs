@@ -1133,7 +1133,7 @@ pub struct StoredZone {
     /// The change guardrails turned ON for this zone, by name — the state a hosted-zone
     /// projection reports as each guardrail's `Status` inside `Features`.
     ///
-    /// A zone is created with the guardrails Route 53 turns on for every new hosted zone
+    /// A zone is created with NO guardrail on
     /// ([`change_guardrails::ENABLED_BY_DEFAULT`]), over which the create's own
     /// `ChangeGuardrails` list is applied; `UpdateHostedZoneFeatures` is what changes the
     /// set afterwards. Held ON the zone, like the signing flag and the tags beside it, so

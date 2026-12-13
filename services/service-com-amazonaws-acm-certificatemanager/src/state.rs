@@ -299,22 +299,6 @@ pub const VALIDATION_SETTLE_DELAY: Duration = OWED_TRANSITION_SPAN;
 /// waiting on proof of domain control is never mailed.
 pub const VALIDATION_EMAIL_DISPATCH_DELAY: Duration = Duration::from_secs(4);
 
-/// How long after a name's DNS validation is minted the CNAME ACM creates for it falls
-/// due, so a validation challenge reporting that record carries it from then on.
-///
-/// A CHOSEN span, not a documented one: the record is "the CNAME record that ACM creates
-/// for DNS validation" (`DnsValidationChallenge$ResourceRecord` doc) — work ACM does
-/// itself, some way after the validation exists — so until it falls due the challenge
-/// names the evidence DNS validation asks for and carries no record in it. It is
-/// [`OWED_TRANSITION_SPAN`]: never zero, and longer than the time a client takes to make
-/// its next call, so a caller that lists the validations straight after requesting the
-/// certificate still observes the challenge before the record was created, and a client
-/// polling that read for the CNAME reaches it within a span it can poll through. It is
-/// never slept on: the instant is stored on the record
-/// ([`DomainValidationRecord::dns_challenge_created_at`]) and every read reports what the
-/// clock has already made of it.
-pub const DNS_CHALLENGE_CREATION_DELAY: Duration = OWED_TRANSITION_SPAN;
-
 /// How long ACM waits for proof of domain control before the request times out.
 ///
 /// A DOCUMENTED span, not a chosen one: "ACM makes repeated attempts to validate a
@@ -1003,39 +987,27 @@ pub struct DomainValidationRecord {
     /// mailbox list does not apply at all; [`domain_validation`] reports the list only
     /// once it names a mailbox ACM used.
     pub validation_emails: Vec<String>,
-    /// The CNAME to publish, for DNS validation. The certificate's own detail reports
-    /// it ([`domain_validation`]), and the validation CHALLENGE a summary carries reports
-    /// the same record once ACM has created it ([`Self::created_dns_challenge_record`]),
-    /// so the two reads never disagree about the CNAME.
+    /// The CNAME to publish, for DNS validation. It is minted WITH the validation —
+    /// "the CNAME record that ACM creates for DNS validation"
+    /// (`DnsValidationChallenge$ResourceRecord` doc) is part of the challenge ACM answers a
+    /// request with, not a later transition — so the certificate's own detail
+    /// ([`domain_validation`]) and the validation CHALLENGE a summary carries
+    /// ([`Self::dns_challenge_record`]) report the same record from the first read after the
+    /// call that minted it, and the two never disagree about the CNAME.
     pub resource_record: Option<ResourceRecord>,
-    /// When ACM's creation of [`Self::resource_record`] falls due, for a name ACM
-    /// validates BY DNS: the record is "the CNAME record that ACM creates for DNS
-    /// validation" (`DnsValidationChallenge$ResourceRecord` doc), which ACM creates
-    /// itself [`DNS_CHALLENGE_CREATION_DELAY`] after the validation was minted. `None`
-    /// for a name ACM validates by a method that creates no DNS record.
-    ///
-    /// Stored and never slept on, exactly as every other span this service owes is: the
-    /// instant is fixed by the call that minted the validation, so the record exists from
-    /// that instant whether or not anybody calls again.
-    pub dns_challenge_created_at: Option<SystemTime>,
     /// The URLs the CA fetches, for HTTP validation.
     pub http_redirect: Option<HttpRedirect>,
 }
 
 impl DomainValidationRecord {
-    /// The CNAME ACM has CREATED for this name's DNS validation as of `now` — the record
-    /// a DNS validation challenge carries — and `None` while that creation is still owed
-    /// or for a name no DNS record belongs to.
+    /// The CNAME ACM created for this name's DNS validation — the record a DNS validation
+    /// challenge carries — and `None` for a name no DNS record belongs to.
     ///
     /// The record is minted with the validation and never revised, so this is the very
     /// record the certificate's own detail reports for this name ([`domain_validation`]):
-    /// the two reads carry one CNAME, and differ only in that the challenge carries it
-    /// from the instant ACM created it ([`DNS_CHALLENGE_CREATION_DELAY`]).
-    pub fn created_dns_challenge_record(&self, now: SystemTime) -> Option<&ResourceRecord> {
-        match self.dns_challenge_created_at {
-            Some(created_at) if now >= created_at => self.resource_record.as_ref(),
-            _ => None,
-        }
+    /// the two reads carry one CNAME.
+    pub fn dns_challenge_record(&self) -> Option<&ResourceRecord> {
+        self.resource_record.as_ref()
     }
 }
 
@@ -4125,16 +4097,11 @@ pub fn is_validation_domain_for(validation_domain: &str, domain_name: &str) -> b
 /// Shared, because the method a certificate validates its domains by is set when the
 /// certificate is requested and can be changed afterwards
 /// (`CertificateOptions$ValidationMethod`), so both paths must mint the same record.
-///
-/// `minted_at` is the instant this validation comes into existence, which fixes when the
-/// work ACM does for it falls due: the CNAME ACM creates for a DNS-validated name
-/// ([`DNS_CHALLENGE_CREATION_DELAY`]).
 pub fn domain_validation_record(
     certificate_id: &str,
     domain_name: &str,
     validation_method: &str,
     validation_domain: Option<&str>,
-    minted_at: SystemTime,
 ) -> DomainValidationRecord {
     let target = validation_target(domain_name);
     let mut record = DomainValidationRecord {
@@ -4163,7 +4130,6 @@ pub fn domain_validation_record(
         // `ResendValidationEmail` record.
         validation_emails: Vec::new(),
         resource_record: None,
-        dns_challenge_created_at: None,
         http_redirect: None,
     };
     // Whatever the method, the evidence proves control of the name ACM resolves it
@@ -4174,14 +4140,13 @@ pub fn domain_validation_record(
     match validation_method {
         "DNS" => {
             let name = validation_label(certificate_id, &proven, "dns-name");
+            // ACM creates that record WITH the challenge, so it is on the validation from
+            // the instant the validation exists.
             record.resource_record = Some(ResourceRecord {
                 name: format!("_{name}.{target}."),
                 r#type: RECORD_TYPE_CNAME.to_string(),
                 value: acm_validations_cname_target(certificate_id, domain_name),
             });
-            // ACM creates that record itself, a bounded span after the validation
-            // exists; until then there is no created record for a challenge to carry.
-            record.dns_challenge_created_at = Some(minted_at + DNS_CHALLENGE_CREATION_DELAY);
         }
         "HTTP" => {
             let token = validation_label(certificate_id, &proven, "http-token");

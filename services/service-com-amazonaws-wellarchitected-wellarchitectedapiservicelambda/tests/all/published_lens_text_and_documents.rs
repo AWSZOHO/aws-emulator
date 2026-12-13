@@ -75,13 +75,13 @@ const CHOICE_DESCRIPTION_LENGTH: (usize, usize) = (1, 1024);
 /// spelled out here in full rather than assembled from the crate's own constants so that the
 /// FORM is what this suite pins: the endpoint this emulator is reached at (an emulator served
 /// on no port, [`smithy_server_runtime::UNSERVED_URL_BASE`], which is what `ctx.endpoint()`
-/// answers a handler here), the `_aws/wellarchitected-lens-guidance` plane prefix, the
+/// answers a handler here), the `wellarchitected` segment AWS's own documents carry, the
 /// `TypeII/en` segments and the `.en.html` extension are the same for every one of them; the
 /// lens's content release, its alias, the `QuestionId` and which document it is are what
 /// vary.
 fn published_document(release: &str, alias: &str, question_id: &str, document: &str) -> String {
     format!(
-        "{}/_aws/wellarchitected-lens-guidance/{release}/TypeII/en/{alias}/\
+        "{}/wellarchitected/{release}/TypeII/en/{alias}/\
          {alias}.{question_id}.{document}.en.html",
         smithy_server_runtime::UNSERVED_URL_BASE
     )

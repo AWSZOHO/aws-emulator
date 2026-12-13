@@ -203,12 +203,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A call whose input declares the idempotency token REQUIRES it, and the request
-        // is refused for that before anything about a resource is read or written
-        // (`crate::state::client_token_required`).
-        if let Some(refused) = crate::state::client_token_required(input.client_token.as_deref()) {
-            return Err(CreateEventBusErrorModeled::InvalidInputException(refused).into());
-        }
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventBusErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),
@@ -238,12 +232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is gone replays nothing and its name is free again. The lookup is per
         // region, because a bus belongs to the region its create named.
         //
-        // A create that states no value the member could carry never reaches
-        // here: it is refused for that member, or for the member's own
-        // constraints, at this service's input-validation front door
-        // (`crate::service::validation`). So the lookup below runs for a create
-        // that states a usable token, and it is what matches a retry to the bus
-        // that token minted.
+        // A create that states no token at all is idempotent on nothing, so the
+        // lookup below finds nothing for it and it mints its own bus; a create
+        // stating a value the member cannot carry never reaches here at all,
+        // being refused for the member's own constraints at this service's
+        // input-validation front door (`crate::service::validation`). So the
+        // lookup runs for a create that states a usable token, and it is what
+        // matches a retry to the bus that token minted.
         if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
             if let Some(bus) = state.bus_by_client_token(&region, token) {
                 if !matches_stored(bus, &input) {

@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A destination that states NO buffering of its own: the delivered object becomes listable in
-//! the destination bucket, inside the window the service chooses.
+//! the destination bucket once the interval the SERVICE applies in its place has passed.
 //!
-//! The rule under test: `BufferingHints`' two parameters are what a destination ASKS for and
-//! not what it is promised — "these options are treated as hints, and therefore Firehose might
-//! choose to use different values when it is optimal" — and their documented defaults ("The
-//! default value is 5", "The default value is 300") are the values the service applies where a
-//! configuration states none. A configuration that states nothing but those therefore asks for
-//! no window at all, exactly as one that leaves the member out does, and the buffer it opens is
-//! flushed on the window the service chooses rather than held for the default interval. A
-//! configuration that states a value of its OWN is honoured as stated, whichever of the two
-//! parameters carries it. Neither reading is changed by `TagDeliveryStream` /
-//! `UntagDeliveryStream`, which carry no delivery semantics.
+//! The rule under test: `BufferingHints` is "the buffering option. If no value is specified,
+//! BufferingHints object default values are used", and those values are the member's own
+//! documented defaults ("The default value is 5", "The default value is 300") — the same five
+//! minutes `CreateDeliveryStream` documents. So a configuration that states nothing, exactly
+//! like one that states those defaults, holds its records for that interval and delivers them
+//! when it passes. A configuration that states a value of its OWN is honoured as stated,
+//! whichever of the two parameters carries it. Neither reading is changed by
+//! `TagDeliveryStream` / `UntagDeliveryStream`, which carry no delivery semantics.
 //!
 //! This is the rule a producer verifies the only way it can: by reading the destination bucket
 //! back with `ListObjectsV2` and finding the object its put was accepted for — one entry under
@@ -23,9 +21,10 @@
 //! ([`super::delivered_listing_entry`]).
 //!
 //! No case here sleeps a window out or reads the wall clock: a destination that asked for a
-//! window of its own is read right after its own put, where it must hold nothing, and the rows
-//! the case waits out are polled until their listing describes their object, on a deadline many
-//! times any window a row asks for.
+//! window of its own is read right after its own put, where it must hold nothing; the rows
+//! that wait on the service's own interval have that clock DRIVEN
+//! ([`Emulator::bring_buffer_due`]) and are then polled until their listing describes their
+//! object, on a deadline many times any window a row asks for.
 
 use std::time::{Duration, Instant};
 
@@ -52,8 +51,8 @@ const STATED_SIZE: i64 = 64;
 const STATED_INTERVAL: i64 = 120;
 
 /// How long a row that states no buffering is polled for its object before the case fails:
-/// many times the window the service chooses for such a buffer, so a loaded machine does not
-/// fail a delivery the clock would have made. It bounds nothing the case measures.
+/// many times the span a flush whose interval has already passed takes, so a loaded machine
+/// does not fail a delivery the clock would have made. It bounds nothing the case measures.
 const DELIVERY_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How often the destination's listing is read while waiting.
@@ -68,8 +67,8 @@ const SIZE: &str = "Size";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asks {
     /// Nothing: no `BufferingHints`, or the two parameters at the values the service applies
-    /// anyway — so the buffer is flushed on the window the service chooses and the object
-    /// becomes listable while the case runs.
+    /// anyway — so the buffer is held for the interval the SERVICE applies, which the case
+    /// drives rather than waits out, and the object becomes listable.
     NoWindowOfItsOwn,
     /// A window of its own, minutes away: its records are held for the whole case.
     AWindowOfItsOwn,
@@ -245,8 +244,15 @@ async fn a_destination_that_states_no_buffering_delivers_a_listable_object() {
         }
     }
 
-    // Every row that asked for no window of its own is listable: the producer's read-back of
-    // the destination bucket describes the object its put was accepted for.
+    // Every row that asked for no window of its own is listable once the interval the service
+    // applies has passed: the case drives that clock and then reads the destination bucket
+    // back, which is the producer's own reading of the delivery its put was accepted for.
+    for leg in legs
+        .iter()
+        .filter(|leg| leg.asks == Asks::NoWindowOfItsOwn)
+    {
+        emulator.bring_buffer_due(&leg.stream);
+    }
     for leg in legs
         .iter()
         .filter(|leg| leg.asks == Asks::NoWindowOfItsOwn)

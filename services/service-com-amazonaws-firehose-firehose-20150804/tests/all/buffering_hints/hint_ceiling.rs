@@ -71,9 +71,10 @@ enum Due {
     /// Once the interval the row asked for has elapsed — a window of seconds, which the case
     /// waits out.
     AfterItsInterval,
-    /// On the window the service chooses, because the row states no buffering of its own: the
-    /// case waits that window out too.
-    OnTheChosenWindow,
+    /// On the interval the SERVICE applies, because the row states no buffering of its own:
+    /// the case drives that window rather than waiting it out
+    /// ([`Emulator::bring_buffer_due`]).
+    OnTheServiceInterval,
     /// Not while the case runs: the row asked for an interval of minutes and its records are
     /// far below its size, so its buffer is still held once the shorter windows have been
     /// written.
@@ -128,21 +129,21 @@ fn rows() -> Vec<Row> {
             hints: Some((5, 300)),
             records: 1,
             tagging: Tagging::ChangedAndRemoved,
-            due: Due::OnTheChosenWindow,
+            due: Due::OnTheServiceInterval,
         },
         Row {
             case: "the same defaults stated explicitly, with the stream never tagged",
             hints: Some((5, 300)),
             records: 1,
             tagging: Tagging::Untouched,
-            due: Due::OnTheChosenWindow,
+            due: Due::OnTheServiceInterval,
         },
         Row {
             case: "no BufferingHints member at all, so nothing of the buffering is stated",
             hints: None,
             records: 2,
             tagging: Tagging::Untouched,
-            due: Due::OnTheChosenWindow,
+            due: Due::OnTheServiceInterval,
         },
         Row {
             case: "the documented default interval beside a size of the caller's own",
@@ -271,11 +272,18 @@ async fn an_interval_of_minutes_is_not_collapsed_into_the_put_that_opened_the_bu
         await_object(&emulator, leg, CEILING_DELIVERY_DEADLINE).await;
     }
 
-    // And every row that states no buffering of its own is delivered on the window the service
-    // chooses, however its configuration spelled that: nothing of it asks for minutes.
+    // And every row that states no buffering of its own is held for the interval the SERVICE
+    // applies in its place — the documented default of five minutes — however its
+    // configuration spelled that, so the case drives that clock rather than waiting it out.
     for leg in legs
         .iter()
-        .filter(|leg| leg.due == Due::OnTheChosenWindow)
+        .filter(|leg| leg.due == Due::OnTheServiceInterval)
+    {
+        emulator.bring_buffer_due(&leg.stream);
+    }
+    for leg in legs
+        .iter()
+        .filter(|leg| leg.due == Due::OnTheServiceInterval)
     {
         await_object(&emulator, leg, CEILING_DELIVERY_DEADLINE).await;
     }

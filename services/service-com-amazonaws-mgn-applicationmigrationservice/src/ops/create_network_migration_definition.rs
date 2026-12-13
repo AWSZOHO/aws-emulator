@@ -243,11 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             scope_tags: input.scope_tags.unwrap_or_default().into_iter().collect(),
         }
-        // `vpcProvisioningStrategy` and `definitionType` are optional on the wire but the
-        // service maintains one of each on every definition, so a request that named
-        // neither is stored under the values it resolves to rather than without them.
-        // `targetDeployment` is not one of those: a request that named none leaves it
-        // unset.
+        // `vpcProvisioningStrategy`, `definitionType` and `targetDeployment` are optional on
+        // the wire but the service maintains one of each on every definition, so a request
+        // that named none of them is stored under the values they resolve to rather than
+        // without them.
         .with_service_defaults();
 
         let mut store = state.lock();

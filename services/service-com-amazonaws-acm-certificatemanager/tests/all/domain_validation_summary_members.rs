@@ -116,14 +116,19 @@ fn assert_configuration_member(case: &str, summary: &Value, method: &str, status
              arm, got {summary}"
         ),
         "DNS" => {
-            // The arm NAMES the evidence DNS validation asks for, and carries the CNAME
-            // ACM creates for the name once that creation has fallen due — which these
-            // rows hold out, so the arm is reported with no record in it.
+            // The arm carries the CNAME ACM creates for the name, minted with the
+            // challenge itself, so every half of the record is reported.
+            let record = &challenge["DnsValidationChallenge"]["ResourceRecord"];
             assert_eq!(
-                challenge["DnsValidationChallenge"],
-                serde_json::json!({}),
-                "case {case}: a DNS-validated domain names the DnsValidationChallenge arm, \
-                 and carries no record in it while ACM has not created one, got {summary}"
+                record["Type"].as_str(),
+                Some("CNAME"),
+                "case {case}: a DNS-validated domain's arm carries the CNAME to publish, \
+                 got {summary}"
+            );
+            assert!(
+                record["Name"].as_str().is_some_and(|name| !name.is_empty())
+                    && record["Value"].as_str().is_some_and(|value| !value.is_empty()),
+                "case {case}: both halves of the CNAME to publish are reported, got {summary}"
             );
         }
         "HTTP" => assert!(

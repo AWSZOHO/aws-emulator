@@ -13,17 +13,16 @@ use super::{
     admissible_program, delivery_window, flush_turn_at_or_after, hadoop_snappy, snappy,
     BufferingHints, BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
     FULL_BUFFER_DELIVERY_SPAN, MAX_PROGRAM_CONSTRUCTIONS, MAX_PROGRAM_ITERATIONS,
-    SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC, UNSTATED_BUFFER_WINDOW,
+    SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
 };
 
 /// RULE: the window a buffer is held for is the `IntervalInSeconds` its hints ask for, to
 /// the second and anywhere across that member's published range, down to the span a buffer
 /// that has reached its size is delivered in, which is also the floor the shortest interval
 /// the member admits gets. A configuration that asks for no buffering of its own — no hints
-/// at all, or both parameters at the values the service applies anyway ("The default value
-/// is 5", "The default value is 300") — is held for the window this emulator chooses
-/// instead, because the two parameters are "treated as hints" and their defaults are the
-/// service's own values rather than a caller's ask. A buffer holding at least `SizeInMBs`
+/// at all, or either parameter left out — is held for the value the SERVICE applies in its
+/// place, which the member documents ("The default value is 5", "The default value is 300").
+/// A buffer holding at least `SizeInMBs`
 /// is due in the delivery span whatever interval was asked for, because the first of the
 /// two conditions satisfied is what flushes a buffer.
 #[test]
@@ -42,22 +41,22 @@ fn the_window_is_the_interval_the_hints_ask_for() {
     type Hints = Option<(Option<i32>, Option<i32>)>;
     let rows: Vec<(&str, Hints, usize, Duration)> = vec![
         (
-            "no hints at all: the window this emulator chooses",
+            "no hints at all: the interval the service applies",
             None,
             1,
-            UNSTATED_BUFFER_WINDOW,
+            DEFAULT_BUFFER_INTERVAL,
         ),
         (
             "the documented defaults stated explicitly: the same window",
             Some((Some(default_size), Some(default_interval))),
             1,
-            UNSTATED_BUFFER_WINDOW,
+            DEFAULT_BUFFER_INTERVAL,
         ),
         (
             "an empty hints structure, which states neither parameter",
             Some((None, None)),
             1,
-            UNSTATED_BUFFER_WINDOW,
+            DEFAULT_BUFFER_INTERVAL,
         ),
         (
             "the documented default interval beside a size of the caller's own",

@@ -55,7 +55,7 @@ fn rows() -> Vec<Row> {
             hints: None,
             records: (2, 0),
             put: Put::OneBatch,
-            due: Due::OnTheChosenWindow,
+            due: Due::OnTheServiceInterval,
         },
         Row {
             case: "the plain Amazon S3 member at a short interval, with a payload far below \

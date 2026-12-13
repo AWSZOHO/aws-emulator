@@ -114,7 +114,7 @@ pub(crate) async fn create_zone_with_guardrails(
 }
 
 /// `CreateHostedZone` with no guardrail list at all, which is the zone Route 53 creates
-/// with its own set turned on.
+/// with every guardrail off.
 async fn create_plain_zone(
     router: &MultiServiceRouter,
     name: &str,
@@ -196,8 +196,8 @@ struct SetRow {
     advanced: bool,
     /// The entries the request carries, in the order it carries them.
     requested: &'static [(&'static str, &'static str)],
-    /// The guardrails that must then be reported ON — the whole set, the ones a new zone
-    /// starts with included.
+    /// The guardrails that must then be reported ON — the whole set, a new zone starting
+    /// with none of them.
     on: &'static [&'static str],
 }
 
@@ -210,18 +210,14 @@ fn entry_tier_rows() -> [SetRow; 4] {
             name: "guardrail-one.example.com",
             advanced: false,
             requested: &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
-            on: &[
-                "NS_FORMAT_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_OCCLUSION_CHECK",
-            ],
+            on: &["NS_OCCLUSION_CHECK"],
         },
         SetRow {
-            case: "a guardrail a new zone starts with turned off",
+            case: "a guardrail that is already off turned off",
             name: "guardrail-off.example.net",
             advanced: false,
             requested: &[(GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED)],
-            on: &["NS_FORMAT_CHECK"],
+            on: &[],
         },
         SetRow {
             case: "one guardrail on and another off in the same request",
@@ -231,7 +227,7 @@ fn entry_tier_rows() -> [SetRow; 4] {
                 (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
                 (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &["NS_FORMAT_CHECK", "NS_OCCLUSION_CHECK"],
+            on: &["NS_OCCLUSION_CHECK"],
         },
         SetRow {
             case: "two guardrails turned on, against the published order",
@@ -241,11 +237,7 @@ fn entry_tier_rows() -> [SetRow; 4] {
                 (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_ENABLED),
                 (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
             ],
-            on: &[
-                "NS_FORMAT_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_OCCLUSION_CHECK",
-            ],
+            on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_OCCLUSION_CHECK"],
         },
     ]
 }
@@ -259,11 +251,7 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             name: "guardrail-advanced-one.example.com",
             advanced: true,
             requested: &[(ADVANCED_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
-            on: &[
-                "NS_FORMAT_CHECK",
-                "NS_DELEGATION_AUTHORITY_CHECK",
-                "ALIAS_TARGET_CHECK",
-            ],
+            on: &["ALIAS_TARGET_CHECK"],
         },
         SetRow {
             case: "every guardrail a request may name, turned on at once",
@@ -279,35 +267,34 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             on: &[
                 "NS_OCCLUSION_CHECK",
                 "NS_DELEGATION_AUTHORITY_CHECK",
-                "NS_FORMAT_CHECK",
                 "ALIAS_TARGET_CHECK",
                 "ACTIVE_RECORD_CHECK",
                 "ACTIVE_DELEGATION_CHECK",
             ],
         },
         SetRow {
-            case: "a richer-tier guardrail on and a starting one off",
+            case: "a richer-tier guardrail on and an already-off one off",
             name: "guardrail-advanced-mixed.example.org",
             advanced: true,
             requested: &[
                 ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 (GUARDRAIL_ON_A_NEW_ZONE, CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &["NS_FORMAT_CHECK", "ACTIVE_RECORD_CHECK"],
+            on: &["ACTIVE_RECORD_CHECK"],
         },
     ]
 }
 
 // ---------------------------------------------------------------------------
-// A new zone starts with the guardrails Route 53 turns on for it
+// A new zone starts with every guardrail off
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_zone_reports_the_guardrails_route53_creates_one_with() {
-    // The rule's starting point: a create that names no guardrail at all answers with the
-    // set Route 53 turns on for a hosted zone it creates, and every later projection of the
-    // zone reports the same set — so a client reads the posture it was created with rather
-    // than having to configure one first.
+async fn a_new_zone_reports_every_guardrail_off() {
+    // The rule's starting point: a guardrail is an opt-in check, so a create that names no
+    // guardrail at all answers with every published guardrail off, and every later
+    // projection of the zone reports the same set — a client reads the posture it was
+    // created with rather than one the service turned on for it.
     let router = router();
     let created = create_plain_zone(&router, "guardrail-new.example.com", "guardrail-new").await;
     assert_eq!(

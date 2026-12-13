@@ -295,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let summaries: Vec<DomainValidationSummary> = page[..emitted]
             .iter()
-            .map(|record| domain_validation_summary(record, now))
+            .map(domain_validation_summary)
             .collect();
         // A token is issued only when this page stopped short of the certificate's
         // remaining domains, and it names the last domain the page emitted.
@@ -340,12 +340,11 @@ const MAX_PAGE_SIZE: usize = 1000;
 /// report beside the requested one.
 fn domain_validation_summary(
     record: &crate::state::DomainValidationRecord,
-    now: ::std::time::SystemTime,
 ) -> DomainValidationSummary {
     DomainValidationSummary {
         domain_name: record.domain_name.clone(),
         active_validation_configuration: None,
-        requested_validation_configuration: Some(requested_configuration(record, now)),
+        requested_validation_configuration: Some(requested_configuration(record)),
     }
 }
 
@@ -353,12 +352,11 @@ fn domain_validation_summary(
 /// `DomainStatus` that validation currently has, and the challenge the method asks for.
 fn requested_configuration(
     record: &crate::state::DomainValidationRecord,
-    now: ::std::time::SystemTime,
 ) -> ValidationConfiguration {
     ValidationConfiguration {
         validation_method: Some(record.validation_method.clone()),
         validation_status: Some(record.validation_status.clone()),
-        validation_challenge: validation_challenge(record, now),
+        validation_challenge: validation_challenge(record),
     }
 }
 
@@ -382,20 +380,18 @@ fn requested_configuration(
 ///   covered domain name as the request wrote it, its wildcard label included. The mail
 ///   SUFFIX ACM writes to for that name is the certificate's own record to report,
 ///   on `CertificateDetail$DomainValidationOptions[*].ValidationDomain`;
-/// * the DNS arm carries the CNAME once ACM has created it:
+/// * the DNS arm carries the CNAME ACM created for the name:
 ///   `DnsValidationChallenge$ResourceRecord` is "the CNAME record that ACM creates for
 ///   DNS validation" (`smithy_query(query="shape",shape="DnsValidationChallenge")`) — a
-///   record ACM creates ITSELF, a bounded span after the validation exists
-///   (`crate::state::DNS_CHALLENGE_CREATION_DELAY`) — so the arm names the evidence and
-///   carries no record until that creation has fallen due
-///   ([`crate::state::DomainValidationRecord::created_dns_challenge_record`]), and carries
-///   the record from then on, however long the validation then stays pending. It is the
+///   record ACM mints WITH the challenge, so the arm carries it from the first read after
+///   the call that minted the validation
+///   ([`crate::state::DomainValidationRecord::dns_challenge_record`]) and however long the
+///   validation then stays pending. It is the
 ///   same record the certificate's own detail reports for that name, on
 ///   `CertificateDetail$DomainValidationOptions[*].ResourceRecord`, so the two reads of one
 ///   store cannot disagree about the CNAME a client publishes.
 fn validation_challenge(
     record: &crate::state::DomainValidationRecord,
-    now: ::std::time::SystemTime,
 ) -> Option<ValidationChallenge> {
     match record.validation_method.as_str() {
         crate::state::VALIDATION_METHOD_EMAIL => Some(
@@ -404,12 +400,11 @@ fn validation_challenge(
                 validation_domain: Some(record.domain_name.clone()),
             }),
         ),
-        // The DNS challenge this domain stands under: the arm names the evidence DNS
-        // validation asks for, and carries the CNAME ACM has created for this name — no
-        // record at all while that creation is still owed.
+        // The DNS challenge this domain stands under: the arm carries the CNAME ACM
+        // created for this name with the challenge itself.
         crate::state::VALIDATION_METHOD_DNS => Some(
             ValidationChallenge::DnsValidationChallenge(DnsValidationChallenge {
-                resource_record: record.created_dns_challenge_record(now).cloned(),
+                resource_record: record.dns_challenge_record().cloned(),
             }),
         ),
         // `HTTP`: the union models no member for it, so there is no challenge to

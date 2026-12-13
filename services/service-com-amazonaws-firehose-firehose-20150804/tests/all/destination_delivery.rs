@@ -66,6 +66,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// for ([`partitioned_buffering`]), which is the span the wind-back stands in for.
 const PARTITIONED_FLUSH_WIND_BACK: Duration = Duration::from_secs(120);
 
+/// How far back the arrival of ANY buffer's records is wound so that buffer is already DUE —
+/// longer than the longest interval `BufferingHints$IntervalInSeconds` admits (900 seconds),
+/// which is the span the wind-back stands in for ([`Emulator::bring_buffers_due`]).
+const FLUSH_WIND_BACK: Duration = Duration::from_secs(1_800);
+
 /// The `BufferingHints` a destination that partitions its objects dynamically has to ask
 /// for.
 ///
@@ -504,39 +509,65 @@ impl Emulator {
         }
     }
 
+    /// Bring the buffer of ONE stream due, by winding the arrival of each record it holds
+    /// back past the longest buffering interval `BufferingHints$IntervalInSeconds` admits
+    /// ([`FLUSH_WIND_BACK`]).
+    ///
+    /// A destination that states no buffering of its own is held for the interval the SERVICE
+    /// applies in its place — `BufferingHints`' own documented default of 300 seconds — so a
+    /// case asserting what the flush WRITES would otherwise be waiting those five minutes
+    /// out. This drives that clock instead of waiting for it, and every OTHER stream keeps
+    /// the window it asked for.
+    pub(crate) fn bring_buffer_due(&self, stream: &str) {
+        let named = stream.to_string();
+        self.wind_arrivals(FLUSH_WIND_BACK, |stream| stream.name == named);
+    }
+
     /// Bring the buffer of every DYNAMICALLY PARTITIONED stream due, by winding the arrival
     /// of each record it holds back past the buffering interval such a destination has to
     /// ask for ([`PARTITIONED_FLUSH_WIND_BACK`]).
     ///
     /// Dynamic partitioning raises `BufferingHints$IntervalInSeconds` to a floor of its own
     /// (60 seconds), so a dynamically partitioned buffer is held for at least a minute and a
-    /// case asserting what the flush WRITES would otherwise be waiting that minute out. This
-    /// drives that clock instead of waiting for it: only the arrival instants move — the
-    /// records, the destination's configuration and the stream's own version are untouched —
-    /// so what the delivery then writes is what the emulator would have written a minute
-    /// later. A stream whose destination does not partition dynamically is left alone, so
-    /// nothing else about this suite's timing changes.
+    /// case asserting what the flush WRITES would otherwise be waiting that minute out. A
+    /// stream whose destination does not partition dynamically is left alone, so nothing else
+    /// about this suite's timing changes.
     pub(crate) fn bring_partitioned_buffers_due(&self) {
         use service_com_amazonaws_firehose_firehose_20150804::state::DestinationConfigKind;
 
-        let state = self.engine.state::<
-            service_com_amazonaws_firehose_firehose_20150804::ComAmazonawsFirehoseFirehose20150804State,
-        >();
-        let mut store = state.lock();
-        for stream in store.streams.values_mut() {
-            let partitioned = stream.destinations.iter().any(|destination| {
+        self.wind_arrivals(PARTITIONED_FLUSH_WIND_BACK, |stream| {
+            stream.destinations.iter().any(|destination| {
                 matches!(&destination.config, DestinationConfigKind::ExtendedS3(config)
                     if config
                         .dynamic_partitioning_configuration
                         .as_ref()
                         .is_some_and(|partitioning| partitioning.enabled == Some(true)))
-            });
-            if !partitioned {
+            })
+        });
+    }
+
+    /// The one test clock both wind-backs above are: the arrival instant of every record of
+    /// every stream `selects` picks is wound back by `span`.
+    ///
+    /// Only the arrival instants move — the records, the destination's configuration and the
+    /// stream's own version are untouched — so what the delivery then writes is what the
+    /// emulator would have written once the window had passed. One helper, so two cases
+    /// cannot drive this clock differently.
+    fn wind_arrivals(
+        &self,
+        span: Duration,
+        selects: impl Fn(&service_com_amazonaws_firehose_firehose_20150804::state::DeliveryStream) -> bool,
+    ) {
+        let state = self.engine.state::<
+            service_com_amazonaws_firehose_firehose_20150804::ComAmazonawsFirehoseFirehose20150804State,
+        >();
+        let mut store = state.lock();
+        for stream in store.streams.values_mut() {
+            if !selects(stream) {
                 continue;
             }
             for record in &mut stream.records {
-                if let Some(wound_back) = record.received_at.checked_sub(PARTITIONED_FLUSH_WIND_BACK)
-                {
+                if let Some(wound_back) = record.received_at.checked_sub(span) {
                     record.received_at = wound_back;
                 }
             }
