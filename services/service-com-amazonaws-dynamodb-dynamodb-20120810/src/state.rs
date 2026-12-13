@@ -4784,6 +4784,12 @@ pub use imports::*;
 mod bulk_operations;
 pub use bulk_operations::*;
 
+/// The OUTPUT objects one bulk operation writes into the destination its request named, and
+/// the write of them into Amazon S3's own store on this engine. Re-exported below, so every
+/// caller still names them `crate::state::…`.
+mod bulk_operation_objects;
+pub use bulk_operation_objects::*;
+
 /// The source objects one import READS out of Amazon S3, and the items it makes of them.
 /// Re-exported below, so every caller still names them `crate::state::…`.
 mod import_objects;

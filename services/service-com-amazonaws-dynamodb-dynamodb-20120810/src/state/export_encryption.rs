@@ -42,22 +42,59 @@ use super::*;
 /// readers report cannot drift apart: an export that named a KMS key and no algorithm landed
 /// under KMS-managed encryption, and that is what both answer.
 pub fn requested_export_encryption(export: &Export) -> Option<ObjectEncryption> {
-    if export.request.s3_sse_algorithm.is_none() && export.request.s3_sse_kms_key_id.is_none() {
+    requested_destination_encryption(
+        export.request.s3_sse_algorithm.as_deref(),
+        export.request.s3_sse_kms_key_id.as_deref(),
+    )
+}
+
+/// The `S3SseAlgorithm` a destination's objects really land under, for a request that stated
+/// one, one that pointed only at a KMS key, and one that stated neither.
+///
+/// ONE rule for every surface of this service that writes objects into a bucket the request
+/// names an encryption for — a table export ([`Export::s3_sse_algorithm`]) and a bulk
+/// operation's output ([`super::write_bulk_operation_output`]) — so what the objects are
+/// sealed with and what a reader reports cannot drift apart: the algorithm the request named,
+/// else the KMS-managed encryption where it pointed at a KMS key
+/// ([`S3_SSE_ALGORITHM_KMS`]), and otherwise the S3-managed encryption such a destination
+/// carries by default ([`DEFAULT_S3_SSE_ALGORITHM`]).
+pub fn resolved_destination_sse_algorithm<'a>(
+    s3_sse_algorithm: Option<&'a str>,
+    s3_sse_kms_key_id: Option<&str>,
+) -> &'a str {
+    match (s3_sse_algorithm, s3_sse_kms_key_id) {
+        (Some(named), _) => named,
+        (None, Some(_)) => S3_SSE_ALGORITHM_KMS,
+        (None, None) => DEFAULT_S3_SSE_ALGORITHM,
+    }
+}
+
+/// What a request that named an encryption for the objects it writes ASKED the destination
+/// for, in the object store's own `ServerSideEncryption` values — `None` for a request that
+/// named neither an algorithm nor a key, whose objects are stored under the destination
+/// bucket's default encryption configuration.
+pub fn requested_destination_encryption(
+    s3_sse_algorithm: Option<&str>,
+    s3_sse_kms_key_id: Option<&str>,
+) -> Option<ObjectEncryption> {
+    if s3_sse_algorithm.is_none() && s3_sse_kms_key_id.is_none() {
         return None;
     }
-    if export.s3_sse_algorithm() == S3_SSE_ALGORITHM_KMS {
+    if resolved_destination_sse_algorithm(s3_sse_algorithm, s3_sse_kms_key_id)
+        == S3_SSE_ALGORITHM_KMS
+    {
         return Some(ObjectEncryption {
             // The single-layer KMS value of the store the objects land in, named from that
             // service rather than spelled again here.
             sse_algorithm: Some(KMS_SSE_ALGORITHMS[0].to_string()),
             // "The ID of the KMS managed key used to encrypt the S3 bucket where export data
             // will be stored" (`$S3SseKmsKeyId`), as the request stated it — resolved to the
-            // key itself by [`export_object_encryption`]. An export that named none is sealed
-            // under the managed key for the destination service, which is the same resolution
-            // an object write naming no key makes.
-            kms_key_id: export.request.s3_sse_kms_key_id.clone(),
-            // An export supplies no encryption context, no S3 Bucket Key and no
-            // customer-provided key: the two members above are all this surface carries.
+            // key itself by [`destination_object_encryption`]. A request that named none is
+            // sealed under the managed key for the destination service, which is the same
+            // resolution an object write naming no key makes.
+            kms_key_id: s3_sse_kms_key_id.map(str::to_string),
+            // Neither surface supplies an encryption context, an S3 Bucket Key or a
+            // customer-provided key: the two members above are all they carry.
             ..ObjectEncryption::default()
         });
     }
@@ -94,9 +131,31 @@ pub fn export_object_encryption<Eng: Send + Sync + 'static>(
     region: &str,
     export: &Export,
 ) -> Result<ObjectEncryption, ExportFailure> {
-    let asked = match requested_export_encryption(export) {
+    destination_object_encryption(
+        engine,
+        region,
+        &export.request.s3_bucket,
+        export.request.s3_sse_algorithm.as_deref(),
+        export.request.s3_sse_kms_key_id.as_deref(),
+    )
+}
+
+/// The same resolution for ANY destination this service writes objects into: the encryption
+/// the request named for `bucket`, resolved against that bucket and against KMS — or why the
+/// write cannot be performed at all.
+///
+/// The one place the three resolutions above are made, so a bulk operation's output objects
+/// and an export's snapshot are sealed by the same rule.
+pub fn destination_object_encryption<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    bucket: &str,
+    s3_sse_algorithm: Option<&str>,
+    s3_sse_kms_key_id: Option<&str>,
+) -> Result<ObjectEncryption, ExportFailure> {
+    let asked = match requested_destination_encryption(s3_sse_algorithm, s3_sse_kms_key_id) {
         Some(asked) => asked,
-        None => bucket_default_encryption(engine, &export.request.s3_bucket),
+        None => bucket_default_encryption(engine, bucket),
     };
     match write_key(engine, region, &asked) {
         WriteKey::Resolved(key) => Ok(ObjectEncryption {

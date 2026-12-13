@@ -40,15 +40,19 @@
 //! table cannot hold is counted among the operation's errors and the rest still land, the
 //! way an import task logs an error for one and carries on.
 //!
-//! WHAT IT DOES NOT DO. `OutputS3Configuration` names where the operation reports its
-//! per-record outcomes — a location every request must name — `MaxWriteRequestUnits` the
-//! throughput it may consume while it runs, and `PerformanceTier` the tier it runs in: all
-//! three are read and held to their own
-//! shape, and none of them changes what the call answers here — this emulator applies the
-//! whole source under the call that started it, so there is no rate to bound and no
-//! long-running task to report progress of, and the layout of the report objects is stated
-//! by neither the model nor the recording, so nothing is written into that bucket rather
-//! than inventing a file format for it.
+//! WHAT ELSE IT READS AND WHAT ELSE IT WRITES. `OutputS3Configuration` names where the
+//! operation reports its per-record outcomes — a location every request must name — and the
+//! task that RAN materializes those objects there, through Amazon S3's own store on this
+//! engine and with the calling principal's own permissions, so a client that lists the
+//! operation's output prefix and reads the manifest it holds reads what this task wrote
+//! ([`crate::state::write_bulk_operation_output`]): the manifest naming the data files, and
+//! one data file per kind of output the request asked for that the task has records of — the
+//! input records it could not apply. A destination the task cannot report into fails it, the
+//! way an unreadable source does. `MaxWriteRequestUnits` is the throughput the operation may
+//! consume while it runs and `PerformanceTier` the tier it runs in: both are read and held to
+//! their own shape, and neither changes what the call answers or what it writes — this
+//! emulator applies the whole source under the call that started it, so there is no rate to
+//! bound and no long-running task to report progress of.
 //!
 //! An unknown — or not yet `ACTIVE` — table is `ResourceNotFoundException` naming the table
 //! the request addressed, and a table whose resource-based policy denies the caller this
@@ -335,6 +339,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let mut written: Vec<(crate::state::ItemKey, crate::state::Item)> = Vec::new();
         let mut counts = Counts::default();
+        // The input records the task read and could not apply, with the reason each was
+        // dropped: what the operation REPORTS into its output location
+        // ([`crate::state::bulk_operation_output_objects`]).
+        let mut dropped: Vec<crate::state::ImportItemError> = Vec::new();
         // Why the task could not read its source at all, where it could not: what a FAILED
         // operation reports as its own failure.
         let mut failure = None;
@@ -352,6 +360,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 counts.failed = counts.failed.saturating_add(keyed.error_count);
                 counts.stored_bytes = keyed.stored_bytes;
                 written.extend(keyed.items);
+                dropped.extend(read.errors);
+                dropped.extend(keyed.errors);
             }
             Err(reason) => failure = Some(reason),
         }
@@ -400,7 +410,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         audited(Self::NAME, ctx, &operation, &s3_source.s3_bucket);
         let answer = started_output(&operation, now);
+        // The record this call is about to insert, copied out so the OUTPUT objects below are
+        // rendered and written with NO store guard held.
+        let settled = operation.clone();
         store.insert_bulk_operation(operation);
+        drop(store);
+
+        // WHAT THE TASK REPORTS. "The name of the Amazon S3 bucket where DynamoDB writes
+        // output records" (`OutputS3Configuration$S3Bucket`): a task that RAN materializes its
+        // output objects into that location through Amazon S3's own store on this engine, so
+        // what a client lists and reads under the operation's output prefix is what this task
+        // wrote ([`crate::state::write_bulk_operation_output`]). A task whose source could not
+        // be read at all read no record and reports none, leaving that prefix empty — it has
+        // its failure to report instead. The write is the CALLER's, made with the permissions
+        // of the principal that asked for the operation.
+        if counts.read_its_source {
+            let refused = crate::state::write_bulk_operation_output(
+                &*self.engine,
+                &caller,
+                &settled,
+                &dropped,
+            );
+            if let Some(refused) = refused {
+                // The output IS the task's work, so a destination it could not report into is
+                // the task failing — recorded on the record this call inserted, read back
+                // under a new guard, which is where every reader of the operation then reports
+                // it from.
+                let mut store = state.lock();
+                if let Some(recorded) = store.bulk_operation_in_mut(&region, &settled.arn) {
+                    recorded.status = crate::state::BULK_OPERATION_STATUS_FAILED.to_string();
+                    recorded.failure = Some(refused);
+                }
+            }
+        }
         Ok(answer)
     }
 }

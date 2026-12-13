@@ -339,21 +339,15 @@ impl Export {
     /// The encryption IN FORCE on the destination this export was written to, which is
     /// what `ExportDescription$S3SseAlgorithm` reports.
     ///
-    /// Resolved from what the request asked for rather than echoed from it: the algorithm
-    /// it named, else the KMS-managed encryption where it pointed at a KMS key
-    /// ([`S3_SSE_ALGORITHM_KMS`]) and otherwise the S3-managed encryption such a
-    /// destination carries by default ([`DEFAULT_S3_SSE_ALGORITHM`]) — so every reader
-    /// reports the encryption the data really landed under, for a request that named none
-    /// too.
+    /// Resolved from what the request asked for rather than echoed from it, through the one
+    /// rule every destination of this service resolves it by
+    /// ([`resolved_destination_sse_algorithm`]) — so every reader reports the encryption the
+    /// data really landed under, for a request that named none too.
     pub fn s3_sse_algorithm(&self) -> &str {
-        match (
+        resolved_destination_sse_algorithm(
             self.request.s3_sse_algorithm.as_deref(),
             self.request.s3_sse_kms_key_id.as_deref(),
-        ) {
-            (Some(named), _) => named,
-            (None, Some(_)) => S3_SSE_ALGORITHM_KMS,
-            (None, None) => DEFAULT_S3_SSE_ALGORITHM,
-        }
+        )
     }
 
     /// The export's own id: the last segment of its ARN, which is what names the folder
