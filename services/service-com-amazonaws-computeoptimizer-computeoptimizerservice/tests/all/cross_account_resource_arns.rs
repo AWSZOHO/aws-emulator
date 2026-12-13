@@ -54,7 +54,9 @@ const OTHER_ACCOUNTS: [&str; 5] = [
 ];
 
 /// An EC2 instance ARN, one of the two forms the preference API accepts
-/// (`GetEffectiveRecommendationPreferences$resourceArn`).
+/// (`GetEffectiveRecommendationPreferences$resourceArn`), and the form
+/// `GetEC2InstanceRecommendations$instanceArns` and
+/// `GetEC2RecommendationProjectedMetrics$instanceArn` take.
 fn instance_arn_of(account_id: &str) -> String {
     format!("arn:aws:ec2:{REGION}:{account_id}:instance/i-0123456789abcdef0")
 }
@@ -79,8 +81,9 @@ fn function_arn_of(account_id: &str) -> String {
 }
 
 /// An Amazon ECS service ARN,
-/// `arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name`
-/// (`GetECSServiceRecommendations$serviceArns`).
+/// `arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name` — the form both
+/// `GetECSServiceRecommendations$serviceArns` and
+/// `GetECSServiceRecommendationProjectedMetrics$serviceArn` document.
 fn ecs_service_arn_of(account_id: &str) -> String {
     format!("arn:aws:ecs:{REGION}:{account_id}:service/web/checkout")
 }
@@ -107,8 +110,9 @@ fn no_other_members() -> Value {
 }
 
 /// The window a projected-metrics reader requires beside its ARN: `stat`, `period`,
-/// `startTime` and `endTime` are all required
-/// (`GetRDSDatabaseRecommendationProjectedMetrics`), and the values below are a valid one — a
+/// `startTime` and `endTime` are all required of each of the three
+/// (`GetEC2RecommendationProjectedMetrics`, `GetECSServiceRecommendationProjectedMetrics`,
+/// `GetRDSDatabaseRecommendationProjectedMetrics`), and the values below are a valid one — a
 /// fixed hour, so nothing here depends on the clock.
 fn projection_window() -> Value {
     json!({
@@ -133,7 +137,15 @@ struct ArnMember {
 
 /// Every reader of this service that takes a resource ARN, in each ARN form its member
 /// documents.
-const ARN_MEMBERS: [ArnMember; 12] = [
+///
+/// The readers are the ones whose modelled input carries an ARN-valued member: the nine
+/// `Get*Recommendations` / preference readers below, and all THREE projected-metrics readers
+/// (`GetEC2RecommendationProjectedMetrics$instanceArn`,
+/// `GetECSServiceRecommendationProjectedMetrics$serviceArn`,
+/// `GetRDSDatabaseRecommendationProjectedMetrics$resourceArn`) — a reader that takes an ARN
+/// is a row here whether it selects a SET of resources or projects the one resource it is
+/// asked about, because each applies the same refusal.
+const ARN_MEMBERS: [ArnMember; 14] = [
     ArnMember {
         operation: "GetEffectiveRecommendationPreferences",
         member: "resourceArn",
@@ -215,6 +227,20 @@ const ARN_MEMBERS: [ArnMember; 12] = [
         operation: "GetRDSDatabaseRecommendationProjectedMetrics",
         member: "resourceArn",
         arn_of: db_arn_of,
+        list: false,
+        other_members: projection_window,
+    },
+    ArnMember {
+        operation: "GetEC2RecommendationProjectedMetrics",
+        member: "instanceArn",
+        arn_of: instance_arn_of,
+        list: false,
+        other_members: projection_window,
+    },
+    ArnMember {
+        operation: "GetECSServiceRecommendationProjectedMetrics",
+        member: "serviceArn",
+        arn_of: ecs_service_arn_of,
         list: false,
         other_members: projection_window,
     },
@@ -557,6 +583,18 @@ fn record_member(engine: &Arc<engine::InMemoryEngine>, account_id: &str) {
     record_organization_accounts(engine, &[account_id.to_string()]);
 }
 
+/// The readers of this service whose modelled input carries NO `accountIds`: each is asked
+/// about resources of ONE account, the caller's own, so every other account's ARN — a
+/// recorded member account's included — is foreign to it. The other readers take
+/// `accountIds` ([`ACCOUNT_SCOPED_ARN_MEMBERS`]) and judge an ARN against the account the
+/// request names.
+const READERS_THAT_NAME_NO_ACCOUNT: [&str; 4] = [
+    "GetEffectiveRecommendationPreferences",
+    "GetEC2RecommendationProjectedMetrics",
+    "GetECSServiceRecommendationProjectedMetrics",
+    "GetRDSDatabaseRecommendationProjectedMetrics",
+];
+
 /// The account field of an ARN is judged against the account the REQUEST is about: naming a
 /// member account in `accountIds` makes that member's ARNs the answerable ones, and the
 /// caller's own ARN — like any third account's — is then the foreign one.
@@ -609,31 +647,40 @@ async fn an_arn_is_judged_against_the_account_the_request_names() {
     }
 
     // A reader that takes no `accountIds` has one answerable account however the organization
-    // is recorded — the caller's own — so a recorded member's ARN is foreign to it too.
-    let projected = ArnMember {
-        operation: "GetRDSDatabaseRecommendationProjectedMetrics",
-        member: "resourceArn",
-        arn_of: db_arn_of,
-        list: false,
-        other_members: projection_window,
-    };
-    let case = projected.case(MEMBER);
-    let (status, body) = call(
-        &router,
-        projected.operation,
-        projected.request(&db_arn_of(MEMBER)),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: a reader that names no account answers only for the caller's own, got \
-         {status}: {body}"
-    );
-    assert_eq!(
-        body["message"].as_str().unwrap_or_default(),
-        CROSS_ACCOUNT_MESSAGE,
-        "case {case:?}: expected the cross-account refusal, got {body}"
-    );
+    // is recorded — the caller's own — so a recorded member's ARN is foreign to it too. Every
+    // row of the census whose reader is one of those answers the member's own ARN with the
+    // cross-account refusal.
+    for operation in READERS_THAT_NAME_NO_ACCOUNT {
+        assert!(
+            ARN_MEMBERS.iter().any(|row| row.operation == operation),
+            "case {operation:?}: a reader that takes no accountIds must be a row of the census, \
+             which carries {:?}",
+            ARN_MEMBERS.iter().map(|row| row.operation).collect::<Vec<_>>()
+        );
+    }
+    for row in ARN_MEMBERS
+        .iter()
+        .filter(|row| READERS_THAT_NAME_NO_ACCOUNT.contains(&row.operation))
+    {
+        let case = row.case(MEMBER);
+        let (status, body) =
+            call(&router, row.operation, row.request(&(row.arn_of)(MEMBER))).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a reader that names no account answers only for the caller's own, \
+             got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {body}"
+        );
+        assert_eq!(
+            body["message"].as_str().unwrap_or_default(),
+            CROSS_ACCOUNT_MESSAGE,
+            "case {case:?}: expected the cross-account refusal, got {body}"
+        );
+    }
 }
 
 // --- an ARN whose account field names NO account ------------------------------------------
@@ -659,9 +706,14 @@ fn with_empty_account_field(arn: &str) -> String {
 
 /// The ARN-valued members whose DOCUMENTED form carries the owning account —
 /// `arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name`
-/// (`GetECSServiceRecommendations$serviceArns`) — so a value without one is not of that form
-/// and is refused for its FORM, which is a different refusal from the cross-account one.
-const OPERATIONS_WHOSE_ARN_FORM_CARRIES_THE_ACCOUNT: [&str; 1] = ["GetECSServiceRecommendations"];
+/// (`GetECSServiceRecommendations$serviceArns`, and the same form for
+/// `GetECSServiceRecommendationProjectedMetrics$serviceArn`) — so a value without one is not
+/// of that form and is refused for its FORM, which is a different refusal from the
+/// cross-account one.
+const OPERATIONS_WHOSE_ARN_FORM_CARRIES_THE_ACCOUNT: [&str; 2] = [
+    "GetECSServiceRecommendations",
+    "GetECSServiceRecommendationProjectedMetrics",
+];
 
 /// An ARN whose account field is EMPTY names no account, so it names no OTHER account: no
 /// reader of this service answers it with the cross-account refusal — a sentence about a
@@ -822,6 +874,10 @@ async fn a_projection_asked_about_an_arn_that_names_no_account_is_empty() {
             .unwrap_or_else(|| panic!("this emulator must hold an instance analysis: {body}"))
             .clone();
 
+    // The projected-metrics readers whose ARN form admits a value with no account field. The
+    // third, `GetECSServiceRecommendationProjectedMetrics`, documents an ARN form that carries
+    // the account id, so such a value is refused for its FORM
+    // ([`OPERATIONS_WHOSE_ARN_FORM_CARRIES_THE_ACCOUNT`]) rather than answered.
     let rows: [(&str, &str, String); 2] = [
         (
             "GetEC2RecommendationProjectedMetrics",
