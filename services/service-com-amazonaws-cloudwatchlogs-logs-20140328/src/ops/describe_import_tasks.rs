@@ -234,13 +234,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `importSourceArn` is "Optional filter to list imports from a specific source",
-        // typed `Arn`: a value that is not an ARN at all names no source and is refused
-        // the way every other ARN-typed member of this service is.
+        // typed `Arn`: it is held to the length bounds that shape carries wherever a member of
+        // it is carried, and a value long enough to be an ARN that is not one names no source
+        // and is refused the way every other ARN-typed member of this service is
+        // ([`crate::state::malformed_arn_message`]).
         if let Some(source_arn) = input.import_source_arn.as_deref() {
             if let Some(message) =
-                crate::state::unparsable_arn_message("importSourceArn", source_arn)
+                crate::state::malformed_arn_message("importSourceArn", source_arn)
             {
                 return Err(invalid(&message));
+            }
+            // An import's source is an event data store ("currently, CloudTrail Event Data
+            // Store is the only supported data source"), so this member is read AS one wherever
+            // it is carried: an ARN naming a resource of another kind or another service, or an
+            // event data store ARN whose suffix is no identifier the owning service mints, names
+            // no source an import could ever have read from. It is the incorrectly specified
+            // parameter it is, rather than a filter that selects no stored task — a caller
+            // handed an unusable identifier learns that instead of reading an empty page.
+            if crate::state::import_source::event_data_store_id(source_arn).is_none() {
+                return Err(invalid(
+                    crate::state::EVENT_DATA_STORE_ARN_REQUIRED_MESSAGE,
+                ));
             }
         }
 

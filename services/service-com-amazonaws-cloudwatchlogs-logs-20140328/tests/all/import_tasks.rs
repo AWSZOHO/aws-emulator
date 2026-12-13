@@ -583,27 +583,86 @@ async fn an_import_id_no_task_carries_is_a_missing_resource() {
     }
 }
 
-/// `importSourceArn` is an ARN: a value that is not one names no source and is refused
-/// with the request-derived parse message, not answered with an empty page.
+/// `importSourceArn` is an ARN naming an event data store — the one kind of data source an
+/// import reads from — so a value that is not one is refused rather than answered with an
+/// empty page, and WHICH refusal depends on how it fails: a value shorter than any ARN is
+/// reported against the length bound the `Arn` shape carries, one long enough to be an ARN
+/// that is not one with the request-derived parse message, and an ARN naming anything but an
+/// event data store with the sentence this service states for a value it reads as one and
+/// cannot.
 #[tokio::test]
-async fn a_source_filter_that_is_not_an_arn_is_refused() {
+async fn a_source_filter_that_is_not_an_event_data_store_arn_is_refused() {
     let logs = Logs::new();
     seed_store(&logs);
 
-    for value in ["not-an-arn", "arn:aws:cloudtrail", "eventdatastore/1"] {
+    // The minimum length the `Arn` shape carries, stated in the clause a value under it earns.
+    let short_arn = "1 validation error detected: Value at 'importSourceArn' failed to satisfy \
+                     constraint: Member must have length greater than or equal to 20";
+    // The sentence CloudWatch Logs states for a member it reads as an event data store ARN and
+    // cannot: fixed text naming what the value has to be, with nothing of the value in it.
+    let not_a_store = "The EventDataStore value must be a valid EventDataStore ARN.";
+
+    // (case, the value, the message it must be refused with)
+    let rows: Vec<(&str, &str, String)> = vec![
+        ("a bare name", "not-an-arn", short_arn.to_string()),
+        ("an ARN prefix", "arn:aws:cloudtrail", short_arn.to_string()),
+        (
+            "a store id with no ARN around it",
+            "eventdatastore/1",
+            short_arn.to_string(),
+        ),
+        ("the empty value", "", short_arn.to_string()),
+        (
+            "a bare name long enough to be an ARN",
+            "not-an-arn-but-long-enough-to-be-one",
+            "1 validation error detected: Unable to parse importSourceArn \
+             not-an-arn-but-long-enough-to-be-one"
+                .to_string(),
+        ),
+        (
+            "an ARN naming another resource kind of the owning service",
+            "arn:aws:cloudtrail:eu-west-2:123456789012:trail/management",
+            not_a_store.to_string(),
+        ),
+        (
+            "an ARN naming a resource of another service",
+            "arn:aws:s3:::import-source-bucket",
+            not_a_store.to_string(),
+        ),
+        (
+            "an event data store ARN whose id is no identifier that service mints",
+            "arn:aws:cloudtrail:eu-west-2:123456789012:eventdatastore/lake-store",
+            not_a_store.to_string(),
+        ),
+        (
+            "an event data store ARN carrying no id at all",
+            "arn:aws:cloudtrail:eu-west-2:123456789012:eventdatastore/",
+            not_a_store.to_string(),
+        ),
+    ];
+
+    for (case, value, expected) in rows {
         let (code, message) = logs
             .refusal(OP, &json!({"importSourceArn": value}))
             .await;
         assert_eq!(
             code, "InvalidParameterException",
-            "case {value:?}: expected InvalidParameterException, got {code} {message:?}"
+            "case {case:?}: expected InvalidParameterException, got {code} {message:?}"
         );
-        let expected = format!("1 validation error detected: Unable to parse importSourceArn {value}");
         assert_eq!(
             message, expected,
-            "case {value:?}: expected {expected:?}, got {message:?}"
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
+
+    // A WELL-FORMED event data store ARN is a filter, not a defect: it selects the tasks that
+    // import from that store, which is an empty page where no task does.
+    let page = logs.ok(OP, &json!({"importSourceArn": SOURCE_UNUSED})).await;
+    assert_eq!(
+        page.get("imports").and_then(Value::as_array),
+        Some(&vec![]),
+        "case \"a store no task imports from\": expected an empty page, got {page}"
+    );
 }
 
 /// Both published bounds of `limit` reach the operation, and one past either is refused by

@@ -1043,9 +1043,66 @@ pub const EVENT_DATA_STORE_RESOURCE_KIND: &str = "event data store";
 /// The refusal `CreateImportTask` answers when the `importFilter` it is given bounds the
 /// event time at both ends in the wrong order: the operation documents the constraint as a
 /// sentence of its own — "the startEventTime must be less than or equal to endEventTime" —
-/// and the text is fixed for the condition, carrying neither bound.
-pub const IMPORT_EVENT_TIME_RANGE_MESSAGE: &str =
-    "The startEventTime must be less than or equal to endEventTime.";
+/// and the sentence CloudWatch Logs states it back in names the two bounds by the members
+/// that carry them and nothing else. Entirely fixed text for the condition: neither bound's
+/// value reaches it.
+///
+/// The CONDITION is the documented one rather than the sentence's own reading: a window whose
+/// end EQUALS its start spans one instant and is accepted, so only an end BEFORE the start is
+/// refused.
+pub const IMPORT_EVENT_TIME_RANGE_MESSAGE: &str = "StartEventTime must be before EndEventTime";
+
+/// How many milliseconds one day of a retention period is, for turning the days a source
+/// retains events for into the instant its retained window opens at
+/// ([`earliest_importable_event_time_ms`]).
+const MILLISECONDS_PER_DAY: i64 = 86_400_000;
+
+/// The LONGEST retention period the one supported import source kind can be configured with,
+/// in days — the maximum of the owning service's `RetentionPeriod` (`@range` 7..3653 on
+/// `com.amazonaws.cloudtrail#RetentionPeriod`), which is the most days any event data store
+/// can still hold events for.
+///
+/// It bounds what the REQUEST alone can ask for: no source of that kind retains an event older
+/// than this many days, whichever store a create names and whatever that store is configured
+/// with, so a `startEventTime` before that instant is outside every retention window there
+/// could be ([`earliest_importable_event_time_ms`]).
+pub const MAX_IMPORT_SOURCE_RETENTION_DAYS: i64 = 3_653;
+
+/// The earliest event time an import may ask a source for: the instant the window of events a
+/// source retaining `retention_days` days of them still holds opens at, read at `now_ms`.
+///
+/// `CreateImportTask` documents that "the data being imported must be within the specified
+/// source's retention period": a source keeps the events of the last `retention_days` days and
+/// has deleted everything older, so an import filtered from before that instant could read
+/// nothing at all.
+pub fn earliest_importable_event_time_ms(retention_days: i64, now_ms: i64) -> i64 {
+    now_ms.saturating_sub(retention_days.saturating_mul(MILLISECONDS_PER_DAY))
+}
+
+/// The refusal `CreateImportTask` answers when the `importFilter` it is given opens its window
+/// before the events it would import are still retained: fixed text stating the constraint,
+/// with the one bound it carries being the earliest event time the import MAY ask for
+/// ([`earliest_importable_event_time_ms`]) in the unit the member is expressed in ("times are
+/// specified in Unix timestamp milliseconds").
+///
+/// The bound is read off the source's retained window rather than off the request, so nothing
+/// the caller submitted is interpolated: it is what the caller has to move its filter past.
+pub fn import_start_event_time_message(earliest_ms: i64) -> String {
+    format!("StartEventTime must be after {earliest_ms}")
+}
+
+/// The refusal every member this service reads as an EVENT DATA STORE ARN and cannot — a value
+/// that is not an ARN of the owning service's event data stores, or one whose resource suffix is
+/// no identifier that service mints — is answered with where the operation states the sentence
+/// CloudWatch Logs words that condition in.
+///
+/// Entirely fixed text: it names the value's ROLE (the event data store the member stands for)
+/// and echoes nothing of the request, so a message cannot carry back a value a caller sent.
+/// `CreateImportTask` states its own sentence for the same condition, which echoes the
+/// `importSourceArn` it rejected ([`invalid_event_data_store_arn_message`]), because that is
+/// what its own recorded refusal states.
+pub const EVENT_DATA_STORE_ARN_REQUIRED_MESSAGE: &str =
+    "The EventDataStore value must be a valid EventDataStore ARN.";
 
 /// The refusal `CreateImportTask` answers when the account already has
 /// [`MAX_ACTIVE_IMPORT_TASKS`] imports running: the quota that refused it, so a caller can

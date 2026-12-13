@@ -188,6 +188,16 @@ pub(crate) const PARSE_TYPE_KINDS: [&str; 10] = [
     "parseWAF",
 ];
 
+/// The sentence CloudWatch Logs refuses a pipeline that does not begin with a parser with:
+/// published fixed text listing the parsers it takes, in the order it publishes them. Written
+/// out here so the wording is pinned by the test; the split of that sentence and of the set it
+/// lists is the subject of `tests/all/transformer_sample_refusals.rs`.
+const LEADING_PARSER_SENTENCE: &str =
+    "Transformer config should begin with parser. Allowed parsers are parsePostgres, parseWAF, \
+     parseCloudfront, parseCloudfrontOCSF, parseRoute53, parseLambda, parseVPC, parseSyslog, \
+     parseRDS, parseCiscoFTD, parseF5BigIP, parseCiscoISE, parseForescoutNac, parseInfobloxDDI, \
+     parseToOCSF, parseJSON, grok, csv, parseKeyValue";
+
 /// The processor kinds that may appear only as the FIRST processor of a transformer.
 /// Source: the model's own note on each of them — "If you use this processor, it must be the
 /// first processor in your transformer" (`ParseCloudfront`, `ParseRoute53`, `ParsePostgres`,
@@ -716,10 +726,9 @@ async fn put_transformer_requires_a_pipeline_that_begins_with_a_parser() {
             code, INVALID_PARAMETER,
             "case {member} leading: expected {INVALID_PARAMETER}, got {code}"
         );
-        assert!(
-            message.contains(member) && message.contains("parse-type"),
-            "case {member} leading: the refusal states the rule and the kind the pipeline \
-             begins with, got {message:?}"
+        assert_eq!(
+            message, LEADING_PARSER_SENTENCE,
+            "case {member} leading: expected {LEADING_PARSER_SENTENCE:?}, got {message:?}"
         );
         let found = logs
             .ok("GetTransformer", &json!({"logGroupIdentifier": group}))

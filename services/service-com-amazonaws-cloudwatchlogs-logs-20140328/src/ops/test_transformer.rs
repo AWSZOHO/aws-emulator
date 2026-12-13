@@ -173,16 +173,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let transformation = pipeline.transformation(message);
             // A TEST answers what the configuration does to the events it was handed, so a
             // processor that could not be applied to one of them is the parameter being
-            // specified incorrectly rather than a transformed event to report: a `grok` whose
+            // specified incorrectly rather than a transformed event to report: a parse-type
+            // processor whose source is not the format it parses could read no field off that
+            // event ([`crate::state::transformer::parse_failure_message`]), a `grok` whose
             // match pattern reads NO field off it captures nothing from that event
             // ([`crate::state::grok_patterns::NO_CAPTURE_MESSAGE`]), and a processor whose
             // configuration names a field the event does not carry has no field to work on
             // ([`crate::state::transformer::Transformation::refusal`]). An INGEST of the same
             // event stores it untransformed instead — there is no caller to answer there.
-            let refused = transformation.refusal.or_else(|| {
-                (!transformation.grok_captured)
-                    .then(|| crate::state::grok_patterns::NO_CAPTURE_MESSAGE.to_string())
-            });
+            //
+            // The parse comes FIRST: a transformer begins with a parser, so a sample that
+            // parser could not read is the first thing wrong with the pair, and every later
+            // processor was reading fields that parse would have produced.
+            let refused = transformation
+                .parse_failure
+                .map(crate::state::transformer::parse_failure_message)
+                .or(transformation.refusal)
+                .or_else(|| {
+                    (!transformation.grok_captured)
+                        .then(|| crate::state::grok_patterns::NO_CAPTURE_MESSAGE.to_string())
+                });
             if let Some(message) = refused {
                 return Err(TestTransformerErrorModeled::InvalidParameterException(
                     InvalidParameterException {

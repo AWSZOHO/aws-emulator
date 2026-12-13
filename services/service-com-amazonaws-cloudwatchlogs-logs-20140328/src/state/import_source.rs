@@ -32,8 +32,11 @@ use super::callback_client::callback_client;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportSource {
     /// CloudTrail holds an event data store under the ARN, in a state an import may read
-    /// from.
-    Active,
+    /// from, retaining the events of the last `retention_days` days where it reported that
+    /// period at all (`GetEventDataStore$RetentionPeriod`, "the retention period of the event
+    /// data store, in days") — the window an import's filter has to fall inside of, which the
+    /// store itself is the only source of.
+    Active { retention_days: Option<i32> },
     /// CloudTrail holds the event data store, but it is not in a state an import may read
     /// from.
     Inactive,
@@ -87,12 +90,16 @@ pub async fn resolve(
     {
         // CloudTrail holds the store, and states the status it is in.
         Ok(store) => match store.status() {
-            Some(status) if is_active(status) => ImportSource::Active,
+            Some(status) if is_active(status) => ImportSource::Active {
+                retention_days: store.retention_period(),
+            },
             // A status outside the set an import may read from.
             Some(_) => ImportSource::Inactive,
             // CloudTrail stated no status at all, so nothing is established about whether the
             // store may be read from and nothing is refused on it.
-            None => ImportSource::Active,
+            None => ImportSource::Active {
+                retention_days: store.retention_period(),
+            },
         },
         // CloudTrail says no event data store of this account answers to the ARN: the
         // refusal is grounded in its answer.

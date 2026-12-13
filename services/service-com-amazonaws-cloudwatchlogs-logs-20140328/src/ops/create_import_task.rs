@@ -146,6 +146,27 @@ impl From<CreateImportTaskErrorModeled> for CreateImportTaskError {
     }
 }
 
+/// The refusal an `importFilter` earns when the window it opens starts before the events a
+/// source retaining `retention_days` days of them still holds — the earliest event time an
+/// import may ask that source for ([`crate::state::earliest_importable_event_time_ms`]).
+///
+/// `None` where nothing is refused: a filter naming no start bound asks for the whole retained
+/// window, a retention period that is not known states no window to hold the filter to, and a
+/// start inside the window is what an import is for. The bound the message states is the one
+/// this filter was judged against, so the sentence names the instant the caller has to move its
+/// filter past rather than anything it sent.
+fn import_filter_window_refusal(
+    filter: &ImportFilter,
+    retention_days: Option<i64>,
+) -> Option<String> {
+    let start = filter.start_event_time?;
+    let earliest = crate::state::earliest_importable_event_time_ms(
+        retention_days?,
+        crate::state::now_ms(),
+    );
+    (start < earliest).then(|| crate::state::import_start_event_time_message(earliest))
+}
+
 /// The `CreateImportTask` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -229,6 +250,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The startEventTime must be less than or equal to endEventTime": the window is a
         // filter over EVENT TIMES, so a window bounded at one end only is still a window, and
         // the one window that spans no instant is the one whose end precedes its start.
+        //
+        // "The data being imported must be within the specified source's retention period": a
+        // window that opens before the source still holds events could read nothing, so it is
+        // refused with the earliest event time an import may ask for. The widest window ANY
+        // source of the one supported kind can retain is bounded by that kind's own maximum
+        // retention ([`crate::state::MAX_IMPORT_SOURCE_RETENTION_DAYS`]), so a `startEventTime`
+        // before that instant is outside every retention period there could be, whichever store
+        // the request names: that much is decided on the REQUEST alone, so it is decided here,
+        // before the source is resolved against the service that holds it — the same order the
+        // role's own account is read in above. A window inside it is then held to the retained
+        // window of the store the request actually names, once that store has answered.
         if let Some(filter) = &input.import_filter {
             if let (Some(start), Some(end)) = (filter.start_event_time, filter.end_event_time) {
                 if end < start {
@@ -237,6 +269,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 }
             }
+            if let Some(message) = import_filter_window_refusal(
+                filter,
+                Some(crate::state::MAX_IMPORT_SOURCE_RETENTION_DAYS),
+            ) {
+                return Err(invalid(message));
+            }
+        }
+
+        // `importSourceArn` is typed `Arn`, and the LENGTH bounds that shape carries are read
+        // before the value is read as the event data store ARN it stands for: a value too short
+        // to be an ARN at all is reported against the bound it failed, the way every other
+        // ARN-typed member of this service reports one
+        // ([`crate::state::short_arn_message`]), rather than as the event data store ARN it is
+        // also not.
+        if let Some(message) =
+            crate::state::short_arn_message("importSourceArn", &input.import_source_arn)
+        {
+            return Err(invalid(message));
         }
 
         // "Currently, CloudTrail Event Data Store is the only supported data source", so the
@@ -286,8 +336,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            crate::state::import_source::ImportSource::Active
-            | crate::state::import_source::ImportSource::Unresolved => {}
+            crate::state::import_source::ImportSource::Active { retention_days } => {
+                // The store answered, so the window the request asked for is now held to the
+                // window THAT store retains: "the data being imported must be within the
+                // specified source's retention period". A store that reported no retention
+                // period of its own states no window, so none is imposed beyond the kind's
+                // maximum already applied above.
+                if let Some(filter) = &input.import_filter {
+                    if let Some(message) =
+                        import_filter_window_refusal(filter, retention_days.map(i64::from))
+                    {
+                        return Err(invalid(message));
+                    }
+                }
+            }
+            crate::state::import_source::ImportSource::Unresolved => {}
         }
 
         // The destination log group is named after the event data store the events come from,

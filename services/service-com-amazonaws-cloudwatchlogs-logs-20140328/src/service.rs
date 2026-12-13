@@ -116,11 +116,13 @@
 //!   at, carrying every requirement the element (or value) shape declares rather than the one
 //!   that element missed — nested inside `Member must satisfy constraint: [ … ]` for a list
 //!   and `Map value must satisfy constraint: [ … ]` for a map ([`element_constraints`]);
-//! * with ONE class of exception, which is a property of the operation rather than of the
-//!   violation: the TAGS of a create of the newer delivery and scheduled-query families are
-//!   the entries of a tag set carried in the request's content, and a value of one of them is
-//!   stated AT THAT ENTRY — `content.<the map member>.<the entry's position>.member.value`,
-//!   quoting the value and naming the one constraint it broke ([`tag_entries`]);
+//! * with ONE class of exception, which is a property of the operation and of the constraint
+//!   rather than of the map: the TAGS of a create of the newer delivery and scheduled-query
+//!   families are the entries of a tag set carried in the request's content, and a value of one
+//!   of them outside its SIZE bounds is stated AT THAT ENTRY —
+//!   `content.<the map member>.<the entry's position>.member.value`, quoting the value and
+//!   naming the one bound it broke ([`tag_entries`]), while a value outside its character class
+//!   keeps the map-member form above;
 //! * the clauses of one refusal are stated in ASCENDING order of the member path each names,
 //!   rather than in the order the validating walk reached the violations, which is the input
 //!   shape's own member order;
@@ -1480,7 +1482,9 @@ fn constraint_clause(violation: &Violation, stated: &StatedClauses<'_>) -> Optio
         // owns that form and the operations it belongs to). The entries are only in hand for
         // those operations, and only for a body the codec could read; anything else falls
         // through to the clause below.
-        if let Some(entries) = stated.tag_entries.filter(|_| tag_entries::is_tag_map(map)) {
+        if let Some(entries) = stated.tag_entries.filter(|_| {
+            tag_entries::is_tag_map(map) && tag_entries::stated_at_the_entry(&violation.kind)
+        }) {
             if let Some(clause) = requirement_at(&violation.path, &violation.kind).and_then(
                 |requirement| tag_entries::entry_clause(entries, map, &violation.path, &requirement),
             ) {

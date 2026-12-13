@@ -185,6 +185,11 @@ const NESTED_COLLECTION_SHAPES: &[&Schema] = &[
     crate::ops::types::ENTITY_SCHEMA,
     crate::ops::types::METRIC_TRANSFORMATION_SCHEMA,
     crate::ops::types::OPEN_SEARCH_RESOURCE_CONFIG_SCHEMA,
+    // The lookup table a scheduled query's destination would create, whose own `tags` map is
+    // the one tag map of this service declared inside a nested structure: a value of it is
+    // held to the same set as a top-level one, so the clause about it has to be able to read
+    // that set here.
+    crate::ops::types::LOOKUP_TABLE_CONFIGURATION_SCHEMA,
 ];
 
 /// The input shape an element constraint set is read off for `operation`, or `None` for one

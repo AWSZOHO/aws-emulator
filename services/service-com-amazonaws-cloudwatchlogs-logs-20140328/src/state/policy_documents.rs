@@ -439,7 +439,7 @@ pub(super) fn check_transformer_policy_document(document: &str) -> Result<(), St
         .and_then(|block| block.keys().next())
         .ok_or_else(|| expected.clone())?;
     if !is_parse_type_processor(leading) {
-        return Err(transformer_leading_parser_message(leading));
+        return Err(transformer_leading_parser_message());
     }
     // A parser for an AWS-vended log format may appear NOWHERE but first ("If you use this
     // processor, it must be the first processor in your transformer"), which is the same rule

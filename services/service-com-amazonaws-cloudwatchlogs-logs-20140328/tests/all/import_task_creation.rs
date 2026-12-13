@@ -85,11 +85,21 @@ fn foreign_role_arn(account: &str) -> String {
 /// the whole class and carries nothing of the request.
 const CROSS_ACCOUNT_ROLE: &str = "Cross-account role passing is not allowed.";
 
-/// The sentence CloudWatch Logs states the event-time window constraint in: "The
-/// startEventTime must be less than or equal to endEventTime" (`CreateImportTask`'s own
-/// documentation). Spelled out here rather than read from the crate, so the wording is pinned
-/// by the test rather than re-asserted from the implementation's own constant.
-const EVENT_TIME_RANGE: &str = "The startEventTime must be less than or equal to endEventTime.";
+/// The sentence CloudWatch Logs states the event-time ORDER constraint in: the two bounds it
+/// names are the members that carry them, and nothing of the request reaches it. Spelled out
+/// here rather than read from the crate, so the wording is pinned by the test rather than
+/// re-asserted from the implementation's own constant.
+const EVENT_TIME_RANGE: &str = "StartEventTime must be before EndEventTime";
+
+/// A day in the milliseconds an event time is expressed in.
+const MILLISECONDS_PER_DAY: i64 = 86_400_000;
+
+/// How many days of events a newly created event data store retains, which is what bounds the
+/// window an import of it may ask for. Source: CloudTrail's own
+/// `CreateEventDataStoreRequest$BillingMode` — "The default value is
+/// EXTENDABLE_RETENTION_PRICING", whose "default retention period for this billing mode is 366
+/// days".
+const SOURCE_RETENTION_DAYS: i64 = 366;
 
 /// The sentence CloudWatch Logs states the source-state constraint in: "The specified source
 /// must be in an ACTIVE state". Spelled out for the same reason as [`EVENT_TIME_RANGE`].
@@ -313,7 +323,13 @@ struct Accepted {
 /// The accepted creates, spanning each form an `ImportFilter` takes — both members are
 /// optional, so a create may bound the event time at neither, one or both ends — and both
 /// forms of role ARN a caller writes (a role at the account root and one under a path).
+///
+/// Every window named here lies INSIDE the span the source still retains events for, which is
+/// what an import may ask of it ([`SOURCE_RETENTION_DAYS`]); a window that opens before it is
+/// its own table below.
 fn accepted_cases() -> Vec<Accepted> {
+    let now = crate::harness::now_ms();
+    let day = MILLISECONDS_PER_DAY;
     vec![
         Accepted {
             case: "no event-time filter",
@@ -322,27 +338,34 @@ fn accepted_cases() -> Vec<Accepted> {
         },
         Accepted {
             case: "a start bound only",
-            filter: Some(json!({"startEventTime": 1_600_000_000_000i64})),
+            filter: Some(json!({"startEventTime": now - 30 * day})),
             role_arn: role_arn(),
         },
         Accepted {
             case: "an end bound only",
-            filter: Some(json!({"endEventTime": 1_700_000_000_000i64})),
+            filter: Some(json!({"endEventTime": now})),
             role_arn: path_role_arn(),
         },
         Accepted {
             case: "both bounds",
             filter: Some(json!({
-                "startEventTime": 1_600_000_000_000i64,
-                "endEventTime": 1_700_000_000_000i64,
+                "startEventTime": now - 30 * day,
+                "endEventTime": now,
             })),
             role_arn: role_arn(),
         },
         Accepted {
             case: "both bounds at the same instant",
             filter: Some(json!({
-                "startEventTime": 1_650_000_000_000i64,
-                "endEventTime": 1_650_000_000_000i64,
+                "startEventTime": now - day,
+                "endEventTime": now - day,
+            })),
+            role_arn: role_arn(),
+        },
+        Accepted {
+            case: "a start bound one day inside the retained window",
+            filter: Some(json!({
+                "startEventTime": now - (SOURCE_RETENTION_DAYS - 1) * day,
             })),
             role_arn: role_arn(),
         },
@@ -627,6 +650,16 @@ fn unparsable(member: &str, value: &str) -> String {
     format!("1 validation error detected: Unable to parse {member} {value}")
 }
 
+/// The refusal a member the service reads as an ARN carries when its value is shorter than any
+/// ARN: the one-violation constraint clause naming the member and the minimum length an `Arn`
+/// takes (20 characters), which is the bound AWS states for that shape.
+fn short_arn(member: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: Member \
+         must have length greater than or equal to 20"
+    )
+}
+
 /// A create whose source names no event data store the owning service holds, or whose
 /// parameters are not what the operation takes, is refused — and persists nothing.
 #[tokio::test]
@@ -732,13 +765,25 @@ async fn a_create_the_service_cannot_start_is_refused_and_persists_nothing() {
             ),
         },
         Refused {
-            case: "a source that is not an ARN at all",
+            case: "a source long enough to be an ARN that is not one",
+            request: json!({
+                "importSourceArn": "lake-store-present-but-no-arn-at-all",
+                "importRoleArn": role_arn(),
+            }),
+            code: "InvalidParameterException",
+            message: invalid_source("lake-store-present-but-no-arn-at-all"),
+        },
+        // The `Arn` shape this member targets is held to its own LENGTH bounds first, so a
+        // value too short to be an ARN at all is reported against that bound rather than as
+        // the event data store ARN it is also not.
+        Refused {
+            case: "a source shorter than any ARN",
             request: json!({
                 "importSourceArn": "lake-store-present",
                 "importRoleArn": role_arn(),
             }),
             code: "InvalidParameterException",
-            message: invalid_source("lake-store-present"),
+            message: short_arn("importSourceArn"),
         },
         Refused {
             case: "an empty source",
@@ -747,7 +792,7 @@ async fn a_create_the_service_cannot_start_is_refused_and_persists_nothing() {
                 "importRoleArn": role_arn(),
             }),
             code: "InvalidParameterException",
-            message: invalid_source(""),
+            message: short_arn("importSourceArn"),
         },
         Refused {
             case: "a role of another account",
@@ -847,6 +892,120 @@ async fn a_create_the_service_cannot_start_is_refused_and_persists_nothing() {
         groups.get("logGroups").and_then(Value::as_array),
         Some(&vec![]),
         "case \"after the refusals\": a refused create creates no log group, got {groups}"
+    );
+}
+
+/// The widest span any event data store can retain events for, in days: the maximum of
+/// CloudTrail's own `RetentionPeriod` (`@range` 7..3653). No source of that kind holds an event
+/// older than this, whichever store a create names — which is what lets a window reaching
+/// further back than this be refused on the REQUEST alone.
+const MAX_SOURCE_RETENTION_DAYS: i64 = 3_653;
+
+/// The epoch-ms bound the sentence `said` states, asserted to be the whole of the sentence's
+/// variable part.
+fn stated_bound(case: &str, said: &str) -> i64 {
+    let digits = said
+        .strip_prefix("StartEventTime must be after ")
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the start-bound sentence, got {said:?}")
+        });
+    digits
+        .parse::<i64>()
+        .unwrap_or_else(|_| panic!("case {case:?}: expected an epoch-ms bound, got {said:?}"))
+}
+
+/// RULE: "the data being imported must be within the specified source's retention period", so a
+/// window opening before the events the source still holds is refused as the parameter it is,
+/// stating the earliest event time the import may ask for — and a window reaching further back
+/// than ANY source of that kind can retain is refused that way before the source is resolved at
+/// all, so a create is told about its window rather than about the store it named.
+///
+/// The rows span where the window opens (just outside the span the source retains, well
+/// outside it, and the epoch) and which span bounds it (the source's own retention, and the
+/// widest any source could have). The bound each refusal states is read off the row's retention
+/// rather than transcribed, and it is bracketed by the clock either side of the call — it is
+/// the instant the retained window opens at, so it moves with the clock by construction.
+#[tokio::test]
+async fn a_window_outside_the_span_the_source_retains_is_refused_with_the_earliest_it_may_ask_for()
+{
+    let emulator = Emulator::new();
+    let source = emulator
+        .event_data_store("the retained source", "lake-store-retention", true)
+        .await;
+    // A well-formed event data store ARN the owning service holds no store under: a window
+    // decided on the request alone is refused for the window even here, where resolving the
+    // source would report it missing.
+    let absent = "arn:aws:cloudtrail:eu-west-2:123456789012:eventdatastore/\
+                  33333333-3333-3333-3333-333333333333"
+        .to_string();
+    let day = MILLISECONDS_PER_DAY;
+    let now = crate::harness::now_ms();
+
+    // (case, importSourceArn, startEventTime, the retention the stated bound is read off)
+    let rows: Vec<(&str, String, i64, i64)> = vec![
+        (
+            "one day before the span the source retains",
+            source.clone(),
+            now - (SOURCE_RETENTION_DAYS + 1) * day,
+            SOURCE_RETENTION_DAYS,
+        ),
+        (
+            "two years before it",
+            source.clone(),
+            now - 730 * day,
+            SOURCE_RETENTION_DAYS,
+        ),
+        (
+            "the epoch, which no source of that kind retains",
+            source.clone(),
+            0,
+            MAX_SOURCE_RETENTION_DAYS,
+        ),
+        (
+            "before any source could retain, against a source no store answers to",
+            absent,
+            now - (MAX_SOURCE_RETENTION_DAYS + 1) * day,
+            MAX_SOURCE_RETENTION_DAYS,
+        ),
+    ];
+
+    for (case, source_arn, start, retention_days) in rows {
+        let before = crate::harness::now_ms();
+        let (code, message) = emulator
+            .logs_refusal(
+                case,
+                OP,
+                &json!({
+                    "importSourceArn": source_arn,
+                    "importRoleArn": role_arn(),
+                    "importFilter": {"startEventTime": start},
+                }),
+            )
+            .await;
+        let after = crate::harness::now_ms();
+        assert_eq!(
+            code, "InvalidParameterException",
+            "case {case:?}: expected InvalidParameterException, got {code:?}: {message:?}"
+        );
+        let bound = stated_bound(case, &message);
+        let window = (before - retention_days * day)..=(after - retention_days * day);
+        assert!(
+            window.contains(&bound),
+            "case {case:?}: expected the instant the retained window opens at \
+             ({retention_days} days back), got {bound} outside {window:?}"
+        );
+        assert!(
+            bound > start,
+            "case {case:?}: the bound the sentence states is past the window's start, \
+             got {bound} for {start}"
+        );
+    }
+
+    // Not one of them minted an import task.
+    let reported = emulator.imports("after the refusals", &json!({})).await;
+    assert!(
+        reported.is_empty(),
+        "case \"after the refusals\": a refused create persists no import task, got {reported:?}"
     );
 }
 

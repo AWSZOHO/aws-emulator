@@ -61,8 +61,7 @@ pub fn problem(processors: &[Processor]) -> Option<String> {
         .first()
         .map(super::processor_transformations)
         .and_then(|named| named.first().copied())?;
-    (!super::is_parse_type_processor(leading))
-        .then(|| super::transformer_leading_parser_message(leading))
+    (!super::is_parse_type_processor(leading)).then(super::transformer_leading_parser_message)
 }
 
 #[cfg(test)]

@@ -4,24 +4,24 @@
 //! scheduled-query families carries is reported, and what it states.
 //!
 //! The rule under test: the tags of such a request are the ENTRIES of the resource's tag set,
-//! carried inside the request's content, so a value of one of them outside its constraints is
+//! carried inside the request's content, so a value of one of them outside its SIZE bounds is
 //! refused AT THAT ENTRY —
 //! `content.<the map member>.<the entry's 1-based position>.member.value` — with the value the
-//! request submitted quoted and the ONE constraint that value broke named. The key the caller
+//! request submitted quoted and the ONE bound that value broke named. The key the caller
 //! chose reaches the message nowhere, and the position is the entry's place among the entries of
 //! that same map.
 //!
-//! WHICH of the two renderings of a map-value violation a refusal carries is a property of the
-//! OPERATION: the older operations that answer `InvalidParameterException` state one clause at
-//! the map MEMBER with the value shape's whole declared set (`crate::collection_constraint_set_clauses`
-//! and `crate::container_member_constraint_clauses` pin that form), and the entry form above
-//! belongs to the operations whose refusal error is the modelled `ValidationException`. The last
-//! test below pins the split itself: the same tag value on an older create keeps the map-member
-//! form.
+//! WHICH of the two renderings of a map-value violation a refusal carries depends on the
+//! OPERATION and on the CONSTRAINT: the older operations that answer `InvalidParameterException`
+//! state one clause at the map MEMBER with the value shape's whole declared set
+//! (`crate::collection_constraint_set_clauses` and `crate::container_member_constraint_clauses`
+//! pin that form), and so does a value of ANY operation whose CHARACTER CLASS does not hold —
+//! that constraint is reported by the walk over the map rather than by the size check these
+//! families make of a tag value. The last two tests below pin both halves of the split: the
+//! same tag value outside the character class, and the same over-long value on an older create.
 //!
 //! The rows span what the rule generalises over: every operation of those families that carries
-//! a tag map, a tag map nested inside two structures, both constraints a tag value can break
-//! (its length bound and its character class), a value LONGER than the echo ceiling the
+//! a tag map, a tag map nested inside two structures, a value LONGER than the echo ceiling the
 //! validating walk stores a value at (so the clause can only pass by quoting what the caller
 //! sent), the first, second and third entry of one map, a key carrying the dots a member path is
 //! spelled with, and two offending entries in one request.
@@ -84,6 +84,17 @@ fn envelope(clauses: &[String]) -> String {
     }
 }
 
+/// The clause a map MEMBER is refused with: the value shape's whole declared set, and nothing
+/// of the value that was rejected.
+fn map_member_clause(map: &str) -> String {
+    format!(
+        "Value at '{map}' failed to satisfy constraint: Map value must satisfy constraint: \
+         [{}, Member must have length greater than or equal to 0, {}]",
+        max_length(),
+        pattern()
+    )
+}
+
 /// A tag map, built as a JSON object so a key carrying dots reaches the service as one key.
 fn tag_map(entries: &[(&str, String)]) -> Value {
     let mut map = Map::new();
@@ -137,7 +148,6 @@ fn cases() -> Vec<Case> {
     let past_bound = "v".repeat(LONGEST_TAG_VALUE + 1);
     // A value far past it, for the same reason.
     let far_past_bound = "v".repeat(4 * LONGEST_TAG_VALUE);
-    let outside_class = "not a tag value!".to_string();
     vec![
         Case {
             name: "the only tag of a delivery create, one character past the bound",
@@ -152,19 +162,13 @@ fn cases() -> Vec<Case> {
             message: envelope(&[entry_clause("tags", 1, &far_past_bound, &max_length())]),
         },
         Case {
-            name: "a tag outside the character class",
-            operation: "CreateDelivery",
-            body: delivery_create(tag_map(&[("owner", outside_class.clone())])),
-            message: envelope(&[entry_clause("tags", 1, &outside_class, &pattern())]),
-        },
-        Case {
             name: "the SECOND entry of a delivery create's tag map",
             operation: "CreateDelivery",
             body: delivery_create(tag_map(&[
                 ("alpha", "orders".to_string()),
-                ("beta", outside_class.clone()),
+                ("beta", past_bound.clone()),
             ])),
-            message: envelope(&[entry_clause("tags", 2, &outside_class, &pattern())]),
+            message: envelope(&[entry_clause("tags", 2, &past_bound, &max_length())]),
         },
         Case {
             name: "the THIRD entry of a delivery create's tag map",
@@ -180,20 +184,20 @@ fn cases() -> Vec<Case> {
             name: "an entry whose key carries the dots a member path is spelled with",
             operation: "CreateDelivery",
             body: delivery_create(tag_map(&[
-                ("a.dotted.key", outside_class.clone()),
+                ("a.dotted.key", past_bound.clone()),
                 ("zz", "orders".to_string()),
             ])),
-            message: envelope(&[entry_clause("tags", 1, &outside_class, &pattern())]),
+            message: envelope(&[entry_clause("tags", 1, &past_bound, &max_length())]),
         },
         Case {
             name: "TWO offending entries of one tag map",
             operation: "CreateDelivery",
             body: delivery_create(tag_map(&[
-                ("one", outside_class.clone()),
+                ("one", far_past_bound.clone()),
                 ("two", past_bound.clone()),
             ])),
             message: envelope(&[
-                entry_clause("tags", 1, &outside_class, &pattern()),
+                entry_clause("tags", 1, &far_past_bound, &max_length()),
                 entry_clause("tags", 2, &past_bound, &max_length()),
             ]),
         },
@@ -214,9 +218,9 @@ fn cases() -> Vec<Case> {
             body: json!({
                 "name": "a-destination",
                 "deliveryDestinationConfiguration": {"destinationResourceArn": BUCKET_ARN},
-                "tags": tag_map(&[("owner", outside_class.clone())]),
+                "tags": tag_map(&[("owner", past_bound.clone())]),
             }),
-            message: envelope(&[entry_clause("tags", 1, &outside_class, &pattern())]),
+            message: envelope(&[entry_clause("tags", 1, &past_bound, &max_length())]),
         },
         Case {
             name: "a scheduled query create, whose first entry by key is the offending one",
@@ -224,10 +228,10 @@ fn cases() -> Vec<Case> {
             body: scheduled_query_create(json!({
                 "tags": tag_map(&[
                     ("beta", "orders".to_string()),
-                    ("alpha", outside_class.clone()),
+                    ("alpha", past_bound.clone()),
                 ]),
             })),
-            message: envelope(&[entry_clause("tags", 1, &outside_class, &pattern())]),
+            message: envelope(&[entry_clause("tags", 1, &past_bound, &max_length())]),
         },
         Case {
             name: "a tag map nested inside two structures",
@@ -276,26 +280,109 @@ async fn a_tag_value_is_refused_at_the_entry_it_broke_at() {
 async fn the_key_the_caller_chose_reaches_the_message_nowhere() {
     let logs = Logs::new();
     let longest_key = "k".repeat(128);
+    let past_bound = "v".repeat(LONGEST_TAG_VALUE + 1);
     for key in ["owner", "a.dotted.key", "team/eu", longest_key.as_str()] {
         let (code, message) = logs
             .refusal(
                 "CreateDelivery",
-                &delivery_create(tag_map(&[(key, "not a tag value!".to_string())])),
+                &delivery_create(tag_map(&[(key, past_bound.clone())])),
             )
             .await;
         assert_eq!(
             code, VALIDATION,
             "case {key:?}: expected {VALIDATION}, got {code} / {message:?}"
         );
-        let expected = envelope(&[entry_clause(
-            "tags",
-            1,
-            "not a tag value!",
-            &pattern(),
-        )]);
+        let expected = envelope(&[entry_clause("tags", 1, &past_bound, &max_length())]);
         assert_eq!(
             message, expected,
             "case {key:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// RULE (the other half of the split): a tag value outside its CHARACTER CLASS is reported by
+/// the walk over the map rather than by the size check these families make of a value, so it is
+/// stated once at the MAP MEMBER with the value shape's whole declared set and nothing of the
+/// value — on the very operations whose size refusal names the entry.
+#[tokio::test]
+async fn a_tag_value_outside_the_character_class_is_stated_at_the_map_member() {
+    let logs = Logs::new();
+    let outside_class = "not a tag value!".to_string();
+    // (case, operation, body, the map the clause names)
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "a delivery create",
+            "CreateDelivery",
+            delivery_create(tag_map(&[("owner", outside_class.clone())])),
+            "tags",
+        ),
+        (
+            "the second entry of a delivery create's tag map",
+            "CreateDelivery",
+            delivery_create(tag_map(&[
+                ("alpha", "orders".to_string()),
+                ("beta", outside_class.clone()),
+            ])),
+            "tags",
+        ),
+        (
+            "a delivery source put",
+            "PutDeliverySource",
+            json!({
+                "name": "a-source",
+                "resourceArn": BUCKET_ARN,
+                "logType": "S3_SERVER_ACCESS_LOGS",
+                "tags": tag_map(&[("owner", outside_class.clone())]),
+            }),
+            "tags",
+        ),
+        (
+            "a delivery destination put",
+            "PutDeliveryDestination",
+            json!({
+                "name": "a-destination",
+                "deliveryDestinationConfiguration": {"destinationResourceArn": BUCKET_ARN},
+                "tags": tag_map(&[("owner", outside_class.clone())]),
+            }),
+            "tags",
+        ),
+        (
+            "a scheduled query create",
+            "CreateScheduledQuery",
+            scheduled_query_create(json!({
+                "tags": tag_map(&[("alpha", outside_class.clone())]),
+            })),
+            "tags",
+        ),
+        (
+            "a tag map nested inside two structures",
+            "CreateScheduledQuery",
+            scheduled_query_create(json!({
+                "destinationConfiguration": {
+                    "lookupTableConfiguration": {
+                        "tableName": "tagged_table",
+                        "roleArn": ROLE,
+                        "tags": tag_map(&[("owner", outside_class.clone())]),
+                    },
+                },
+            })),
+            "destinationConfiguration.lookupTableConfiguration.tags",
+        ),
+    ];
+    for (case, operation, body, map) in rows {
+        let (code, message) = logs.refusal(operation, &body).await;
+        assert_eq!(
+            code, VALIDATION,
+            "case {case:?}: expected {VALIDATION}, got {code} / {message:?}"
+        );
+        let expected = envelope(&[map_member_clause(map)]);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(&outside_class),
+            "case {case:?}: the clause carries nothing of the value, got {message:?}"
         );
     }
 }
@@ -347,12 +434,7 @@ async fn a_tag_map_inside_its_constraints_is_stored() {
 async fn an_older_create_keeps_the_map_member_form() {
     let logs = Logs::new();
     let past_bound = "v".repeat(LONGEST_TAG_VALUE + 1);
-    let expected = format!(
-        "1 validation error detected: Value at 'tags' failed to satisfy constraint: Map value \
-         must satisfy constraint: [{}, Member must have length greater than or equal to 0, {}]",
-        max_length(),
-        pattern()
-    );
+    let expected = format!("1 validation error detected: {}", map_member_clause("tags"));
     // (case, operation, body) — a log-group create and the generic tagging surface.
     let rows: Vec<(&str, &str, Value)> = vec![
         (

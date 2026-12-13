@@ -10,12 +10,14 @@
 //! rejected and naming the ONE constraint that value broke. So a caller is pointed at the entry
 //! it has to fix rather than at the whole map, and reads back what it submitted there.
 //!
-//! That is the OTHER rendering of a map-value violation this service states, and which of the
-//! two a refusal carries is a property of the OPERATION: the older operations that answer
-//! `InvalidParameterException` state one clause at the MAP MEMBER with the value shape's whole
-//! declared set ([`super::element_constraints`] owns that form), and the newer delivery and
-//! scheduled-query families state the entry form above ([`TAG_ENTRY_INPUTS`] names them, and a
-//! request of any other operation is offered no entries at all so it keeps that form).
+//! That is the OTHER rendering of a map-value violation this service states, and WHICH of the
+//! two a refusal carries is a property of the OPERATION and of the CONSTRAINT that was broken:
+//! the older operations that answer `InvalidParameterException` state one clause at the MAP
+//! MEMBER with the value shape's whole declared set ([`super::element_constraints`] owns that
+//! form), and the newer delivery and scheduled-query families state the entry form above
+//! ([`TAG_ENTRY_INPUTS`] names them, and a request of any other operation is offered no entries
+//! at all so it keeps that form) — but only for a constraint on the value's SIZE
+//! ([`stated_at_the_entry`]), which is the half of a tag value those families check themselves.
 //! Their other members are untouched by this: a nested scalar of the same create keeps the
 //! position the validating walk reported it at.
 //!
@@ -154,6 +156,24 @@ pub(super) fn is_tag_map(path: &str) -> bool {
     path.rsplit_once('.')
         .map_or(path, |(_outer, member)| member)
         == TAG_MAP_MEMBER
+}
+
+/// Whether a tag value that broke `kind` is stated AT THE ENTRY, rather than at the map member
+/// with the value shape's whole declared set.
+///
+/// The two renderings are two different checks of a tag value, and each reports where the check
+/// that made it reports: the newer families hold a tag value to its own SIZE themselves, and
+/// their recorded refusal of an over-long one names the entry inside the request's content and
+/// quotes the value; a value whose CHARACTER CLASS does not hold is reported by the modelled
+/// walk over the map, whose recorded refusal states one clause at the map member carrying the
+/// value shape's whole declared set and nothing of the value. So the size bounds are stated
+/// here and every other constraint keeps the map-member form.
+pub(super) fn stated_at_the_entry(kind: &::smithy_server_runtime::ViolationKind) -> bool {
+    matches!(
+        kind,
+        ::smithy_server_runtime::ViolationKind::MinLength(_)
+            | ::smithy_server_runtime::ViolationKind::MaxLength(_)
+    )
 }
 
 /// The clause a tag value outside its constraints is refused with: the entry's position inside

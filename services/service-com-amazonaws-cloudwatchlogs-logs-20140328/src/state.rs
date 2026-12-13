@@ -3148,13 +3148,50 @@ pub fn is_parse_type_processor(member: &str) -> bool {
     PARSE_TYPE_PROCESSORS.contains(&member)
 }
 
-/// The refusal for a transformer whose first processor is not a parse-type one: it states
-/// the rule and which kinds satisfy it, and names the kind the request put first.
-pub fn transformer_leading_parser_message(named: &str) -> String {
+/// The parsers CloudWatch Logs PUBLISHES as the ones a transformer may begin with, in the
+/// order it states them.
+///
+/// Source: the sentence the service's own transformer validator states for a configuration
+/// that does not begin with one ([`transformer_leading_parser_message`]) — the only place that
+/// set is published. It is NOT the model snapshot's membership: the live service takes nine
+/// parsers this snapshot's `Processor` structure does not declare (`parseCloudfrontOCSF`,
+/// `parseLambda`, `parseSyslog`, `parseRDS`, `parseCiscoFTD`, `parseF5BigIP`, `parseCiscoISE`,
+/// `parseForescoutNac`, `parseInfobloxDDI`), and the sentence is the only place a caller learns
+/// they exist, so it lists them whatever the snapshot declares. What this service ENFORCES is
+/// keyed on the members the snapshot declares ([`PARSE_TYPE_PROCESSORS`]), which is all a
+/// request can carry.
+pub const PUBLISHED_LEADING_PARSERS: &[&str] = &[
+    "parsePostgres",
+    "parseWAF",
+    "parseCloudfront",
+    "parseCloudfrontOCSF",
+    "parseRoute53",
+    "parseLambda",
+    "parseVPC",
+    "parseSyslog",
+    "parseRDS",
+    "parseCiscoFTD",
+    "parseF5BigIP",
+    "parseCiscoISE",
+    "parseForescoutNac",
+    "parseInfobloxDDI",
+    "parseToOCSF",
+    "parseJSON",
+    "grok",
+    "csv",
+    "parseKeyValue",
+];
+
+/// The refusal for a transformer whose first processor is not a parse-type one: the sentence
+/// states the rule and then the parsers a configuration may begin with, read off the set this
+/// service publishes and in the order it publishes them ([`PUBLISHED_LEADING_PARSERS`]).
+///
+/// Entirely fixed text for the condition: it carries nothing of the request — not the
+/// processor the configuration put first, and not its position.
+pub fn transformer_leading_parser_message() -> String {
     format!(
-        "The first processor in a transformer must be a parse-type processor, one of {}; \
-         this transformer begins with {named}.",
-        PARSE_TYPE_PROCESSORS.join(", ")
+        "Transformer config should begin with parser. Allowed parsers are {}",
+        PUBLISHED_LEADING_PARSERS.join(", ")
     )
 }
 

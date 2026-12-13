@@ -246,11 +246,13 @@ impl Pipeline {
                 message: None,
                 grok_captured: true,
                 refusal: None,
+                parse_failure: None,
             };
         }
         let mut event = Event::of(message);
         let mut grok_captured = true;
         let mut refusal = None;
+        let mut parse_failure = None;
         for (((processor, substitutions), conversion), matcher) in self
             .processors
             .iter()
@@ -268,6 +270,11 @@ impl Pipeline {
             if !applied.grok_captured {
                 grok_captured = false;
             }
+            // The FIRST processor that could not parse what it was handed is the one a test
+            // reports: a parser later in the pipeline reads what this one would have produced.
+            if parse_failure.is_none() {
+                parse_failure = applied.parse_failure;
+            }
             // A processor the event carries no field for does not apply to it, and the
             // processors after it work on what that one would have produced — so the pipeline
             // stops there and the event has no transformed version.
@@ -283,6 +290,7 @@ impl Pipeline {
             },
             grok_captured,
             refusal,
+            parse_failure,
         }
     }
 }
@@ -305,6 +313,39 @@ pub struct Transformation {
     /// INGEST has no caller to answer, so the event carries no transformed version at all and
     /// the message it arrived as is what every reader sees.
     pub refusal: Option<String>,
+    /// The class name of the first PARSE-type processor that could not read the text it was
+    /// handed as the format it parses ([`JSON_PARSER_PROCESSOR_CLASS`]), and `None` where every
+    /// parser of the pipeline read its source.
+    ///
+    /// A parse that fails produces no field, so this changes nothing about the message a
+    /// pipeline yields: an INGEST stores the event as it arrived, exactly as it did before, and
+    /// a TEST of the configuration answers the failure as the parameter being specified
+    /// incorrectly ([`parse_failure_message`]) — the caller is dry-running the transformer
+    /// against a sample, and a sample its parser cannot read is the answer it asked for.
+    pub parse_failure: Option<&'static str>,
+}
+
+/// The class name CloudWatch Logs names the `parseJSON` processor by when it reports that the
+/// processor could not parse a log event.
+///
+/// The name belongs to the SERVICE's own processor implementation rather than to the model's
+/// member, which is why it is written out here: it is the name the recorded refusal of a
+/// `TestTransformer` whose sample is not a JSON document states.
+pub const JSON_PARSER_PROCESSOR_CLASS: &str = "JsonParserProcessor";
+
+/// The refusal a `TestTransformer` answers when a parse-type processor could not read the log
+/// event it was handed as the format that processor parses: the sentence names the processor
+/// class that failed and states that parsing the source yielded nothing.
+///
+/// Fixed text for the condition, with the processor class as its one variable part: neither the
+/// sample the caller submitted nor the source member the processor reads is interpolated, and
+/// the parsed value it reports is none at all — there is no parsed value when the parse itself
+/// is what failed.
+pub fn parse_failure_message(processor_class: &str) -> String {
+    format!(
+        "Failed to parse the log event for Processor: {processor_class}. Error occurred while \
+         parsing source value: null"
+    )
 }
 
 /// One log event under transformation: the fields it carries, and the message it was
@@ -562,6 +603,9 @@ struct Applied {
     /// Why the processor could not be applied to this event at all
     /// ([`Transformation::refusal`]).
     refusal: Option<String>,
+    /// The class of a parse-type processor that could not read its source as the format it
+    /// parses ([`Transformation::parse_failure`]).
+    parse_failure: Option<&'static str>,
 }
 
 impl Default for Applied {
@@ -569,6 +613,7 @@ impl Default for Applied {
         Self {
             grok_captured: true,
             refusal: None,
+            parse_failure: None,
         }
     }
 }
@@ -671,10 +716,15 @@ fn apply(
     // `parseJSON` "can extract JSON key-value pairs and place them under a destination that
     // you specify"; with no destination "it is placed under the root node", which is the
     // members of the parsed document.
+    //
+    // The source has to BE a JSON document for there to be pairs in it: text that is not one is
+    // a parse this processor could not make, which it reports as such ([`Applied::parse_failure`])
+    // and which leaves the event exactly as it was.
+    let mut parse_failure = None;
     if let Some(parse_json) = parse_json {
         if let Some(text) = event.source_text(parse_json.source.as_deref()) {
-            if let Ok(parsed) = ::serde_json::from_str::<Value>(&text) {
-                match (&parse_json.destination, parsed) {
+            match ::serde_json::from_str::<Value>(&text) {
+                Ok(parsed) => match (&parse_json.destination, parsed) {
                     (Some(destination), parsed) => {
                         event.write(destination, parsed, true);
                     }
@@ -685,7 +735,8 @@ fn apply(
                     }
                     // A parsed value that is no object names no key to place at the root.
                     (None, _) => {}
-                }
+                },
+                Err(_) => parse_failure = Some(JSON_PARSER_PROCESSOR_CLASS),
             }
         }
     }
@@ -971,6 +1022,7 @@ fn apply(
     Applied {
         grok_captured,
         refusal: None,
+        parse_failure,
     }
 }
 
