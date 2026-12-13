@@ -60,6 +60,9 @@
 //! service's OWN accessor over the records its `CreateAccessKey` / `UpdateAccessKey` wrote
 //! ([`crate::state::iam_state`]).
 
+/// Where a constraint one of a list member's elements broke is stated, and what that
+/// clause quotes.
+mod list_element_clauses;
 pub mod management_events;
 pub mod message_text;
 pub mod negotiated_json;
@@ -354,22 +357,35 @@ fn stated_refusal<O: smithy_server_runtime::Operation>(
     req: &RtRequest,
 ) -> Option<(Vec<aws_smithy_schema_server::Violation>, Refused)> {
     // The walk hands back each violation with how a clause can state the value it is about,
-    // which is what lets a clause stated at a COLLECTION member quote the collection the
-    // request carried: the framework stores its own count summary there (`<n> items`), a
-    // rendering no caller sent, while AWS quotes the member's value — the list rendered the
-    // way a list renders. Both restorations are the shared ones, so this service holds no
-    // rendering of its own.
-    let violations: Vec<aws_smithy_schema_server::Violation> =
-        ::service_common::validation::refusing_violations_with_echoes::<O>(protocol, req)
-            .into_iter()
-            .map(|(violation, echo)| {
-                let quoted = ::service_common::validation_message::quoting_the_whole_submitted_value(
-                    violation, &echo,
-                );
-                ::service_common::validation_message::quoting_the_submitted_collection(quoted, echo)
-            })
-            .collect();
-    let stated = stated_violations(&violations)?;
+    // and — in the same reading of the same request — every LIST the request carried, keyed
+    // by the member path the walk reports that list at. The two are what lets a clause
+    // stated at a COLLECTION member quote the collection the request carried: the framework
+    // stores its own count summary on the violation (`<n> items`), a rendering no caller
+    // sent, and carries nothing at all on a violation it reports at one ELEMENT of a list,
+    // while AWS quotes the member's value — the list rendered the way a list renders. Both
+    // restorations are the shared ones, so this service holds no rendering of its own.
+    let (refusing, lists) =
+        ::service_common::validation::refusing_violations_with_mapped_echoes::<O>(protocol, req);
+    let violations: Vec<aws_smithy_schema_server::Violation> = refusing
+        .into_iter()
+        .map(|(violation, echo)| {
+            let quoted = ::service_common::validation_message::quoting_the_whole_submitted_value(
+                violation, &echo,
+            );
+            ::service_common::validation_message::quoting_the_submitted_collection(quoted, echo)
+        })
+        .collect();
+    // The element sets a grouped clause nests are read off THIS operation's own input shape,
+    // which is in reach only here: the seam below is handed the violations alone. A member
+    // this service does not disclose the value of states no collection either — the rule
+    // every other clause of this service follows ([`sensitive_members`]) holds whichever
+    // half of the clause the value would land in.
+    let stated = list_element_clauses::stated(&violations, &[O::INPUT_SCHEMA], &|member| {
+        if sensitive_members::withholds_value(member) {
+            return None;
+        }
+        lists.get(member).cloned()
+    })?;
     Some((violations, stated))
 }
 
@@ -383,17 +399,10 @@ fn stated_refusal<O: smithy_server_runtime::Operation>(
 /// [`sensitive_members`], and the clause, the envelope and every requirement stay the
 /// shared renderer's and the framework's.
 fn stated_violations(violations: &[aws_smithy_schema_server::Violation]) -> Option<Refused> {
-    if violations.is_empty() {
-        return None;
-    }
-    ::service_common::validation_message::aws_validation_refusal_withholding(
-        &Refusal::Invalid(violations.to_vec()),
-        sensitive_members::withholds_value,
-    )
-    .map(|stated| Refused {
-        code: crate::scaffolded::VALIDATION_ERROR_CODE.to_string(),
-        message: stated.message,
-    })
+    // Neither the operation the refusal was raised for nor the request it was raised over is
+    // in reach here, so a clause states no collection and no element set: see
+    // [`list_element_clauses`].
+    list_element_clauses::stated(violations, &[], &|_| None)
 }
 
 impl<O> ErasedOperation for StatedPerOperation<O>
