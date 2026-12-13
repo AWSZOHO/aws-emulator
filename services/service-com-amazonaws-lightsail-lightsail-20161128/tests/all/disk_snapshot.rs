@@ -258,9 +258,11 @@ async fn a_disk_snapshot_reads_back_as_it_was_created() {
             "case {case}: expected the source volume to have a size, got {want_size}"
         );
 
-        // The create answers ONE operation-log entry — `CreateDiskSnapshot`
-        // creates one snapshot — and it is not terminal yet, because the copy is
-        // still being taken when the call returns.
+        // The create answers one operation-log entry per affected resource —
+        // the snapshot it creates and the source it is taken of — and neither is
+        // terminal yet, because the copy is still being taken when the call
+        // returns. The snapshot's own entry is located where a snapshot is: the
+        // Region as a whole, pinned to no Availability Zone.
         let created = emulator.ok("CreateDiskSnapshot", create_body(row)).await;
         let operations = created["operations"]
             .as_array()
@@ -268,8 +270,8 @@ async fn a_disk_snapshot_reads_back_as_it_was_created() {
             .clone();
         assert_eq!(
             operations.len(),
-            1,
-            "case {case}: expected exactly one operation, got {operations:?}"
+            2,
+            "case {case}: expected one operation per affected resource, got {operations:?}"
         );
         let operation = operations[0].clone();
         assert_eq!(
@@ -298,10 +300,14 @@ async fn a_disk_snapshot_reads_back_as_it_was_created() {
             "case {case}: expected a non-terminal operation, got {operation:?}"
         );
         assert_eq!(
-            operation["location"]["availabilityZone"].as_str(),
-            Some(row.availability_zone),
-            "case {case}: expected the operation to be located where the source is, got \
-             {operation:?}"
+            (
+                operation["location"]["availabilityZone"].as_str(),
+                operation["location"]["regionName"].as_str(),
+                operation["operationDetails"].as_str(),
+            ),
+            (Some("all"), Some(row.region), Some(row.source_name)),
+            "case {case}: expected the snapshot's entry located in every zone of its \
+             Region and detailing the source, got {operation:?}"
         );
         let operation_id = operation["id"].as_str().unwrap_or_default().to_string();
         assert!(
@@ -311,6 +317,42 @@ async fn a_disk_snapshot_reads_back_as_it_was_created() {
         assert!(
             operation_ids.insert(operation_id.clone()),
             "case {case}: expected a fresh operation id, got the already-used {operation_id:?}"
+        );
+
+        // The mirror entry: the same work, keyed to the SOURCE the snapshot was
+        // taken of, located where that source is and detailing the snapshot.
+        let mirror = operations[1].clone();
+        let source_type = match row.source {
+            Source::Disk { .. } => "Disk",
+            Source::Instance { .. } => "Instance",
+        };
+        assert_eq!(
+            (
+                mirror["operationType"].as_str(),
+                mirror["resourceType"].as_str(),
+                mirror["resourceName"].as_str(),
+                mirror["status"].as_str(),
+                mirror["isTerminal"].as_bool(),
+                mirror["operationDetails"].as_str(),
+                mirror["location"]["availabilityZone"].as_str(),
+                mirror["location"]["regionName"].as_str(),
+            ),
+            (
+                Some("CreateDiskSnapshot"),
+                Some(source_type),
+                Some(row.source_name),
+                Some("Started"),
+                Some(false),
+                Some(name),
+                Some(row.availability_zone),
+                Some(row.region),
+            ),
+            "case {case}: expected the source-side mirror entry, got {mirror:?}"
+        );
+        let mirror_id = mirror["id"].as_str().unwrap_or_default().to_string();
+        assert!(
+            is_uuid_shaped(&mirror_id) && operation_ids.insert(mirror_id.clone()),
+            "case {case}: expected a fresh uuid-shaped mirror id, got {mirror_id:?}"
         );
 
         // The stored record, read back through the implemented reader.

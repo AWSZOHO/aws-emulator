@@ -203,13 +203,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a refused request changes nothing.
         crate::state::with_state(&*self.engine, |store| {
             // The bucket first: it is the resource this operation acts on, and
-            // the one its operation-log entry is written against. Its own
-            // location is where that entry is located.
-            let location = store
-                .bucket(&region, &input.bucket_name)
-                .ok_or_else(|| not_found(crate::state::RESOURCE_TYPE_BUCKET, &input.bucket_name))?
-                .location
-                .clone();
+            // the one whose record carries the grant this call writes. A name
+            // this Region holds no bucket under addresses nothing to set access
+            // for.
+            if store.bucket(&region, &input.bucket_name).is_none() {
+                return Err(not_found(
+                    crate::state::RESOURCE_TYPE_BUCKET,
+                    &input.bucket_name,
+                ));
+            }
 
             // "The name of the Lightsail instance for which to set bucket
             // access": the resource is an INSTANCE, so a name that does not
@@ -251,22 +253,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 allow,
             );
 
-            // `operations` is a list because other Lightsail calls act on
-            // several resources at once; this one changes exactly one bucket's
-            // access, so it answers exactly one entry. The entry names the
-            // BUCKET, whose record carries the change, and is terminal because
-            // the access is set as this call returns: there is nothing for the
-            // clock to settle later.
-            let operation = store.start_operation(
+            // `operations` is a list because a Lightsail call can act on
+            // several resources at once, and this one does: setting bucket
+            // access joins the RESOURCE the request names to the BUCKET it is
+            // given or refused access to, so the call answers one entry PER
+            // affected resource — the resource whose access the call set first,
+            // then the entry keyed to the bucket whose record carries the grant
+            // — and both are terminal because the access is set as this call
+            // returns: there is nothing for the clock to settle later. The entry
+            // keyed to the instance is what leaves the grant in THAT resource's
+            // own operation history.
+            //
+            // Each entry details the COUNTERPART it was joined to: the
+            // instance's entry names the bucket its access was set for, and the
+            // bucket's entry names the resource the access was set for, which is
+            // what links the two halves for a caller reading either of them —
+            // the same pairing every other two-resource call in this service
+            // records (`crate::state::start_operation_pair`).
+            //
+            // Both entries are located where the work this call records
+            // belongs: the Region as such. Granting access is the Region's
+            // bucket plane acting, in no one Availability Zone and across no set
+            // of them, so neither the entry keyed to the bucket nor the one
+            // keyed to the instance names a zone or the collective token a
+            // resource every zone of the Region holds reports.
+            let operation_location = crate::state::StoredLocation::region_scoped(&region);
+            let operations = store.start_operation_pair(
                 now,
                 crate::state::OPERATION_TYPE_SET_RESOURCE_ACCESS_FOR_BUCKET,
-                crate::state::RESOURCE_TYPE_BUCKET,
-                &input.bucket_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &input.resource_name,
+                    location: &operation_location,
+                },
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_BUCKET,
+                    resource_name: &input.bucket_name,
+                    location: &operation_location,
+                },
                 None,
             );
             Ok(SetResourceAccessForBucketOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?

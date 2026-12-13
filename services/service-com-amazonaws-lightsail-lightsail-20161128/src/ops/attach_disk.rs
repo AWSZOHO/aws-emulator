@@ -210,6 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 not_found(crate::state::RESOURCE_TYPE_INSTANCE, &instance_name)
             })?;
             let instance_state = instance.state;
+            // Where the instance runs, which the instance-side log entry below
+            // is located at.
+            let instance_location = instance.location.clone();
             let instance_zone = instance.location.availability_zone.clone();
             let instance_region = instance.location.region_name.clone();
             // The device paths this instance already exposes: its system disk's,
@@ -308,13 +311,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             disk.attach_to(instance_name.clone(), disk_path);
 
-            // `operations` is a list because other Lightsail calls act on
-            // several resources at once; `AttachDisk` acts on exactly one disk,
-            // so it answers exactly one entry, located where that disk is and
-            // left non-terminal until the attachment the clock owes is due. The
-            // entry details the INSTANCE the disk was attached to: that is the
-            // counterpart this call acted with, beside the disk the entry names.
-            let operation = store.start_detailed_operation(
+            // `operations` is a list because a Lightsail call can act on
+            // several resources at once, and this one does: an attach joins the
+            // DISK the request names to the INSTANCE it is exposed to, so the
+            // call answers one entry PER affected resource — the disk's own
+            // first, then the mirror entry keyed to the instance — each located
+            // where its resource is, each detailing the counterpart by name, and
+            // both left non-terminal until the attachment the clock owes is due
+            // (`crate::state::start_operation_pair`). The mirror entry is what
+            // lets a caller watching the INSTANCE see the attach at all: it is
+            // the entry an instance's own operation history carries and the one
+            // a waiter keyed to the instance settles on.
+            let operations = store.start_operation_pair(
                 now,
                 crate::state::OPERATION_TYPE_ATTACH_DISK,
                 crate::state::OperationSubject {
@@ -322,11 +330,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     resource_name: &disk_name,
                     location: &location,
                 },
-                &instance_name,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &instance_name,
+                    location: &instance_location,
+                },
                 Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
             );
             Ok(AttachDiskOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?

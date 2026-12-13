@@ -197,49 +197,60 @@ async fn granted(emulator: &Emulator, region: Option<&str>, bucket: &str) -> Vec
         .collect()
 }
 
-/// Assert the one operation-log entry a `SetResourceAccessForBucket` call answers
-/// with: it names the operation, the BUCKET whose record carries the change, and
-/// is terminal because the access is set as the call returns.
-fn assert_one_terminal_operation(case: &str, operations: &Value, bucket: &str) {
+/// Assert the PAIR of operation-log entries a `SetResourceAccessForBucket` call
+/// answers with: the entry keyed to the `instance` whose access the call set
+/// first, then the entry keyed to the BUCKET whose record carries the change,
+/// each naming the operation, detailing its counterpart, located in `region` and
+/// terminal because the access is set as the call returns.
+fn assert_one_terminal_operation(
+    case: &str,
+    operations: &Value,
+    bucket: &str,
+    instance: &str,
+    region: &str,
+) {
     let operations = operations.as_array().unwrap_or_else(|| {
         panic!("case {case}: expected an operations array, got {operations:?}")
     });
     assert_eq!(
         operations.len(),
-        1,
-        "case {case}: expected one operation for one access change, got {operations:?}"
+        2,
+        "case {case}: expected one operation per affected resource, got {operations:?}"
     );
-    let operation = &operations[0];
-    assert_eq!(
-        operation["operationType"].as_str(),
-        Some("SetResourceAccessForBucket"),
-        "case {case}: expected the SetResourceAccessForBucket operation type, got {operation:?}"
-    );
-    assert_eq!(
-        operation["resourceType"].as_str(),
-        Some("Bucket"),
-        "case {case}: expected the Bucket resource type, got {operation:?}"
-    );
-    assert_eq!(
-        operation["resourceName"].as_str(),
-        Some(bucket),
-        "case {case}: expected the operation to name this bucket, got {operation:?}"
-    );
-    assert_eq!(
-        operation["status"].as_str(),
-        Some("Succeeded"),
-        "case {case}: expected a terminal operation status, got {operation:?}"
-    );
-    assert_eq!(
-        operation["isTerminal"].as_bool(),
-        Some(true),
-        "case {case}: expected a terminal operation, got {operation:?}"
-    );
-    let id = operation["id"].as_str().unwrap_or_default();
-    assert!(
-        is_uuid_shaped(id),
-        "case {case}: expected a uuid-shaped operation id, got {id:?}"
-    );
+    for (operation, (resource_type, resource_name, details)) in operations.iter().zip([
+        ("Instance", instance, bucket),
+        ("Bucket", bucket, instance),
+    ]) {
+        assert_eq!(
+            (
+                operation["operationType"].as_str(),
+                operation["resourceType"].as_str(),
+                operation["resourceName"].as_str(),
+                operation["operationDetails"].as_str(),
+                operation["status"].as_str(),
+                operation["isTerminal"].as_bool(),
+                operation["location"]["regionName"].as_str(),
+                operation["location"]["availabilityZone"].as_str(),
+            ),
+            (
+                Some("SetResourceAccessForBucket"),
+                Some(resource_type),
+                Some(resource_name),
+                Some(details),
+                Some("Succeeded"),
+                Some(true),
+                Some(region),
+                Some(region),
+            ),
+            "case {case}: expected the {resource_type} entry of the access change, got \
+             {operation:?}"
+        );
+        let id = operation["id"].as_str().unwrap_or_default();
+        assert!(
+            is_uuid_shaped(id),
+            "case {case}: expected a uuid-shaped operation id, got {id:?}"
+        );
+    }
 }
 
 /// One row of the access table: where the bucket and the instances live, what the
@@ -258,6 +269,15 @@ struct Row {
     /// The state the instances are in when access is set: `running` or `stopped`,
     /// the two the member's documentation admits.
     instance_state: &'static str,
+}
+
+impl Row {
+    /// The Region every record of this row reports: the Region of its zone, as
+    /// an instance's own location names it (a zone is its Region plus one
+    /// letter).
+    fn reported_region(&self) -> &'static str {
+        &self.zone[..self.zone.len() - 1]
+    }
 }
 
 /// The access cases. The rows differ along everything the rule generalises over:
@@ -335,7 +355,13 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
         let mut receiving: Vec<String> = Vec::new();
         for instance in row.instances {
             let operations = ok_set_access(&emulator, row.region, row.bucket, instance, ALLOW).await;
-            assert_one_terminal_operation(case, &operations, row.bucket);
+            assert_one_terminal_operation(
+                case,
+                &operations,
+                row.bucket,
+                instance,
+                row.reported_region(),
+            );
             receiving.push((*instance).to_string());
             assert_eq!(
                 granted(&emulator, row.region, row.bucket).await,
@@ -347,7 +373,13 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
         // `allow` for an instance that already has access changes nothing: the
         // set is keyed on the resource, so there is no second entry for it.
         let repeated = ok_set_access(&emulator, row.region, row.bucket, row.instances[0], ALLOW).await;
-        assert_one_terminal_operation(case, &repeated, row.bucket);
+        assert_one_terminal_operation(
+            case,
+            &repeated,
+            row.bucket,
+            row.instances[0],
+            row.reported_region(),
+        );
         assert_eq!(
             granted(&emulator, row.region, row.bucket).await,
             receiving,
@@ -377,7 +409,13 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
         // the same `deny` again removes nothing and is still served.
         for instance in row.instances {
             let operations = ok_set_access(&emulator, row.region, row.bucket, instance, DENY).await;
-            assert_one_terminal_operation(case, &operations, row.bucket);
+            assert_one_terminal_operation(
+                case,
+                &operations,
+                row.bucket,
+                instance,
+                row.reported_region(),
+            );
             receiving.retain(|held| held != instance);
             assert_eq!(
                 granted(&emulator, row.region, row.bucket).await,
@@ -386,7 +424,13 @@ async fn allow_and_deny_move_the_resources_receiving_access_of_one_bucket() {
             );
 
             let again = ok_set_access(&emulator, row.region, row.bucket, instance, DENY).await;
-            assert_one_terminal_operation(case, &again, row.bucket);
+            assert_one_terminal_operation(
+                case,
+                &again,
+                row.bucket,
+                instance,
+                row.reported_region(),
+            );
             assert_eq!(
                 granted(&emulator, row.region, row.bucket).await,
                 receiving,

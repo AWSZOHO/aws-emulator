@@ -456,15 +456,18 @@ async fn an_alarm_reads_back_as_it_was_put() {
             .ok("PutAlarm", put_body(row, &monitored_name))
             .await;
 
-        // The put answers ONE operation-log entry, terminal: the alarm exists,
+        // The put answers one terminal entry per affected resource: creating an
+        // alarm puts the monitored resource under a watch it was not under
+        // before, so the alarm's own entry comes first and the mirror entry
+        // keyed to that resource follows. Both are terminal: the alarm exists,
         // configured as asked, by the time the call returns.
         let operations = put["operations"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case}: expected an operations array, got {put:?}"));
         assert_eq!(
             operations.len(),
-            1,
-            "case {case}: expected exactly one operation, got {put:?}"
+            2,
+            "case {case}: expected one operation per affected resource, got {put:?}"
         );
         let operation = &operations[0];
         for (member, want) in [
@@ -472,6 +475,7 @@ async fn an_alarm_reads_back_as_it_was_put() {
             ("resourceType", "Alarm"),
             ("resourceName", row.alarm_name),
             ("status", "Succeeded"),
+            ("operationDetails", monitored_name.as_str()),
         ] {
             assert_eq!(
                 operation[member].as_str(),
@@ -493,6 +497,30 @@ async fn an_alarm_reads_back_as_it_was_put() {
             Some(row.region),
             "case {case}: expected the operation in the monitored resource's region, \
              got {operation:?}"
+        );
+        let mirror = &operations[1];
+        assert_eq!(
+            (
+                mirror["operationType"].as_str(),
+                mirror["resourceType"].as_str(),
+                mirror["resourceName"].as_str(),
+                mirror["status"].as_str(),
+                mirror["isTerminal"].as_bool(),
+                mirror["operationDetails"].as_str(),
+                mirror["location"]["availabilityZone"].as_str(),
+                mirror["location"]["regionName"].as_str(),
+            ),
+            (
+                Some("PutAlarm"),
+                Some(row.monitored.resource_type()),
+                Some(monitored_name.as_str()),
+                Some("Succeeded"),
+                Some(true),
+                Some(row.alarm_name),
+                Some(row.zone),
+                Some(row.region),
+            ),
+            "case {case}: expected the monitored resource's mirror entry, got {mirror:?}"
         );
 
         let stored = alarm(&emulator, row.alarm_name, case).await;

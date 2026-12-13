@@ -477,6 +477,23 @@ impl StoredLocation {
         }
     }
 
+    /// The location of a record of work the REGION performed, which belongs to
+    /// no one Availability Zone of it and spans no set of them either: the
+    /// Region named in both members.
+    ///
+    /// `ResourceLocation$availabilityZone` is reported for every operation-log
+    /// entry, zonal or not. An entry whose work is the Region's own — granting
+    /// one of its resources access to another — names the Region there, which
+    /// is neither a zone of the `us-east-2a` form nor the collective token a
+    /// resource every zone of the Region holds reports
+    /// ([`AVAILABILITY_ZONE_ALL`]).
+    pub fn region_scoped(region: &str) -> Self {
+        Self {
+            availability_zone: Some(region.to_string()),
+            region_name: region.to_string(),
+        }
+    }
+
     /// The location of a domain recordset: the global scope a DNS zone has
     /// ([`DOMAIN_LOCATION_REGION_NAME`]), which no one Availability Zone of
     /// holds it ([`AVAILABILITY_ZONE_ALL`]).

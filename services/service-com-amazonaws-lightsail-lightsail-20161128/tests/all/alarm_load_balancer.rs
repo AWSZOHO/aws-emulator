@@ -273,14 +273,32 @@ async fn every_load_balancer_metric_is_watched_against_the_load_balancer_of_the_
             .unwrap_or_else(|| panic!("case {case}: expected an operations array, got {put:?}"));
         assert_eq!(
             operations.len(),
-            1,
-            "case {case}: expected exactly one operation, got {put:?}"
+            2,
+            "case {case}: expected one operation per affected resource, got {put:?}"
         );
         assert_eq!(
             operations[0]["location"]["regionName"].as_str(),
             Some(region),
             "case {case}: expected the operation in the load balancer's Region, got {:?}",
             operations[0]
+        );
+        // The mirror entry of the create: the same work, keyed to the load
+        // balancer the alarm now watches, in that balancer's own Region.
+        assert_eq!(
+            (
+                operations[1]["resourceType"].as_str(),
+                operations[1]["resourceName"].as_str(),
+                operations[1]["operationDetails"].as_str(),
+                operations[1]["location"]["regionName"].as_str(),
+            ),
+            (
+                Some(LOAD_BALANCER),
+                Some(WATCHED),
+                Some(alarm_name.as_str()),
+                Some(region),
+            ),
+            "case {case}: expected the load balancer's mirror entry, got {:?}",
+            operations[1]
         );
 
         let stored = alarm(&emulator, &alarm_name, &case).await;

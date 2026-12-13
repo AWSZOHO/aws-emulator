@@ -307,25 +307,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // created from a copy the `AutoSnapshot` add-on took.
                 is_from_auto_snapshot: false,
             });
-            // `operations` is a list because other Lightsail creates act on
-            // several resources at once; `CreateDiskSnapshot` creates exactly one
-            // snapshot, so it answers exactly one entry, left non-terminal until
-            // the copy the clock owes the snapshot is due. The entry details the
-            // SOURCE the snapshot was taken of: that is the counterpart this
-            // call acted with, beside the snapshot the entry names.
-            let operation = store.start_detailed_operation(
+            // `operations` is a list because a Lightsail call can act on several
+            // resources at once, and this one does: a snapshot joins the
+            // DISK SNAPSHOT it creates to the SOURCE it is taken of, so the call
+            // answers one entry PER affected resource — the snapshot's own first,
+            // then the mirror entry keyed to the source — each located where ITS
+            // resource is, each detailing the counterpart by name, and both left
+            // non-terminal until the copy the clock owes the snapshot is due
+            // (`crate::state::start_operation_pair`). The mirror entry is what
+            // lets a caller watching the SOURCE see the snapshot's progress at
+            // all.
+            //
+            // The snapshot's own entry is located where a snapshot is: the
+            // Region as a whole rather than one zone of it, because a snapshot
+            // is not pinned to an Availability Zone — the source it was taken of
+            // is, and the mirror entry keyed to that source says so.
+            let snapshot_location =
+                crate::state::StoredLocation::regional(&location.region_name);
+            let operations = store.start_operation_pair(
                 now,
                 crate::state::OPERATION_TYPE_CREATE_DISK_SNAPSHOT,
                 crate::state::OperationSubject {
                     resource_type: crate::state::RESOURCE_TYPE_DISK_SNAPSHOT,
                     resource_name: &name,
+                    location: &snapshot_location,
+                },
+                crate::state::OperationSubject {
+                    resource_type: source.resource_type(),
+                    resource_name: source.name(),
                     location: &location,
                 },
-                source.name(),
                 Some(due.at_ms),
             );
             Ok(CreateDiskSnapshotOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?
@@ -345,6 +360,17 @@ impl RequestedSource {
     fn name(&self) -> &str {
         match self {
             Self::Disk(name) | Self::Instance(name) => name,
+        }
+    }
+
+    /// The kind of resource the source is, a value of the modelled
+    /// `ResourceType` enum — what the source's own log entry reports, so a
+    /// caller reading the entry keyed to the source learns which kind of
+    /// resource the snapshot was taken of.
+    fn resource_type(&self) -> &'static str {
+        match self {
+            Self::Disk(_) => crate::state::RESOURCE_TYPE_DISK,
+            Self::Instance(_) => crate::state::RESOURCE_TYPE_INSTANCE,
         }
     }
 }

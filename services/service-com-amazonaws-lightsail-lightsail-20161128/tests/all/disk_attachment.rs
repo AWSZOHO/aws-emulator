@@ -243,7 +243,7 @@ fn attach_body(row: &Row) -> Value {
 /// RULE: `AttachDisk` records the attachment on the stored disk — the instance
 /// it is attached to and the path it is exposed at — so the disk reads back
 /// `in-use` and attached, the instance reports it in its hardware, and the call
-/// answers the one operation-log entry the attachment appended.
+/// answers one operation-log entry per resource the attachment touched.
 #[tokio::test]
 async fn attaching_a_disk_records_it_on_the_disk_and_on_the_instance() {
     let emulator = Emulator::new();
@@ -266,8 +266,9 @@ async fn attaching_a_disk_records_it_on_the_disk_and_on_the_instance() {
         )
         .await;
 
-        // The attach answers ONE operation-log entry: it acts on exactly one
-        // disk, and the entry is not terminal yet when the call returns.
+        // The attach answers one operation-log entry per affected resource: the
+        // disk's own and the mirror entry keyed to the instance, neither
+        // terminal yet when the call returns.
         let attached = emulator.ok("AttachDisk", attach_body(row)).await;
         let operations = attached["operations"]
             .as_array()
@@ -275,8 +276,8 @@ async fn attaching_a_disk_records_it_on_the_disk_and_on_the_instance() {
             .clone();
         assert_eq!(
             operations.len(),
-            1,
-            "case {case}: expected exactly one operation, got {operations:?}"
+            2,
+            "case {case}: expected one operation per affected resource, got {operations:?}"
         );
         let operation = operations[0].clone();
         assert_eq!(
@@ -323,6 +324,38 @@ async fn attaching_a_disk_records_it_on_the_disk_and_on_the_instance() {
         assert!(
             operation_ids.insert(operation_id.clone()),
             "case {case}: expected a fresh operation id, got the already-used {operation_id:?}"
+        );
+
+        // The mirror entry: the same work, keyed to the INSTANCE the disk was
+        // attached to, located where that instance runs and detailing the disk.
+        let mirror = operations[1].clone();
+        assert_eq!(
+            (
+                mirror["operationType"].as_str(),
+                mirror["resourceType"].as_str(),
+                mirror["resourceName"].as_str(),
+                mirror["status"].as_str(),
+                mirror["isTerminal"].as_bool(),
+                mirror["operationDetails"].as_str(),
+                mirror["location"]["availabilityZone"].as_str(),
+                mirror["location"]["regionName"].as_str(),
+            ),
+            (
+                Some("AttachDisk"),
+                Some("Instance"),
+                Some(row.instance_name),
+                Some("Started"),
+                Some(false),
+                Some(row.disk_name),
+                Some(row.availability_zone),
+                Some(row.region),
+            ),
+            "case {case}: expected the instance-side mirror entry, got {mirror:?}"
+        );
+        let mirror_id = mirror["id"].as_str().unwrap_or_default().to_string();
+        assert!(
+            is_uuid_shaped(&mirror_id) && operation_ids.insert(mirror_id.clone()),
+            "case {case}: expected a fresh uuid-shaped mirror id, got {mirror_id:?}"
         );
 
         // The attachment, as the DISK reports it.

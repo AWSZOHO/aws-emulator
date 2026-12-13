@@ -275,13 +275,23 @@ async fn create_instance(emulator: &Emulator, row: &Row) {
     }
 }
 
-/// Assert `entries` is the one terminal `DetachStaticIp` log entry a detach
-/// answers, naming `name` in `region`.
-fn assert_one_terminal_entry(case: &str, entries: &[Value], name: &str, region: &str) -> String {
+/// Assert `entries` is what a detach answers for the reservation `name` in
+/// `region`: the reservation's own terminal `DetachStaticIp` entry, and — when
+/// the address came off an instance (`detached_from`) — the mirror entry keyed to
+/// that instance beside it, each detailing the counterpart by name. A
+/// reservation that held no instance affected only itself, so it answers that one
+/// entry, detailing nothing. Answers the reservation entry's id.
+fn assert_one_terminal_entry(
+    case: &str,
+    entries: &[Value],
+    name: &str,
+    detached_from: Option<&str>,
+    region: &str,
+) -> String {
     assert_eq!(
         entries.len(),
-        1,
-        "case {case}: expected exactly one operation, got {entries:?}"
+        if detached_from.is_some() { 2 } else { 1 },
+        "case {case}: expected one operation per affected resource, got {entries:?}"
     );
     let entry = &entries[0];
     assert_eq!(
@@ -292,6 +302,7 @@ fn assert_one_terminal_entry(case: &str, entries: &[Value], name: &str, region: 
             entry["status"].as_str(),
             entry["isTerminal"].as_bool(),
             entry["location"]["regionName"].as_str(),
+            entry["operationDetails"].as_str(),
         ),
         (
             Some("DetachStaticIp"),
@@ -300,9 +311,34 @@ fn assert_one_terminal_entry(case: &str, entries: &[Value], name: &str, region: 
             Some("Succeeded"),
             Some(true),
             Some(region),
+            Some(detached_from.unwrap_or_default()),
         ),
         "case {case}: expected a succeeded DetachStaticIp entry, got {entry:?}"
     );
+    if let Some(instance_name) = detached_from {
+        let mirror = &entries[1];
+        assert_eq!(
+            (
+                mirror["operationType"].as_str(),
+                mirror["resourceType"].as_str(),
+                mirror["resourceName"].as_str(),
+                mirror["status"].as_str(),
+                mirror["isTerminal"].as_bool(),
+                mirror["location"]["regionName"].as_str(),
+                mirror["operationDetails"].as_str(),
+            ),
+            (
+                Some("DetachStaticIp"),
+                Some("Instance"),
+                Some(instance_name),
+                Some("Succeeded"),
+                Some(true),
+                Some(region),
+                Some(name),
+            ),
+            "case {case}: expected the instance-side mirror entry, got {mirror:?}"
+        );
+    }
     let id = entry["id"].as_str().unwrap_or_default().to_string();
     assert!(
         is_uuid_shaped(&id),
@@ -392,7 +428,13 @@ async fn detaching_a_static_ip_releases_the_attachment_and_keeps_the_reservation
         );
 
         let entries = detach(&emulator, case, row.region, row.static_ip_name).await;
-        let id = assert_one_terminal_entry(case, &entries, row.static_ip_name, row.reported_region);
+        let id = assert_one_terminal_entry(
+            case,
+            &entries,
+            row.static_ip_name,
+            Some(row.instance_name),
+            row.reported_region,
+        );
 
         // The reservation is kept, the attachment is gone.
         let detached_ip = static_ip(&emulator, row.static_ip_name).await;
@@ -478,7 +520,13 @@ async fn detaching_a_static_ip_twice_releases_nothing_the_second_time() {
         let once_instance = instance(&emulator, row.instance_name).await;
 
         let entries = detach(&emulator, case, row.region, row.static_ip_name).await;
-        assert_one_terminal_entry(case, &entries, row.static_ip_name, row.reported_region);
+        assert_one_terminal_entry(
+            case,
+            &entries,
+            row.static_ip_name,
+            None,
+            row.reported_region,
+        );
 
         let twice_ip = static_ip(&emulator, row.static_ip_name).await;
         let twice_instance = instance(&emulator, row.instance_name).await;
@@ -531,7 +579,7 @@ async fn detaching_a_static_ip_that_was_never_attached_changes_nothing() {
         let before_kept = static_ip(&emulator, KEPT).await;
 
         let entries = detach(&emulator, case, *region, name).await;
-        assert_one_terminal_entry(case, &entries, name, reported_region);
+        assert_one_terminal_entry(case, &entries, name, None, reported_region);
 
         let after = static_ip(&emulator, name).await;
         assert_eq!(

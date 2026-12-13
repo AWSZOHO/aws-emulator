@@ -245,13 +245,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-            // `operations` is a list because other Lightsail calls act on
-            // several resources at once; `DetachDisk` acts on exactly one disk,
-            // so it answers exactly one entry, left non-terminal until the
-            // detachment the clock owes the disk is due. The entry details the
-            // INSTANCE the disk came off: that is the counterpart this call
-            // acted with, beside the disk the entry names.
-            let operation = store.start_detailed_operation(
+            // `operations` is a list because a Lightsail call can act on
+            // several resources at once, and this one does: a detach separates
+            // the DISK the request names from the INSTANCE that held it, so the
+            // call answers one entry PER affected resource — the disk's own
+            // first, then the mirror entry keyed to the instance — each located
+            // where its resource is, each detailing the counterpart by name, and
+            // both left non-terminal until the detachment the clock owes the disk
+            // is due (`crate::state::start_operation_pair`). The mirror entry is
+            // what lets a caller watching the INSTANCE see the detach at all.
+            //
+            // The instance-side entry is located where that instance is: a disk
+            // and the instance it is attached to are in the same Availability
+            // Zone (`AttachDisk` admits no other pairing), so an instance whose
+            // record is already gone leaves the disk's own location saying the
+            // same thing.
+            let instance_location = store
+                .instance(&instance_name)
+                .map_or_else(|| location.clone(), |instance| instance.location.clone());
+            let operations = store.start_operation_pair(
                 now,
                 crate::state::OPERATION_TYPE_DETACH_DISK,
                 crate::state::OperationSubject {
@@ -259,11 +271,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     resource_name: &name,
                     location: &location,
                 },
-                &instance_name,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &instance_name,
+                    location: &instance_location,
+                },
                 Some(settles_at_ms),
             );
             Ok(DetachDiskOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?

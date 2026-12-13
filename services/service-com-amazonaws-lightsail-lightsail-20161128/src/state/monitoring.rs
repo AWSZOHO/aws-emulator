@@ -412,6 +412,15 @@ pub struct MonitoredResource {
     /// The monitored resource's own location: an alarm watches a resource of one
     /// region, so this is the region the alarm itself lives in.
     pub location: StoredLocation,
+    /// Where the monitored resource ITSELF is, as that resource's own record
+    /// reports it: one Availability Zone for a zonal resource such as an
+    /// instance, every zone of the Region for a resource the Region holds.
+    ///
+    /// Kept beside [`Self::location`] because the two are not the same scope:
+    /// an ALARM is a Region-wide record whatever it watches, while the resource
+    /// it watches may live in one zone, and an operation-log entry keyed to
+    /// that resource is located where the RESOURCE is.
+    pub own_location: StoredLocation,
 }
 
 impl MonitoredResource {

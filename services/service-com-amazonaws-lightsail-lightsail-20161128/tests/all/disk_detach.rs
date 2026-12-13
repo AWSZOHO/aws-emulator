@@ -257,8 +257,8 @@ async fn detaching_a_disk_from_a_stopped_instance_releases_it() {
             .clone();
         assert_eq!(
             operations.len(),
-            1,
-            "case {case}: expected exactly one operation, got {operations:?}"
+            2,
+            "case {case}: expected one operation per affected resource, got {operations:?}"
         );
         let operation = operations[0].clone();
         assert_eq!(
@@ -287,6 +287,36 @@ async fn detaching_a_disk_from_a_stopped_instance_releases_it() {
         assert!(
             operation_ids.insert(operation_id.clone()),
             "case {case}: expected a fresh operation id, got the already-used {operation_id:?}"
+        );
+
+        // The mirror entry: the same work, keyed to the INSTANCE the disk came
+        // off, located where that instance runs and detailing the disk.
+        let mirror = operations[1].clone();
+        assert_eq!(
+            (
+                mirror["operationType"].as_str(),
+                mirror["resourceType"].as_str(),
+                mirror["resourceName"].as_str(),
+                mirror["status"].as_str(),
+                mirror["isTerminal"].as_bool(),
+                mirror["operationDetails"].as_str(),
+                mirror["location"]["availabilityZone"].as_str(),
+            ),
+            (
+                Some("DetachDisk"),
+                Some("Instance"),
+                Some(row.instance_name),
+                Some("Started"),
+                Some(false),
+                Some(row.disk_name),
+                Some(row.availability_zone),
+            ),
+            "case {case}: expected the instance-side mirror entry, got {mirror:?}"
+        );
+        let mirror_id = mirror["id"].as_str().unwrap_or_default().to_string();
+        assert!(
+            operation_ids.insert(mirror_id.clone()),
+            "case {case}: expected a fresh mirror id, got the already-used {mirror_id:?}"
         );
 
         // And once the clock has settled it, the attachment is gone — and only

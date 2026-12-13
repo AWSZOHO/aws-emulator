@@ -2057,6 +2057,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 arn: instance.arn.clone(),
                 resource_type: RESOURCE_TYPE_INSTANCE,
                 location: StoredLocation::regional(&instance.location.region_name),
+                own_location: instance.location.clone(),
             });
         }
         if let Some(database) = self.relational_databases.get(name) {
@@ -2065,6 +2066,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 arn: database.arn.clone(),
                 resource_type: RESOURCE_TYPE_RELATIONAL_DATABASE,
                 location: StoredLocation::regional(&database.location.region_name),
+                own_location: database.location.clone(),
             });
         }
         let balancer = self.load_balancer(region, name)?;
@@ -2073,6 +2075,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
             arn: balancer.arn.clone(),
             resource_type: RESOURCE_TYPE_LOAD_BALANCER,
             location: StoredLocation::regional(&balancer.location.region_name),
+            own_location: balancer.location.clone(),
         })
     }
 

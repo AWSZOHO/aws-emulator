@@ -208,29 +208,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // carries no status member, so there is nothing left for the clock
             // to settle later — which is why the operation this call logs is
             // answered terminal, exactly as an allocation and a release are.
-            let operation = store.start_detailed_operation(
-                now,
-                crate::state::OPERATION_TYPE_DETACH_STATIC_IP,
-                crate::state::OperationSubject {
-                    resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
-                    resource_name: &name,
-                    location: &location,
-                },
-                // The entry details the INSTANCE the address came off: that is
-                // the counterpart this call acted with, beside the static IP the
-                // entry names. A reservation that held no instance has no
-                // counterpart to detail, so its entry details nothing.
-                detached_from
-                    .as_deref()
-                    .unwrap_or(crate::state::OPERATION_DETAILS_NONE),
-                None,
-            );
+            //
             // `operations` is a list because a Lightsail call can act on several
-            // resources at once; this one detaches exactly one static IP, so it
-            // answers exactly one entry, against the static IP that is the
-            // resource this operation acts on.
+            // resources at once, and this one does whenever an instance held the
+            // address: a detach separates the STATIC IP the request names from
+            // that INSTANCE, so the call answers one entry PER affected resource
+            // — the reservation's own first, then the mirror entry keyed to the
+            // instance — each located where its resource is and each detailing
+            // the counterpart by name (`crate::state::start_operation_pair`).
+            // The mirror entry is what lets a caller watching the INSTANCE see
+            // the detach at all. A reservation that held no instance affected
+            // only itself, so it answers that one entry, detailing nothing.
+            let operations = match detached_from {
+                Some(instance_name) => {
+                    // The instance-side entry is located where that instance is;
+                    // an instance whose record is already gone leaves the
+                    // reservation's own location, which names the same Region an
+                    // attachment admits.
+                    let instance_location = store
+                        .instance(&instance_name)
+                        .map_or_else(|| location.clone(), |instance| instance.location.clone());
+                    store.start_operation_pair(
+                        now,
+                        crate::state::OPERATION_TYPE_DETACH_STATIC_IP,
+                        crate::state::OperationSubject {
+                            resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
+                            resource_name: &name,
+                            location: &location,
+                        },
+                        crate::state::OperationSubject {
+                            resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                            resource_name: &instance_name,
+                            location: &instance_location,
+                        },
+                        None,
+                    )
+                }
+                None => vec![store.start_detailed_operation(
+                    now,
+                    crate::state::OPERATION_TYPE_DETACH_STATIC_IP,
+                    crate::state::OperationSubject {
+                        resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
+                        resource_name: &name,
+                        location: &location,
+                    },
+                    crate::state::OPERATION_DETAILS_NONE,
+                    None,
+                )],
+            };
             Ok(DetachStaticIpOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?

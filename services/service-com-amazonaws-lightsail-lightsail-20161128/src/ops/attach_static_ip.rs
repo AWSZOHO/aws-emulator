@@ -197,7 +197,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Where the instance runs. An instance is held by name alone, so its
             // own record's location is what says which Region it is in — the same
             // way `AttachInstancesToLoadBalancer` and `SetResourceAccessForBucket`
-            // decide it.
+            // decide it — and it is where the instance-side log entry below sits.
+            let instance_location = instance.location.clone();
             let instance_region = instance.location.region_name.clone();
             // The static IP this instance already holds, when it holds one. The
             // attachment lives on the STATIC IP record, so the one way to find it
@@ -282,7 +283,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // to settle later — which is why the operation this call logs is
             // answered terminal, exactly as the detach, the allocation and the
             // release of a reservation are.
-            let operation = store.start_detailed_operation(
+            // `operations` is a list because a Lightsail call can act on several
+            // resources at once, and this one does: an attach joins the STATIC IP
+            // the request names to the INSTANCE it serves, so the call answers one
+            // entry PER affected resource — the reservation's own first, then the
+            // mirror entry keyed to the instance — each located where its resource
+            // is and each detailing the counterpart by name
+            // (`crate::state::start_operation_pair`). The mirror entry is what
+            // lets a caller watching the INSTANCE see the attach at all.
+            let operations = store.start_operation_pair(
                 now,
                 crate::state::OPERATION_TYPE_ATTACH_STATIC_IP,
                 crate::state::OperationSubject {
@@ -290,18 +299,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     resource_name: &static_ip_name,
                     location: &location,
                 },
-                // The entry details the INSTANCE the address was attached to:
-                // that is the counterpart this call acted with, beside the
-                // static IP the entry names.
-                &instance_name,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &instance_name,
+                    location: &instance_location,
+                },
                 None,
             );
-            // `operations` is a list because a Lightsail call can act on several
-            // resources at once; this one attaches exactly one static IP, so it
-            // answers exactly one entry, against the static IP that is the
-            // resource this operation acts on.
             Ok(AttachStaticIpOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?

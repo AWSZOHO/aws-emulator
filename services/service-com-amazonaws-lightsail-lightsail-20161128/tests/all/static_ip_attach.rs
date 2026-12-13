@@ -316,13 +316,22 @@ async fn create_row_instance(emulator: &Emulator, row: &Row) {
     .await;
 }
 
-/// Assert `entries` is the one terminal `AttachStaticIp` log entry an attach
-/// answers, naming `name` in `region`, and answer its id.
-fn assert_one_terminal_entry(case: &str, entries: &[Value], name: &str, region: &str) -> String {
+/// Assert `entries` is the PAIR of terminal `AttachStaticIp` log entries an
+/// attach answers — the reservation's own first, naming `name` in `region`, then
+/// the mirror entry keyed to the `instance_name` the address was attached to,
+/// each detailing the counterpart by name — and answer the reservation entry's
+/// id.
+fn assert_one_terminal_entry(
+    case: &str,
+    entries: &[Value],
+    name: &str,
+    instance_name: &str,
+    region: &str,
+) -> String {
     assert_eq!(
         entries.len(),
-        1,
-        "case {case}: expected exactly one operation, got {entries:?}"
+        2,
+        "case {case}: expected one operation per affected resource, got {entries:?}"
     );
     let entry = &entries[0];
     assert_eq!(
@@ -333,6 +342,7 @@ fn assert_one_terminal_entry(case: &str, entries: &[Value], name: &str, region: 
             entry["status"].as_str(),
             entry["isTerminal"].as_bool(),
             entry["location"]["regionName"].as_str(),
+            entry["operationDetails"].as_str(),
         ),
         (
             Some("AttachStaticIp"),
@@ -341,13 +351,41 @@ fn assert_one_terminal_entry(case: &str, entries: &[Value], name: &str, region: 
             Some("Succeeded"),
             Some(true),
             Some(region),
+            Some(instance_name),
         ),
         "case {case}: expected a succeeded AttachStaticIp entry, got {entry:?}"
+    );
+    let mirror = &entries[1];
+    assert_eq!(
+        (
+            mirror["operationType"].as_str(),
+            mirror["resourceType"].as_str(),
+            mirror["resourceName"].as_str(),
+            mirror["status"].as_str(),
+            mirror["isTerminal"].as_bool(),
+            mirror["location"]["regionName"].as_str(),
+            mirror["operationDetails"].as_str(),
+        ),
+        (
+            Some("AttachStaticIp"),
+            Some("Instance"),
+            Some(instance_name),
+            Some("Succeeded"),
+            Some(true),
+            Some(region),
+            Some(name),
+        ),
+        "case {case}: expected the instance-side mirror entry, got {mirror:?}"
     );
     let id = entry["id"].as_str().unwrap_or_default().to_string();
     assert!(
         is_uuid_shaped(&id),
         "case {case}: expected a uuid-shaped operation id, got {id:?}"
+    );
+    assert_ne!(
+        mirror["id"].as_str(),
+        Some(id.as_str()),
+        "case {case}: each entry of the pair is its own record, got {entries:?}"
     );
     id
 }
@@ -451,7 +489,13 @@ async fn attaching_a_static_ip_puts_the_instance_on_the_reserved_address() {
             row.instance_name,
         )
         .await;
-        let id = assert_one_terminal_entry(case, &entries, row.static_ip_name, row.reported_region);
+        let id = assert_one_terminal_entry(
+            case,
+            &entries,
+            row.static_ip_name,
+            row.instance_name,
+            row.reported_region,
+        );
 
         // Read both records back through the readers a client has.
         let after_ip = static_ip(&emulator, row.static_ip_name).await;
@@ -516,8 +560,13 @@ async fn attaching_the_same_static_ip_again_changes_nothing() {
             row.instance_name,
         )
         .await;
-        let first_id =
-            assert_one_terminal_entry(case, &first, row.static_ip_name, row.reported_region);
+        let first_id = assert_one_terminal_entry(
+            case,
+            &first,
+            row.static_ip_name,
+            row.instance_name,
+            row.reported_region,
+        );
         let once_ip = static_ip(&emulator, row.static_ip_name).await;
         let once_instance = instance(&emulator, row.instance_name).await;
 
@@ -529,8 +578,13 @@ async fn attaching_the_same_static_ip_again_changes_nothing() {
             row.instance_name,
         )
         .await;
-        let second_id =
-            assert_one_terminal_entry(case, &second, row.static_ip_name, row.reported_region);
+        let second_id = assert_one_terminal_entry(
+            case,
+            &second,
+            row.static_ip_name,
+            row.instance_name,
+            row.reported_region,
+        );
         assert_ne!(
             first_id, second_id,
             "case {case}: each call writes its own log entry, got {second_id} twice"

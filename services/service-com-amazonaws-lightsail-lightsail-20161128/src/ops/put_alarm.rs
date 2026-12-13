@@ -361,10 +361,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
             let location = monitored.location.clone();
-            // The resource this alarm watches is the counterpart the log entry
-            // below details, so its name is kept before the record takes it
-            // over.
+            // The resource this alarm watches is the counterpart the log entries
+            // below detail, so its name, kind and own location are kept before
+            // the record takes it over.
             let monitored_name = monitored.name.clone();
+            let monitored_resource_type = monitored.resource_type;
+            let monitored_resource_location = monitored.own_location.clone();
             store.insert_alarm(crate::state::StoredAlarm {
                 name: input.alarm_name.clone(),
                 arn,
@@ -385,24 +387,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state,
             });
             // The alarm exists, configured as asked, as this call returns, so the
-            // work this operation describes is already done and the operation is
-            // terminal. The entry details the resource the alarm WATCHES: an
-            // alarm and the resource it watches are the two parties of this
-            // call, so the entry keyed to the alarm names the other one — the
-            // same pairing the delete of an alarm reports.
-            let operation = store.start_detailed_operation(
-                now,
-                crate::state::OPERATION_TYPE_PUT_ALARM,
-                crate::state::OperationSubject {
-                    resource_type: crate::state::RESOURCE_TYPE_ALARM,
-                    resource_name: &input.alarm_name,
-                    location: &location,
-                },
-                &monitored_name,
-                None,
-            );
+            // work this operation describes is already done and every entry it
+            // appends is terminal.
+            //
+            // `operations` is a list because a Lightsail call can act on several
+            // resources at once, and CREATING an alarm does: it joins the ALARM
+            // to the resource it WATCHES, putting that resource under a watch it
+            // was not under before, so the call answers one entry PER affected
+            // resource — the alarm's own first, then the mirror entry keyed to
+            // the monitored resource — each detailing the counterpart by name,
+            // the same pairing the delete of an alarm reports
+            // (`crate::state::start_operation_pair`). The mirror entry is what
+            // makes the alarm's effect on the monitored resource visible in THAT
+            // resource's own operation history.
+            //
+            // The alarm's own entry is located where an alarm is: the Region as
+            // a whole, because an alarm watches a metric of its Region and is
+            // pinned to no Availability Zone of it. The mirror entry is located
+            // where the resource it is keyed to is — one zone for a resource
+            // that runs in one — because each entry says where ITS OWN resource
+            // is.
+            //
+            // Putting an alarm this account ALREADY holds under that name
+            // affects only the alarm: "specify the name of an existing alarm to
+            // update, and overwrite the previous configuration of the alarm" —
+            // the resource it watches is already under this watch and is bound
+            // to nothing new by the overwrite — so that call answers the one
+            // entry keyed to the alarm, detailing the resource that alarm
+            // watches exactly as the alarm's entry does when the alarm is
+            // created.
+            let operations = match &existing {
+                Some(_) => vec![store.start_detailed_operation(
+                    now,
+                    crate::state::OPERATION_TYPE_PUT_ALARM,
+                    crate::state::OperationSubject {
+                        resource_type: crate::state::RESOURCE_TYPE_ALARM,
+                        resource_name: &input.alarm_name,
+                        location: &location,
+                    },
+                    &monitored_name,
+                    None,
+                )],
+                None => store.start_operation_pair(
+                    now,
+                    crate::state::OPERATION_TYPE_PUT_ALARM,
+                    crate::state::OperationSubject {
+                        resource_type: crate::state::RESOURCE_TYPE_ALARM,
+                        resource_name: &input.alarm_name,
+                        location: &location,
+                    },
+                    crate::state::OperationSubject {
+                        resource_type: monitored_resource_type,
+                        resource_name: &monitored_name,
+                        location: &monitored_resource_location,
+                    },
+                    None,
+                ),
+            };
             Ok(PutAlarmOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?

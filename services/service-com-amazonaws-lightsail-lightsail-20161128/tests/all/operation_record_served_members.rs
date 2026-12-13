@@ -96,6 +96,34 @@ fn entry_of_type(case: &str, answered: &Value, operation_type: &str) -> Value {
     found[0].clone()
 }
 
+/// The one entry of `answered` whose `operationType` is `operation_type` and
+/// whose `resourceType` is `resource_type`.
+///
+/// A call that acts on TWO resources answers one entry per affected resource, so
+/// the half under test is picked by the kind of resource its entry is keyed to.
+fn entry_keyed_to(
+    case: &str,
+    answered: &Value,
+    operation_type: &str,
+    resource_type: &str,
+) -> Value {
+    let all = entries(case, answered);
+    let found: Vec<&Value> = all
+        .iter()
+        .filter(|entry| {
+            entry["operationType"].as_str() == Some(operation_type)
+                && entry["resourceType"].as_str() == Some(resource_type)
+        })
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "case {case}: expected exactly one {operation_type} entry keyed to a {resource_type}, \
+         got {all:?}"
+    );
+    found[0].clone()
+}
+
 /// Assert `entry` details `detail` and reports the error channel `error_channel`
 /// (the empty string on both members, or neither member at all), and that
 /// reading the entry back by its id through `GetOperation` reports the same.
@@ -453,8 +481,9 @@ async fn a_public_ports_entry_details_the_rule_the_call_applied() {
 // Calls that act with a second resource
 // ---------------------------------------------------------------------------
 
-/// RULE: the entry of a call that joins or separates two resources details the
-/// COUNTERPART resource by name, beside the resource the entry is keyed to.
+/// RULE: a call that joins or separates two resources answers one entry PER
+/// affected resource, and each entry details the COUNTERPART resource by name
+/// beside the resource it is keyed to.
 #[tokio::test]
 async fn an_attachment_entry_details_the_counterpart_resource() {
     let emulator = Emulator::new();
@@ -463,15 +492,18 @@ async fn an_attachment_entry_details_the_counterpart_resource() {
     create_running_instance(&emulator, instance, ZONE).await;
     create_available_disk(&emulator, disk, ZONE, DISK_SIZE_IN_GB).await;
 
-    // A disk attached to an instance: the disk's entry details the instance.
+    // A disk attached to an instance: the disk's entry details the instance and
+    // the instance's own entry details the disk.
     let attached = emulator
         .ok(
             "AttachDisk",
             json!({"diskName": disk, "instanceName": instance, "diskPath": "/dev/xvdf"}),
         )
         .await;
-    let entry = entry_of_type("attaching a disk", &attached, "AttachDisk");
+    let entry = entry_keyed_to("attaching a disk", &attached, "AttachDisk", "Disk");
     assert_served_members(&emulator, "attaching a disk", &entry, instance, false).await;
+    let mirror = entry_keyed_to("attaching a disk", &attached, "AttachDisk", "Instance");
+    assert_served_members(&emulator, "attaching a disk, instance side", &mirror, disk, false).await;
 
     // A disk comes off a STOPPED instance, so the detach is reached through the
     // stop — whose own entry details nothing.
@@ -482,13 +514,16 @@ async fn an_attachment_entry_details_the_counterpart_resource() {
     let detached = emulator
         .ok("DetachDisk", json!({"diskName": disk}))
         .await;
-    let entry = entry_of_type("detaching a disk", &detached, "DetachDisk");
+    let entry = entry_keyed_to("detaching a disk", &detached, "DetachDisk", "Disk");
     assert_served_members(&emulator, "detaching a disk", &entry, instance, false).await;
+    let mirror = entry_keyed_to("detaching a disk", &detached, "DetachDisk", "Instance");
+    assert_served_members(&emulator, "detaching a disk, instance side", &mirror, disk, false).await;
 
     // A reserved address attached to the instance, and released from it: the
-    // static IP's entry details the instance either way. The reservation is
-    // made in the instance's own Region, because an address can only serve an
-    // instance of the Region it is reserved in.
+    // static IP's entry details the instance either way, and the instance's own
+    // entry details the address. The reservation is made in the instance's own
+    // Region, because an address can only serve an instance of the Region it is
+    // reserved in.
     let static_ip = "served-members-address";
     emulator
         .ok_at(
@@ -506,8 +541,17 @@ async fn an_attachment_entry_details_the_counterpart_resource() {
             json!({"staticIpName": static_ip, "instanceName": instance}),
         )
         .await;
-    let entry = entry_of_type("attaching a static IP", &attached, "AttachStaticIp");
+    let entry = entry_keyed_to("attaching a static IP", &attached, "AttachStaticIp", "StaticIp");
     assert_served_members(&emulator, "attaching a static IP", &entry, instance, false).await;
+    let mirror = entry_keyed_to("attaching a static IP", &attached, "AttachStaticIp", "Instance");
+    assert_served_members(
+        &emulator,
+        "attaching a static IP, instance side",
+        &mirror,
+        static_ip,
+        false,
+    )
+    .await;
     let detached = emulator
         .ok_at(
             None,
@@ -516,15 +560,26 @@ async fn an_attachment_entry_details_the_counterpart_resource() {
             json!({"staticIpName": static_ip}),
         )
         .await;
-    let entry = entry_of_type("detaching a static IP", &detached, "DetachStaticIp");
+    let entry = entry_keyed_to("detaching a static IP", &detached, "DetachStaticIp", "StaticIp");
     assert_served_members(&emulator, "detaching a static IP", &entry, instance, false).await;
+    let mirror = entry_keyed_to("detaching a static IP", &detached, "DetachStaticIp", "Instance");
+    assert_served_members(
+        &emulator,
+        "detaching a static IP, instance side",
+        &mirror,
+        static_ip,
+        false,
+    )
+    .await;
 }
 
 /// RULE: an alarm and the resource it watches are the two parties of an alarm
 /// call — the entry of the put details the resource the alarm watches, and the
 /// entry of the delete the alarm it removed. Which of the two a call details is
 /// the call's own: the recorded entries carry the watched resource for a put and
-/// the alarm for a delete, so neither is derived from the other.
+/// the alarm for a delete, so neither is derived from the other. Creating an
+/// alarm puts the watched resource under a watch it was not under before, so the
+/// put also answers the mirror entry keyed to that resource, detailing the alarm.
 #[tokio::test]
 async fn an_alarm_entry_details_the_other_party_of_the_call() {
     let emulator = Emulator::new();
@@ -550,8 +605,10 @@ async fn an_alarm_entry_details_the_other_party_of_the_call() {
                 }),
             )
             .await;
-        let entry = entry_of_type(alarm, &put, "PutAlarm");
+        let entry = entry_keyed_to(alarm, &put, "PutAlarm", "Alarm");
         assert_served_members(&emulator, alarm, &entry, instance, false).await;
+        let mirror = entry_keyed_to(alarm, &put, "PutAlarm", "Instance");
+        assert_served_members(&emulator, alarm, &mirror, alarm, false).await;
 
         let deleted = emulator
             .ok("DeleteAlarm", json!({"alarmName": alarm}))

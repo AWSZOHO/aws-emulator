@@ -200,9 +200,9 @@ async fn an_attached_disk_keeps_its_attachment_past_the_settle_it_carried() {
             .await;
         assert_eq!(
             attached["operations"].as_array().map(Vec::len),
-            Some(1),
-            "case {case}: the attach answers the one operation-log entry it \
-             appended, got {attached:?}"
+            Some(2),
+            "case {case}: the attach answers one operation-log entry per resource \
+             it touched, got {attached:?}"
         );
 
         // What the attach left the clock owing, read from the ONE stored record
