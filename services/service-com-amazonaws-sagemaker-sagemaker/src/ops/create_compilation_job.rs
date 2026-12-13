@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCompilationJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCompilationJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: registers a model compilation job in `crate::state` under its
+//! `CompilationJobName`, minting the `CompilationJobArn` from the request's region, after
+//! refusing a `RoleArn` SageMaker cannot assume (see `crate::state::admission`) and the request
+//! shapes the model's prose rules out — a request carrying both an `InputConfig` and a
+//! `ModelPackageVersionArn` or neither of them, and an `OutputConfig` naming both a
+//! `TargetDevice` and a `TargetPlatform` or neither. A request that names a model PACKAGE
+//! instead of an input configuration is compiled from the model that package registers, whose
+//! configuration is read off its own inference specification
+//! (`crate::state::compilation_input_from_model_package`), so the job replays one either way.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCompilationJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The job is accepted in `STARTING`; the moves through `INPROGRESS` into its terminal status
+//! are owed by the clock (`crate::state::CompilationJob::settle_status`) and materialised by
+//! `DescribeCompilationJob`. This is the ONLY file to touch for this operation.
+//!
+//! The job's WORK is performed here (`crate::state::run_compilation_job`): the trained model
+//! `InputConfig.S3Uri` names is read AS the job's execution role and the compiled model is
+//! built from it, so the artifact a completed job reports is an object a client can download
+//! and the digest it reports is that object's own. The compiled model appears under
+//! `OutputConfig.S3OutputLocation` when the stage that publishes it falls due
+//! (`crate::state::publish_due_compiled_model`), so no caller reads a `COMPLETED` job whose
+//! object is still missing, and a job the caller stopped leaves nothing behind. Either leg can
+//! FAIL the job — an input location holding no object, a read or a write its policies, the
+//! role's grant or the object's KMS key refuses, an input that is not the archive the member
+//! documents — and the job then reports the `ClientError:` reason naming that leg.
 //!
 //! ## Shape of an operation
 //!
@@ -186,18 +201,200 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCompilationJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCompilationJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCompilationJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The job RUNS AS the role the request names, so the role is settled BEFORE anything
+        // else about the request is judged and before the store is locked: a role SageMaker
+        // cannot assume backs no run at all. The question is put to the emulator's OWN IAM over
+        // its OWN in-process callback (see `crate::state::admission`), and only what IAM
+        // ANSWERED is refused, so an emulator with no IAM to ask refuses nothing.
+        let region = crate::state::request_region(ctx);
+        if crate::state::execution_role_is_unassumable(ctx, &region, &input.role_arn).await {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::could_not_assume_role(&input.role_arn),
+            ));
+        }
+
+        // The rules the model states in prose rather than in a constraint trait, so the
+        // centralized validation walk cannot have refused them already.
+        validate_target(&input.output_config)?;
+        // WHERE the model to compile comes from: the request's own input configuration, or the
+        // one derived from the model package it named instead. Exactly one of the two, which is
+        // what the model's own prose requires.
+        let input_config = match (input.input_config.clone(), input.model_package_version_arn.as_deref()) {
+            (Some(_), Some(_)) => {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::COMPILATION_INPUT_IS_AMBIGUOUS.to_string(),
+                ))
+            }
+            (None, None) => {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::COMPILATION_INPUT_IS_MISSING.to_string(),
+                ))
+            }
+            (Some(configured), None) => configured,
+            (None, Some(package_arn)) => {
+                let derived = crate::state::compilation_input_from_model_package(
+                    &state.lock(),
+                    &region,
+                    package_arn,
+                );
+                derived.map_err(crate::scaffolded::Scaffolded::validation)?
+            }
+        };
+
+        let arn = crate::state::resource_arn(
+            &region,
+            crate::state::COMPILATION_JOB_ARN_KIND,
+            &input.compilation_job_name,
+        );
+        let now = ::std::time::SystemTime::now();
+        {
+            let mut store = state.lock();
+            // `CompilationJobName`'s doc: "The name must be unique within the Amazon Web
+            // Services Region and within your Amazon Web Services account." A name already in
+            // use is refused with the modelled `ResourceInUse`, never overwritten: otherwise
+            // the caller reads a 200 for a job it did not create and loses the one it did.
+            // Checked before the store's bound, so the per-name rule answers the same whatever
+            // the store holds.
+            if store
+                .compilation_jobs
+                .contains_key(&input.compilation_job_name)
+            {
+                return Err(CreateCompilationJobErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(crate::state::compilation_job_name_in_use(
+                        &input.compilation_job_name,
+                    )),
+                })
+                .into());
+            }
+            // The store is bounded, so a caller varying `CompilationJobName` cannot grow it
+            // without end. `ResourceLimitExceeded` is the limit failure this operation models.
+            if !store.compilation_jobs_below_quota() {
+                return Err(CreateCompilationJobErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(crate::state::compilation_job_quota_exceeded(
+                            store.compilation_jobs.len(),
+                        )),
+                    },
+                )
+                .into());
+            }
+            store.compilation_jobs.insert(
+                input.compilation_job_name.clone(),
+                crate::state::CompilationJob {
+                    name: input.compilation_job_name.clone(),
+                    arn: arn.clone(),
+                    role_arn: input.role_arn.clone(),
+                    input_config: input_config.clone(),
+                    model_package_version_arn: input.model_package_version_arn.clone(),
+                    output_config: input.output_config.clone(),
+                    vpc_config: input.vpc_config,
+                    stopping_condition: input.stopping_condition,
+                    tags: input.tags.unwrap_or_default(),
+                    // AWS returns an accepted compilation job in the first non-terminal member
+                    // of `CompilationJobStatus`, so every move out of it is owed by the clock
+                    // rather than taken on this call.
+                    status: crate::state::COMPILATION_STATUS_STARTING.to_string(),
+                    failure_reason: None,
+                    creation_time: now,
+                    last_modified_time: now,
+                    compilation_start_time: None,
+                    compilation_end_time: None,
+                    // Re-armed from the instant the run below REPORTS, so a caller that reads
+                    // the job as soon as this call answers observes `STARTING` however long
+                    // that run took (`crate::state::CompilationJob::record_run`).
+                    in_progress_at: crate::state::stage_due_after(
+                        now,
+                        crate::state::COMPILATION_JOB_PHASE_SPAN,
+                        0,
+                    ),
+                    ends_at: crate::state::stage_due_after(
+                        now,
+                        crate::state::COMPILATION_JOB_PHASE_SPAN,
+                        1,
+                    ),
+                    // Filled in by the run below, once it has reported.
+                    run: None,
+                    pending_artifact: None,
+                },
+            );
+        }
+
+        // The job's own WORK, now that the request has been admitted: it reads the model, builds
+        // the compiled one and answers what it produced. Performed with no store guard held,
+        // like every other question this handler puts to another service, and RECORDED on the
+        // stored job rather than revealed — the terminal status is the clock's to materialise,
+        // so a caller that describes the job straight after creating it still observes
+        // `STARTING`.
+        let (outcome, artifact) = crate::state::run_compilation_job(
+            &*self.engine,
+            ctx,
+            &region,
+            &crate::state::CompilationTarget {
+                role_arn: input.role_arn,
+                input: input_config,
+                output: input.output_config,
+            },
+        )
+        .await;
+
+        let due_at = {
+            let mut store = state.lock();
+            let Some(job) = store
+                .compilation_jobs
+                .get_mut(&input.compilation_job_name)
+            else {
+                // The record this call created is gone, so there is nothing to report onto.
+                return Ok(CreateCompilationJobOutput {
+                    compilation_job_arn: arn,
+                });
+            };
+            job.record_run(outcome, ::std::time::SystemTime::now());
+            if let Some(artifact) = artifact {
+                job.hold_artifact(artifact);
+            }
+            job.artifact_due_at()
+        };
+
+        // The compiled model appears under the output location when the stage that publishes it
+        // falls due, which the clock owes later than this call. A client that creates a job and
+        // then watches that location never calls this service again, so the instant is armed
+        // here rather than left to a read that may never come; it claims the same held archive
+        // a read claims, so whichever gets there first writes it once.
+        if let Some(due_at) = due_at {
+            crate::state::publish_compiled_model_when_due(
+                ::std::sync::Arc::clone(&self.engine),
+                ctx.callback().clone(),
+                region.clone(),
+                input.compilation_job_name.clone(),
+                due_at,
+            );
+        }
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(CreateCompilationJobOutput {
+            compilation_job_arn: arn,
+        })
+    }
+}
+
+/// Refuse the `OutputConfig` shapes the model's prose rules out: "`TargetDevice` and
+/// `TargetPlatform` are mutually exclusive, so you need to choose one between the two to
+/// specify your target device or platform" (`OutputConfig`'s own doc) — so a configuration
+/// naming both, and one naming neither, names no target to compile for.
+fn validate_target(output: &OutputConfig) -> Result<(), CreateCompilationJobError> {
+    match (
+        output.target_device.is_some(),
+        output.target_platform.is_some(),
+    ) {
+        (true, true) => Err(crate::scaffolded::Scaffolded::validation(
+            crate::state::COMPILATION_TARGET_IS_AMBIGUOUS.to_string(),
+        )),
+        (false, false) => Err(crate::scaffolded::Scaffolded::validation(
+            crate::state::COMPILATION_TARGET_IS_MISSING.to_string(),
+        )),
+        _ => Ok(()),
     }
 }

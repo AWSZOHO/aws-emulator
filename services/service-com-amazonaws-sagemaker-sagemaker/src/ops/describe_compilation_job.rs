@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeCompilationJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeCompilationJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: replays the compilation job `CreateCompilationJob` stored under this
+//! `CompilationJobName` — the configuration it was accepted with, the status the clock has it
+//! in, and the compiled model its run produced. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeCompilationJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Two writes a reporting call may make, both of them things the CLOCK already owed: the
+//! publication of the compiled model under the job's output location
+//! (`crate::state::publish_due_compiled_model`), made BEFORE this read answers, so a caller
+//! that reads `COMPLETED` finds the object there; and the moves out of the job's non-terminal
+//! statuses (`crate::state::CompilationJob::settle_status`). Both were due at the stored
+//! instants whether or not anybody described the job, so a read never changes what a later
+//! caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +190,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeCompilationJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeCompilationJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeCompilationJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The compiled model the clock has already made due is published BEFORE this read
+        // reports anything, so the terminal status and the object that backs it are never
+        // observed apart. Made with no store guard held, and a no-op for a job with nothing
+        // held or whose stage is not due yet.
+        let region = crate::state::request_region(ctx);
+        crate::state::publish_due_compiled_model(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+            ::std::time::SystemTime::now(),
+            &input.compilation_job_name,
+        )
+        .await;
+
+        let mut store = state.lock();
+        let Some(job) = store
+            .compilation_jobs
+            .get_mut(&input.compilation_job_name)
+        else {
+            // Nothing is stored under the name, so there is nothing to report. The service
+            // answers that with HTTP 400 `ValidationException` carrying its read template and
+            // the name the request presented — the code and the sentence a client matches on —
+            // rather than with the `ResourceNotFound` the model lists.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::job_not_found_for_read(&input.compilation_job_name),
+            ));
+        };
+
+        // The only other write a reporting call makes: the moves out of a non-terminal status
+        // the clock already owed. Each was due at the stored instant whether or not anybody
+        // described the job, so a waiter terminates and no caller's read changes the outcome.
+        let settled = job.settle_status(::std::time::SystemTime::now());
+
+        let output = DescribeCompilationJobOutput {
+            compilation_job_name: job.name.clone(),
+            compilation_job_arn: job.arn.clone(),
+            compilation_job_status: job.status.clone(),
+            compilation_start_time: job.compilation_start_time.map(crate::state::timestamp),
+            compilation_end_time: job.compilation_end_time.map(crate::state::timestamp),
+            stopping_condition: job.stopping_condition.clone(),
+            // "The inference image to use when compiling a model. Specify an image only if the
+            // target device is a cloud instance": nothing specifies one here, so there is none
+            // to report.
+            inference_image: None,
+            model_package_version_arn: job.model_package_version_arn.clone(),
+            creation_time: crate::state::timestamp(job.creation_time),
+            last_modified_time: crate::state::timestamp(job.last_modified_time),
+            // "If a model compilation job failed, the reason it failed": the member is
+            // modelled required, so a job that failed on none of its legs reports no reason
+            // rather than omitting it.
+            failure_reason: job.failure_reason.clone().unwrap_or_default(),
+            model_artifacts: job.model_artifacts(),
+            model_digests: job.model_digests(),
+            role_arn: job.role_arn.clone(),
+            input_config: job.input_config.clone(),
+            output_config: job.output_config.clone(),
+            vpc_config: job.vpc_config.clone(),
+            derived_information: job.derived_information(),
+        };
+        let job_arn = job.arn.clone();
+        drop(store);
+
+        if settled {
+            // The transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &job_arn, ctx);
+        }
+        Ok(output)
     }
 }

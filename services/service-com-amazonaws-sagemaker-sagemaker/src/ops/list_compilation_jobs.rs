@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCompilationJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCompilationJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the compilation jobs `CreateCompilationJob` stored, filtered, sorted
+//! and paginated as this operation's own members say — one `CompilationJobSummary` per job,
+//! with the target it compiles for taken off the stored output configuration. This is the ONLY
+//! file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCompilationJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A reporting call, so the only writes it makes are the ones the CLOCK already owed: the
+//! publication of a compiled model whose stage has fallen due
+//! (`crate::state::publish_due_compiled_model`), made before anything is reported, and the
+//! moves out of a job's non-terminal statuses (`crate::state::CompilationJob::settle_status`) —
+//! so a client that polls this listing for a status sees the same lifecycle
+//! `DescribeCompilationJob` reports, and no caller's read changes what a later one sees.
 //!
 //! ## Shape of an operation
 //!
@@ -139,6 +141,47 @@ impl<Eng> ListCompilationJobs<Eng> {
     }
 }
 
+/// The `SortOrder` member that orders a result set from the lowest sort key up, spelled once
+/// so neither the default below nor the match arm that reads it carries a bare literal
+/// (`crate::state::ORDER_DESCENDING` is its opposite).
+const ORDER_ASCENDING: &str = "Ascending";
+
+/// `SortOrder`'s documented default for THIS operation ("the sort order for results. The
+/// default is `Ascending`"), named apart from `crate::state::DEFAULT_SORT_ORDER`, which is the
+/// `Descending` default other listings document. `SortBy`'s default is the shared
+/// `crate::state::DEFAULT_SORT_BY` (`CreationTime`), which this operation documents too.
+const DOCUMENTED_DEFAULT_SORT_ORDER: &str = ORDER_ASCENDING;
+
+/// The field `SortBy` names, resolved once per request from the member the caller sent.
+#[derive(Clone, Copy)]
+enum SortField {
+    Name,
+    CreationTime,
+    Status,
+}
+
+/// One job's sort key, computed once per job. The variants never mix within a request: every
+/// key of one result set comes from the same [`SortField`].
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey {
+    Text(String),
+    Instant((i64, u32)),
+}
+
+impl SortField {
+    /// `job`'s key under this field. `Status` compares the stored status string
+    /// lexicographically, because AWS documents no order for that sort field.
+    fn key_of(self, job: &crate::state::CompilationJob) -> SortKey {
+        match self {
+            Self::Name => SortKey::Text(job.name.clone()),
+            Self::Status => SortKey::Text(job.status.clone()),
+            Self::CreationTime => SortKey::Instant(crate::state::timestamp_key(
+                crate::state::timestamp(job.creation_time),
+            )),
+        }
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListCompilationJobs<Eng>
 {
@@ -156,18 +199,221 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCompilationJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCompilationJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCompilationJobs"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy` and `SortOrder` are resolved to the field and direction this handler orders
+        // by, and a value that is neither — including a member the model may add to either
+        // enum — is REFUSED here rather than silently ordered by another key. The messages list
+        // the members the model generates, so they cannot drift from the enums either.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        let sort_field = match sort_by {
+            "Name" => SortField::Name,
+            "CreationTime" => SortField::CreationTime,
+            "Status" => SortField::Status,
+            other => {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "SortBy must be one of {}; got \"{other}\".",
+                    LIST_COMPILATION_JOBS_SORT_BY_VALUES.join(", ")
+                )))
+            }
+        };
+        let descending = match input
+            .sort_order
+            .as_deref()
+            .unwrap_or(DOCUMENTED_DEFAULT_SORT_ORDER)
+        {
+            crate::state::ORDER_DESCENDING => true,
+            ORDER_ASCENDING => false,
+            other => {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "SortOrder must be one of {}; got \"{other}\".",
+                    SORT_ORDER_VALUES.join(", ")
+                )))
+            }
+        };
+        // `StatusEquals` selects on exactly one member of its modelled enum, so a value that is
+        // not a member is REFUSED rather than quietly matching nothing and reporting an empty
+        // page as "no such jobs".
+        if let Some(status) = input.status_equals.as_deref() {
+            if !COMPILATION_JOB_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "StatusEquals must be one of {}; got \"{status}\".",
+                    COMPILATION_JOB_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+
+        // The compiled models the clock has already made due are published BEFORE anything is
+        // reported, so a summary reporting a job `COMPLETED` is backed by the object that status
+        // promises — the same ordering `DescribeCompilationJob` keeps. Only the jobs with a
+        // publication actually owed are named, and each is published with no store guard held.
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx);
+        let due: Vec<String> = state
+            .lock()
+            .compilation_jobs
+            .values()
+            .filter(|job| job.artifact_due_at().is_some_and(|due| due <= now))
+            .map(|job| job.name.clone())
+            .collect();
+        for job in due {
+            crate::state::publish_due_compiled_model(
+                &*self.engine,
+                ctx.callback(),
+                &region,
+                now,
+                &job,
+            )
+            .await;
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+        let modified_after = input
+            .last_modified_time_after
+            .map(crate::state::timestamp_key);
+        let modified_before = input
+            .last_modified_time_before
+            .map(crate::state::timestamp_key);
+
+        let mut store = state.lock();
+        // The one write a reporting call makes: every move out of a non-terminal status the
+        // clock already owed. Each was due at a stored instant whether or not anybody listed
+        // the jobs, so a client polling this listing observes the lifecycle rather than a
+        // status frozen until somebody describes the job.
+        let mut settled = Vec::new();
+        let at = ::std::time::SystemTime::now();
+        for job in store.compilation_jobs.values_mut() {
+            if job.settle_status(at) {
+                settled.push(job.arn.clone());
+            }
+        }
+
+        // Every filter selects on the job's STORED value, and an omitted filter selects every
+        // job. `StatusEquals` is one of them: this operation documents no retrieve-then-filter
+        // order for it, so it selects the RESULT SET like the rest.
+        let matching: Vec<&crate::state::CompilationJob> = store
+            .compilation_jobs
+            .values()
+            .filter(|job| {
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| job.name.contains(needle))
+            })
+            .filter(|job| {
+                // Both bounds are inclusive, so a timestamp copied straight out of a prior
+                // response's `CreationTime` still selects that job.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(job.creation_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+            })
+            .filter(|job| {
+                let modified =
+                    crate::state::timestamp_key(crate::state::timestamp(job.last_modified_time));
+                modified_after.is_none_or(|bound| modified >= bound)
+                    && modified_before.is_none_or(|bound| modified <= bound)
+            })
+            .filter(|job| {
+                input
+                    .status_equals
+                    .as_deref()
+                    .is_none_or(|wanted| job.status == wanted)
+            })
+            .collect();
+
+        // The sort key is computed ONCE per job rather than on every comparison, and
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays `CompilationJobName`
+        // ascending in both directions, so two jobs sharing a key keep one order whichever way
+        // the page is sorted — and a `NextToken` resolved against a freshly computed result set
+        // lands on the same boundary.
+        let mut keyed: Vec<(SortKey, &crate::state::CompilationJob)> = matching
+            .into_iter()
+            .map(|job| (sort_field.key_of(job), job))
+            .collect();
+        keyed.sort_by(|(left_key, left), (right_key, right)| {
+            let by_key = left_key.cmp(right_key);
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+        let matching: Vec<&crate::state::CompilationJob> =
+            keyed.into_iter().map(|(_, job)| job).collect();
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|job| job.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: an absent or
+        // larger `MaxResults` still cannot make one call serialise the whole store. The token
+        // below is emitted whenever anything is left, so a paginating client walks the full
+        // result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let retrieved = &matching[start..end];
+
+        let next_token = match retrieved.last() {
+            // A token only where a further page exists, so a paginating client stops. It names
+            // the last reported job, so the next page resumes after it.
+            Some(last) if end < matching.len() => {
+                Some(crate::state::encode_page_token(&last.name))
+            }
+            _ => None,
+        };
+
+        let output = ListCompilationJobsOutput {
+            compilation_job_summaries: retrieved.iter().copied().map(summary).collect(),
+            next_token,
+        };
+        drop(store);
+
+        for arn in settled {
+            // Each transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(output)
+    }
+}
+
+/// One stored job as this listing summarises it.
+///
+/// The target members are the ones the job's own `OutputConfig` carries — "the type of device
+/// that the model will run on after the compilation job has completed", and the operating
+/// system, architecture and accelerator of a platform — so a job compiled for a device reports
+/// no platform and one compiled for a platform reports no device, exactly as it was created.
+fn summary(job: &crate::state::CompilationJob) -> CompilationJobSummary {
+    let platform = job.output_config.target_platform.as_ref();
+    CompilationJobSummary {
+        compilation_job_name: job.name.clone(),
+        compilation_job_arn: job.arn.clone(),
+        creation_time: crate::state::timestamp(job.creation_time),
+        compilation_start_time: job.compilation_start_time.map(crate::state::timestamp),
+        compilation_end_time: job.compilation_end_time.map(crate::state::timestamp),
+        compilation_target_device: job.output_config.target_device.clone(),
+        compilation_target_platform_os: platform.map(|platform| platform.os.clone()),
+        compilation_target_platform_arch: platform.map(|platform| platform.arch.clone()),
+        compilation_target_platform_accelerator: platform
+            .and_then(|platform| platform.accelerator.clone()),
+        last_modified_time: Some(crate::state::timestamp(job.last_modified_time)),
+        compilation_job_status: job.status.clone(),
     }
 }

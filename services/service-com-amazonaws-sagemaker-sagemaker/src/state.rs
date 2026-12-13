@@ -1462,6 +1462,18 @@ pub mod run_slots;
 pub mod processing_run;
 pub use processing_run::*;
 
+/// The model-COMPILATION slice — the job `CreateCompilationJob` writes,
+/// `DescribeCompilationJob` replays and `StopCompilationJob` moves, with its ARN kind, statuses,
+/// store bound, clock spans and refusal sentences: see `state/compilation_job.rs`.
+pub mod compilation_job;
+pub use compilation_job::*;
+
+/// The server-side RUN of an accepted compilation job — the trained model it reads, the
+/// compiled model it builds and the object that model is published as: see
+/// `state/compilation_run.rs`.
+pub mod compilation_run;
+pub use compilation_run::*;
+
 /// The lineage-action slice: see `state/lineage_action.rs`.
 pub mod lineage_action;
 pub use lineage_action::*;
@@ -1692,6 +1704,7 @@ tag_accessors!(
     clusters,
     cluster_policies,
     code_repositories,
+    compilation_jobs,
     compute_quotas,
     contexts,
     domains,
@@ -3254,6 +3267,9 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub trial_component_trials: BTreeSet<(String, String)>,
     /// Keyed by `ProcessingJobName`.
     pub processing_jobs: BTreeMap<String, ProcessingJob>,
+    /// Keyed by `CompilationJobName`. See [`CompilationJob`], which lives with the rest of
+    /// its slice in the [`compilation_job`] submodule.
+    pub compilation_jobs: BTreeMap<String, CompilationJob>,
     /// Keyed by `ComputeQuotaId` — the identifier SageMaker mints and every
     /// compute-quota operation names the resource by (its `Name` is unique only within
     /// one cluster, so the name is not a key). See [`ComputeQuota`], at the end of this

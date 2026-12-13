@@ -30,6 +30,10 @@ hex = { workspace = true }
 # id in this service is minted with (cluster/compute-quota/scheduler-config ids, EC2
 # instance ids, node logical ids).
 sha2 = { workspace = true }
+# The BLAKE2 hash a compilation job's `ModelDigests.ArtifactDigest` is documented to carry
+# ("provides a BLAKE2 hash value that identifies the compiled model artifacts in Amazon S3"),
+# computed over the stored artifact with the maintained implementation.
+blake2 = "0.10"
 # RFC 3986 percent-encoding, for the path segments and the authorization token a presigned
 # session address carries (the minted secret's alphabet includes `+` and `/`).
 percent-encoding = "2"

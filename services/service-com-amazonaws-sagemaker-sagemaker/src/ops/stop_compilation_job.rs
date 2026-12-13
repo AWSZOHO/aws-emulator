@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopCompilationJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopCompilationJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopCompilationJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: moves the compilation job stored under this `CompilationJobName` into the
+//! transient `STOPPING`, with the clock owing it `STOPPED`
+//! (`crate::state::CompilationJob::request_stop`), and abandons the run — so the compiled
+//! model the run built is never published. Only a job whose compilation is still under way can
+//! be stopped: the refusal names the two statuses a stop acts on, so a job whose run is already
+//! over and a job an earlier stop already moved into `STOPPING` are each refused with it. This
+//! is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +152,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopCompilationJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopCompilationJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopCompilationJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(job) = store
+            .compilation_jobs
+            .get_mut(&input.compilation_job_name)
+        else {
+            // A name nothing created names no job, so the stop target does not resolve and
+            // nothing is mutated. The service states that with the SAME sentence it refuses a
+            // stop of a job whose run is over with — it does not say which of the two it was —
+            // carrying the error code `ValidationException` and HTTP 400 rather than the
+            // `ResourceNotFound` the model lists.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::compilation_job_cannot_be_stopped(&input.compilation_job_name),
+            ));
+        };
+
+        // Whatever the clock already owed this job is materialised FIRST, so the stop is judged
+        // against the status a read would report at this instant rather than against a stale
+        // one. That transition is a state change in its own right, so it leaves the same record
+        // here as it does on a reporting path.
+        let settled = job.settle_status(now);
+        let arn = job.arn.clone();
+        // Only a job whose compilation is still under way can be stopped: the refusal names the
+        // two statuses a stop acts on, so a job that already reached a terminal one and a job
+        // an earlier stop already moved into the transient `STOPPING` are each refused with it,
+        // and the stored status stands untouched.
+        if !job.is_running() {
+            let refusal = crate::scaffolded::Scaffolded::validation(
+                crate::state::compilation_job_cannot_be_stopped(&job.name),
+            );
+            drop(store);
+            if settled {
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Err(refusal);
+        }
+
+        job.request_stop(now);
+        // Every decision is taken under the one guard; it is released before anything is
+        // recorded, so no record is emitted while the store is locked.
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(StopCompilationJobOutput)
     }
 }
