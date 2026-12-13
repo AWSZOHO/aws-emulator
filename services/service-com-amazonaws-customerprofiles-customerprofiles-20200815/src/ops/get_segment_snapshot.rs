@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSegmentSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSegmentSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSegmentSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +155,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSegmentSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSegmentSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSegmentSnapshot"))
+        // A domain is a regional resource, so the snapshots under it are read only through
+        // the Region it was created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // "Retrieve the latest status of a segment snapshot": a reporting operation, so this
+        // answers from the stored record and the clock alone and writes nothing. The status
+        // the export is owed is resolved on every read
+        // ([`crate::state::StoredSegmentSnapshot::reported`]), so two reads at one instant
+        // agree and nothing moves because a caller polled.
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+        let domain = store
+            .domain(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        if !domain
+            .segment_definitions
+            .contains_key(&input.segment_definition_name)
+        {
+            return Err(not_found(crate::state::segment_definition_not_found(
+                &input.segment_definition_name,
+            )));
+        }
+        // A snapshot is a resource OF the segment definition it was taken of, so one taken
+        // of ANOTHER definition is not reachable under this one: the request addresses a
+        // snapshot that does not exist there.
+        let snapshot = domain
+            .segment_snapshots
+            .get(&input.snapshot_id)
+            .filter(|snapshot| snapshot.segment_definition_name == input.segment_definition_name)
+            .ok_or_else(|| {
+                not_found(crate::state::segment_snapshot_not_found(&input.snapshot_id))
+            })?;
+        let reported = snapshot.reported(now);
+
+        // Every member is reported exactly as the create persisted it, so the snapshot a
+        // caller reads back is the export it asked for.
+        Ok(GetSegmentSnapshotOutput {
+            snapshot_id: snapshot.snapshot_id.clone(),
+            status: reported.status,
+            status_message: reported.status_message,
+            data_format: snapshot.data_format.clone(),
+            encryption_key: snapshot.encryption_key.clone(),
+            role_arn: snapshot.role_arn.clone(),
+            destination_uri: snapshot.destination_uri.clone(),
+        })
     }
+}
+
+/// A resource the request addressed — the domain, the segment definition in it, or the
+/// snapshot of that definition — is not stored.
+fn not_found(message: String) -> GetSegmentSnapshotError {
+    GetSegmentSnapshotErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> GetSegmentSnapshotError {
+    GetSegmentSnapshotErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

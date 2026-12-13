@@ -73,7 +73,7 @@ pub mod dead_letter_queue;
 
 pub use dead_letter_queue::{
     domain_arn, report_rejected_object, test_publish, test_publish_failed, DeadLetterReason,
-    RejectedObject, TestPublish,
+    RejectedObject, TestPublish, SERVICE_PRINCIPAL,
 };
 
 /// The segment definitions a domain holds, and the sentences the operations addressing
@@ -184,6 +184,21 @@ pub use segment_membership::{
 pub mod profile_attribute_values;
 
 pub use profile_attribute_values::{profile_attribute_value, profile_attribute_values};
+
+/// The segment snapshots a domain holds: the export each `CreateSegmentSnapshot` performed,
+/// the completion the clock owes it, and the sentences the operations addressing one word
+/// their refusals with.
+pub mod segment_snapshots;
+
+pub use segment_snapshots::{
+    export_content_type, export_failed, export_format_unsupported, export_key, export_segment,
+    exported_file, new_snapshot_id, role_assume_failed, segment_snapshot_not_found,
+    snapshot_destination_invalid, snapshot_destination_required, FileNotWritten,
+    ReportedSegmentSnapshot, SegmentExport, SnapshotExportRun, SnapshotOutcome,
+    StoredSegmentSnapshot, DATA_FORMAT_CSV, DATA_FORMAT_JSONL, DATA_FORMAT_ORC,
+    MAX_EXPORTED_PROFILES, MAX_SEGMENT_SNAPSHOTS_PER_DOMAIN, SEGMENT_SNAPSHOT_COMPLETED,
+    SEGMENT_SNAPSHOT_FAILED, SEGMENT_SNAPSHOT_IN_PROGRESS, SNAPSHOT_EXPORT_SPAN,
+};
 
 /// The domain layouts a domain holds: the layout each one persisted, the version its
 /// create minted, and the sentences the operations addressing one word their refusals
@@ -714,6 +729,12 @@ pub struct Domain {
     /// segment-definition operation), so the (domain, name) pair identifies exactly one
     /// definition. A `BTreeMap`, so a listing walks them in one stable order.
     pub segment_definitions: BTreeMap<String, StoredSegmentDefinition>,
+    /// The domain's segment snapshots, keyed by the `SnapshotId` `CreateSegmentSnapshot`
+    /// minted — the id is the snapshot's identity (`@httpLabel` on the read of one), and the
+    /// record names the segment definition it was taken of, so a snapshot is reachable only
+    /// under that definition. A `BTreeMap`, so a walk of them takes one stable order, and
+    /// bounded by [`MAX_SEGMENT_SNAPSHOTS_PER_DOMAIN`].
+    pub segment_snapshots: BTreeMap<String, StoredSegmentSnapshot>,
     /// The domain's intent definitions, keyed by `IntentDomain` — the intent domain is the
     /// definition's identity within the Customer Profiles domain (`@httpLabel` on every
     /// intent-definition operation), so the (domain, intent domain) pair identifies exactly
@@ -1242,6 +1263,7 @@ impl Domain {
             // ([`standard_calculated_attributes`]).
             calculated_attributes: seeded_definitions(now),
             segment_definitions: BTreeMap::new(),
+            segment_snapshots: BTreeMap::new(),
             intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
             integrations: BTreeMap::new(),

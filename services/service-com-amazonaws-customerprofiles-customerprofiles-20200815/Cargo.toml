@@ -53,6 +53,12 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # needed — the emulator supplies the transport, so the SDK's own HTTPS stack and runtime
 # are left out.
 aws-sdk-sqs = { version = "1", default-features = false }
+# The AWS SDK for Amazon S3, driven over the same in-process callback:
+# `CreateSegmentSnapshot` "triggers a job to export a segment to a specified destination", so
+# the exported file is written into the account's own object store at the `DestinationUri` the
+# request named (`state::segment_snapshots`). Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-s3 = { version = "1", default-features = false }
 # Amazon AppFlow: a `PutIntegration` carrying a `FlowDefinition` has that service create the
 # flow it describes ("Customer Profiles uses this information to create an AppFlow flow on
 # behalf of customers"), so the flow is written into the AppFlow store in the same shared
@@ -70,6 +76,17 @@ smithy-model-embed = { path = "../smithy-model-embed" }
 automod = { workspace = true }
 # `time` for a test that waits out a clock-owed transition without blocking the runtime.
 tokio = { workspace = true, features = ["time"] }
+# `tests/all/segment_snapshot_export.rs` mounts AWS Identity and Access Management and Amazon
+# S3 beside this service on one engine: a segment snapshot's export is a write into the
+# account's own object store, and the role it names is judged against that account's own IAM
+# records, so both halves are asserted against the services that OWN them.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+# `tests/all/segment_stream_role_authorization.rs` mounts Amazon Kinesis beside this service
+# and that same IAM: a segment-stream association is judged against what the destination role
+# may do to the stream the request names, so both the role's documents and the destination are
+# the owning services' own.
+service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 
 [lints]
 workspace = true

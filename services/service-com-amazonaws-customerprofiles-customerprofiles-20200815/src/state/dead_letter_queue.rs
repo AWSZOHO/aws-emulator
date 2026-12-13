@@ -57,7 +57,11 @@ const TEST_MESSAGE_BODY: &str = "{}";
 /// The error code the router answers when NO registered service claims a request, so the
 /// call reached no Amazon SQS at all. A failure under it establishes nothing about the
 /// queue, which is told apart from a queue that answered and refused.
-const UNKNOWN_SERVICE_CODE: &str = "UnknownService";
+///
+/// `pub(super)` because the same answer means the same thing to every cross-service call this
+/// service makes: the segment-snapshot export reads it too
+/// ([`super::segment_snapshots::export_segment`]) rather than keeping a second copy of it.
+pub(super) const UNKNOWN_SERVICE_CODE: &str = "UnknownService";
 
 /// The `DataType` a message attribute carrying text declares.
 const STRING_ATTRIBUTE_TYPE: &str = "String";

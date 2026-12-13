@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSegmentSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSegmentSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSegmentSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +149,174 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSegmentSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSegmentSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSegmentSnapshot"))
+        // A domain is a regional resource, so it — and the definition and profiles under it
+        // — are reached only through the Region it was created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // What the export is computed from is taken under ONE hold of the store lock, and
+        // the guard is released before the cross-service calls below: the definition whose
+        // criteria decide membership, the definitions a `SourceSegments` reference is
+        // resolved in, and the profiles of the domain.
+        let (definition, definitions, profiles) = {
+            let store = state.lock();
+            let domain = store
+                .domain(&region, &input.domain_name)
+                .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            if domain.segment_snapshots.len() >= crate::state::MAX_SEGMENT_SNAPSHOTS_PER_DOMAIN {
+                return Err(bad_request(format!(
+                    "The maximum number of segment snapshots for domain {} has been reached: {}",
+                    input.domain_name,
+                    crate::state::MAX_SEGMENT_SNAPSHOTS_PER_DOMAIN
+                )));
+            }
+            // "The name of the segment definition used in this snapshot request", so a
+            // definition the domain does not hold is the absent resource this request
+            // addressed: there is no segment to export.
+            let definition = domain
+                .segment_definitions
+                .get(&input.segment_definition_name)
+                .cloned()
+                .ok_or_else(|| {
+                    not_found(crate::state::segment_definition_not_found(
+                        &input.segment_definition_name,
+                    ))
+                })?;
+            let profiles: Vec<Profile> = domain
+                .profiles
+                .values()
+                .map(|stored| stored.profile.clone())
+                .collect();
+            (definition, domain.segment_definitions.clone(), profiles)
+        };
+
+        // The export is made BY the role the request names — `RoleArn` is "the IAM role that
+        // allows Customer Profiles service principal to assume the role for conducting KMS
+        // and S3 operations" — so a role whose own trust policy does not let this service
+        // assume it is a role no export could be made under, and the request is refused
+        // before anything is written or stored. Only what IAM ANSWERED refuses anything: a
+        // role this account's IAM holds nothing under is provisioned out of band as far as
+        // this emulator can tell, and establishes nothing
+        // ([`::service_common::iam_role::held_role_is_unassumable`]).
+        if let Some(role_arn) = input.role_arn.as_deref() {
+            if ::service_common::iam_role::held_role_is_unassumable(
+                ctx,
+                &region,
+                role_arn,
+                crate::state::SERVICE_PRINCIPAL,
+            )
+            .await
+            {
+                return Err(bad_request(crate::state::role_assume_failed()));
+            }
+        }
+
+        // "The destination to which the segment will be exported. This field must be provided
+        // if the request is not submitted from the Connect Customer Admin Website"
+        // (`CreateSegmentSnapshotRequest$DestinationUri`): every request this emulator serves
+        // arrives over the API, so a snapshot names where its file is to go or there is
+        // nowhere for the export to land.
+        let destination_uri = input.destination_uri.clone().ok_or_else(|| {
+            bad_request(crate::state::snapshot_destination_required(
+                &input.domain_name,
+                &input.segment_definition_name,
+            ))
+        })?;
+        if ::service_common::s3_uri::bucket_and_prefix(&destination_uri).is_none() {
+            return Err(bad_request(crate::state::snapshot_destination_invalid(
+                &destination_uri,
+            )));
+        }
+
+        // The segment IS its criteria, so what the snapshot exports is the profiles those
+        // criteria hold of — the same reading `GetSegmentMembership` answers from
+        // ([`crate::state::profile_membership`]). A profile whose membership the stored
+        // criteria leave unknown is not a member: nothing can be said about it, so it is not
+        // exported as one.
+        let mut members = Vec::new();
+        for profile in profiles {
+            // One profile's reading is bounded, and the next starts at a point the runtime
+            // can cancel the request at or run another one from. No lock is held here.
+            ::tokio::task::yield_now().await;
+            if members.len() >= crate::state::MAX_EXPORTED_PROFILES {
+                break;
+            }
+            if crate::state::profile_membership(&definitions, &definition, &profile) == Some(true) {
+                members.push(profile);
+            }
+        }
+
+        let snapshot_id = crate::state::new_snapshot_id();
+        // The export itself: the file is written into the account's own object store, so a
+        // client reads it back out of the service that holds it. What the store answered is
+        // what the snapshot's terminal status reports, and so is a format no writer here can
+        // produce; an export nothing answered at all leaves the snapshot owed its export, and
+        // so still in progress.
+        let outcome = crate::state::export_segment(
+            ctx.callback(),
+            &region,
+            &crate::state::SegmentExport {
+                destination_uri: &destination_uri,
+                domain_name: &input.domain_name,
+                segment_definition_name: &input.segment_definition_name,
+                snapshot_id: &snapshot_id,
+                data_format: &input.data_format,
+            },
+            &members,
+        )
+        .await;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Resolved again under the lock this write is made under: the export happened
+        // between, so nothing read before it still holds.
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        domain.segment_snapshots.insert(
+            snapshot_id.clone(),
+            crate::state::StoredSegmentSnapshot {
+                snapshot_id: snapshot_id.clone(),
+                segment_definition_name: input.segment_definition_name,
+                data_format: input.data_format,
+                destination_uri: Some(destination_uri),
+                encryption_key: input.encryption_key,
+                role_arn: input.role_arn,
+                created_at: now,
+                // The stored status is `IN_PROGRESS` for as long as the clock owes the
+                // completion; the run holds what the export came to and when that falls due
+                // ([`crate::state::StoredSegmentSnapshot::reported`]).
+                run: outcome
+                    .map(|outcome| crate::state::SnapshotExportRun::new(now, outcome)),
+            },
+        );
+
+        // The operation answers the identifier alone; what a caller reads the snapshot back
+        // through is `GetSegmentSnapshot`.
+        Ok(CreateSegmentSnapshotOutput { snapshot_id })
     }
+}
+
+/// A resource the request addressed — the domain, or the segment definition in it — is not
+/// stored.
+fn not_found(message: String) -> CreateSegmentSnapshotError {
+    CreateSegmentSnapshotErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on to learn that the
+/// snapshot it asked for cannot be taken as asked.
+fn bad_request(message: String) -> CreateSegmentSnapshotError {
+    CreateSegmentSnapshotErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> CreateSegmentSnapshotError {
+    CreateSegmentSnapshotErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }
