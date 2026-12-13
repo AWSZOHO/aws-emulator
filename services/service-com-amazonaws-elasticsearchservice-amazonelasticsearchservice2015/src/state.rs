@@ -203,13 +203,10 @@ pub fn snapshot_pause_refusal(options: &AutomatedSnapshotPauseRequestOptions) ->
 /// the due instant is stored and compared against the clock on each read.
 const PROVISIONING_SPAN: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Convert a stored instant into the model's timestamp type.
-fn datetime_of(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
-}
+/// The precision every instant this surface reports is kept to, and the one
+/// conversion ([`datetime_of`]) that turns a stored instant into a wire timestamp.
+mod wire_timestamps;
+pub(crate) use wire_timestamps::datetime_of;
 
 /// The region to build this request's ARNs and endpoints from: the SigV4
 /// credential scope's region, else [`DEFAULT_REGION`].
