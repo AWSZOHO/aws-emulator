@@ -246,14 +246,17 @@ async fn the_refusal_names_whichever_of_the_two_resources_is_missing() {
     let em = emulator();
 
     // The contact exists and holds no token: the missing resource is the token, so the
-    // same status carries the token's own name rather than the contact's.
+    // same status carries the token's own name and the token's own identity rather than
+    // the contact's — the contact is what this refusal was reached by RESOLVING. The
+    // token is a resource that contact owns, so its identity is the contact's ARN path
+    // extended by the token's own resource word.
     let arn = create_ok(&em, "never-sent", "never-sent@example.com").await;
     let (status, body) = activate(&em, &arn, WELL_FORMED_CODE).await;
     assert_not_found(
         "a contact that was never sent a code",
         status,
         &body,
-        &arn,
+        &format!("{arn}/{ACTIVATION_TOKEN_RESOURCE_TYPE}"),
         ACTIVATION_TOKEN_RESOURCE_TITLE,
         ACTIVATION_TOKEN_RESOURCE_TYPE,
     );

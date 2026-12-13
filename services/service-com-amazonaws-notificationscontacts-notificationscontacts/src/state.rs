@@ -838,11 +838,19 @@ pub fn contact_id_from_arn(candidate: &str) -> Option<&str> {
 /// The modelled 404 for the `title` resource named by `arn`, which this store does not
 /// hold, reported under `resource_type`.
 ///
+/// `resourceId` and `resourceType` are ONE identity split in two — both members are
+/// documented for "the resource that wasn't found" — so `arn` identifies the resource
+/// that went missing and `resource_type` is the type of THAT resource, never the type of
+/// a resource beside it: a caller reading the pair the other way round would be told
+/// that the id of one kind of resource names another. The sentence states the same one
+/// resource, so all three answers of this refusal agree about which resource could not
+/// be resolved.
+///
 /// The ONE place this service words the MODELLED not-found: every resource of its OWN that
 /// an operation resolves — the email contact and the activation token — is reported with the
-/// same sentence (the resource as this service names it, the ARN the request carried, and
-/// the fact that nothing resolves it), so a caller reads one template whichever of them went
-/// missing.
+/// same sentence (the resource as this service names it, the identity of the resource that
+/// went missing, and the fact that nothing resolves it), so a caller reads one template
+/// whichever of them went missing.
 ///
 /// The ARN-addressed TAG operations are not worded here, because their refusal is not this
 /// service's: they are served by the shared tagging frontend in front of it, which answers
@@ -909,6 +917,23 @@ pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
     )
 }
 
+/// The identity of the ACTIVATION TOKEN of the email contact `contact_arn` names: that
+/// contact's ARN with the token's own resource word appended as a further path segment.
+///
+/// The activation token is a resource of its own that the model addresses only through
+/// the ARN of the contact holding it, so it needs an identity of its own wherever an
+/// error reports it — and the identity of a resource owned by another is that owner's
+/// ARN path extended by the owned resource's type, the hierarchical form an AWS ARN
+/// names a resource under its parent with. The deepest segment is therefore
+/// [`ACTIVATION_TOKEN_RESOURCE_TYPE`] — the type of the resource this value names — and
+/// the contact's own ARN stays readable inside it, so a client reading the identity
+/// learns both which token and whose. The token holds at most one code at a time, so
+/// the contact fixes it and no further segment is needed; the code itself is
+/// `@sensitive` and is no part of an identity this service reports.
+pub fn activation_token_arn(contact_arn: &str) -> String {
+    format!("{contact_arn}/{ACTIVATION_TOKEN_RESOURCE_TYPE}")
+}
+
 /// The modelled 404 for an email contact that holds no outstanding activation token.
 ///
 /// An activation token is a resource of its own, minted only by `SendActivationCode`
@@ -921,10 +946,16 @@ pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
 /// [`MAX_ACTIVATION_ATTEMPTS`] budget is no longer outstanding either: the contact
 /// again has no token for a code to be compared against until a new send mints one, so
 /// it is the same missing resource.
-pub fn activation_token_not_found(arn: &str) -> ResourceNotFoundException {
+///
+/// What this refusal reports is therefore the TOKEN throughout: the resource that was
+/// not found is the one the sentence names, the one `resourceId` identifies
+/// ([`activation_token_arn`], never the contact's own ARN, which this refusal is reached
+/// only by RESOLVING and which a reader can still resolve) and the one `resourceType`
+/// gives the type of.
+pub fn activation_token_not_found(contact_arn: &str) -> ResourceNotFoundException {
     resource_not_found(
         ACTIVATION_TOKEN_RESOURCE_TITLE,
-        arn,
+        &activation_token_arn(contact_arn),
         ACTIVATION_TOKEN_RESOURCE_TYPE,
     )
 }

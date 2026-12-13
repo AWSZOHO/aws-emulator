@@ -80,6 +80,14 @@ fn not_found_message(title: &str, arn: &str) -> String {
     format!("{title} with arn {arn} not found")
 }
 
+/// The identity of the ACTIVATION TOKEN of the contact `arn` names: that contact's ARN
+/// path extended by the token's own resource word, the token being a resource the
+/// contact owns and the model addresses only through the contact's ARN. Transcribed
+/// here, like the words above, rather than read off the implementation.
+fn token_identity(arn: &str) -> String {
+    format!("{arn}/{TOKEN_TYPE}")
+}
+
 /// The `message` of an error body.
 fn message(body: &Value) -> &str {
     body.get("message")
@@ -564,10 +572,16 @@ async fn a_code_that_disagrees_with_the_stored_token_states_the_mismatch() {
             "case {case:?}: expected the token 404, got {status} / {body:?}"
         );
         let stated = message(&body);
-        let expected = not_found_message(TOKEN_TITLE, &arn);
+        let token = token_identity(&arn);
+        let expected = not_found_message(TOKEN_TITLE, &token);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+        assert_eq!(
+            body.get("resourceId").and_then(Value::as_str),
+            Some(token.as_str()),
+            "case {case:?}: resourceId must name the token the sentence names, got {body:?}"
         );
         assert_eq!(
             body.get("resourceType").and_then(Value::as_str),
@@ -744,10 +758,17 @@ async fn the_two_not_found_templates_are_told_apart_by_the_plane_that_answers() 
         "case {case:?}: expected the modelled 404, got {status} / {body:?}"
     );
     let token_sentence = message(&body).to_string();
-    let expected = not_found_message(TOKEN_TITLE, &arn);
+    let token = token_identity(&arn);
+    let expected = not_found_message(TOKEN_TITLE, &token);
     assert_eq!(
         token_sentence, expected,
         "case {case:?}: expected {expected:?}, got {token_sentence:?}"
+    );
+    assert_eq!(
+        body.get("resourceId").and_then(Value::as_str),
+        Some(token.as_str()),
+        "case {case:?}: resourceId must name the resource that went missing — the token, \
+         not the contact the request addressed — got {body:?}"
     );
     assert_eq!(
         body.get("resourceType").and_then(Value::as_str),
