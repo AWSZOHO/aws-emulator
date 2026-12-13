@@ -575,7 +575,6 @@ mod tests {
                 meeting_arn: Some(meeting_arn(meeting_id, MEETING_REGION)),
                 external_meeting_id: Some("ext-under-test".to_string()),
                 media_region: Some("eu-west-1".to_string()),
-                tenant_ids: Some(Vec::new()),
                 ..Meeting::default()
             },
             attendees: BTreeMap::new(),

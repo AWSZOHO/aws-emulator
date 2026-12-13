@@ -14,9 +14,9 @@
 //!    that means the complete viewer connect query string — the two fixed viewer parameters
 //!    followed by the meeting's call id — so a client that parses the URL finds every
 //!    parameter the service always supplies.
-//! 2. A list member of the projection is always present: `TenantIds` reports the ids the
-//!    create named, and the EMPTY list when it named none, so a client that iterates the
-//!    member never meets an absent one.
+//! 2. `TenantIds` reports the ids the create named, and is ABSENT from the projection when
+//!    the create named none: the member targets `TenantIdList`, a list shape modelled
+//!    `@length(min: 1, max: 5)`, so a zero-element array is not a legal value of it.
 //! 3. Every one of those endpoints is an address THIS emulator answers on: each member
 //!    names the `host[:port]` of the one endpoint this emulator serves its whole surface at,
 //!    keeping its own scheme and its own path — never a host belonging to someone else, and
@@ -297,14 +297,11 @@ async fn a_minted_meeting_projects_a_full_connect_url_and_a_tenant_id_list() {
         let meeting = reply.member("Meeting");
         let meeting_id = string_member(&meeting, "MeetingId");
 
-        // Rule 2: the member is always there — the ids asked for, or the empty list.
-        let expected_tenant_ids: Value = case
-            .tenant_ids
-            .as_ref()
-            .map_or_else(|| json!([]), |ids| json!(ids));
+        // Rule 2: the ids asked for, or no member at all.
+        let expected_tenant_ids: Option<Value> = case.tenant_ids.as_ref().map(|ids| json!(ids));
         assert_eq!(
-            meeting.get("TenantIds"),
-            Some(&expected_tenant_ids),
+            meeting.get("TenantIds").cloned(),
+            expected_tenant_ids,
             "case {name:?}: expected TenantIds {expected_tenant_ids:?}, got {:?}",
             meeting.get("TenantIds")
         );
@@ -352,34 +349,146 @@ async fn a_minted_meeting_projects_a_full_connect_url_and_a_tenant_id_list() {
     }
 }
 
-/// `TenantIds` is serialized as a list on the WIRE — the body a client parses carries
-/// `[]`, not a null and not a missing member — for a create that named no tenant ids, and
-/// for the read that follows it.
+/// What a row of the wire table expects of the create it sends.
+#[derive(Debug)]
+enum TenantWireOutcome {
+    /// The create mints a meeting whose every projection reports these ids — or, for
+    /// `None`, carries NO `TenantIds` member at all.
+    Reported(Option<Vec<&'static str>>),
+    /// The create is REFUSED with this status: the same modelled minimum that keeps a
+    /// zero-element array off the wire makes it no legal input either, so nothing is minted.
+    Refused(u16),
+}
+
+/// One row of the wire table: what the request carries for `TenantIds`, and what the service
+/// must answer.
+#[derive(Debug)]
+struct TenantWireRow {
+    case: &'static str,
+    /// The value the request carries for `TenantIds`; `None` for a request that omits the
+    /// member altogether.
+    requested: Option<Vec<&'static str>>,
+    outcome: TenantWireOutcome,
+}
+
+/// RULE: a list member whose target list shape is modelled with a minimum length of one
+/// carries, on the wire, either at least one element or no member at all — never a
+/// zero-element array and never a null. `Meeting$TenantIds` targets `TenantIdList`
+/// (`@length(min: 1, max: 5)`), so a meeting with no tenant ids projects without the member,
+/// for the create that minted it and for every later read of it alike.
+///
+/// The table spans what the rule generalises over: how many ids the meeting has, from none
+/// through the modelled maximum of five, and both forms a request can say "none" in — the
+/// member omitted, which mints a meeting that projects without it, and the member sent as an
+/// empty array, which the same modelled minimum refuses outright.
 #[tokio::test]
-async fn an_absent_tenant_id_list_reaches_the_wire_as_an_empty_array() {
-    let emulator = Emulator::new();
-    let request = json!({
-        "ClientRequestToken": "tok-wire-tenants",
-        "MediaRegion": "us-east-1",
-        "ExternalMeetingId": "ext-wire-tenants",
-    });
-
-    let created = emulator.create_meeting(&request).await;
+async fn tenant_ids_reaches_the_wire_only_as_a_non_empty_list() {
+    let five: Vec<&str> = vec![
+        "tenant-one",
+        "tenant-two",
+        "tenant-three",
+        "tenant-four",
+        "tenant-five",
+    ];
     assert_eq!(
-        created.status, 200,
-        "CreateMeeting expected 200, got {} with {:?}",
-        created.status, created.body
+        five.len(),
+        MAX_TENANT_IDS,
+        "the widest row must carry the modelled maximum of {MAX_TENANT_IDS} tenant ids"
     );
-    let meeting_id = string_member(&created.member("Meeting"), "MeetingId");
-    let read = emulator.get_meeting(&meeting_id).await;
 
-    for (case, body) in [("CreateMeeting", &created.body), ("GetMeeting", &read.body)] {
-        let rendered = serde_json::to_string(body).expect("a response body serializes");
-        assert!(
-            rendered.contains("\"TenantIds\":[]"),
-            "case {case:?}: expected the body to carry TenantIds as an empty array, got \
-             {rendered:?}"
+    let rows: Vec<TenantWireRow> = vec![
+        TenantWireRow {
+            case: "the member omitted from the request",
+            requested: None,
+            outcome: TenantWireOutcome::Reported(None),
+        },
+        TenantWireRow {
+            case: "the member sent as an empty array",
+            requested: Some(Vec::new()),
+            outcome: TenantWireOutcome::Refused(400),
+        },
+        TenantWireRow {
+            case: "one tenant id",
+            requested: Some(vec!["tenant-solo"]),
+            outcome: TenantWireOutcome::Reported(Some(vec!["tenant-solo"])),
+        },
+        TenantWireRow {
+            case: "three tenant ids",
+            requested: Some(vec!["tenant-a", "tenant-b", "tenant-c"]),
+            outcome: TenantWireOutcome::Reported(Some(vec![
+                "tenant-a", "tenant-b", "tenant-c",
+            ])),
+        },
+        TenantWireRow {
+            case: "the modelled maximum of five tenant ids",
+            requested: Some(five.clone()),
+            outcome: TenantWireOutcome::Reported(Some(five.clone())),
+        },
+    ];
+
+    let emulator = Emulator::new();
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let mut request = json!({
+            "ClientRequestToken": format!("tok-wire-tenants-{index}"),
+            "MediaRegion": "us-east-1",
+            "ExternalMeetingId": format!("ext-wire-tenants-{index}"),
+        });
+        if let Some(requested) = &row.requested {
+            request["TenantIds"] = json!(requested);
+        }
+
+        let created = emulator.create_meeting(&request).await;
+        let reported = match &row.outcome {
+            TenantWireOutcome::Refused(status) => {
+                assert_eq!(
+                    created.status, *status,
+                    "case {case:?}: CreateMeeting expected HTTP {status}, got {} with {:?}",
+                    created.status, created.body
+                );
+                assert!(
+                    created.body.get("Meeting").is_none(),
+                    "case {case:?}: a refused create mints no meeting, got {:?}",
+                    created.body
+                );
+                continue;
+            }
+            TenantWireOutcome::Reported(reported) => reported,
+        };
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreateMeeting expected 200, got {} with {:?}",
+            created.status, created.body
         );
+        let meeting_id = string_member(&created.member("Meeting"), "MeetingId");
+        let read = emulator.get_meeting(&meeting_id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: GetMeeting expected 200, got {} with {:?}",
+            read.status, read.body
+        );
+
+        let expected = reported.as_ref().map(|ids| json!(ids));
+        for (reader, body) in [("CreateMeeting", &created.body), ("GetMeeting", &read.body)] {
+            let meeting = body
+                .get("Meeting")
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?} ({reader}): no Meeting in {body:?}"));
+            assert_eq!(
+                meeting.get("TenantIds").cloned(),
+                expected,
+                "case {case:?} ({reader}): expected TenantIds {expected:?}, got {:?}",
+                meeting.get("TenantIds")
+            );
+            // The member is absent from the BODY a client parses, not merely null or empty:
+            // neither rendering is a legal value of a list bounded below by one.
+            let rendered = serde_json::to_string(body).expect("a response body serializes");
+            assert!(
+                !rendered.contains("\"TenantIds\":[]") && !rendered.contains("\"TenantIds\":null"),
+                "case {case:?} ({reader}): a list bounded below by one may reach the wire \
+                 neither empty nor null, got {rendered:?}"
+            );
+        }
     }
 }
 

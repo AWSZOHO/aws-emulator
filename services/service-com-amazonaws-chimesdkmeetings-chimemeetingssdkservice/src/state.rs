@@ -1131,13 +1131,14 @@ const DEFAULT_REGION: &str = "us-east-1";
 
 /// The tenant ids a stored meeting carries, given what the create asked for.
 ///
-/// The member belongs to the `Meeting` projection itself, so a meeting created without
-/// tenant ids holds the EMPTY list rather than nothing: every reader of a meeting reports
-/// a list, and a client that iterates the member never meets an absent one. The modelled
-/// `@length(1..5)` on `TenantIdList` bounds what a REQUEST may supply; it says nothing
-/// about whether the projection carries the member.
-pub fn tenant_ids(requested: Option<Vec<String>>) -> Vec<String> {
-    requested.unwrap_or_default()
+/// `Meeting$TenantIds` targets `TenantIdList`, which is modelled `@length(min: 1, max: 5)`.
+/// That bound lives on the LIST SHAPE, so it governs every occurrence of the list — the one
+/// inside the `Meeting` structure this service puts on the wire included — and a
+/// zero-element array is not a legal value of the member. A meeting created without tenant
+/// ids therefore carries the member NOT AT ALL (`None`, which the response leaves out of the
+/// body); one created with ids carries exactly those, in the order they were supplied.
+pub fn tenant_ids(requested: Option<Vec<String>>) -> Option<Vec<String>> {
+    requested.filter(|ids| !ids.is_empty())
 }
 
 /// One id in the `GuidString` form this service's ids take:

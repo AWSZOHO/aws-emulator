@@ -61,7 +61,7 @@ pub struct MeetingCreate {
     pub meeting_features: Option<MeetingFeaturesConfiguration>,
     /// `PrimaryMeetingId`, when this meeting replicates another's media.
     pub primary_meeting_id: Option<String>,
-    /// `TenantIds` as supplied; a create that named none stores the empty list
+    /// `TenantIds` as supplied; a create that named none stores no list at all
     /// ([`tenant_ids`]).
     pub tenant_ids: Option<Vec<String>>,
     /// `NotificationsConfiguration`: the resource targets this meeting's meeting and
@@ -113,9 +113,10 @@ pub fn create_meeting(
         media_region: Some(request.media_region),
         meeting_features: request.meeting_features,
         primary_meeting_id: request.primary_meeting_id,
-        // The projection always carries `TenantIds`: a create that named none stores the
-        // empty list, so every reader of this meeting reports a list.
-        tenant_ids: Some(tenant_ids(request.tenant_ids)),
+        // `TenantIds` is bounded below by its own list shape, so a create that named none
+        // stores the member absent rather than an empty list no reader may report
+        // ([`tenant_ids`]).
+        tenant_ids: tenant_ids(request.tenant_ids),
     };
 
     store.remember_meeting_create(request.call, &request.client_request_token, &meeting_id);
