@@ -210,12 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The launch paths this product was reached THROUGH: one per portfolio that
-        // carries it and grants this caller access, resolved ONCE so the response's
-        // `LaunchPaths` and the `HasDefaultPath` of its summary are the same set.
+        // carries it and grants this caller access.
         let paths = state.launch_paths(&product.id, &caller);
 
         Ok(DescribeProductOutput {
-            product_view_summary: Some(product.view_summary_with_paths(paths.len())),
+            // The stored record as the ONE product view every reader of it reports.
+            product_view_summary: Some(product.view_summary()),
             provisioning_artifacts: Some(
                 product
                     .provisioning_artifacts
@@ -227,9 +227,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // back from the same set a portfolio's are: one resource's associations,
             // rendered one way.
             budgets: Some(state.resource_budget_details(&product.id)),
-            // Each path named by its own minted id and the portfolio it leads through,
-            // from the same set `ProductViewSummary$HasDefaultPath` is derived from above,
-            // so the two members of one response cannot contradict each other.
+            // Each path named by its own minted id and the portfolio it leads through —
+            // the paths this caller reaches the product by, which is what a client
+            // disambiguates between when the product has no default path.
             launch_paths: Some(
                 paths
                     .into_iter()

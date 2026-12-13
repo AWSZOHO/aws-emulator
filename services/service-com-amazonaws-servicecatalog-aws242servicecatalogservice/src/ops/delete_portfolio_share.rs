@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeletePortfolioShare
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeletePortfolioShare`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeletePortfolioShare::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -153,18 +143,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeletePortfolioShare` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeletePortfolioShareErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeletePortfolioShare"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let mut state = state.lock();
+
+        // "Stops sharing the specified portfolio with the specified account or
+        // organization node": ONE recipient per call, named by one of the two members that
+        // can name one, so a request carrying both — or neither — addresses no share to
+        // stop. The same reading `CreatePortfolioShare` takes of the same pair, so the two
+        // halves of a share's life cannot disagree about which member addresses whom.
+        let recipient = match (
+            input.account_id.as_deref().filter(|id| !id.is_empty()),
+            input.organization_node.as_ref(),
+        ) {
+            (Some(_), Some(_)) => {
+                return Err(DeletePortfolioShareErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(
+                            "AccountId and OrganizationNode cannot both be provided.".to_string(),
+                        ),
+                    },
+                )
+                .into())
+            }
+            (None, None) => {
+                return Err(DeletePortfolioShareErrorModeled::InvalidParametersException(
+                    InvalidParametersException {
+                        message: Some(crate::state::either_required(
+                            "AccountId",
+                            "OrganizationNode",
+                        )),
+                    },
+                )
+                .into())
+            }
+            (None, Some(_)) => {
+                // An organization-node share needs organizations access, which nothing in
+                // this emulator enables, so no such share can have been made here and none
+                // can be stopped: the refusal is the one `CreatePortfolioShare` gives the
+                // other half of that life, under the error the model declares for an
+                // operation this service cannot perform in the state it is in.
+                return Err(
+                    DeletePortfolioShareErrorModeled::OperationNotSupportedException(
+                        OperationNotSupportedException {
+                            message: Some(
+                                crate::state::ORGANIZATION_UNSHARE_REQUIRES_ORGANIZATIONS_ACCESS
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            (Some(account_id), None) => account_id.to_string(),
+        };
+
+        // The shares stopped are one stored portfolio's own, so a portfolio id nothing
+        // stored carries is the modelled not-found — the same sentence every reader and
+        // writer of a portfolio refuses an unknown one with.
+        let portfolio_id = input.portfolio_id;
+        let Some(portfolio) = state.portfolios.get_mut(&portfolio_id) else {
+            return Err(DeletePortfolioShareErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::portfolio_not_found_message(&portfolio_id)),
+                },
+            )
+            .into());
+        };
+
+        // Stopping a share that is not there is not an error: the request's outcome — this
+        // portfolio not shared with that account — already holds. The share record goes
+        // whole, so the recipient's acceptance of it goes with the offer: the portfolio is
+        // no longer shared with the account, no longer reported among its shares, and no
+        // longer one of its imported portfolios.
+        portfolio.shares.remove(&recipient);
+
+        Ok(DeletePortfolioShareOutput {
+            // "The portfolio share unique identifier. This will only be returned if delete
+            // is made to an organization node": an account-to-account share mints none,
+            // and it leaves no deletion process for an administrator to monitor — the
+            // share is gone by the time this answers.
+            portfolio_share_token: None,
+        })
     }
 }

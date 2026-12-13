@@ -57,6 +57,14 @@ pub const ORGANIZATION_SHARE_REQUIRES_ORGANIZATIONS_ACCESS: &str =
     "AWSOrganizationsAccess must be enabled in order to create a portfolio share to an \
      organization node.";
 
+/// What STOPPING a share to an organization node requires, in the words
+/// `CreatePortfolioShare` states the same precondition with: the access that makes an
+/// organization-node share possible at all is what a request addressing one is refused
+/// for, whichever half of the share's life it asks for.
+pub const ORGANIZATION_UNSHARE_REQUIRES_ORGANIZATIONS_ACCESS: &str =
+    "AWSOrganizationsAccess must be enabled in order to delete a portfolio share to an \
+     organization node.";
+
 /// The most accounts one portfolio can be shared with, which bounds every portfolio
 /// record.
 ///

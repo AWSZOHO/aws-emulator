@@ -335,9 +335,9 @@ async fn a_product_view_reports_the_stored_product_and_its_versions() {
             );
             assert_eq!(
                 body["ProductViewSummary"]["HasDefaultPath"].as_bool(),
-                Some(row.portfolios == 1),
-                "case {case:?}: a product with {} launch path(s) has a default path only when it \
-                 has exactly one, got {body}",
+                Some(false),
+                "case {case:?}: no default path is designated for a product, however many \
+                 launch paths ({}) carry it, got {body}",
                 row.portfolios
             );
             bodies.push((case, body));

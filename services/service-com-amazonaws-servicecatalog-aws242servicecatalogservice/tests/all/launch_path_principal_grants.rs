@@ -330,11 +330,9 @@ async fn a_path_needs_the_product_and_the_principal_association_and_follows_both
 
         // The end-user read of the product resolves the SAME paths, so the two responses
         // cannot contradict each other: a product with no path for this caller is outside
-        // the catalog it sees, and one with a single path has that path as its default.
+        // the catalog it sees, and a path does not make itself the product's default.
         let described = described_paths(&router, case, HARNESS_ACCESS_KEY_ID, &product_id).await;
-        let wanted = expected
-            .clone()
-            .map(|paths| (paths, true));
+        let wanted = expected.clone().map(|paths| (paths, false));
         assert_eq!(
             described, wanted,
             "case {case:?}: expected DescribeProduct to report {wanted:?}, got {described:?}"
@@ -370,8 +368,8 @@ async fn a_path_needs_the_product_and_the_principal_association_and_follows_both
 }
 
 /// Only the portfolios that grant the caller are the product's paths: a product carried by
-/// several portfolios reports exactly the granting ones, and `HasDefaultPath` follows that
-/// set rather than the portfolios the product happens to sit in.
+/// several portfolios reports exactly the granting ones, and no path makes itself the
+/// product's default — `HasDefaultPath` stays false whatever that set is.
 #[tokio::test]
 async fn only_the_granting_portfolios_of_a_product_are_its_paths() {
     // The display names of the portfolios every row seeds; a row picks which of them carry
@@ -478,9 +476,9 @@ async fn only_the_granting_portfolios_of_a_product_are_its_paths() {
         );
 
         let described = described_paths(&router, case, HARNESS_ACCESS_KEY_ID, &product_id).await;
-        let wanted_describe = wanted
-            .clone()
-            .map(|paths| (paths, expected.len() == 1));
+        // No launch path is designated as the product's default, so the view reports
+        // `HasDefaultPath` false however many paths the caller reaches it through.
+        let wanted_describe = wanted.clone().map(|paths| (paths, false));
         assert_eq!(
             described, wanted_describe,
             "case {case:?}: expected DescribeProduct to report {wanted_describe:?}, got \

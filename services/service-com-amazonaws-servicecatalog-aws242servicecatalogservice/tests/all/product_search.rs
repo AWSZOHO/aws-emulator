@@ -23,8 +23,18 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, create_portfolio, emulator, error_code, grant_principal_on_portfolio,
-    harness_principal_arn, message, seed_launch_path,
+    harness_principal_arn, message, seed_launch_path, ACCOUNT_ID,
 };
+
+/// The product-source facet token a search's `ProductType` aggregation groups a product
+/// AUTHORED IN SERVICE CATALOG under — every modelled `ProductType` but `MARKETPLACE`.
+/// The facet's vocabulary is not in the model: these are the values AWS answers a product
+/// search with.
+const SOURCE_SERVICE_CATALOG: &str = "ServiceCatalog";
+
+/// The same facet's token for a product published in AWS Marketplace (`ProductType`
+/// `MARKETPLACE`); see [`SOURCE_SERVICE_CATALOG`].
+const SOURCE_MARKETPLACE: &str = "Marketplace";
 
 /// How long a poll keeps looking for a condition the emulator's clock owes before it
 /// gives up. Generous: it bounds nothing this suite asserts, only how long a wait may
@@ -838,12 +848,17 @@ struct AggregationRow {
 }
 
 /// RULE: the aggregations describe the WHOLE result the filters selected — one entry per
-/// distinct value of the attribute, counting the products that carry it — whatever page
-/// the request asked for.
+/// distinct value of the FACET, counting the products that carry it — whatever page the
+/// request asked for. The `Owner` facet groups by the account that owns the products and
+/// the `ProductType` facet by the catalog each product came from, so neither echoes the
+/// product's own `Owner`/`Type` member.
 #[tokio::test]
 async fn aggregations_count_the_whole_matched_result() {
     let router = emulator();
     let _catalog = seed_catalog(&router).await;
+    // The account every product of this catalog belongs to, which is the one value the
+    // `Owner` facet of a search over it reports.
+    let account = ACCOUNT_ID.to_string();
 
     // Rows differ along the filter the result was selected by, which is what the counts
     // are over.
@@ -851,25 +866,21 @@ async fn aggregations_count_the_whole_matched_result() {
         AggregationRow {
             case: "the whole catalog in view",
             request: json!({}),
-            owners: BTreeMap::from([
-                ("data-team".to_string(), 2),
-                ("platform-team".to_string(), 1),
-            ]),
+            owners: BTreeMap::from([(account.clone(), 3)]),
+            // Two of the three products in view are authored in this catalog
+            // (CLOUD_FORMATION_TEMPLATE, TERRAFORM_OPEN_SOURCE) and one is published in
+            // AWS Marketplace (MARKETPLACE).
             product_types: BTreeMap::from([
-                ("CLOUD_FORMATION_TEMPLATE".to_string(), 1),
-                ("MARKETPLACE".to_string(), 1),
-                ("TERRAFORM_OPEN_SOURCE".to_string(), 1),
+                (SOURCE_SERVICE_CATALOG.to_string(), 2),
+                (SOURCE_MARKETPLACE.to_string(), 1),
             ]),
             vendors: BTreeMap::from([("acme-corp".to_string(), 2)]),
         },
         AggregationRow {
             case: "one owner's products",
             request: json!({"Filters": {"Owner": ["data-team"]}}),
-            owners: BTreeMap::from([("data-team".to_string(), 2)]),
-            product_types: BTreeMap::from([
-                ("CLOUD_FORMATION_TEMPLATE".to_string(), 1),
-                ("TERRAFORM_OPEN_SOURCE".to_string(), 1),
-            ]),
+            owners: BTreeMap::from([(account.clone(), 2)]),
+            product_types: BTreeMap::from([(SOURCE_SERVICE_CATALOG.to_string(), 2)]),
             vendors: BTreeMap::from([("acme-corp".to_string(), 1)]),
         },
         AggregationRow {

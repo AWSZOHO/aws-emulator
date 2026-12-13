@@ -669,21 +669,10 @@ impl Product {
         }
     }
 
-    /// This record as the modelled `ProductViewSummary`, with `HasDefaultPath` derived
-    /// from the portfolios that carry the product — the reading an ADMIN view takes,
-    /// which is about the product rather than about one caller's access.
+    /// This record as the modelled `ProductViewSummary` — the ONE projection of a stored
+    /// product into the view every read of it reports, so the admin views, the end-user
+    /// views and a catalog search cannot report one product two ways.
     pub fn view_summary(&self) -> ProductViewSummary {
-        self.view_summary_with_paths(self.launch_path_ids.len())
-    }
-
-    /// This record as the modelled `ProductViewSummary` for a reader that has already
-    /// resolved how many launch paths it can see — the END-USER views, whose paths are
-    /// the portfolios that grant the calling principal access
-    /// ([`ComAmazonawsServicecatalogAws242servicecatalogserviceState::launch_path_portfolios`]).
-    ///
-    /// Reported from the same count the response's own `LaunchPaths` is built from, so one
-    /// response cannot say a product has a default path and then report no path at all.
-    pub fn view_summary_with_paths(&self, launch_paths: usize) -> ProductViewSummary {
         ProductViewSummary {
             id: Some(self.view_id.clone()),
             product_id: Some(self.id.clone()),
@@ -692,15 +681,26 @@ impl Product {
             short_description: self.short_description.clone(),
             r#type: Some(self.product_type.clone()),
             distributor: self.distributor.clone(),
-            // "If the product does not have a default path, call ListLaunchPaths to
-            // disambiguate between paths" — a product reachable through exactly one
-            // path needs no disambiguation, so that one path is its default; zero or
-            // several paths leave it without one.
-            has_default_path: launch_paths == 1,
+            has_default_path: self.has_default_path(),
             support_email: self.support_email.clone(),
             support_description: self.support_description.clone(),
             support_url: self.support_url.clone(),
         }
+    }
+
+    /// Whether a DEFAULT launch path is designated for this product, which is what
+    /// `ProductViewSummary$HasDefaultPath` reports: "if the product does not have a
+    /// default path, call `ListLaunchPaths` to disambiguate between paths".
+    ///
+    /// A default path is DESIGNATED for a product; it is not implied by how many paths the
+    /// product happens to be reachable through, so a product carried by exactly one
+    /// portfolio still has none and a client resolves its path through `ListLaunchPaths`.
+    /// Nothing a caller can ask this service to do designates one — no operation of this
+    /// model takes a default path, and associating a portfolio mints a path without making
+    /// it the product's default — so no stored product carries a designation and the
+    /// member reads at the default the model declares for it.
+    pub fn has_default_path(&self) -> bool {
+        false
     }
 
     /// This record as the modelled `ProductViewDetail`: every member comes from stored
@@ -1409,6 +1409,39 @@ pub fn provisioned_product_type(product_type: &str) -> &'static str {
 /// stack — what [`provisioned_product_type`] answers for either CloudFormation-backed
 /// product type, and so what tells a launch it has a stack to stand up.
 pub const PROVISIONED_PRODUCT_TYPE_CFN_STACK: &str = "CFN_STACK";
+
+/// The product SOURCE label a product of `product_type` is grouped under by a catalog
+/// search's `ProductType` aggregation.
+///
+/// A product view aggregation groups "metadata about each product to which the calling
+/// user has access" by where the product CAME FROM — the catalog it was authored in —
+/// rather than by the modelled `ProductViewSummary$Type` member: every product written
+/// into this account's own catalog is a Service Catalog product
+/// ([`PRODUCT_SOURCE_SERVICE_CATALOG`]), and the one `ProductType` that names a product
+/// published elsewhere and subscribed to, `MARKETPLACE`, is an AWS Marketplace product
+/// ([`PRODUCT_SOURCE_MARKETPLACE`]). `ProductViewAggregationType` is an open string in the
+/// model and the vocabulary of its values is not modelled, so this is the vocabulary AWS
+/// answers a search with.
+pub fn product_source(product_type: &str) -> &'static str {
+    if product_type == PRODUCT_TYPE_MARKETPLACE {
+        PRODUCT_SOURCE_MARKETPLACE
+    } else {
+        PRODUCT_SOURCE_SERVICE_CATALOG
+    }
+}
+
+/// The `ProductType` of a product that is published in AWS Marketplace rather than
+/// authored in this account's catalog (`smithy_query query="shape" shape="ProductType"`:
+/// `CLOUD_FORMATION_TEMPLATE` | `MARKETPLACE` | `TERRAFORM_OPEN_SOURCE` |
+/// `TERRAFORM_CLOUD` | `EXTERNAL`).
+pub const PRODUCT_TYPE_MARKETPLACE: &str = "MARKETPLACE";
+
+/// The product-source label of a product authored in Service Catalog — every
+/// `ProductType` but [`PRODUCT_TYPE_MARKETPLACE`]; see [`product_source`].
+pub const PRODUCT_SOURCE_SERVICE_CATALOG: &str = "ServiceCatalog";
+
+/// The product-source label of an AWS Marketplace product; see [`product_source`].
+pub const PRODUCT_SOURCE_MARKETPLACE: &str = "Marketplace";
 
 impl Record {
     /// This record's `RecordStatus` at `now`: the non-terminal one until the clock

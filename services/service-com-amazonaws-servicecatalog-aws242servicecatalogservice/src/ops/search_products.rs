@@ -220,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // `SearchProductsAsAdmin`, is what reads a product that sits in no
                     // portfolio.
                     let paths = state.launch_paths(&product.id, &caller);
-                    (!paths.is_empty()).then(|| Candidate::of(product, paths.len()))
+                    (!paths.is_empty()).then(|| Candidate::of(product))
                 })
                 .collect()
         };
@@ -300,16 +300,21 @@ const FILTER_BY_SOURCE_PRODUCT_ID: &str = "SourceProductId";
 /// matchable attributes cannot narrow a result further.
 const MAX_FILTER_VALUES: usize = 20;
 
-/// The `ProductViewAggregationType` key grouping a result by the product's owner.
+/// The `ProductViewAggregationType` key grouping a result by the ACCOUNT that owns the
+/// products — the owner of the catalog each matched product was authored in, which is one
+/// account id per entry rather than the free-form `ProductViewSummary$Owner` attribute a
+/// create supplied.
 ///
 /// `ProductViewAggregationType` is an open string in the model, and an aggregation is
 /// "a single product view aggregation value/count pair, containing metadata about each
-/// product to which the calling user has access" — so one key per ATTRIBUTE of a product
-/// view a catalog search groups by.
+/// product to which the calling user has access" — so one key per facet of a product a
+/// catalog search groups by, with the vocabulary of its VALUES fixed by what AWS answers
+/// rather than by the model.
 const AGGREGATION_OWNER: &str = "Owner";
 
-/// The `ProductViewAggregationType` key grouping a result by the product's type; see
-/// [`AGGREGATION_OWNER`].
+/// The `ProductViewAggregationType` key grouping a result by the product's SOURCE — the
+/// catalog the product came from ([`crate::state::product_source`]) rather than the
+/// modelled `ProductType` member of its view; see [`AGGREGATION_OWNER`].
 const AGGREGATION_PRODUCT_TYPE: &str = "ProductType";
 
 /// The `ProductViewAggregationType` key grouping a result by the product's vendor, which
@@ -441,6 +446,9 @@ struct Candidate {
     product_id: String,
     /// The product as this search reports it.
     summary: ProductViewSummary,
+    /// The catalog this product came FROM, which is what the `ProductType` aggregation
+    /// groups it under ([`crate::state::product_source`]).
+    product_source: &'static str,
     /// The text a `FullTextSearch` term is matched against: the product view's own
     /// user-facing text.
     searchable_text: Vec<String>,
@@ -454,11 +462,9 @@ struct Candidate {
 }
 
 impl Candidate {
-    /// Read one stored product into a candidate. `launch_paths` is how many paths this
-    /// caller reaches it through, which is what the view's `HasDefaultPath` is derived
-    /// from, so the search reports the same view of a product the end-user reads do.
-    fn of(product: &crate::state::Product, launch_paths: usize) -> Self {
-        let summary = product.view_summary_with_paths(launch_paths);
+    /// Read one stored product into a candidate.
+    fn of(product: &crate::state::Product) -> Self {
+        let summary = product.view_summary();
         // The product view's own text, which is what a catalog search over products
         // searches: the name, the owner, the short description and the distributor a
         // product view carries. A member the product does not carry contributes nothing.
@@ -473,6 +479,7 @@ impl Candidate {
         .collect();
         Self {
             product_id: product.id.clone(),
+            product_source: crate::state::product_source(&product.product_type),
             summary,
             searchable_text,
             source_product_ids: product
@@ -531,6 +538,10 @@ enum SortKey<'a> {
 fn aggregations(
     matched: &[Candidate],
 ) -> std::collections::HashMap<String, Vec<ProductViewAggregationValue>> {
+    // The account that OWNS every product this store holds, which is what the `Owner`
+    // facet of a search groups them by: the owner of the catalog, not the owner attribute
+    // a create supplied for one product.
+    let owning_account = ::emulator_server::emulator_account_id();
     AGGREGATION_TYPES
         .iter()
         .map(|aggregation| {
@@ -538,8 +549,8 @@ fn aggregations(
                 std::collections::BTreeMap::new();
             for candidate in matched {
                 let value = match *aggregation {
-                    AGGREGATION_OWNER => candidate.summary.owner.as_deref(),
-                    AGGREGATION_PRODUCT_TYPE => candidate.summary.r#type.as_deref(),
+                    AGGREGATION_OWNER => Some(owning_account),
+                    AGGREGATION_PRODUCT_TYPE => Some(candidate.product_source),
                     // The vendor of a product is its distributor, which a product view
                     // carries only when the product named one.
                     _ => candidate.summary.distributor.as_deref(),

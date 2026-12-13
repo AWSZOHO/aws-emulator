@@ -493,9 +493,9 @@ async fn a_created_resource_reads_back_through_its_describe() {
         described
             .pointer("/ProductViewSummary/HasDefaultPath")
             .and_then(Value::as_bool),
-        Some(true),
-        "case \"associated product\": one path needs no disambiguation, so it is the default, got \
-         {described}"
+        Some(false),
+        "case \"associated product\": no default path is designated, so a client disambiguates \
+         through ListLaunchPaths, got {described}"
     );
 
     let (status, action) = call(

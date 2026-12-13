@@ -163,9 +163,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .products
             .values()
             .find(|product| product.view_id == input.id || product.id == input.id);
-        // The launch paths this caller reaches the product through, resolved ONCE: both
-        // whether the view is visible at all and the `HasDefaultPath` it reports come from
-        // this one set.
+        // The launch paths this caller reaches the product through, resolved ONCE: whether
+        // the view is visible at all comes from this one set.
         let paths = found
             .map(|product| state.launch_paths(&product.id, &caller))
             .unwrap_or_default();
@@ -188,9 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeProductViewOutput {
             // The same stored record `DescribeProduct` and the admin views report, rendered
             // by the one function that renders it, so every reader of one product agrees.
-            // `HasDefaultPath` is this caller's own launch paths, the same set the product
-            // was resolved through just above.
-            product_view_summary: Some(product.view_summary_with_paths(paths.len())),
+            product_view_summary: Some(product.view_summary()),
             // "Information about the provisioning artifacts for the product": every version
             // the product carries, in stored order — a copy's versions are its own, so they
             // are the ids the copy minted rather than the source's.
