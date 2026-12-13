@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchUserProfiles
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchUserProfiles`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchUserProfiles::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one `UserProfileSummary` per PERSISTED user profile of a domain whose type the
+//! requested `userType` names ([`searched_profile_types`]) and whose identity carries the
+//! `searchText` ([`identity_carries_text`]), in the store's own (identity) order, with
+//! `@paginated` `nextToken` pages. It is a reporting operation: the only write it makes is
+//! materialising a lifecycle step the clock already owed.
 //!
 //! ## Shape of an operation
 //!
@@ -145,6 +142,82 @@ impl<Eng> SearchUserProfiles<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`, smithy_query operation="SearchUserProfiles"). A request naming no
+/// `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live
+/// defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
+/// The `UserProfileType` members a search for `user_type` reports a profile of.
+///
+/// `UserSearchType` (SSO_USER | DATAZONE_USER | DATAZONE_SSO_USER | DATAZONE_IAM_USER,
+/// smithy_query shape="UserSearchType") names the identity system the search runs over,
+/// and every stored profile carries the `UserProfileType` of the system its user comes
+/// from ([`crate::state::user_profile_type`]): each DataZone member naming one system
+/// selects the profiles of that system, and `DATAZONE_USER` — the member that names none —
+/// every profile the domain holds. `SSO_USER` asks for the identity centre's own users,
+/// which this emulator holds no identity store for and knows only through the profiles a
+/// domain holds for them, so it selects exactly those: never a user nothing in this store
+/// stands behind.
+fn searched_profile_types(user_type: &str) -> &'static [&'static str] {
+    use crate::state::{USER_PROFILE_TYPE_IAM, USER_PROFILE_TYPE_SSO};
+    match user_type {
+        "DATAZONE_IAM_USER" => &[USER_PROFILE_TYPE_IAM],
+        "DATAZONE_SSO_USER" | "SSO_USER" => &[USER_PROFILE_TYPE_SSO],
+        _ => &[USER_PROFILE_TYPE_IAM, USER_PROFILE_TYPE_SSO],
+    }
+}
+
+/// Whether the identity behind `profile` carries the free text `search_text`.
+///
+/// `searchText` "specifies the text for which to search" (smithy_query
+/// operation="SearchUserProfiles"), matched the way every free-text search in this service
+/// matches one ([`crate::state::carries_term`]): a case-insensitive substring, and a text
+/// of several terms is the CONJUNCTION of them, so each term has to be found though not
+/// every one in the same string. The strings looked at are the ones this store holds the
+/// identity in — the `userIdentifier` the profile was created for and every member of its
+/// `UserProfileDetails` (smithy_query shape="UserProfileDetails") — so a user is found by
+/// its username, by its first or last name, by the ARN of its IAM principal or by the
+/// session that principal was assumed under. A text of no terms narrows nothing, which is
+/// what a request carrying no `searchText` at all asks for.
+fn identity_carries_text(profile: &crate::state::UserProfile, search_text: &str) -> bool {
+    let details: [Option<&str>; 3] = match &profile.details {
+        UserProfileDetails::Sso(sso) => [
+            sso.username.as_deref(),
+            sso.first_name.as_deref(),
+            sso.last_name.as_deref(),
+        ],
+        // `groupProfileId` is the id of another resource rather than a name of this
+        // user, so it is not what a search for a user by name looks at.
+        UserProfileDetails::Iam(iam) => [iam.arn.as_deref(), iam.session_name.as_deref(), None],
+    };
+    search_text.split_whitespace().all(|term| {
+        ::std::iter::once(Some(profile.user_identifier.as_str()))
+            .chain(details)
+            .flatten()
+            .any(|text| crate::state::carries_term(text, term, false))
+    })
+}
+
+/// The row a search reports one stored profile as: every member of `UserProfileSummary`
+/// (smithy_query shape="UserProfileSummary") read off the stored record, so a search and a
+/// read cannot report one profile differently.
+fn profile_summary(profile: &crate::state::UserProfile) -> UserProfileSummary {
+    UserProfileSummary {
+        domain_id: Some(profile.domain_id.clone()),
+        id: Some(profile.id.clone()),
+        r#type: Some(profile.profile_type.clone()),
+        status: Some(profile.status.clone()),
+        details: Some(profile.details.clone()),
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for SearchUserProfiles<Eng>
 {
@@ -162,18 +235,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchUserProfiles` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchUserProfilesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchUserProfiles"))
+        use crate::state::{decode_page_token, encode_page_token, now_ms, ResourceKind};
+        let _ = ctx;
+
+        // `userType` targets an enum SHAPE, whose member set the request walk does not
+        // check, so the members the model declares are checked here rather than taken: a
+        // search for an identity system DataZone has none of is bad input, and this
+        // operation models `ValidationException` for exactly that.
+        if !USER_SEARCH_TYPE_VALUES.contains(&input.user_type.as_str()) {
+            return Err(SearchUserProfilesErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "userType must be one of {}",
+                        USER_SEARCH_TYPE_VALUES.join(", ")
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SearchUserProfilesErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the search is denied
+        // before any pagination token is decoded or any profile looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(SearchUserProfilesErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                SearchUserProfilesErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // The search is scoped to a domain, and a domain on its way out no longer holds
+        // its contents: an identifier this store serves no live domain for is the
+        // not-found every operation addressing that domain answers rather than an empty
+        // page.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            SearchUserProfilesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+
+        let searched = searched_profile_types(&input.user_type);
+        let search_text = input.search_text.as_deref().unwrap_or_default();
+        // The profiles the request asks for, in the one order the store holds them: by the
+        // IDENTITY each is keyed under, which is also what a page's token carries — so the
+        // next page resumes exactly after the profile this one ended on however the stored
+        // map has changed. Both narrowings apply, so a profile is reported only when it is
+        // of a searched type AND carries the text.
+        let matching: Vec<(&String, &crate::state::UserProfile)> = domain
+            .user_profiles
+            .iter()
+            .filter(|(_, profile)| searched.contains(&profile.profile_type.as_str()))
+            .filter(|(_, profile)| identity_carries_text(profile, search_text))
+            .filter(|(key, _)| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| key.as_str() > after)
+            })
+            .collect();
+
+        let items: Vec<UserProfileSummary> = matching
+            .iter()
+            .take(page_size)
+            .map(|(_, profile)| profile_summary(profile))
+            .collect();
+        // A token only when a profile is left over, and it names the one this page ended
+        // on, so the next call resumes exactly after it.
+        let next_token = matching
+            .get(page_size)
+            .and(matching.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(SearchUserProfilesOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

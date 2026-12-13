@@ -687,7 +687,12 @@ fn search_terms(search_text: &str) -> (Vec<String>, bool) {
 /// A substring search over the lower-cased text, which walks it once however long the
 /// term is, so the work one request can ask for stays proportional to the inventory it
 /// searches and the lengths the model bounds its text members by.
-fn carries_term(text: &str, term: &str, lexical: bool) -> bool {
+///
+/// The one definition of what it means for stored text to carry a search term, so every
+/// free-text search this service serves — the catalog inventory here, the user profiles a
+/// `searchText` narrows — decides a match by the same rule rather than by its own copy of
+/// it.
+pub fn carries_term(text: &str, term: &str, lexical: bool) -> bool {
     if lexical {
         return !term_offsets(text, term, lexical).is_empty();
     }
