@@ -3274,7 +3274,8 @@ enum SchemaOutcome {
     /// A column the schema requires has no value in the record, named as the refusal
     /// states it.
     MissingRequired(&'static str),
-    /// A value's JSON type is not one the column's declared Avro type holds.
+    /// A value the column's declared Avro type does not hold: a value of another JSON
+    /// type, or a string spelling no value of that type.
     TypeMismatch(&'static str),
 }
 
@@ -3306,13 +3307,20 @@ struct SchemaCase {
 
 /// The rows, spanning the metadata kind, the declared Avro type of the column the record
 /// does or does not fit (string, long, double, and a union with `"null"`), the JSON type
-/// the record sends, and the form an unset column takes (an omitted key, an explicit
-/// `null`).
+/// the record sends, both forms a value of a numeric column is written in (the JSON number
+/// and the quoted string the member documentation uses — `{"value": "100"}`), and the form
+/// an unset column takes (an omitted key, an explicit `null`).
 const SCHEMA_CASES: &[SchemaCase] = &[
     SchemaCase {
         route: "/users",
         schema: USERS_SCHEMA,
         properties: r#"{"tier":"gold","memberSince":1700000000}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/users",
+        schema: USERS_SCHEMA,
+        properties: r#"{"tier":"gold","memberSince":"1700000000"}"#,
         outcome: SchemaOutcome::Accepted,
     },
     SchemaCase {
@@ -3348,6 +3356,18 @@ const SCHEMA_CASES: &[SchemaCase] = &[
     SchemaCase {
         route: "/items",
         schema: ITEMS_SCHEMA,
+        properties: r#"{"genre":"drama","price":"9.99"}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/items",
+        schema: ITEMS_SCHEMA,
+        properties: r#"{"genre":"drama","price":"free"}"#,
+        outcome: SchemaOutcome::TypeMismatch("price"),
+    },
+    SchemaCase {
+        route: "/items",
+        schema: ITEMS_SCHEMA,
         properties: r#"{"price":9.99}"#,
         outcome: SchemaOutcome::MissingRequired("genre"),
     },
@@ -3362,6 +3382,18 @@ const SCHEMA_CASES: &[SchemaCase] = &[
         schema: ACTIONS_SCHEMA,
         properties: r#"{"actionValue":12,"notes":"watched"}"#,
         outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/actions",
+        schema: ACTIONS_SCHEMA,
+        properties: r#"{"actionValue":"100","notes":"watched"}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    SchemaCase {
+        route: "/actions",
+        schema: ACTIONS_SCHEMA,
+        properties: r#"{"actionValue":"12.5"}"#,
+        outcome: SchemaOutcome::TypeMismatch("actionvalue"),
     },
     SchemaCase {
         route: "/actions",
@@ -3401,9 +3433,11 @@ fn seed_dataset_with_schema(emulator: &Emulator, dataset_arn: &str, schema: &str
 }
 
 /// A record's `properties` ARE the columns of its dataset's schema, written in camel case:
-/// a column the schema requires and the record leaves unset, or a value whose JSON type
-/// the column's declared Avro type does not hold, is refused `InvalidInputException` (400)
-/// and nothing is stored; a record that fits every column answers 200 and is.
+/// a column the schema requires and the record leaves unset, or a value the column's
+/// declared Avro type does not hold, is refused `InvalidInputException` (400) and nothing is
+/// stored; a record that fits every column answers 200 and is. A column declared with a
+/// typed Avro primitive holds both forms a value of it is written in — the bare JSON value
+/// and the quoted string the member documentation uses.
 #[tokio::test]
 async fn a_metadata_record_is_validated_against_the_columns_of_its_datasets_schema() {
     for case in SCHEMA_CASES {
@@ -3439,6 +3473,57 @@ async fn a_metadata_record_is_validated_against_the_columns_of_its_datasets_sche
                 );
             }
         }
+    }
+}
+
+/// The accepted string form is stored exactly as it was submitted: validation reads what a
+/// string spells, it does not rewrite the record, so a later reader of the dataset's
+/// records sees the value the caller wrote.
+#[tokio::test]
+async fn the_string_form_of_a_typed_column_is_stored_as_the_record_wrote_it() {
+    let cases = [
+        (
+            "/users",
+            USERS_SCHEMA,
+            r#"{"tier":"gold","memberSince":"1700000000"}"#,
+            "user-1",
+        ),
+        (
+            "/items",
+            ITEMS_SCHEMA,
+            r#"{"genre":"drama","price":"9.99"}"#,
+            "item-1",
+        ),
+        (
+            "/actions",
+            ACTIONS_SCHEMA,
+            r#"{"actionValue":"100","notes":"watched"}"#,
+            "action-1",
+        ),
+    ];
+
+    for (route, schema, properties, id) in cases {
+        let (dataset, kind) = metadata_target(route);
+        let case = format!("{route} {properties}");
+        let emulator = Emulator::new();
+        seed_dataset_with_schema(&emulator, dataset, schema);
+        let reply = emulator
+            .post(route, &body_with_properties(route, properties))
+            .await;
+        assert_accepted(&case, &reply);
+
+        let stored = emulator.stored_records(dataset, kind);
+        let record = stored
+            .get(id)
+            .unwrap_or_else(|| panic!("case {case:?}: expected the record stored, got {stored:?}"));
+        let submitted: Value =
+            serde_json::from_str(properties).expect("the submitted properties parse");
+        assert_eq!(
+            record.properties.as_ref(),
+            Some(&submitted),
+            "case {case:?}: expected the properties stored as submitted, got {:?}",
+            record.properties
+        );
     }
 }
 

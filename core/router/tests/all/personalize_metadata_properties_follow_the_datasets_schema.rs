@@ -6,8 +6,9 @@
 //! RULE: `PutItems` / `PutUsers` / `PutActions` validate every record's `properties`
 //! against the dataset's schema before storing any of the batch — a column whose declared
 //! type admits no `null` and which the record leaves unset is refused
-//! `Schema validation failed with <column>: missing required attribute`, and a value whose
-//! JSON type the column's declared Avro type does not hold is refused
+//! `Schema validation failed with <column>: missing required attribute`, and a value the
+//! column's declared Avro type does not hold — a value of another JSON type, or a string
+//! spelling no value of that type — is refused
 //! `Schema validation failed with <column>: type mismatch`, both `InvalidInputException`
 //! (HTTP 400), with `<column>` the field's name in the one normal form its two spellings
 //! fold to. A record that fits every column answers HTTP 200 with an empty body and is
@@ -19,7 +20,10 @@
 //! user-specific metadata" whose "keys use camel case names that match the fields in the
 //! schema for the Users dataset" (`smithy_query(query="doc", shape="User",
 //! member="properties")`), with `Item$properties` and `Action$properties` worded the same
-//! for their datasets.
+//! for their datasets. It is a map of STRINGS, and each of those members documents a field
+//! the schema declares numeric being written quoted (`{"numberOfVideosWatched": "45"}`,
+//! `{"numberOfRatings": "12"}`, `{"value": "100"}`), so the string that SPELLS a value of a
+//! column's declared type is a value of that column just as the bare JSON number is.
 //!
 //! This has to be driven through ONE router over ONE engine: the schema is created and
 //! associated with the dataset in the CONTROL plane (`personalize`), while the put happens
@@ -28,9 +32,11 @@
 //!
 //! The rows span what the rule generalises over: the dataset type and its put, the
 //! declared Avro type of the column (string, long, int, double, boolean, and each of them
-//! inside a union with `null`), the JSON type the record sends, the form "unset" takes (an
-//! omitted key, an explicit `null`, no `properties` member at all), the spelling of the
-//! key, and a column the schema never declared. The two recorded cases the issue cited — a
+//! inside a union with `null`), the JSON type the record sends, both forms a value of a
+//! typed column is written in (the bare JSON value and the quoted string the member
+//! documentation uses), the form "unset" takes (an omitted key, an explicit `null`, no
+//! `properties` member at all), the spelling of the key, and a column the schema never
+//! declared. The two recorded cases the issue cited — a
 //! Users record omitting a non-nullable column, and one sending a string for a `long`
 //! column — are two of the rows.
 
@@ -300,7 +306,8 @@ fn missing_required(column: &str) -> String {
     format!("Schema validation failed with {column}: missing required attribute")
 }
 
-/// The sentence a value whose JSON type its column does not hold is refused with.
+/// The sentence a value its column does not hold is refused with — a value of another JSON
+/// type, or a string spelling no value of the column's declared type.
 fn type_mismatch(column: &str) -> String {
     format!("Schema validation failed with {column}: type mismatch")
 }
@@ -498,6 +505,46 @@ fn rows() -> Vec<Row> {
             refused_with: Some(type_mismatch("subscribed")),
         },
         Row {
+            // Every typed column of the dataset written in the documented string form.
+            case: "a user writing every typed column as the string that spells it",
+            put: Put::Users,
+            properties: Some(json!({
+                "tier": "gold",
+                "memberSince": "1700000000",
+                "homeRegion": "north",
+                "age": "41",
+                "score": "0.75",
+                "subscribed": "true",
+            })),
+            refused_with: None,
+        },
+        Row {
+            case: "a string spelling a whole number for a double column inside a union",
+            put: Put::Users,
+            properties: Some(json!({
+                "tier": "gold",
+                "memberSince": 1_700_000_000_i64,
+                "score": "45",
+            })),
+            refused_with: None,
+        },
+        Row {
+            case: "a string spelling a fraction for a long column",
+            put: Put::Users,
+            properties: Some(json!({"tier": "gold", "memberSince": "1.5"})),
+            refused_with: Some(type_mismatch("membersince")),
+        },
+        Row {
+            case: "a string spelling a number past the 32-bit range of an int column",
+            put: Put::Users,
+            properties: Some(json!({
+                "tier": "gold",
+                "memberSince": 1_700_000_000_i64,
+                "age": "3000000000",
+            })),
+            refused_with: Some(type_mismatch("age")),
+        },
+        Row {
             case: "an item carrying its required column",
             put: Put::Items,
             properties: Some(json!({"genre": "drama", "price": 9.99})),
@@ -510,9 +557,16 @@ fn rows() -> Vec<Row> {
             refused_with: Some(missing_required("genre")),
         },
         Row {
-            case: "an item sending a string for its double column",
+            // The form the member documentation writes a numeric column in.
+            case: "an item sending the documented string form for its double column",
             put: Put::Items,
             properties: Some(json!({"genre": "drama", "price": "9.99"})),
+            refused_with: None,
+        },
+        Row {
+            case: "an item sending a string spelling no number for its double column",
+            put: Put::Items,
+            properties: Some(json!({"genre": "drama", "price": "free"})),
             refused_with: Some(type_mismatch("price")),
         },
         Row {
@@ -531,6 +585,18 @@ fn rows() -> Vec<Row> {
             case: "an action sending a boolean for its long column",
             put: Put::Actions,
             properties: Some(json!({"actionValue": false})),
+            refused_with: Some(type_mismatch("actionvalue")),
+        },
+        Row {
+            case: "an action sending the documented string form for its long column",
+            put: Put::Actions,
+            properties: Some(json!({"actionValue": "100", "notes": "watched"})),
+            refused_with: None,
+        },
+        Row {
+            case: "an action sending a string spelling a fraction for its long column",
+            put: Put::Actions,
+            properties: Some(json!({"actionValue": "12.5"})),
             refused_with: Some(type_mismatch("actionvalue")),
         },
     ]

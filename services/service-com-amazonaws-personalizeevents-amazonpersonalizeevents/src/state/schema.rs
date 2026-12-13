@@ -20,8 +20,10 @@
 //!
 //! * a column whose declared type does not admit `null` must have a value in every
 //!   record — a column declared as a union with `"null"` is the optional one;
-//! * a value a record does carry must be of a JSON type the column's declared Avro type
-//!   holds.
+//! * a value a record does carry must be one the column's declared Avro type holds — the
+//!   JSON type that Avro type is written as, and equally the JSON STRING that spells a
+//!   value of it, since a record's metadata is documented as a string map whose numeric
+//!   fields are written quoted ([`type_admits`]).
 //!
 //! ONE column is exempt from the first rule, because no `properties` map carries it: the
 //! column named by the one member the record being put carries its identifier in
@@ -117,8 +119,8 @@ impl DeclaredType {
         }
     }
 
-    /// Whether this declared type holds `value`'s JSON type ([`type_admits`]); a type this
-    /// module could not read is left unjudged rather than made to refuse every value.
+    /// Whether this declared type holds the value `value` states ([`type_admits`]); a type
+    /// this module could not read is left unjudged rather than made to refuse every value.
     fn admits(&self, value: &Value) -> bool {
         match self {
             DeclaredType::Named(name) => type_admits(name, value),
@@ -143,18 +145,29 @@ impl SchemaColumn {
         self.types.iter().any(DeclaredType::admits_null)
     }
 
-    /// Whether `value`'s JSON type is one this column's declared type(s) hold.
+    /// Whether `value` states a value one of this column's declared type(s) holds.
     pub fn admits(&self, value: &Value) -> bool {
         self.types.iter().any(|declared| declared.admits(value))
     }
 }
 
-/// Whether the Avro type `declared` holds `value`'s JSON type.
+/// Whether the Avro type `declared` holds the value `value` states.
 ///
 /// The Avro primitive names a Personalize schema declares its fields with, each matched to
-/// the JSON type the record writes a value of it as: a whole number for the two integer
-/// types (`int` additionally within its 32-bit range), any number for the two
-/// floating-point ones, a JSON string for `string` and a JSON boolean for `boolean`.
+/// the value the record writes for it: a whole number within the type's own range for the
+/// two integer types (`int` is 32-bit and `long` 64-bit, both signed), any number for the
+/// two floating-point ones, a JSON string for `string` and a boolean for `boolean`.
+///
+/// A value of any of those types may be written as a JSON STRING, because that is the form
+/// the member documents: a record's metadata is "a string map ... Each element in the map
+/// consists of a key-value pair. For example, `{"value": "100"}` ... the `value` matches
+/// the 'VALUE' field defined in the Actions schema" (`smithy_query(query="doc",
+/// shape="Action", member="properties")`, and the same on `Item$properties` /
+/// `User$properties`). A field the schema declares numeric is therefore written `"100"`
+/// just as readily as `100`, exactly as the column's value is written as text in the
+/// bulk-import file the same schema describes, so the string that SPELLS a value of the
+/// declared type is a value of it. What the string spells still has to be such a value:
+/// a string spelling no number at all states nothing the column holds.
 ///
 /// Any other declared type — a nested record, an Avro type this emulator cannot judge — is
 /// left unchecked rather than refused, so no record is rejected for a rule the document
@@ -163,14 +176,29 @@ fn type_admits(declared: &str, value: &Value) -> bool {
     match declared {
         "null" => value.is_null(),
         "string" => value.is_string(),
-        "boolean" => value.is_boolean(),
-        "int" => value
-            .as_i64()
-            .is_some_and(|number| i32::try_from(number).is_ok()),
-        "long" => value.is_i64() || value.is_u64(),
-        "float" | "double" => value.is_number(),
+        "boolean" => value.is_boolean() || spells(value, |text| text.parse::<bool>().is_ok()),
+        "int" => {
+            value
+                .as_i64()
+                .is_some_and(|number| i32::try_from(number).is_ok())
+                || spells(value, |text| text.parse::<i32>().is_ok())
+        }
+        "long" => value.is_i64() || spells(value, |text| text.parse::<i64>().is_ok()),
+        "float" | "double" => {
+            value.is_number() || spells(value, |text| text.parse::<f64>().is_ok_and(f64::is_finite))
+        }
         _ => true,
     }
+}
+
+/// Whether `value` is written as a JSON string whose text `spelled` accepts — the string
+/// form of a column's value, read with the same parser the type it is declared as is read
+/// with elsewhere.
+///
+/// A value of any other JSON type spells nothing: this asks only what a STRING states, and
+/// each caller has already asked what its own JSON type states.
+fn spells(value: &Value, spelled: impl Fn(&str) -> bool) -> bool {
+    value.as_str().is_some_and(spelled)
 }
 
 /// The columns `schema_document` declares, in the order it declares them.
@@ -319,4 +347,169 @@ fn property_values<'a>(properties: Option<&'a Value>, column: &str) -> Vec<&'a V
 /// it is judged against the properties map however the dataset happens to name it.
 fn filled_from_the_records_own_member(record_id_member: &str, name: &str) -> bool {
     names_same_field(record_id_member, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// One row of the type-admission table: the Avro `type` member a column is declared
+    /// with, written as the schema document writes it, the value a record carries for that
+    /// column, and whether the column holds it.
+    struct Row {
+        declared: &'static str,
+        value: Value,
+        admitted: bool,
+    }
+
+    fn row(declared: &'static str, value: Value, admitted: bool) -> Row {
+        Row {
+            declared,
+            value,
+            admitted,
+        }
+    }
+
+    /// The rows, spanning every Avro primitive name a Personalize schema declares a field
+    /// with (`null`, `boolean`, `int`, `long`, `float`, `double`, `string` — the primitive
+    /// names of the Avro record document a dataset's schema is, the form
+    /// `smithy_query(query="doc", shape="Action", member="properties")` ties a record's
+    /// properties to), a union of two of them, and a name this module does not judge; and,
+    /// for each, both forms a value of it can be written in — the JSON type itself and the
+    /// string that spells it — plus the published bounds of the sized integer types and one
+    /// value past each.
+    fn admission_rows() -> Vec<Row> {
+        let past_i32 = i64::from(i32::MAX) + 1;
+        vec![
+            // A string column holds the text it is written as, and nothing else: the
+            // string form is the only form a string has.
+            row("\"string\"", json!("gold"), true),
+            row("\"string\"", json!("100"), true),
+            row("\"string\"", json!(7), false),
+            row("\"string\"", json!(true), false),
+            // A boolean, written as a boolean or spelled out.
+            row("\"boolean\"", json!(true), true),
+            row("\"boolean\"", json!(false), true),
+            row("\"boolean\"", json!("true"), true),
+            row("\"boolean\"", json!("false"), true),
+            row("\"boolean\"", json!("yes"), false),
+            row("\"boolean\"", json!(1), false),
+            // A 32-bit integer: both forms, each bound of the type, and one past each.
+            row("\"int\"", json!(12), true),
+            row("\"int\"", json!("12"), true),
+            row("\"int\"", json!("-12"), true),
+            row("\"int\"", json!(i32::MAX), true),
+            row("\"int\"", json!(i32::MAX.to_string()), true),
+            row("\"int\"", json!(i32::MIN), true),
+            row("\"int\"", json!(i32::MIN.to_string()), true),
+            row("\"int\"", json!(past_i32), false),
+            row("\"int\"", json!(past_i32.to_string()), false),
+            row("\"int\"", json!((i64::from(i32::MIN) - 1).to_string()), false),
+            row("\"int\"", json!("12.5"), false),
+            row("\"int\"", json!("twelve"), false),
+            row("\"int\"", json!(""), false),
+            row("\"int\"", json!(true), false),
+            // A 64-bit integer: the documented string form of the issue's column, each
+            // bound of the type, and one past each — Avro's `long` is SIGNED, so a whole
+            // number above its range is no value of the column in either form.
+            row("\"long\"", json!(1_700_000_000_i64), true),
+            row("\"long\"", json!("1700000000"), true),
+            row("\"long\"", json!("100"), true),
+            row("\"long\"", json!(i64::MAX), true),
+            row("\"long\"", json!(i64::MAX.to_string()), true),
+            row("\"long\"", json!(i64::MIN), true),
+            row("\"long\"", json!(i64::MIN.to_string()), true),
+            row("\"long\"", json!(u64::MAX), false),
+            row("\"long\"", json!(u64::MAX.to_string()), false),
+            row("\"long\"", json!("9223372036854775808"), false),
+            row("\"long\"", json!("-9223372036854775809"), false),
+            row("\"long\"", json!("1.5"), false),
+            row("\"long\"", json!("twelve"), false),
+            row("\"long\"", json!(" 12"), false),
+            // The floating-point types, in either form; a string stating no finite number
+            // states no value of them.
+            row("\"double\"", json!(9.99), true),
+            row("\"double\"", json!("9.99"), true),
+            row("\"double\"", json!("1e3"), true),
+            row("\"double\"", json!("-0.5"), true),
+            row("\"double\"", json!("45"), true),
+            row("\"double\"", json!("NaN"), false),
+            row("\"double\"", json!("inf"), false),
+            row("\"double\"", json!("nine"), false),
+            row("\"float\"", json!(9.99), true),
+            row("\"float\"", json!("9.99"), true),
+            row("\"float\"", json!("nine"), false),
+            // A union is each of its branches, so the string form reaches the numeric one.
+            row("[\"null\",\"double\"]", json!("9.99"), true),
+            row("[\"null\",\"double\"]", json!("nine"), false),
+            row("[\"null\",\"string\"]", json!("north"), true),
+            // A type name this module does not judge states no rule, in any form.
+            row("\"bytes\"", json!("anything"), true),
+            row("\"bytes\"", json!(7), true),
+        ]
+    }
+
+    /// The schema document of an Items dataset whose one judged column, `NUMBER_OF_RATINGS`,
+    /// is declared with `declared` verbatim. `ITEM_ID` is the column the service fills from
+    /// the record's own member, so the record is judged against that one column alone.
+    fn schema_declaring(declared: &str) -> String {
+        format!(
+            r#"{{"type":"record","name":"Items",
+            "namespace":"com.amazonaws.personalize.schema","fields":[
+            {{"name":"ITEM_ID","type":"string"}},
+            {{"name":"NUMBER_OF_RATINGS","type":{declared}}}],"version":"1.0"}}"#
+        )
+    }
+
+    /// RULE: a record's `properties` is a string map, so a column declared with an Avro
+    /// primitive holds the JSON string that spells a value of that type just as it holds a
+    /// value written as that JSON type; a string spelling no value of the declared type is
+    /// still refused, and so is a value of another JSON type.
+    #[test]
+    fn a_column_holds_its_declared_type_written_as_itself_or_spelled_as_a_string() {
+        for Row {
+            declared,
+            value,
+            admitted,
+        } in admission_rows()
+        {
+            let case = format!("column declared {declared} carrying {value}");
+            let columns = schema_columns(&schema_declaring(declared));
+            let properties = json!({ "numberOfRatings": value });
+            let verdict = validate_properties(&columns, "itemId", Some(&properties));
+
+            if admitted {
+                assert_eq!(
+                    verdict,
+                    Ok(()),
+                    "case {case:?}: expected the column to hold the value, got {verdict:?}"
+                );
+            } else {
+                assert_eq!(
+                    verdict,
+                    Err(property_type_mismatch_message("NUMBER_OF_RATINGS")),
+                    "case {case:?}: expected the type-mismatch refusal, got {verdict:?}"
+                );
+            }
+        }
+    }
+
+    /// The bound of the string form: a column declared `null` alone holds no value at all,
+    /// so the string that spells the word is not one either.
+    #[test]
+    fn a_null_column_holds_no_spelled_value() {
+        for value in [json!("null"), json!(0), json!("")] {
+            let case = format!("null column carrying {value}");
+            let columns = schema_columns(&schema_declaring("\"null\""));
+            let properties = json!({ "numberOfRatings": value });
+            let verdict = validate_properties(&columns, "itemId", Some(&properties));
+            assert_eq!(
+                verdict,
+                Err(property_type_mismatch_message("NUMBER_OF_RATINGS")),
+                "case {case:?}: expected the type-mismatch refusal, got {verdict:?}"
+            );
+        }
+    }
 }
