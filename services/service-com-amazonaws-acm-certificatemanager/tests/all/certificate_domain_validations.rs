@@ -200,18 +200,28 @@ pub(crate) fn assert_summary_matches_record(
 
     let challenge = &requested["ValidationChallenge"];
     match method {
-        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME and
-        // carries no record of its own: the CNAME is one ACM CREATES, which
-        // `DescribeCertificate` reports for the name on
-        // `DomainValidationOptions[*].ResourceRecord`.
+        // `DnsValidationChallenge` says the domain is proved by publishing a CNAME, and
+        // carries that record once ACM has CREATED it — a record ACM creates itself, a
+        // bounded span after the validation exists. Whichever side of that instant this
+        // read falls on, the record it carries is the one `DescribeCertificate` reports
+        // for the name on `DomainValidationOptions[*].ResourceRecord`: the two readers of
+        // one store never disagree about the CNAME.
         "DNS" => {
-            assert_eq!(
-                challenge["DnsValidationChallenge"],
-                json!({}),
-                "case {case}: a DNS-validated domain names the DnsValidationChallenge arm \
-                 and carries no record in it, got {summary}"
+            let arm = &challenge["DnsValidationChallenge"];
+            assert!(
+                arm.is_object(),
+                "case {case}: a DNS-validated domain names the DnsValidationChallenge \
+                 arm, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
+            if !arm["ResourceRecord"].is_null() {
+                assert_eq!(
+                    arm["ResourceRecord"],
+                    described["ResourceRecord"],
+                    "case {case}: the created record the challenge carries is the one the \
+                     detail reports for the name, got {summary}"
+                );
+            }
         }
         // `EmailValidationChallenge` carries the addresses ACM used and the domain this
         // summary is about; the mail SUFFIX ACM writes to for that domain is the
@@ -342,6 +352,18 @@ async fn summaries_project_every_stored_domain_validation() {
                 .get(domain)
                 .unwrap_or_else(|| panic!("case {case}: {domain} is not a described domain"));
             assert_summary_matches_record(&format!("{case}/{domain}"), summary, record, method);
+            // This row holds ACM's creation of the DNS CNAME out, so a DNS-validated
+            // name's challenge names the arm and carries no record yet; WHEN it starts
+            // carrying it is `crate::dns_validation_challenge_publication`.
+            if *method == "DNS" {
+                assert_eq!(
+                    summary["RequestedValidationConfiguration"]["ValidationChallenge"]
+                        ["DnsValidationChallenge"],
+                    json!({}),
+                    "case {case}/{domain}: with the creation held out the arm carries no \
+                     record, got {summary}"
+                );
+            }
             assert_eq!(
                 summary["RequestedValidationConfiguration"]["ValidationStatus"].as_str(),
                 Some("PENDING_VALIDATION"),

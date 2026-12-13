@@ -77,14 +77,16 @@ pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryE
 }
 
 /// Hold every stored certificate in the state its request created for the rest of the
-/// test, by moving each transition the clock owes it — the validation outcome and the
-/// initial domain-validation email — an hour out.
+/// test, by moving each transition the clock owes it — the validation outcome, the
+/// initial domain-validation email and the creation of each DNS challenge's CNAME — an
+/// hour out.
 ///
 /// This writes only the due instants the emulator itself stores; each transition is
 /// still materialised by `materialize_due` on the next request, exactly as in
 /// production. A test about the state a request creates therefore cannot be made flaky
-/// by the [`state::VALIDATION_SETTLE_DELAY`] or
-/// [`state::VALIDATION_EMAIL_DISPATCH_DELAY`] span elapsing mid-test.
+/// by the [`state::VALIDATION_SETTLE_DELAY`],
+/// [`state::VALIDATION_EMAIL_DISPATCH_DELAY`] or
+/// [`state::DNS_CHALLENGE_CREATION_DELAY`] span elapsing mid-test.
 pub(crate) fn hold_pending_validations(engine: &Arc<engine::InMemoryEngine>) {
     let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
     let mut store = store.lock();
@@ -95,6 +97,30 @@ pub(crate) fn hold_pending_validations(engine: &Arc<engine::InMemoryEngine>) {
         }
         if certificate.pending_validation_email.is_some() {
             certificate.pending_validation_email = Some(held);
+        }
+        for validation in &mut certificate.domain_validations {
+            if validation.dns_challenge_created_at.is_some() {
+                validation.dns_challenge_created_at = Some(held);
+            }
+        }
+    }
+}
+
+/// Move the creation of every stored DNS validation challenge's CNAME into the past, so
+/// the next read reports the record ACM created for each DNS-validated name.
+///
+/// Like [`hold_pending_validations`] this writes only the instant the emulator itself
+/// stores, so a test that needs the created record does not have to wait
+/// [`state::DNS_CHALLENGE_CREATION_DELAY`] out on the wall clock.
+pub(crate) fn create_dns_challenge_records_now(engine: &Arc<engine::InMemoryEngine>) {
+    let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
+    let mut store = store.lock();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_millis(1);
+    for certificate in store.certificates.values_mut() {
+        for validation in &mut certificate.domain_validations {
+            if validation.dns_challenge_created_at.is_some() {
+                validation.dns_challenge_created_at = Some(past);
+            }
         }
     }
 }

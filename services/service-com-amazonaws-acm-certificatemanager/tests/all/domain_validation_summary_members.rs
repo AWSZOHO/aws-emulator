@@ -116,14 +116,14 @@ fn assert_configuration_member(case: &str, summary: &Value, method: &str, status
              arm, got {summary}"
         ),
         "DNS" => {
-            // The arm NAMES the evidence DNS validation asks for and carries no record:
-            // the CNAME a client publishes is the one the certificate's own
-            // `DomainValidationOptions[*].ResourceRecord` reports.
+            // The arm NAMES the evidence DNS validation asks for, and carries the CNAME
+            // ACM creates for the name once that creation has fallen due — which these
+            // rows hold out, so the arm is reported with no record in it.
             assert_eq!(
                 challenge["DnsValidationChallenge"],
                 serde_json::json!({}),
-                "case {case}: a DNS-validated domain names the DnsValidationChallenge arm \
-                 and carries no record in it, got {summary}"
+                "case {case}: a DNS-validated domain names the DnsValidationChallenge arm, \
+                 and carries no record in it while ACM has not created one, got {summary}"
             );
         }
         "HTTP" => assert!(

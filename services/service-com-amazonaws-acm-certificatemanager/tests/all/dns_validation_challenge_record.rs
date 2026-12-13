@@ -6,13 +6,11 @@
 //!
 //! RULE under test: a domain validation summary's `ValidationChallenge` NAMES the
 //! evidence the domain's current validation method asks for — the `DNS` arm is reported
-//! for a DNS-validated name and carries NO record, because
-//! `DnsValidationChallenge$ResourceRecord` is "the CNAME record that ACM creates for DNS
-//! validation" rather than a part of the configuration the certificate was REQUESTED
-//! with — while the CNAME a client publishes is the certificate's own to report, on
+//! for a DNS-validated name, and carries the CNAME ACM creates for it once that creation
+//! has fallen due, which is the SAME record the certificate's own detail reports on
 //! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`: a fully populated
 //! `ResourceRecord{Name, Type: CNAME, Value}` per covered name, from the moment it is
-//! minted. What the configuration carries over the rows of a whole certificate is
+//! minted. WHEN the challenge starts carrying it is
 //! [`crate::dns_validation_challenge_publication`].
 //!
 //! The tables span what the rule generalises over: the form of each covered name (apex,
@@ -75,10 +73,10 @@ async fn paged_summaries(
     }
 }
 
-/// Assert the summary for `domain` reports the DNS challenge arm BARE — the arm names the
-/// evidence DNS validation asks for and carries no record of its own — beside `record`,
-/// the CNAME the certificate's own detail reports for the same name, which is the record a
-/// client publishes.
+/// Assert the summary for `domain` names the DNS challenge arm and agrees with `record`,
+/// the CNAME the certificate's own detail reports for the same name: the arm carries that
+/// very record once ACM has created it, and no record at all before then — never a second
+/// record of its own.
 fn assert_dns_challenge_carries(case: &str, list: &[Value], domain: &str, record: &Value) {
     let summary = list
         .iter()
@@ -89,12 +87,18 @@ fn assert_dns_challenge_carries(case: &str, list: &[Value], domain: &str, record
         })
         .unwrap_or_else(|| panic!("case {case}: no summary for {domain} in {list:?}"));
     let configuration = &summary["RequestedValidationConfiguration"];
-    assert_eq!(
-        configuration["ValidationChallenge"]["DnsValidationChallenge"],
-        json!({}),
-        "case {case}: a DNS-validated name names the DNS challenge arm and carries no \
-         record in it, got {configuration}"
+    let arm = &configuration["ValidationChallenge"]["DnsValidationChallenge"];
+    assert!(
+        arm.is_object(),
+        "case {case}: a DNS-validated name names the DNS challenge arm, got {configuration}"
     );
+    if !arm["ResourceRecord"].is_null() {
+        assert_eq!(
+            &arm["ResourceRecord"], record,
+            "case {case}: the created record the challenge carries is the one the detail \
+             reports for the name, got {configuration}"
+        );
+    }
     assert_eq!(
         record["Type"].as_str(),
         Some("CNAME"),
@@ -145,11 +149,11 @@ async fn migrate_to(
     );
 }
 
-/// RULE: every DNS-validated name's summary reports the bare DNS arm on every page and
-/// however the name is spelled, while the certificate's detail reports that name's own
-/// minted CNAME.
+/// RULE: every DNS-validated name's summary names the DNS arm on every page and however
+/// the name is spelled, while the certificate's detail reports that name's own minted
+/// CNAME.
 #[tokio::test]
-async fn a_dns_challenge_is_bare_and_the_detail_carries_the_cname() {
+async fn a_dns_challenge_names_the_arm_and_the_detail_carries_the_cname() {
     // Rows differ along the form of each covered name, how many names are covered, and
     // whether ACM has to prove control of them at all (public against private CA).
     let cases: &[RecordCase<'_>] = &[
@@ -248,7 +252,7 @@ async fn a_dns_challenge_is_bare_and_the_detail_carries_the_cname() {
 }
 
 /// RULE: the challenge follows the method a domain's validation currently stands under,
-/// so a domain MIGRATED onto DNS reports the bare DNS arm and the detail reports the CNAME
+/// so a domain MIGRATED onto DNS reports the DNS arm and the detail reports the CNAME
 /// minted for it then — and one migrated off DNS reports its new method's challenge
 /// instead.
 #[tokio::test]

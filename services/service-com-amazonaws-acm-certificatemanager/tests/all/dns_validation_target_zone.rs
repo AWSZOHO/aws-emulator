@@ -360,9 +360,9 @@ async fn an_acme_prevalidation_publishes_its_target_in_the_validation_zone() {
 }
 
 /// RULE, read through the operation a client polls for the state of its validations: the
-/// challenge a requested validation configuration names carries no target of its own, and
-/// the target a client publishes is the one the certificate's own detail reports, in the
-/// zone this service answers challenges from.
+/// target a client publishes is ONE target in the zone this service answers challenges
+/// from, whether the client reads it off the challenge once ACM created the record or off
+/// the certificate's own detail — the challenge never names a target of its own.
 #[tokio::test]
 async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
     let (router, _engine) = router_with_engine();
@@ -399,25 +399,31 @@ async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
     );
     for summary in &summaries {
         let domain = summary["DomainName"].as_str().unwrap_or_default().to_string();
-        assert_bare_challenge(&domain, summary);
         let described = detail
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(&domain))
             .map(|(_, value)| value.clone())
             .unwrap_or_else(|| panic!("case {domain}: no described validation in {detail:?}"));
         assert_target_in_validation_zone(&domain, &described);
+        assert_listed_challenge(&domain, summary, &described);
     }
 }
 
-/// Assert one summary's DNS challenge arm is named and bare: the CNAME is a record ACM
-/// creates, which the certificate's detail reports.
-fn assert_bare_challenge(domain: &str, summary: &Value) {
+/// Assert one summary's DNS challenge arm is named, and that the target it carries once
+/// ACM has created the record is the very one the certificate's detail reports — never a
+/// second target of its own.
+fn assert_listed_challenge(domain: &str, summary: &Value, target: &str) {
     let challenge = &summary["RequestedValidationConfiguration"]["ValidationChallenge"]
         ["DnsValidationChallenge"];
-    assert_eq!(
-        challenge,
-        &json!({}),
-        "case {domain}: the listed challenge names DNS validation and carries no record in \
-         it, got {summary}"
+    assert!(
+        challenge.is_object(),
+        "case {domain}: the listed challenge names DNS validation, got {summary}"
     );
+    if let Some(listed) = challenge["ResourceRecord"]["Value"].as_str() {
+        assert_eq!(
+            listed, target,
+            "case {domain}: the created record the challenge carries is the one the detail \
+             reports, got {summary}"
+        );
+    }
 }

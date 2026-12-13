@@ -470,6 +470,10 @@ pub fn certificate_verification_record(
         domain_name,
         certificate_service::VALIDATION_METHOD_DNS,
         None,
+        // The minting instant decides when the certificate service's own challenge
+        // reports the record; only the RECORD is read here, which is the same whenever
+        // the validation was minted.
+        ::std::time::SystemTime::now(),
     );
     let record = minted.resource_record?;
     Some(DomainDnsRecord {
