@@ -134,3 +134,57 @@ Smithy consulted (services/service-com-amazonaws-comprehendmedical-comprehendmed
 5. Cause 3 — fixture comprehendmedical-infer-rxnorm-medications, step task#1: POST the recorded InferRxNorm request. Response is 200 but $.Entities[0] has no RxNormConcepts member, its Id/Attribute Ids are 1..4 instead of 13..16, and its Scores/RelationshipScores differ.
 6. Cause 4 — fixture comprehendmedical-infer-snomedct-concepts, step task#1: POST the recorded InferSNOMEDCT request. Response is 200 but the SNOMEDCTConcepts codes/descriptions differ at most ranks, two attributes have no SNOMEDCTConcepts, $.Entities[4] and $.Entities[5] are absent, and $.SNOMEDCTDetails.VersionDate and $.ModelVersion differ.
 7. Each request is stateless and the fixture text is fixed, so repeating any step reproduces the same divergence.
+
+## Resolution
+
+What the rule behind this report asks for is served; what it asks for beyond a rule is
+recorded here as declined, so a later reader does not read this file as "the four fixtures
+match".
+
+Fixed — DETECTING a condition and LINKING it to an ontology are two stages of one analysis,
+and the second does not decide the first. The ICD-10-CM lexicon was authored around the
+codes this crate's ontology data carries, so a condition the service's one clinical
+vocabulary names but that data holds no code for (an injury the tabular list codes only by
+the site it is at, where a SNOMED CT release holds a concept for the bare finding) was a row
+of NO lexicon there: `InferICD10CM` reported no entity at all for a condition the note
+states, which a completeness check downstream cannot tell from a note that never stated it.
+The conditions the service reads are now published once
+(`infer_snomedct::condition_forms`), every one of them is a lexicon entry of the ICD-10-CM
+pass — read in the plural too, like every other form — and a mention the pass's own data
+links to nothing is reported as the condition it is with no candidate list, which is what
+the modelled optional `ICD10CMConcepts` says: the concepts the entity could refer to. A form
+that pass does link keeps its candidates. Pinned by
+`tests/all/synchronous_inference_shape.rs`'s
+`a_condition_is_detected_whether_or_not_its_pass_links_a_candidate`.
+
+Declined, with the reason each cannot be derived:
+
+* Every `Score` and `RelationshipScore` of the four operations, `DetectPHI`
+  `$.Entities[*].Score` included (causes 1-4) — the per-span floats of a trained model. The
+  spans, categories, types, offsets, ids, candidate ordering and list bounds agree; each
+  confidence is read off the evidence that placed the span and how fully its form is
+  written, each relationship off the tokens between an attribute and its mention, and each
+  candidate's off how well that candidate's own description names the form. No modelled or
+  documented rule fixes any of these floats and the replay withholds the recorded ones, so
+  the only ways to report them are to fit one recording or to synthesise a value out of a
+  digest of the span.
+* The MEMBERSHIP and the ORDER of a candidate list past the concepts this crate's data
+  links, the length of a list below the five a recording carries, and the entities a
+  recording carries for a note these lexicons do not name (causes 2-4) — the content of the
+  CDC ICD-10-CM, NLM RxNorm and SNOMED CT US Edition releases and of AWS's trained entity
+  model. The recorded order follows neither the published tabular order nor how fully a
+  candidate's own description names the form, so writing a recorded list into a table row
+  would be a table entry fitted to one recorded input.
+* `$.ModelVersion` and `$.SNOMEDCTDetails.VersionDate` (causes 2-4) — AWS's internal model
+  release and ontology revision strings, which the replay withholds and no model doc
+  determines. The modelled form is reported (`n.n.n`, a date, `Edition` "US", `Language`
+  "en"), and the same constant the PHI pass reports MATCHES the recording there.
+* The `Id` numbering of `InferRxNorm` (cause 3) — `Entity$Id`/`Attribute$Id` is modelled as
+  "a monotonically increasing id unique within this response rather than a global unique
+  identifier", which 1..n over the spans the response reports satisfies. The report offers
+  AWS's wider numbering as a hypothesis about a detection pass this response does not carry.
+* `RxNormConcepts` "missing at all" (cause 3) — already served in this checkout: the
+  medication entity carries the concepts its lexicon entry links, ranked and completed out
+  of this pass's RxNorm data (`src/ops/infer_rx_norm.rs`, `tests/all/rx_norm_inference.rs`).
+  The report was filed against the whole-entity divergence, which is the scores and the
+  concept content above.

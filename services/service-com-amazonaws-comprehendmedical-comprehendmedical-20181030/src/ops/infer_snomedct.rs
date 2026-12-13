@@ -2326,6 +2326,22 @@ fn lexicon() -> &'static Lexicon {
     })
 }
 
+/// Every written form this pass's clinical data names a MEDICAL CONDITION with, paired
+/// with the trait a bare mention of that form licenses.
+///
+/// The conditions this service reads are ONE vocabulary, so the forms are published here
+/// for every pass whose model reports a medical condition rather than left private to this
+/// one: `crate::ops::infer_icd10_cm` reads them so that a condition stated in a record is
+/// DETECTED by that pass too, whether or not its own ontology data can rank a candidate for
+/// the form. Only the written form and the trait cross over — the concepts a form is linked
+/// to are each ontology's own content.
+pub(crate) fn condition_forms() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    TERMS
+        .iter()
+        .filter(|term| term.category == CATEGORY_MEDICAL_CONDITION)
+        .map(|term| (term.term, term.base_trait))
+}
+
 /// How the entity and an attribute of that type are related, as the modelled
 /// `SNOMEDCTRelationshipType` names it. Every member of the attribute-type enum is also
 /// a member of the relationship-type enum, so the relationship an attribute has to its

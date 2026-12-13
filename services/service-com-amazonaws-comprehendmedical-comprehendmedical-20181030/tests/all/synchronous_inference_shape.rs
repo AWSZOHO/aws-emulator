@@ -1225,6 +1225,133 @@ async fn a_mention_is_detected_in_the_number_the_record_writes_it_in() {
     }
 }
 
+/// The traits a BARE condition mention licenses, as the modelled `ICD10CMTraitName` and
+/// `SNOMEDCTTraitName` name them: a named disease stated in a record is a `DIAGNOSIS`, a
+/// complaint the patient reports a `SYMPTOM`, a finding an examiner observes a `SIGN`.
+const BARE_MENTION_TRAITS: &[&str] = &["DIAGNOSIS", "SIGN", "SYMPTOM"];
+
+/// One detection row: the note, the mention as the note writes it, and whether the
+/// ICD-10-CM and the SNOMED CT data this crate carries link that written form to a
+/// candidate.
+type DetectionRow = (&'static str, &'static str, bool, bool);
+
+/// RULE: detecting a condition and linking it to an ontology are two stages of one
+/// analysis, so a condition the service's one clinical vocabulary names is DETECTED by
+/// every operation that reports a medical condition, whether or not that operation's own
+/// ontology data ranks a candidate for the written form; the candidate list reports what
+/// that data links, and is absent where it links nothing — a different answer from no
+/// entity at all.
+///
+/// The published ontologies code a condition at different granularities: the ICD-10-CM
+/// tabular list codes an injury by the site it is at, where a SNOMED CT release holds a
+/// concept for the bare finding. A lexicon authored around the codes a pass carries
+/// therefore drops the MENTION as well, and the caller of that operation reads no entity
+/// for a condition the note states — which a completeness check downstream cannot tell from
+/// a note that never stated it. The answer's entity list is its required member and the
+/// per-entity concept list an optional one
+/// (`smithy_query(query="shape",shape="ICD10CMEntity,InferICD10CMResponse")`), so a
+/// detection is reported either way.
+///
+/// The rows span what the rule generalises over: a written form this crate's ICD-10-CM data
+/// links to nothing and the plural the same form is written in, forms both ontologies link
+/// (so the rule did not stop any linking), a form linked only through another written form
+/// of the same condition (an abbreviation, whose candidates must survive beside the
+/// unlinked entries), and both base traits a bare mention licenses.
+#[tokio::test]
+async fn a_condition_is_detected_whether_or_not_its_pass_links_a_candidate() {
+    let router = router();
+    let rows: &[DetectionRow] = &[
+        ("Imaging confirmed a fracture.", "fracture", false, true),
+        (
+            "Imaging confirmed fractures of two ribs.",
+            "fractures",
+            false,
+            true,
+        ),
+        ("Patient has hypertension.", "hypertension", true, true),
+        ("Assessment: CKD, stable.", "CKD", true, true),
+        ("Reports a headache.", "headache", true, true),
+        ("Admitted with pneumonia.", "pneumonia", true, true),
+    ];
+
+    for (text, mention, icd10cm_links, snomedct_links) in rows {
+        let mut placed: Option<(u64, u64)> = None;
+        for operation in LINKING_OPERATIONS {
+            let case = format!("{operation} {text:?} {mention:?}");
+            let answer = infer(&router, operation, text).await;
+            let entity = mention_entity(&case, &answer, mention);
+            assert_offsets_delimit_text(&case, text, &entity);
+            assert_eq!(
+                (entity["Category"].as_str(), entity["Type"].as_str()),
+                (Some("MEDICAL_CONDITION"), Some("DX_NAME")),
+                "case {case:?}: a detected condition is a MEDICAL_CONDITION DX_NAME \
+                 whatever its ontology data links, got {entity}"
+            );
+            // The detection answers in full for a mention the linking stage holds no
+            // candidate for: the trait the written form licenses is reported too.
+            let names = trait_names(&entity);
+            assert!(
+                names
+                    .iter()
+                    .any(|name| BARE_MENTION_TRAITS.contains(&name.as_str())),
+                "case {case:?}: a detected condition carries the trait its written form \
+                 licenses, got {names:?}"
+            );
+            let links = if *operation == "InferICD10CM" {
+                *icd10cm_links
+            } else {
+                *snomedct_links
+            };
+            let codes = concept_codes(&entity, concept_member(operation));
+            assert_eq!(
+                !codes.is_empty(),
+                links,
+                "case {case:?}: the candidate list reports what this ontology's own data \
+                 links (expected linked: {links}), got {codes:?}"
+            );
+            // One vocabulary, so both passes place the mention at the same characters.
+            let span = (
+                entity["BeginOffset"].as_u64().unwrap_or_default(),
+                entity["EndOffset"].as_u64().unwrap_or_default(),
+            );
+            match placed {
+                None => placed = Some(span),
+                Some(first) => assert_eq!(
+                    span, first,
+                    "case {case:?}: every pass places the mention at the same offsets, got \
+                     {span:?} against {first:?}"
+                ),
+            }
+        }
+    }
+
+    // The attributes of a mention are read from the text written beside it, not from its
+    // candidate list, so a mention a pass links to nothing still reports what the sentence
+    // says about it.
+    let text = "Fracture of the left hip.";
+    for operation in LINKING_OPERATIONS {
+        let case = format!("{operation} {text:?}");
+        let answer = infer(&router, operation, text).await;
+        let entity = mention_entity(&case, &answer, "Fracture");
+        let types: Vec<String> = attributes(&entity)
+            .iter()
+            .map(|attribute| {
+                attribute["Type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        for expected in ["DIRECTION", "SYSTEM_ORGAN_SITE"] {
+            assert!(
+                types.iter().any(|reported| reported == expected),
+                "case {case:?}: the mention reports the {expected} the sentence writes \
+                 beside it, got {types:?} in {entity}"
+            );
+        }
+    }
+}
+
 /// Every span of `answer` — entities and their attributes — as
 /// `(BeginOffset, EndOffset, Text)`.
 fn reported_spans(case: &str, answer: &Value) -> Vec<(usize, usize, String)> {

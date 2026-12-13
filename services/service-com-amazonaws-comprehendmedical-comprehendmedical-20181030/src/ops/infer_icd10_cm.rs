@@ -1219,10 +1219,12 @@ const CONCEPTS_INFLUENZA: &[Concept] = &[Concept {
 /// pass of this service expands its own lexicon over, so the forms a condition is read by
 /// cannot drift from one operation to the next.
 ///
-/// A condition the ICD-10-CM tabular list codes only BY SITE is in no row: a fracture is
-/// coded as the fracture of a named bone, so the bare written form names no candidate and
-/// the pass places no mention for it — where the SNOMED CT release, which holds a concept
-/// for the fracture of a bone unspecified, links it.
+/// A condition the ICD-10-CM tabular list codes only BY SITE carries no candidate here: a
+/// fracture is coded as the fracture of a named bone, so the bare written form names no
+/// code of this crate's data. The form is still a condition this service READS — detecting
+/// a mention and linking it to an ontology are two stages, and only the second is this
+/// pass's data — so the written form is a lexicon entry all the same (see
+/// [`unlinked_conditions`]) and the mention is reported with no candidate list.
 const CONDITIONS: &[Condition] = &[
     // Endocrine and metabolic.
     Condition {
@@ -1898,6 +1900,53 @@ struct Lexicon {
     max_tokens: usize,
 }
 
+/// Whether this pass's own ICD-10-CM data links the written form `term` to candidates,
+/// either by a row of [`CONDITIONS`] or as another written form of a condition some row
+/// names ([`CONDITION_SYNONYMS`]).
+fn candidates_linked(term: &str) -> bool {
+    let authored = |form: &str| CONDITIONS.iter().any(|condition| condition.term == form);
+    authored(term)
+        || CONDITION_SYNONYMS
+            .iter()
+            .any(|group| group.contains(&term) && group.iter().any(|form| authored(form)))
+}
+
+/// The medical conditions this service's one clinical vocabulary names that this pass's
+/// ICD-10-CM data links to NO candidate, as entries of this pass's lexicon: the written
+/// form and the trait a bare mention of it licenses, linked to nothing.
+///
+/// Detecting a condition and linking it to an ontology are two stages of the analysis.
+/// `Entities` reports what the pass detected in the submitted text and a concept list
+/// reports what its ontology data can rank for a mention, so a condition whose written form
+/// this crate's ICD-10-CM data carries no code for is still the mention the record states:
+/// it is reported as the condition it is, with no candidate list — the same answer the
+/// sibling pass gives for an attribute whose written form its data names no concept for
+/// (`crate::ops::infer_snomedct`'s `attribute_concepts`) — rather than dropped, which would
+/// leave a client no entity at all for a condition the note names and nothing to tell that
+/// from a note that never named one.
+///
+/// Built once per process from this crate's own tables, so no request can grow it, and read
+/// AFTER the authored rows, so a form this pass's data does link keeps its candidates.
+fn unlinked_conditions() -> &'static [Condition] {
+    static UNLINKED: OnceLock<Vec<Condition>> = OnceLock::new();
+    UNLINKED.get_or_init(|| {
+        crate::ops::infer_snomedct::condition_forms()
+            .filter(|(term, _)| !candidates_linked(term))
+            .map(|(term, base_trait)| Condition {
+                term,
+                // A trait outside this ontology's own enum is no answer here, so a form the
+                // sibling pass licenses one of those for reports the trait a named
+                // condition licenses (`I_C_D10_C_M_TRAIT_NAME_VALUES`, generated from the
+                // model's `ICD10CMTraitName`).
+                base_trait: base_trait
+                    .filter(|name| I_C_D10_C_M_TRAIT_NAME_VALUES.contains(name))
+                    .unwrap_or(TRAIT_DIAGNOSIS),
+                concepts: &[],
+            })
+            .collect()
+    })
+}
+
 /// The lexicon, built once per process rather than per request.
 fn lexicon() -> &'static Lexicon {
     static LEXICON: OnceLock<Lexicon> = OnceLock::new();
@@ -1905,6 +1954,11 @@ fn lexicon() -> &'static Lexicon {
         let mut terms = HashMap::with_capacity(CONDITIONS.len());
         for condition in CONDITIONS {
             terms.insert(condition.term.to_string(), condition);
+        }
+        // The conditions this service reads whose written form this pass's own data links
+        // to no candidate: detected here as the conditions they are, linked to nothing.
+        for condition in unlinked_conditions() {
+            terms.entry(condition.term.to_string()).or_insert(condition);
         }
         // The forms the same conditions are also written with, and the number each of
         // them can be written in, stated once for every pass of this service.
@@ -2693,7 +2747,7 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
                 // carries where the data ranks fewer than a list reports, each candidate
                 // reporting how well its own long description names that form.
                 let candidates = condition_candidates(condition);
-                let concepts = candidates
+                let concepts: Vec<ICD10CMConcept> = candidates
                     .iter()
                     .zip(candidate_scores(score, condition.term, &candidates))
                     .map(|(candidate, candidate_score)| ICD10CMConcept {
@@ -2712,7 +2766,11 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
                     end_offset: Some(character_offset(span.end)),
                     attributes: Some(attributes),
                     traits: Some(traits),
-                    icd10_cm_concepts: Some(concepts),
+                    // A condition this pass's ontology data links to nothing is the
+                    // mention it is with no candidate list, rather than an empty one: a
+                    // list reports the concepts the entity could refer to, and this data
+                    // names none.
+                    icd10_cm_concepts: (!concepts.is_empty()).then_some(concepts),
                 });
             }
             Placed::Time { span } => {
