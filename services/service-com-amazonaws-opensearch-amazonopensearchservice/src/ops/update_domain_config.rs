@@ -1061,7 +1061,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // return above: a dry run stores nothing and so provisions nothing.
         store.provision_vpc_access_host(&mut merged);
 
-        let domain_config = crate::service::domain_configuration::reported_config(&merged);
+        // This call ACCEPTED the change recorded above, and a change the service has only
+        // just accepted has not begun being applied: it is reported accepted and waiting,
+        // from the one projection that states that
+        // ([`crate::service::domain_configuration::reported_config_on_accepted_change`]),
+        // while every read of the domain taken afterwards reports the status the service has
+        // the change in. An update that changed nothing accepted no change and reports the
+        // domain's as a read does, which that projection answers too.
+        let domain_config =
+            crate::service::domain_configuration::reported_config_on_accepted_change(&merged);
         // The permission the service holds on the key the domain's data is encrypted under
         // follows the configuration this change leaves the domain with: a change that
         // enables encryption at rest takes the grant, one that moves it to another key

@@ -84,6 +84,10 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
             "AutomatedSnapshotPauseOptions",
             json!({ "Enabled": false, "State": "Disabled" }),
         ),
+        // `CatalogOptions$Enabled` is "whether the domain publishes data to the catalog":
+        // a domain nobody asked a catalog integration of publishes to none, and names no
+        // catalog.
+        ("CatalogOptions", json!({ "Enabled": false })),
         ("CognitoOptions", json!({ "Enabled": false })),
         (
             "DeploymentStrategyOptions",
@@ -105,7 +109,7 @@ fn server_defaults() -> Vec<(&'static str, Value)> {
             "OffPeakWindowOptions",
             json!({
                 "Enabled": true,
-                "OffPeakWindow": { "WindowStartTime": { "Hours": 5, "Minutes": 0 } },
+                "OffPeakWindow": { "WindowStartTime": { "Hours": 6, "Minutes": 0 } },
             }),
         ),
         ("SnapshotOptions", json!({ "AutomatedSnapshotStartHour": 0 })),

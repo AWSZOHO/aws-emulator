@@ -57,10 +57,11 @@ pub(crate) const INSTANCE_TYPE: &str = "t3.small.search";
 /// One call that puts a domain into a processing state: the name a failure reports it
 /// by, the `UpdateDomainConfig` body it is made with (`None` for the create that mints
 /// the domain), and the `DomainProcessingStatusType` value the span it opens is reported
-/// under, and the `ConfigChangeStatus` the change it started carries while that span is
-/// open — `Pending` for the change a create starts, since a configuration cannot be
+/// under, and the `ConfigChangeStatus` a READ inside that span reports the change it started
+/// under — `Pending` for the change a create starts, since a configuration cannot be
 /// applied to a cluster that is not provisioned yet, and `ApplyingChanges` for a change
-/// on a cluster that is already running.
+/// on a cluster that is already running, which the service takes up as soon as it has
+/// accepted it.
 struct Transition {
     case: &'static str,
     update: Option<Value>,
@@ -223,11 +224,14 @@ async fn each_transition_settles_on_the_first_read_past_its_own_span() {
                     "case {case}: expected 200 from UpdateDomainConfig, got {} with {:?}",
                     answer.status, answer.body
                 );
+                // The call that ACCEPTS a change reports it accepted and not yet begun; the
+                // reads below, taken once the service has taken it up, report the status it
+                // is in then ([`crate::change_status_when_a_change_is_taken_up`]).
                 assert_eq!(
                     answer.body["DomainConfig"]["ChangeProgressDetails"]["ConfigChangeStatus"]
                         .as_str(),
-                    Some(transition.transient_change),
-                    "case {case}: the call answers the change it started as in flight, got {:?}",
+                    Some(CONFIG_CHANGE_PENDING),
+                    "case {case}: the call answers the change it accepted, got {:?}",
                     answer.body["DomainConfig"]["ChangeProgressDetails"]
                 );
             }

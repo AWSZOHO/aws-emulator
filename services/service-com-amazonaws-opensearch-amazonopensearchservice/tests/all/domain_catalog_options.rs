@@ -7,7 +7,9 @@
 //! descriptor of the domain: `DomainStatus` reports the container itself and `DomainConfig`
 //! reports it wrapped in its own `*Status` beside that option's revision, a later update
 //! REPLACES the stored container and bumps that revision, and a domain no call configured the
-//! option on reports no container for it at all.
+//! option on reports the container the SERVICE provisions every domain with — publication
+//! off, naming no catalog ([`crate::domain_server_defaults`] holds that default against every
+//! block the service fills in).
 //!
 //! `smithy_query(query="shape",shape="com.amazonaws.opensearch#CatalogOptions,com.amazonaws.opensearch#CatalogOptionsStatus")`
 //! declares `CatalogOptions` with a required `Enabled` ("whether the domain publishes data to
@@ -36,6 +38,13 @@ struct Row {
     domain: &'static str,
     /// The container the request carries, or `None` for a request that carries none.
     catalog: Option<Value>,
+}
+
+/// The container every reader reports for a domain whose create carried none: the one the
+/// service provisions a domain with, which [`crate::domain_server_defaults`] states beside
+/// every other block it fills in.
+fn service_default_catalog() -> Value {
+    json!({ "Enabled": false })
 }
 
 /// The table. The key ARN below is a value the member carries, not one the service resolves:
@@ -153,45 +162,25 @@ async fn the_catalog_options_a_create_asks_for_round_trip_through_every_reader()
                 config.body["DomainConfig"]["CatalogOptions"]["Options"].clone(),
             ),
         ];
-        match &row.catalog {
-            Some(requested) => {
-                for (reader, reported) in &status_readers {
-                    assert_eq!(
-                        reported, requested,
-                        "case {case:?} ({reader}): expected the configured CatalogOptions \
-                         {requested:?}, got {reported:?}"
-                    );
-                }
-                // An option the domain holds a value for carries its own revision, which is
-                // what a later update bumps.
-                let version = config.body["DomainConfig"]["CatalogOptions"]["Status"]
-                    ["UpdateVersion"]
-                    .as_u64();
-                assert!(
-                    version.is_some_and(|version| version >= 1),
-                    "case {case:?} (DescribeDomainConfig): expected the option's own revision, \
-                     got {:?}",
-                    config.body["DomainConfig"]["CatalogOptions"]["Status"]
-                );
-            }
-            None => {
-                for (reader, reported) in &status_readers {
-                    assert_eq!(
-                        reported,
-                        &Value::Null,
-                        "case {case:?} ({reader}): a domain configured with no catalog reports \
-                         no container, got {reported:?}"
-                    );
-                }
-                assert_eq!(
-                    config.body["DomainConfig"]["CatalogOptions"],
-                    Value::Null,
-                    "case {case:?} (DescribeDomainConfig): expected no CatalogOptions container \
-                     at all, got {:?}",
-                    config.body["DomainConfig"]["CatalogOptions"]
-                );
-            }
+        // A create that named the container is reported the container it named; one that
+        // named none is reported the one the service provisions the domain with.
+        let expected = row.catalog.clone().unwrap_or_else(service_default_catalog);
+        for (reader, reported) in &status_readers {
+            assert_eq!(
+                reported, &expected,
+                "case {case:?} ({reader}): expected the CatalogOptions the domain holds \
+                 {expected:?}, got {reported:?}"
+            );
         }
+        // Every option the domain holds a value for carries its own revision, which is what
+        // a later update bumps.
+        let version =
+            config.body["DomainConfig"]["CatalogOptions"]["Status"]["UpdateVersion"].as_u64();
+        assert!(
+            version.is_some_and(|version| version >= 1),
+            "case {case:?} (DescribeDomainConfig): expected the option's own revision, got {:?}",
+            config.body["DomainConfig"]["CatalogOptions"]["Status"]
+        );
     }
 }
 

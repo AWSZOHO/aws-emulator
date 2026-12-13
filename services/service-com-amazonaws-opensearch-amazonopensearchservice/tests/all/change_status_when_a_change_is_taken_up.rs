@@ -13,9 +13,10 @@
 //! > taken afterwards of a domain whose cluster is not up yet reports too — while a
 //! > `CreateDomain` that resolves to a domain record the service ALREADY holds reports the
 //! > change in flight on that record as one the service has since taken up
-//! > (`Initializing`); and a change accepted on a cluster that is already running, which
-//! > nothing has to wait for, is reported as being applied (`ApplyingChanges`) by the call
-//! > that accepts it and by every read alike, until the clock lands it (`Completed`).
+//! > (`Initializing`); and a change accepted on a cluster that is already running is
+//! > likewise accepted and not begun (`Pending`) in the answer of the call that accepts it,
+//! > taken up straight after, so every read of it reports it being applied
+//! > (`ApplyingChanges`) until the clock lands it (`Completed`).
 //!
 //! The rows span what the rule generalises over and what it must not depend on: what the
 //! create CARRIES, which decides which options the change is applying — nothing but the
@@ -251,11 +252,11 @@ async fn the_create_reports_the_change_it_accepted() {
     }
 }
 
-/// RULE, the other half: a change accepted on a cluster that is already running is waiting
-/// for nothing, so the call that accepts it and every read after it report it as being
-/// applied — which is what the status of a change says, whoever reports it.
+/// RULE, the other half: the call that accepts a change on a cluster that is already running
+/// reports it accepted and not yet begun, the service takes it up straight after, and every
+/// read of the domain then reports that one change as being applied until the clock lands it.
 #[tokio::test]
-async fn a_change_on_a_running_cluster_is_reported_as_being_applied() {
+async fn a_change_on_a_running_cluster_is_accepted_before_it_is_applied() {
     let emulator = Emulator::new();
     let domain = "applied-on-a-running-cluster";
 
@@ -299,17 +300,19 @@ async fn a_change_on_a_running_cluster_is_reported_as_being_applied() {
             case,
         );
         assert_eq!(
-            accepted.1, CONFIG_CHANGE_APPLYING_CHANGES,
-            "case {case} (UpdateDomainConfig): a change on a running cluster is being applied, \
-             got {accepted:?}"
+            accepted.1, CONFIG_CHANGE_PENDING,
+            "case {case} (UpdateDomainConfig): the update reports the change it accepted, got \
+             {accepted:?}"
         );
 
         // Held resting in flight, so what every reader answers is the projection rather than a
-        // race with the clock — and it answers exactly what the accepting call answered.
+        // race with the clock — and each answers the one change the update named, which the
+        // service has taken up since.
         hold_work(&emulator, domain, DOMAIN_WORK);
         for (reader, reported) in change_as_every_read_reports_it(&emulator, domain, case).await {
             assert_eq!(
-                reported, accepted,
+                reported,
+                (accepted.0.clone(), CONFIG_CHANGE_APPLYING_CHANGES.to_string()),
                 "case {case} ({reader}): expected the change the update named, being applied, \
                  got {reported:?}"
             );

@@ -141,11 +141,11 @@ const GP3_BASELINE_THROUGHPUT_MIB: i32 = 125;
 /// modelled default of zero, which is what an absent member decodes as, while a domain
 /// that named no window comes up with the window the service picked for it.
 ///
-/// WHICH hour the real service picks is unpublished, so this is the emulator's OWN choice
-/// of one fixed hour — the hour observed on a domain created without a window — and not a
-/// documented value. What the caller can rely on is that the domain carries a window it
-/// did not ask for and that every read reports the same one.
-const DEFAULT_OFF_PEAK_WINDOW_HOUR: i64 = 5;
+/// WHICH hour the real service picks is unpublished, so this is RECORDED behaviour and not
+/// a documented value: the hour the recorded answers of this API report for a domain created
+/// without a window. What the caller can rely on is that the domain carries a window it did
+/// not ask for and that every read reports the same one.
+const DEFAULT_OFF_PEAK_WINDOW_HOUR: i64 = 6;
 
 /// The hour of the UTC day the daily automated snapshot is taken at when the create
 /// names none: `SnapshotOptions$AutomatedSnapshotStartHour` documents "Default is
@@ -242,6 +242,14 @@ pub fn apply_server_defaults(domain: &mut Domain) {
     // protection", so it is off until a caller asks for one.
     let pause = container(&mut domain.automated_snapshot_pause_options);
     default_to(&mut pause.state, PAUSE_STATE_DISABLED.to_string());
+
+    // The domain publishes its data to no data catalog: `CatalogOptions$Enabled` is
+    // "whether the domain publishes data to the catalog" and `$Catalog` "the catalog that
+    // the domain publishes to", so a domain nobody asked an integration of HAS the
+    // container, with publication off and no catalog named — which is what every read of
+    // such a domain reports rather than nothing at all. A container the request carried is
+    // left exactly as it came.
+    container(&mut domain.catalog_options);
 
     // The cluster topology toggles: a domain sits in a single zone, with no dedicated
     // master node, no standby zone and neither of the two storage tiers below the hot
@@ -551,6 +559,36 @@ pub fn reported_config(domain: &Domain) -> DomainConfig {
             &mut options.rollback_on_disable,
             ROLLBACK_ON_DISABLE_NO_ROLLBACK.to_string(),
         );
+    }
+    config
+}
+
+/// This domain as the `DomainConfig` the `UpdateDomainConfig` that ACCEPTED a configuration
+/// change answers with: the projection every read of the domain is answered from, with the
+/// change that call accepted reported as accepted and not yet begun
+/// ([`CONFIG_CHANGE_PENDING`]).
+///
+/// A change is not under way the instant the call accepting it returns: the service RECORDS
+/// the change and answers, and the deployment applying it is taken up afterwards — so the
+/// accepting call reports it waiting, and every read taken later reports the status the
+/// service has it in ([`reported_config`]). It is the same split the create path keeps
+/// between the `CreateDomain` that accepts the change establishing a domain and a later one
+/// that finds that change taken up ([`reported_status_on_repeat_create`]), and the member is
+/// the only one whose value depends on which call is reporting.
+///
+/// A change already waiting for the cluster it will be applied to is reported waiting by
+/// every reader anyway ([`reported_change_progress_details`]), and a call that accepted no
+/// change — a dry run, an update that moved nothing — has no change of its own to report, so
+/// it reports the domain's as a read does.
+pub fn reported_config_on_accepted_change(domain: &Domain) -> DomainConfig {
+    let mut config = reported_config(domain);
+    let in_flight = domain
+        .latest_change()
+        .is_some_and(ConfigChange::in_progress);
+    if let Some(details) = config.change_progress_details.as_mut() {
+        if in_flight {
+            details.config_change_status = Some(CONFIG_CHANGE_PENDING.to_string());
+        }
     }
     config
 }
