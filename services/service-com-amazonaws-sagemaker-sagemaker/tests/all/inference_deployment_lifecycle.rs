@@ -1743,7 +1743,7 @@ async fn in_service_endpoint(emulator: &Emulator, prefix: &str) -> (String, Stri
 
 /// One `InferenceComponentSpecification` naming `model`, with the compute requirement
 /// whose `MinMemoryRequiredInMb` member the shape makes required.
-fn model_specification(model: &str, instance_type: &str) -> Value {
+pub(crate) fn model_specification(model: &str, instance_type: &str) -> Value {
     json!({
         "ModelName": model,
         "InstanceType": instance_type,
@@ -1757,7 +1757,7 @@ fn model_specification(model: &str, instance_type: &str) -> Value {
 /// RULE: a specification summary replays every member of the specification that was
 /// stored, with the one shape difference the summary makes — the container's `Image` is
 /// reported as its `DeployedImage`'s `SpecifiedImage`.
-fn assert_specification_summary(case: &str, sent: &Value, summary: &Value) {
+pub(crate) fn assert_specification_summary(case: &str, sent: &Value, summary: &Value) {
     for member in [
         "InstanceType",
         "ModelName",

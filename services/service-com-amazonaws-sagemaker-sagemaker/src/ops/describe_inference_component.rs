@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeInferenceComponent
-//! IMPLEMENTED: replays what `CreateInferenceComponent` stored, settling the
-//! `Creating` -> `InService` transition the clock already owed the component and
-//! deriving its runtime-config summary from that status. This is the ONLY file to
-//! touch for this operation.
+//! IMPLEMENTED: replays what `CreateInferenceComponent` stored and
+//! `UpdateInferenceComponent` last deployed, settling the transition the clock already
+//! owed the component — `Creating` -> `InService` after a create, `Updating` -> `InService`
+//! after a deployment — and deriving its runtime-config summary from the copies that are
+//! placed. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -213,20 +214,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "inference-component",
                 &input.inference_component_name,
             );
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Could not find inference component \"{arn}\"."
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::could_not_find(
+                    crate::state::INFERENCE_COMPONENT_KIND_LABEL,
+                    &arn,
+                ),
+            ));
         };
 
         // The only write this reporting call makes: the deployment the clock already
         // owed. It was due at the stored instant whether or not anybody described the
         // component, so a waiter terminates and no caller's read changes the outcome.
         let settled = component.settle_status(::std::time::SystemTime::now());
-        let in_service = component.status == crate::state::STATUS_IN_SERVICE;
 
         // `DesiredCopyCount` is the count the caller asked for; `CurrentCopyCount` is
-        // how many are running, which is none while the component is still `Creating`
-        // and all of them once the placement the clock owed has happened.
+        // how many are running, which is none while the component is still `Creating`,
+        // all of them once the placement the clock owed has happened, and the count that
+        // was already placed while a deployment is in flight.
         //
         // `PlacementStatus` is per INSTANCE TYPE, so it is reported only where this
         // emulator can state it without inventing a distribution: when the
@@ -235,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // way nothing here places, and none at all leaves nothing to key the entry on
         // (the list is `len 1..`), so the member is omitted in both cases.
         let runtime_config = component.runtime_config.as_ref().map(|runtime| {
-            let current = if in_service { runtime.copy_count } else { 0 };
+            let current = component.current_copy_count;
             let instance_types: ::std::collections::BTreeSet<&str> = component
                 .specifications()
                 .iter()
@@ -286,9 +290,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: crate::state::timestamp(component.creation_time),
             last_modified_time: crate::state::timestamp(component.last_modified_time),
             inference_component_status: Some(component.status.clone()),
-            // Nothing has updated this component: `UpdateInferenceComponent` is still
-            // scaffolded, so there is no deployment configuration to report.
-            last_deployment_config: None,
+            // The deployment and rollback settings the most recent update assigned this
+            // component, replayed as they were stored; none until one has run.
+            last_deployment_config: component.last_deployment_config.clone(),
         };
         let arn = component.arn.clone();
         drop(store);

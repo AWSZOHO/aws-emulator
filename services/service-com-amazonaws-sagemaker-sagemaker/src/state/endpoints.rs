@@ -811,10 +811,42 @@ pub const ENDPOINT_UPDATED_AFTER: Duration = ENDPOINT_IN_SERVICE_AFTER;
 /// capacity and cannot be placed before it is serving.
 pub const INFERENCE_COMPONENT_IN_SERVICE_AFTER: Duration = Duration::from_millis(300);
 
+/// How long after `UpdateInferenceComponent` the clock owes that component the
+/// `Updating` -> `InService` transition, on the same terms as
+/// [`INFERENCE_COMPONENT_IN_SERVICE_AFTER`], whose compressed span this is: a caller that
+/// describes the component straight after asking for the deployment still observes
+/// `Updating` with the copies that were already placed serving, and one that waits observes
+/// `InService` with the copies the update asked for. The span itself is that one value, so
+/// the two cannot drift apart.
+pub const INFERENCE_COMPONENT_UPDATED_AFTER: Duration = INFERENCE_COMPONENT_IN_SERVICE_AFTER;
+
 /// See [`MODEL_QUOTA`]: the same bound on the inference-component store, which
 /// `CreateInferenceComponent` answers `ResourceLimitExceeded` past and
 /// `DeleteInferenceComponent` releases a slot of.
 pub const INFERENCE_COMPONENT_QUOTA: usize = 1_000;
+
+/// The kind label [`crate::state::could_not_find`] names an inference component by.
+///
+/// The refusals of a component the account does not hold quote the ARN the request's
+/// `InferenceComponentName` resolves to in the Region it signed for, so the readers, the
+/// delete and the update all word the same fact the same way.
+pub const INFERENCE_COMPONENT_KIND_LABEL: &str = "inference component";
+
+/// How SageMaker words a request that sends BOTH inference-component specification
+/// members: the model doc for `Specifications` says a caller uses "either this parameter or
+/// the singular Specification parameter, but not both", so neither the create nor the
+/// update of a component accepts two readings of what it deploys. The rule is not
+/// expressible in the model, so the boundary validator passes such a request and the
+/// handlers refuse it — with this one sentence.
+pub const BOTH_SPECIFICATION_MEMBERS: &str =
+    "Specify either Specification or Specifications for the inference component, but not \
+     both.";
+
+/// How SageMaker words a `Specifications` list that names nothing to deploy. The modelled
+/// `len 1..5` already refuses it at the boundary; stated here so neither handler's own
+/// invariant rests on that.
+pub const EMPTY_SPECIFICATIONS: &str =
+    "Specifications must name at least one specification for the inference component.";
 
 /// An inference component created by `CreateInferenceComponent`, as
 /// `DescribeInferenceComponent` replays it.
@@ -825,9 +857,10 @@ pub const INFERENCE_COMPONENT_QUOTA: usize = 1_000;
 /// `Specifications` says a caller uses "either this parameter or the singular
 /// Specification parameter, but not both".
 ///
-/// `in_service_at` is the instant the clock owes the `Creating` -> `InService`
-/// transition; it is stored, never slept on, and materialised by whichever reporting
-/// call first runs at or after it.
+/// `in_service_at` is the instant the clock owes this component's next transition — the
+/// `Creating` -> `InService` one of the create, or the `Updating` -> `InService` one of a
+/// deployment [`begin_update`](InferenceComponent::begin_update) started; it is stored,
+/// never slept on, and materialised by whichever reporting call first runs at or after it.
 #[derive(Debug, Clone)]
 pub struct InferenceComponent {
     pub name: String,
@@ -842,6 +875,17 @@ pub struct InferenceComponent {
     /// ([`crate::state::deployed_image`]), so every read replays one resolution.
     pub deployed_images: BTreeMap<String, crate::ops::types::DeployedImage>,
     pub runtime_config: Option<crate::ops::types::InferenceComponentRuntimeConfig>,
+    /// The deployment and rollback settings the most recent `UpdateInferenceComponent`
+    /// assigned this component, which is what
+    /// `DescribeInferenceComponent$LastDeploymentConfig` reports; a component no update has
+    /// run against carries none.
+    pub last_deployment_config: Option<crate::ops::types::InferenceComponentDeploymentConfig>,
+    /// How many copies are PLACED right now, as against the
+    /// [`desired_copy_count`](InferenceComponent::desired_copy_count) the runtime config
+    /// asks for: none until the placement the clock owes falls due, every desired copy once
+    /// it has, and — while a deployment is in flight — the count that was placed before it
+    /// started, because the copies that are serving keep serving until the new ones are.
+    pub current_copy_count: i32,
     pub status: String,
     pub failure_reason: Option<String>,
     pub tags: Vec<Tag>,
@@ -851,15 +895,63 @@ pub struct InferenceComponent {
 }
 
 impl InferenceComponent {
-    /// Materialise the `Creating` -> `InService` transition the clock already owes; see
-    /// [`settle_creating`].
+    /// Materialise the transition the clock already owes this component: the
+    /// `Creating` -> `InService` one of a create (see [`settle_creating`]), or the
+    /// `Updating` -> `InService` one of a deployment. Either way the copies the runtime
+    /// config asks for are placed by the instant the transition was due, so the count that
+    /// is current becomes the count that is desired.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
-        settle_creating(
+        let settled = settle_creating(
             &mut self.status,
             &mut self.last_modified_time,
             self.in_service_at,
             now,
-        )
+        ) || self.settle_update(now);
+        if settled {
+            self.current_copy_count = self.desired_copy_count();
+        }
+        settled
+    }
+
+    /// Materialise the deployment the clock already owes: the copies the update asked for
+    /// are placed and the component serves again.
+    ///
+    /// The same single write a reporting operation may make as [`settle_creating`]: the
+    /// deployment was due at the stored instant whether or not anybody called, and
+    /// `last_modified_time` moves to that instant rather than to "now", so the value is
+    /// stable across later reads.
+    fn settle_update(&mut self, now: SystemTime) -> bool {
+        if self.status == STATUS_UPDATING && now >= self.in_service_at {
+            self.status = STATUS_IN_SERVICE.to_string();
+            self.last_modified_time = self.in_service_at;
+            return true;
+        }
+        false
+    }
+
+    /// Start the deployment `UpdateInferenceComponent` asked for: the component goes
+    /// `Updating` and the copies it already placed keep serving until the new placement is
+    /// owed complete, which is [`INFERENCE_COMPONENT_UPDATED_AFTER`] after the call that
+    /// asked for it.
+    ///
+    /// What is deployed — the specifications and the runtime config — is written by the
+    /// caller before this; this is the clock the deployment runs on.
+    pub fn begin_update(&mut self, now: SystemTime) {
+        self.status = STATUS_UPDATING.to_string();
+        self.last_modified_time = now;
+        self.in_service_at = now + INFERENCE_COMPONENT_UPDATED_AFTER;
+    }
+
+    /// How many copies of the model container this component is CONFIGURED to run:
+    /// `InferenceComponentRuntimeConfig$CopyCount`, "the number of runtime copies of the
+    /// model container to deploy with the inference component". A component carrying no
+    /// runtime config asked for none.
+    #[must_use]
+    pub fn desired_copy_count(&self) -> i32 {
+        self.runtime_config
+            .as_ref()
+            .map(|runtime| runtime.copy_count)
+            .unwrap_or_default()
     }
 
     /// The specifications this component deploys, whether the caller sent the singular

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateInferenceComponent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateInferenceComponent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateInferenceComponent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: deploys the specifications, runtime config and deployment settings the
+//! request carries onto a stored inference component, leaving every member it does not
+//! carry as it found it, and runs the `Updating` -> `InService` transition the clock owes
+//! that deployment. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +146,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateInferenceComponent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateInferenceComponentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateInferenceComponent"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // At most ONE of the two specification members: the model doc for `Specifications`
+        // says "You can use either this parameter or the singular Specification parameter,
+        // but not both". Unlike a create, an update may carry NEITHER — then it redeploys
+        // the specifications the component already holds and changes only what it did send.
+        let specifications: Option<&[InferenceComponentSpecification]> =
+            match (input.specification.as_ref(), input.specifications.as_deref()) {
+                (Some(_), Some(_)) => {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::BOTH_SPECIFICATION_MEMBERS,
+                    ));
+                }
+                // The modelled `len 1..5` already refuses this at the boundary; stated
+                // here too so the handler's own invariant does not rest on that.
+                (None, Some([])) => {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::EMPTY_SPECIFICATIONS,
+                    ));
+                }
+                (Some(single), None) => Some(::std::slice::from_ref(single)),
+                (None, Some(list)) => Some(list),
+                (None, None) => None,
+            };
+
+        // What each container of the specifications being deployed DEPLOYS: the image path
+        // as specified, that path at the digest the registry holding it reports, and the
+        // instant of this resolution (see `crate::state::deployed_image`). Resolved ONCE
+        // here, so every read replays one resolution, and BEFORE this service's store is
+        // reached, because the registry whose digest and address it reads is another
+        // service's. A deployment that carries no specification member resolves nothing:
+        // the images the component already deploys stay as they were resolved.
+        let resolved_at = ::std::time::SystemTime::now();
+        let mut deployed_images: ::std::collections::BTreeMap<String, DeployedImage> =
+            ::std::collections::BTreeMap::new();
+        for image in specifications
+            .into_iter()
+            .flatten()
+            .filter_map(|specification| specification.container.as_ref()?.image.as_deref())
+        {
+            let deployed = crate::state::deployed_image(&*self.engine, ctx, image, resolved_at).await;
+            deployed_images.insert(image.to_string(), deployed);
+        }
+
+        // The component this call addresses is its own top-level member, so a component the
+        // account does not hold is what the request is refused for — before the models
+        // nested inside its specifications are looked at. The sentence quotes the ARN the
+        // name resolves to in the Region the caller signed for, as every other refusal of
+        // an absent component does.
+        let requested_arn = crate::state::resource_arn(
+            &crate::state::request_region(ctx),
+            "inference-component",
+            &input.inference_component_name,
+        );
+        let component_missing = || {
+            crate::scaffolded::Scaffolded::validation(crate::state::could_not_find(
+                crate::state::INFERENCE_COMPONENT_KIND_LABEL,
+                &requested_arn,
+            ))
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        let component = store
+            .inference_components
+            .get_mut(&input.inference_component_name)
+            .ok_or_else(component_missing)?;
+        // A transition the clock already owed this component is materialised here — it was
+        // due at its stored instant whether or not anybody called — so a caller that waited
+        // for its placement or for its last deployment is not refused for one that has
+        // finished.
+        component.settle_status(now);
+        let arn = component.arn.clone();
+
+        // A component that is not serving is part-way through a change of its own, and a
+        // deployment cannot be started over that one. The sentence names the component by
+        // the ARN a successful call would have answered with, as the sibling refusal of an
+        // endpoint whose deployment is in flight does.
+        if component.status != crate::state::STATUS_IN_SERVICE {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "Cannot update in-progress inference component \"{arn}\"."
+            )));
+        }
+
+        // Every model a specification names must already exist, the way the create requires
+        // it of the specifications it stores.
+        for specification in specifications.into_iter().flatten() {
+            if let Some(model_name) = specification.model_name.as_deref() {
+                if !store.models.contains_key(model_name) {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::could_not_find(crate::state::MODEL_KIND_LABEL, model_name),
+                    ));
+                }
+            }
+        }
+
+        // Resolved again as a mutable borrow now that every reference holds: nothing above
+        // wrote, so a refused request leaves the stored component exactly as it found it.
+        let component = store
+            .inference_components
+            .get_mut(&input.inference_component_name)
+            .ok_or_else(component_missing)?;
+
+        // Each member the request carries replaces what the component holds; a member it
+        // omits is left alone, so an update that changes only the copy count keeps
+        // deploying the specifications that were stored. The two specification members are
+        // exclusive in the STORE as well as in the request, so deploying one clears the
+        // other, and the images of the set being deployed replace the resolutions of the
+        // set it supersedes.
+        if specifications.is_some() {
+            component.specification = input.specification.clone();
+            component.specifications = input.specifications.clone();
+            component.deployed_images = deployed_images;
+        }
+        if input.runtime_config.is_some() {
+            component.runtime_config = input.runtime_config.clone();
+        }
+        // "The deployment and rollback settings that you assigned to the inference
+        // component" (`DescribeInferenceComponent$LastDeploymentConfig`) are this
+        // deployment's own, which may be none — the same reading the endpoint deployment
+        // makes of a request that assigns no configuration.
+        component.last_deployment_config = input.deployment_config.clone();
+        component.begin_update(now);
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateInferenceComponentOutput {
+            inference_component_arn: arn,
+        })
     }
 }

@@ -155,9 +155,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .remove(&input.inference_component_name)
             .is_none()
         {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Could not find inference component \"{arn}\"."
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::could_not_find(
+                    crate::state::INFERENCE_COMPONENT_KIND_LABEL,
+                    &arn,
+                ),
+            ));
         }
         drop(store);
 

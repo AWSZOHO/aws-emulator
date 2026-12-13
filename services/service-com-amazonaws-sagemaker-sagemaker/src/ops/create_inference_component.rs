@@ -170,8 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match (input.specification.as_ref(), input.specifications.as_deref()) {
                 (Some(_), Some(_)) => {
                     return Err(crate::scaffolded::Scaffolded::validation(
-                        "Specify either Specification or Specifications for the inference \
-                         component, but not both.",
+                        crate::state::BOTH_SPECIFICATION_MEMBERS,
                     ));
                 }
                 (None, None) => {
@@ -185,8 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // here too so the handler's own invariant does not rest on that.
                 (None, Some([])) => {
                     return Err(crate::scaffolded::Scaffolded::validation(
-                        "Specifications must name at least one specification for the \
-                         inference component.",
+                        crate::state::EMPTY_SPECIFICATIONS,
                     ));
                 }
                 (None, Some(list)) => list,
@@ -321,6 +319,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 specifications: input.specifications.clone(),
                 deployed_images,
                 runtime_config: input.runtime_config.clone(),
+                // No update has run against a component this call is creating, so there is
+                // no deployment configuration to report for it, and no copy is placed until
+                // the placement below falls due.
+                last_deployment_config: None,
+                current_copy_count: 0,
                 // The copies still have to be placed, so the component reports
                 // `Creating` until the instant below, as the real service does.
                 status: crate::state::STATUS_CREATING.to_string(),
