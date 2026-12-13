@@ -9,22 +9,23 @@
 //! returned results." (`DescribeAlarmsOutput$NextToken`), "The token returned from a previous call
 //! to indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
 //! continuation is served the REMAINDER of the listing from that position on, and the ABSENT
-//! (or empty) member asks for the beginning. For **the listings of this service that SERVE such a
-//! token rather than refusing it, a value no position of this enumeration can be read out of is a
-//! continuation they can place nowhere inside the selection: it names the END of it**, so the page
-//! served holds no item and owes no token. A token that IS readable is answered at the position it
-//! names, which for a key no item sits at or after is that same end: each item member present and
-//! EMPTY with no `NextToken`.
+//! (or empty) member asks for the beginning. A cursor is one the service ISSUED, which a token
+//! carries an authentication tag for (`crate::page_token_integrity`), so for **the listings of
+//! this service that SERVE such a token rather than refusing it, a value this enumeration can be
+//! read no issued cursor out of is a continuation they can place nowhere inside the selection: it
+//! names the END of it**, so the page served holds no item and owes no token. A cursor the listing
+//! really issued is answered at the position it names, which for a key no item sits at or after is
+//! that same end: each item member present and EMPTY with no `NextToken`.
 //!
 //! The rows span what the rule generalises over: both listings of this service that serve such a
-//! token, the FORM an unreadable value takes (a word, a hexadecimal cursor whose bytes are no
-//! text, a base64 blob of the form another service's cursor travels in, a minted cursor with a
-//! character cut off, and one with text appended), the page size the request asks for (none at
-//! all, one, and more than the listing holds), and how many items the listing holds (one, and
-//! several) — beside the readable values: the empty string and an absent member, which are no
-//! token at all and ask for the beginning, a cursor sorting before every item, which is that
-//! beginning too, a cursor this service really minted, which resumes where it points, and a cursor
-//! naming a key past every item, which is the end.
+//! token, the FORM an unusable value takes (a word, a hexadecimal cursor whose bytes are no
+//! text, a base64 blob of the form another service's cursor travels in, two cursors written out by
+//! hand in this service's own encoding — one naming a key before every item and one past every
+//! item — a minted cursor with a character cut off, and one with text appended), the page size the
+//! request asks for (none at all, one, and more than the listing holds), and how many items the
+//! listing holds (one, and several) — beside the values that DO name a position: the empty string
+//! and an absent member, which are no token at all and ask for the beginning, and a cursor this
+//! service really issued, which resumes where it points.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -40,13 +41,15 @@ const PREFIX: &str = "cursor-page-alarm-";
 /// name, so this only decides where the rules sort relative to the cursors below.
 const RULE_PREFIX: &str = "cursor-page-rule-";
 
-/// The values a row offers as a `NextToken` this service can read NO position out of.
+/// The values a row offers as a `NextToken` this service did not ISSUE.
 ///
-/// The first three are values of no form this service mints; `cursor` is a token the listing really
-/// minted, so the next two are that cursor broken rather than a value written out by hand (they are
+/// The first three are values of no form this service mints, and the fourth is written in the
+/// hexadecimal encoding it does carry its cursors in, naming a key the enumeration really holds a
+/// position for — which is still no cursor of its own; `cursor` is a token the listing really
+/// issued, so the last two are that cursor broken rather than a value written out by hand (they are
 /// offered only where the listing owed a cursor at all, since a listing that fits in one page mints
-/// none to break). None of them carries a position this listing can place, so each names its end.
-fn unreadable_tokens(cursor: &str) -> Vec<(String, String)> {
+/// none to break). None of them carries a cursor this listing issued, so each names its end.
+fn unreadable_tokens(item_prefix: &str, cursor: &str) -> Vec<(String, String)> {
     let mut rows = vec![
         ("a word".to_string(), "not-a-cursor".to_string()),
         (
@@ -56,6 +59,10 @@ fn unreadable_tokens(cursor: &str) -> Vec<(String, String)> {
         (
             "a base64 blob of another service's form".to_string(),
             "eyJuZXh0IjoiYWxhcm0ifQ==".to_string(),
+        ),
+        (
+            "a hand-written cursor sorting before every item".to_string(),
+            before_every_item(item_prefix),
         ),
     ];
     if !cursor.is_empty() {
@@ -74,15 +81,17 @@ fn unreadable_tokens(cursor: &str) -> Vec<(String, String)> {
     rows
 }
 
-/// A cursor of this service's own form (`state::encode_page_token` is hexadecimal) naming a key
-/// that sorts PAST every item under `item_prefix`: `~` is the last printable ASCII character, so
-/// no name this suite writes sorts at or after it.
+/// A value of the hexadecimal ENCODING this service carries its cursors in, naming a key that
+/// sorts PAST every item under `item_prefix`: `~` is the last printable ASCII character, so no name
+/// this suite writes sorts at or after it. Written out by hand, so it carries no authentication tag
+/// of this service's own and is a cursor it never issued.
 fn past_every_item(item_prefix: &str) -> String {
     ::hex::encode(format!("{item_prefix}~").as_bytes())
 }
 
-/// A cursor of this service's own form naming a key that sorts BEFORE every item under
-/// `item_prefix` — a position the enumeration DOES hold, namely its beginning.
+/// The same, naming a key that sorts BEFORE every item under `item_prefix` — a position the
+/// enumeration does hold, offered by a value this service never issued, so it is a continuation
+/// this listing can place nowhere all the same.
 fn before_every_item(item_prefix: &str) -> String {
     ::hex::encode(item_prefix.as_bytes())
 }
@@ -171,7 +180,7 @@ async fn a_token_the_alarm_listing_cannot_read_names_the_end_of_the_enumeration(
         .await;
         let cursor = next_token(&minted).unwrap_or_default();
 
-        for (token_case, token) in unreadable_tokens(&cursor) {
+        for (token_case, token) in unreadable_tokens(PREFIX, &cursor) {
             let mut request = json!({"AlarmNamePrefix": PREFIX, "NextToken": token});
             if let Some(page_size) = page_size {
                 request["MaxRecords"] = json!(page_size);
@@ -202,8 +211,9 @@ async fn a_token_the_alarm_listing_cannot_read_names_the_end_of_the_enumeration(
             );
         }
 
-        // A READABLE cursor naming a key past every alarm is the position it says: the end, where
-        // every one of the three lists this read reports is present and EMPTY and no token is owed.
+        // A hand-written cursor naming a key past every alarm is a value this service never
+        // issued too, so it names the same end: every one of the three lists this read reports is
+        // present and EMPTY and no token is owed.
         let mut request =
             json!({"AlarmNamePrefix": PREFIX, "NextToken": past_every_item(PREFIX)});
         if let Some(page_size) = page_size {
@@ -239,15 +249,11 @@ async fn a_token_the_alarm_listing_cannot_read_names_the_end_of_the_enumeration(
         );
 
         // The positions the enumeration DOES hold are served the items at and after them: the
-        // beginning, which is what no token at all and the empty string ask for and what a cursor
-        // sorting before every alarm asks for too, and the alarm a minted cursor names.
+        // beginning, which is what no token at all and the empty string ask for, and the alarm a
+        // cursor this listing ISSUED names.
         let mut beginning = vec![
             ("no NextToken at all", None),
             ("an empty NextToken", Some(String::new())),
-            (
-                "a cursor sorting before every alarm",
-                Some(before_every_item(PREFIX)),
-            ),
         ];
         if !cursor.is_empty() {
             beginning.push(("the cursor the listing minted", Some(cursor.clone())));
@@ -309,7 +315,7 @@ async fn a_token_the_mute_rule_listing_cannot_read_names_the_end_of_the_enumerat
             "case {case:?}: the rules must be stored before they are paged, got {whole:?}"
         );
 
-        for (token_case, token) in unreadable_tokens(&cursor) {
+        for (token_case, token) in unreadable_tokens(RULE_PREFIX, &cursor) {
             let request = json!({"NextToken": token});
             let listed = ok(&router, "ListAlarmMuteRules", &request).await;
             let case = format!("{case} with {token_case} ({token:?})");
@@ -352,16 +358,11 @@ async fn a_token_the_mute_rule_listing_cannot_read_names_the_end_of_the_enumerat
             "case {case:?}: an exhausted page owes no token, got {exhausted}"
         );
 
-        // The positions this enumeration holds: the beginning, asked for by no token, by the
-        // empty string and by a cursor sorting before every rule, and the rule a minted cursor
-        // names.
+        // The positions this enumeration holds: the beginning, asked for by no token and by the
+        // empty string, and the rule a cursor this listing ISSUED names.
         for (token_case, request) in [
             ("no token at all", json!({})),
             ("the empty string", json!({"NextToken": ""})),
-            (
-                "a cursor sorting before every rule",
-                json!({"NextToken": before_every_item(RULE_PREFIX)}),
-            ),
         ] {
             let listed = ok(&router, "ListAlarmMuteRules", &request).await;
             assert_eq!(

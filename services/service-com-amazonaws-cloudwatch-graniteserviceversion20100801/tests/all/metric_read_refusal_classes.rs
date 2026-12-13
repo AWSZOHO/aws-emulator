@@ -65,15 +65,25 @@ const METRIC: &str = "Latency";
 async fn a_pagination_cursor_the_listing_did_not_mint_is_refused_as_an_unusable_parameter() {
     let router = build_router();
     // (case, the token the request carries): the rows differ along the FORM of the value — a
-    // word, a symbol run, a padded base64 blob, an odd-length hex string and a very long one —
-    // because none of them is a cursor this service minted and the refusal is about that alone.
-    let tokens: [(&str, &str); 6] = [
+    // word, a symbol run, a padded base64 blob, an odd-length hex string, a very long one, and a
+    // value written in the hexadecimal encoding this service carries its own cursors in — because
+    // none of them is a cursor this service ISSUED and the refusal is about that alone. A token
+    // this service minted carries an authentication tag over the cursor and the listing it was
+    // issued for (`crate::page_token_integrity` holds that rule), so a value written out by hand
+    // is no cursor however it is spelled.
+    let tokens: [(&str, &str); 7] = [
         ("a word", "not-a-token"),
         ("a symbol run", "###"),
         ("a padded base64 blob", "YWJjZA=="),
         ("an odd number of hex digits", "abc"),
         ("hex digits that spell no text", "ffffff"),
         ("a long blob", &"zz".repeat(200)),
+        (
+            // `Custom/RefusalClasses` hex-encoded: the cursor form this listing pages by, with
+            // no tag of this service's own.
+            "a hand-written cursor in this service's own encoding",
+            "437573746f6d2f5265667573616c436c6173736573",
+        ),
     ];
 
     for (case, token) in tokens {
@@ -108,19 +118,17 @@ async fn a_pagination_cursor_the_listing_did_not_mint_is_refused_as_an_unusable_
         );
     }
 
-    // The refusal is about a token the service could not have MINTED, so a value of the form it
-    // mints its cursors in still names a page: the listing answers it rather than refusing it.
-    // (`Custom/RefusalClasses` hex-encoded, which is the cursor form `ListMetrics` pages by.)
-    let minted = "437573746f6d2f5265667573616c436c6173736573";
+    // An EMPTY `NextToken` is no token at all and asks for the FIRST page, which is what keeps
+    // the refusals above about a value OFFERED as a cursor rather than about the member.
     let answered = ok(
         &router,
         "ListMetrics",
-        &json!({"Namespace": NAMESPACE, "NextToken": minted}),
+        &json!({"Namespace": NAMESPACE, "NextToken": ""}),
     )
     .await;
     assert!(
         answered.get("Metrics").is_some(),
-        "a cursor of the form this service mints is paged from, got {answered}"
+        "an empty NextToken asks for the first page, got {answered}"
     );
 }
 

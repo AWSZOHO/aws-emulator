@@ -197,19 +197,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an explicit `TimestampAscending` is answered newest-first.
         const SCAN_ASCENDING: &str = "TimestampAscending";
 
-        // A `NextToken` this service did not mint is refused before anything is read, so a
-        // bogus token never silently answers the first page. The sentence is the one this
-        // service's alarm listings refuse an unusable token in, naming the value at fault
-        // ([`crate::state::invalid_next_token_message`]).
-        let start_at = match crate::state::requested_page(input.next_token.as_deref()) {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                DescribeAlarmHistoryErrorModeled::InvalidNextToken(InvalidNextToken {
-                    message: Some(crate::state::invalid_next_token_message(token)),
-                })
-            })?),
-        };
-
         let start_date = input.start_date.as_ref().map(crate::state::from_timestamp);
         let end_date = input.end_date.as_ref().map(crate::state::from_timestamp);
         if let (Some(start), Some(end)) = (start_date, end_date) {
@@ -231,6 +218,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => &default_types,
         };
         let ascending = input.scan_by.as_deref() == Some(SCAN_ASCENDING);
+
+        // A `NextToken` this read did not issue FOR THIS LISTING is refused before anything is
+        // read, so neither a token rewritten in transit nor one kept from another operation's
+        // walk silently answers a page of this one ([`crate::state::decode_page_token`]). The
+        // sentence is the one this service's alarm listings refuse an unusable token in, naming
+        // the value at fault ([`crate::state::invalid_next_token_message`]).
+        let listing = listing_of(&input, wanted_types, ascending);
+        let start_at = match crate::state::requested_page(input.next_token.as_deref()) {
+            None => None,
+            Some(token) => {
+                Some(crate::state::decode_page_token(&listing, token).ok_or_else(|| {
+                    DescribeAlarmHistoryErrorModeled::InvalidNextToken(InvalidNextToken {
+                        message: Some(crate::state::invalid_next_token_message(token)),
+                    })
+                })?)
+            }
+        };
 
         let now = crate::state::now_secs();
         // A state transition the clock has already made due is part of the history this read
@@ -327,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .unwrap_or(1);
         let next_token = page
             .get(limit)
-            .map(|(key, _)| crate::state::encode_page_token(key));
+            .map(|(key, _)| crate::state::encode_page_token(&listing, key));
 
         Ok(DescribeAlarmHistoryOutput {
             alarm_history_items: Some(
@@ -340,6 +344,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The LISTING one page of this read belongs to, which a `NextToken` of it is bound to: this
+/// operation, and the SELECTION the request names — "The token returned by a previous call to
+/// indicate that there is more data available." (`DescribeAlarmHistoryInput$NextToken`) names a
+/// position inside the enumeration that call was answering, so it is a position of no other one.
+///
+/// Every selector that decides WHICH items are enumerated and in which ORDER is part of it, each
+/// as the handler resolved it (the alarm types defaulted, the scan direction decided), so a
+/// continuation of the same walk binds to the same listing however the request spelled the
+/// defaults. `MaxRecords` is NOT: it is how much of the enumeration one page carries, and a
+/// caller may read the next page of the same walk at another size.
+fn listing_of(input: &DescribeAlarmHistoryInput, wanted_types: &[String], ascending: bool) -> String {
+    // The requested types are an unordered SET of the listing, so they are read in one order:
+    // two requests naming the same types in different orders enumerate the same items.
+    let mut types: Vec<&str> = wanted_types.iter().map(String::as_str).collect();
+    types.sort_unstable();
+    types.dedup();
+    ::serde_json::json!({
+        "Listing": LISTING,
+        "AlarmName": input.alarm_name,
+        "AlarmTypes": types,
+        "HistoryItemType": input.history_item_type,
+        "AlarmContributorId": input.alarm_contributor_id,
+        "StartDate": input.start_date.as_ref().map(crate::state::from_timestamp),
+        "EndDate": input.end_date.as_ref().map(crate::state::from_timestamp),
+        "Ascending": ascending,
+    })
+    .to_string()
+}
+
+/// This operation, as the listing its tokens are bound to names it.
+const LISTING: &str = "DescribeAlarmHistory";
 
 /// Refuse a `StartDate`/`EndDate` pair that bounds no range, naming both instants.
 ///

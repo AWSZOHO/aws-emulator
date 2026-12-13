@@ -369,17 +369,23 @@ async fn enabling_the_same_template_again_names_the_same_rule() {
 }
 
 #[tokio::test]
-async fn a_page_holds_at_most_max_results_rules_and_the_token_continues_it() {
+async fn one_answer_reports_every_managed_rule_of_the_resource() {
     let resource = "arn:aws:dynamodb:us-east-1:123456789012:table/Orders";
-    // Rows differ along how many rules the resource holds and how many one page may hold,
-    // including `MaxResults`'s published bounds (range 1..500) and a page larger than the
+    // RULE: one answer carries the WHOLE set of managed rules available for the resource, so
+    // `MaxResults` cuts no page and no `NextToken` is owed (the sibling suite
+    // `crate::managed_insight_rule_service_catalog` holds the rule and the recorded evidence).
+    // Rows differ along how many rules the resource holds and what page size the request asks
+    // for, including `MaxResults`'s published bounds (range 1..500) and a size larger than the
     // whole set.
     let cases: Vec<(&str, usize, Option<i64>)> = vec![
-        ("every rule on the default page", 7, None),
-        ("one rule per page, the published minimum", 5, Some(1)),
-        ("a page that holds two of five", 5, Some(2)),
-        ("a page larger than the whole set", 3, Some(500)),
-        ("a page exactly as large as the set", 4, Some(4)),
+        ("every rule, no page size asked for", 7, None),
+        ("the published minimum page size", 5, Some(1)),
+        ("a page size smaller than the set", 5, Some(2)),
+        ("a page size larger than the whole set", 3, Some(500)),
+        ("a page size exactly as large as the set", 4, Some(4)),
+        // Past the catalog sizes the recording covers: many rules ENABLED for one resource, read
+        // with a page size well under their number, which the whole set still comes back for.
+        ("more rules than the page size asked for", 60, Some(50)),
     ];
 
     for (case, rule_count, max_results) in &cases {
@@ -397,49 +403,26 @@ async fn a_page_holds_at_most_max_results_rules_and_the_token_continues_it() {
         )
         .await;
 
-        let mut seen: Vec<String> = Vec::new();
-        let mut next_token: Option<String> = None;
-        let mut pages = 0;
-        loop {
-            let mut request = json!({"ResourceARN": resource});
-            if let Some(max_results) = max_results {
-                request["MaxResults"] = json!(max_results);
-            }
-            if let Some(token) = &next_token {
-                request["NextToken"] = json!(token);
-            }
-            let listed = ok(&router, "ListManagedInsightRules", &request).await;
-            let page = descriptions(&listed);
-            if let Some(max_results) = max_results {
-                assert!(
-                    i64::try_from(page.len()).unwrap_or(i64::MAX) <= *max_results,
-                    "case {case:?}: a page must hold at most MaxResults rules, got {listed}"
-                );
-            }
-            seen.extend(
-                page.iter()
-                    .map(|description| member(description, "TemplateName")),
-            );
-            next_token = listed
-                .get("NextToken")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            pages += 1;
-            assert!(
-                pages <= rule_count + 1,
-                "case {case:?}: paging must terminate, got {pages} pages for {rule_count} rules"
-            );
-            if next_token.is_none() {
-                break;
-            }
+        let mut request = json!({"ResourceARN": resource});
+        if let Some(max_results) = max_results {
+            request["MaxResults"] = json!(max_results);
         }
-
+        let listed = ok(&router, "ListManagedInsightRules", &request).await;
+        let seen: Vec<String> = descriptions(&listed)
+            .iter()
+            .map(|description| member(description, "TemplateName"))
+            .collect();
         let expected: Vec<String> = (0..*rule_count)
             .map(|index| format!("Rule-{index:02}"))
             .collect();
         assert_eq!(
             seen, expected,
-            "case {case:?}: the pages together must report every rule exactly once"
+            "case {case:?}: one answer must report every managed rule, got {listed}"
+        );
+        assert_eq!(
+            listed.get("NextToken"),
+            None,
+            "case {case:?}: an answer carrying the whole set owes no NextToken, got {listed}"
         );
     }
 }

@@ -191,13 +191,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::requested_page`]).
         let start_at = match crate::state::requested_page(input.next_token.as_deref()) {
             None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListMetricsErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(crate::state::unusable_page_token_message()),
-                    },
-                )
-            })?),
+            Some(token) => Some(
+                crate::state::decode_page_token(LISTING, token).ok_or_else(|| {
+                    ListMetricsErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            message: Some(crate::state::unusable_page_token_message()),
+                        },
+                    )
+                })?,
+            ),
         };
 
         let now = crate::state::now_secs();
@@ -251,7 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = keys.get(from..).unwrap_or_default();
         let next_token = page
             .get(PAGE_SIZE)
-            .map(|(cursor, _)| crate::state::encode_page_token(cursor));
+            .map(|(cursor, _)| crate::state::encode_page_token(LISTING, cursor));
 
         let metrics: Vec<Metric> = page
             .iter()
@@ -270,6 +272,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// This operation, as the listing its continuation tokens are bound to names it
+/// ([`crate::state::encode_page_token`]): a token of another operation's walk carries no cursor
+/// of this one.
+const LISTING: &str = "ListMetrics";
 
 /// Whether a metric's dimension set satisfies every supplied `DimensionFilter`.
 ///

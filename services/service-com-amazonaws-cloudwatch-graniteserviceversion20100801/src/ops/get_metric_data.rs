@@ -975,6 +975,12 @@ fn forbidden_result(id: &str) -> MetricDataResult {
 /// paginated operation is refused rather than misread.
 const CURSOR_KIND: &str = "GetMetricData";
 
+/// This operation, as the listing its continuation tokens are BOUND to
+/// ([`crate::state::encode_page_token`]): the tag a token carries is computed over it, so a token
+/// another operation of this service issued carries no cursor here and one of this operation's is
+/// refused by any of them.
+const LISTING: &str = CURSOR_KIND;
+
 /// The identity of the enumeration a cursor belongs to: everything about the request that
 /// decides which datapoints it reports and in what order, as a FIXED-SIZE digest. A token is
 /// only a POSITION within one such enumeration, so a continuation whose request differs is
@@ -1034,6 +1040,7 @@ struct Position {
 /// request it was minted for.
 fn encode_cursor(position: &Position, identity: &str) -> String {
     crate::state::encode_page_token(
+        LISTING,
         &::serde_json::json!({
             "kind": CURSOR_KIND,
             "slots": position.slots,
@@ -1045,7 +1052,7 @@ fn encode_cursor(position: &Position, identity: &str) -> String {
 
 /// Decode a cursor [`encode_cursor`] produced; `None` for anything else.
 fn decode_cursor(token: &str) -> Option<(Position, String)> {
-    let decoded = crate::state::decode_page_token(token)?;
+    let decoded = crate::state::decode_page_token(LISTING, token)?;
     let value: ::serde_json::Value = ::serde_json::from_str(&decoded).ok()?;
     if value.get("kind")?.as_str()? != CURSOR_KIND {
         return None;

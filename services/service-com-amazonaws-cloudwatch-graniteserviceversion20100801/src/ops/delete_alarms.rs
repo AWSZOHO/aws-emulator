@@ -204,6 +204,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// How this service words the refusal of a call that names a LOG alarm beside a METRIC or
+/// COMPOSITE alarm.
+///
+/// "Log alarms cannot be batch deleted." (`DeleteAlarms`) — wholly FIXED text, with no variable
+/// part at all: what is wrong is the COMPOSITION of the batch rather than any count or any one of
+/// the names, so the refusal states the rule and echoes nothing of the request. Recorded
+/// behavior: a batch naming one metric alarm and one log alarm is refused with this sentence
+/// exactly, carrying neither the number of names nor an alarm name.
+const MIXED_ALARM_KINDS_REFUSAL: &str =
+    "Cannot delete log alarms together with metric or composite alarms in the same request";
+
+/// How it words the refusal of a batch that names a log alarm beside no metric and no composite
+/// alarm — several log alarms, or a log alarm beside a name this account holds no alarm under.
+///
+/// The sentence above states a composition such a request did not make, so this one states the
+/// rule the operation publishes for it, in the operation's own words and punctuation: "Log alarms
+/// cannot be batch deleted." (`DeleteAlarms`, quoted in this file's header). Fixed text again,
+/// naming neither a count nor an alarm, for the same reason: what is wrong is that the request
+/// batches a log alarm at all.
+const LOG_ALARMS_NOT_BATCHED_REFUSAL: &str = "Log alarms cannot be batch deleted.";
+
 /// How this service words the refusal of a call that names more than one composite alarm.
 ///
 /// "You can delete up to 100 alarms in one operation. However, this total can include no more
@@ -244,7 +265,8 @@ fn delete_named_alarms(
     }
     // "Log alarms cannot be batch deleted." — a call that deletes a log alarm deletes that
     // alarm and nothing else, so one naming a log alarm beside any other alarm is refused
-    // before anything is removed.
+    // before anything is removed, stating the composition the request actually made
+    // ([`MIXED_ALARM_KINDS_REFUSAL`], [`LOG_ALARMS_NOT_BATCHED_REFUSAL`]).
     let mut named: Vec<&String> = input.alarm_names.iter().collect();
     named.sort_unstable();
     named.dedup();
@@ -253,11 +275,21 @@ fn delete_named_alarms(
         .filter(|name| store.log_alarms.contains_key(name.as_str()))
         .count();
     if log_alarms > 0 && named.len() > 1 {
-        return Err(crate::scaffolded::Scaffolded::validation_error(format!(
-            "AlarmNames names {} alarms including a log alarm, and a log alarm cannot be \
-             deleted in a batch",
-            named.len()
-        )));
+        // Which of the two sentences states this batch: the first is about a log alarm named
+        // TOGETHER WITH an alarm of another kind, so it is answered only where the request
+        // really names one.
+        let with_another_kind = named.iter().any(|name| {
+            store.alarms.contains_key(name.as_str())
+                || store.composite_alarms.contains_key(name.as_str())
+        });
+        let refusal = if with_another_kind {
+            MIXED_ALARM_KINDS_REFUSAL
+        } else {
+            LOG_ALARMS_NOT_BATCHED_REFUSAL
+        };
+        return Err(crate::scaffolded::Scaffolded::validation_error(
+            refusal.to_string(),
+        ));
     }
     // "you can't delete any composite alarm that is part of [a cycle] because there is
     // always still a composite alarm that depends on that alarm that you want to delete"

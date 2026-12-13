@@ -175,11 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // models.
         let start_at = match crate::state::requested_page(input.next_token.as_deref()) {
             None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListMetricStreamsErrorModeled::InvalidNextToken(InvalidNextToken {
-                    message: Some(INVALID_NEXT_TOKEN_MESSAGE.to_string()),
-                })
-            })?),
+            Some(token) => Some(
+                crate::state::decode_page_token(LISTING, token).ok_or_else(|| {
+                    ListMetricStreamsErrorModeled::InvalidNextToken(InvalidNextToken {
+                        message: Some(INVALID_NEXT_TOKEN_MESSAGE.to_string()),
+                    })
+                })?,
+            ),
         };
 
         let store = state.lock();
@@ -203,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the last page terminates the walk.
         let next_token = page
             .get(page_size)
-            .map(|name| crate::state::encode_page_token(name));
+            .map(|name| crate::state::encode_page_token(LISTING, name));
 
         let entries: Vec<MetricStreamEntry> = page
             .iter()
@@ -233,6 +235,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// carries an EMPTY message instead (`crate::ops::get_metric_data`), so neither is copied
 /// onto the other.
 const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid NextToken";
+
+/// This operation, as the listing its continuation tokens are bound to names it
+/// ([`crate::state::encode_page_token`]): a token of another operation's walk carries no cursor
+/// of this one.
+const LISTING: &str = "ListMetricStreams";
 
 /// The listing of one stored metric stream.
 ///

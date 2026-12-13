@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // definition the page starts at, and one it cannot names the END of the enumeration, so
         // the walk carrying it is answered the empty final page rather than definitions it has
         // already been given.
-        let resume = crate::state::ResumedAt::of(input.next_token.as_deref());
+        let resume = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         let store = state.lock();
         // Every definition of the Region in the listing's own order — by PATH, the definition's
@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`ListMetricDataQueryDefinitionsOutput$NextToken`) — so a token is owed only while a
         // definition is left over beyond this page.
         let crate::state::ListingPage { items, next_token } =
-            resume.page_of(&selected, page_size, |stored| {
+            resume.page_of(LISTING, &selected, page_size, |stored| {
                 stored.definition.path.as_str()
             });
 
@@ -210,6 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// This operation, as the listing its continuation tokens are bound to names it
+/// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
+/// of this enumeration, so this read places it nowhere and answers the empty final page
+/// (`crate::state::ResumedAt`).
+const LISTING: &str = "ListMetricDataQueryDefinitions";
 
 /// The page size an omitted `MaxResults` asks for: "The default is 100."
 /// (`ListMetricDataQueryDefinitionsInput$MaxResults`).

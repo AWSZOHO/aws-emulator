@@ -47,7 +47,10 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
 /// argument the call passed it, so one function serves every row.
 ///
 /// The `error` mode answers with the documented `Error` object under the CODE the call passed
-/// after it, which is how a caller picks the fault a connector reports.
+/// after it, which is how a caller picks the fault a connector reports. The `lag` mode answers a
+/// series only after waiting the number of seconds the call passed after it, which is how a row
+/// puts a connector on either side of CloudWatch's own integration time limit
+/// (`crate::metric_data_source_integration_deadline`).
 const CONNECTOR_SOURCE: &str = r#"
 def lambda_handler(event, context):
     request = event.get("GetMetricDataRequest") or {}
@@ -65,6 +68,9 @@ def lambda_handler(event, context):
         return {"Error": {"Code": code, "Value": "store " + str(token) + " did not answer"}}
     if mode == "raise":
         raise Exception("the connector crashed")
+    if mode == "lag":
+        import time
+        time.sleep(float(arguments[1] if len(arguments) > 1 else 12))
     return {"MetricDataResults": [{
         "StatusCode": "Complete",
         "Label": "connector " + str(mode),
@@ -380,7 +386,14 @@ async fn a_connectors_refusal_refuses_the_call_and_its_failure_is_one_result() {
                 }),
             ],
         ),
-        ("a connector that raised", "raise", Vec::new()),
+        (
+            "a connector that raised",
+            "raise",
+            vec![json!({
+                "Code": "Lambda",
+                "Value": "The Lambda function returned an error",
+            })],
+        ),
     ] {
         let (status, body) = read(
             &emulator,

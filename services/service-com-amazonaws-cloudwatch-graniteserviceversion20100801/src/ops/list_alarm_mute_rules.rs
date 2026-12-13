@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // unplaceable token shares): a value this listing can read a cursor out of names the rule
         // the page starts at, and one it cannot names the END of the enumeration, so the walk
         // carrying it is answered the empty final page rather than rules it already delivered.
-        let resume = crate::state::ResumedAt::of(input.next_token.as_deref());
+        let resume = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         let now = crate::state::now_secs();
         let store = state.lock();
@@ -240,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // over beyond this page, and a walk already carried to or past the end of the selection is
         // served an empty `AlarmMuteRuleSummaries` with no token, which terminates it.
         let crate::state::ListingPage { items, next_token } =
-            resume.page_of(&selected, page_size, |(name, _)| name.as_str());
+            resume.page_of(LISTING, &selected, page_size, |(name, _)| name.as_str());
 
         let summaries: Vec<AlarmMuteRuleSummary> = items
             .iter()
@@ -263,6 +263,12 @@ const MIN_PAGE_SIZE: usize = 1;
 
 /// The widest page that member can ask for (its modelled range is 1..100).
 const MAX_PAGE_SIZE: usize = 100;
+
+/// This operation, as the listing its continuation tokens are bound to names it
+/// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
+/// of this enumeration, so this read places it nowhere and answers the empty final page
+/// ([`crate::state::ResumedAt`]).
+const LISTING: &str = "ListAlarmMuteRules";
 
 /// Whether `stored` targets the alarm the request filtered by, which a rule with no filter asked
 /// for is trivially true of.

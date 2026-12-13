@@ -96,6 +96,11 @@ aws-sdk-firehose = { version = "=1.126.0", default-features = false }
 # GetMetricData's cursor carries a fixed-size digest of the request it was minted for, so a
 # token replayed against a different request is refused at constant token size.
 sha2 = { workspace = true }
+# The authentication tag every pagination token of this service carries, over the cursor and the
+# listing it was issued for (`state::page_tokens`): the maintained HMAC construction over that
+# same digest, so a token this service did not mint is detectable rather than a keyed hash being
+# written here. Pinned to the release that reads this crate's own `digest` version.
+hmac = "0.12"
 # `state::metric_widget::render`: the graph `GetMetricWidgetImage` answers with IS a data plot,
 # so the maintained plotting library rasterises it (its lines, columns and markers) instead of
 # a second rasteriser being written here. Only the in-memory bitmap backend is taken: no file

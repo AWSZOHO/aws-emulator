@@ -13777,6 +13777,7 @@ dependencies = [
  "flate2",
  "font8x8",
  "hex",
+ "hmac 0.12.1",
  "http",
  "minicbor",
  "opentelemetry-proto",

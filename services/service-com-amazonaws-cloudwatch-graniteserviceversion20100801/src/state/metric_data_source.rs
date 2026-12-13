@@ -26,7 +26,15 @@
 //!   with no values, the connector's own pair relayed and this service's own note about the
 //!   status it translated that error into ([`translation_note`]);
 //! * anything else, including a handler that raised — a failure of this one result, reported as
-//!   the modelled `InternalError` status with no values.
+//!   the modelled `InternalError` status with no values and the fixed account of a function that
+//!   returned no data ([`LAMBDA_ERROR_MESSAGE`]).
+//!
+//! The invocation is bounded by the INTEGRATION's own time limit ([`INTEGRATION_DEADLINE`]),
+//! which is shorter than the timeout the connector's own function carries: a connector that has
+//! not answered by then is abandoned, and that query reports the modelled `InternalError` with no
+//! values and the timed-out integration ([`INTEGRATION_TIMED_OUT_MESSAGE`]) — so data CloudWatch
+//! did not obtain in time is never served as a complete series. The queries of the same request
+//! that answered in time are unaffected.
 //!
 //! The invocation is a call on another service's resource, so it is admitted by that resource's
 //! own policy: a connector whose resource-based policy does not grant
@@ -83,6 +91,30 @@ const TRANSLATED_STATUSES: [&str; 3] =
 /// CloudWatch, which is what a client reading `Messages` to tell WHY a series came back short
 /// distinguishes the two by.
 const TRANSLATION_NOTE_CODE: &str = "Lambda";
+
+/// How long CloudWatch waits for a connector to answer ONE query before abandoning it.
+///
+/// The integration has a time limit of its own, well inside the function timeout a caller
+/// configures: recorded behavior is that a connector answering about fourteen seconds after it
+/// was invoked, inside its own twenty-five-second timeout, is abandoned and its query reports the
+/// failure below, while connectors answering promptly in the same request are served. So the
+/// limit is the integration's, not the function's, and it is what this constant holds.
+const INTEGRATION_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(10);
+
+/// What a result SAYS when the connector did not answer inside [`INTEGRATION_DEADLINE`]:
+/// CloudWatch waited, gave up and has no data for the query — which is a failure of that result
+/// rather than of the request.
+///
+/// A FIXED sentence naming the integration that timed out, carrying nothing of the request: the
+/// query it is about is the result it is reported on, and the function is already in the
+/// expression the caller sent.
+const INTEGRATION_TIMED_OUT_MESSAGE: &str = "The integration with Lambda timed out";
+
+/// What a result SAYS when the connector produced no answer this service could read: a handler
+/// that raised, an invocation that could not be made at all, a payload that is no document. The
+/// same fixed sentence for each, because what the caller is told is the same thing — the function
+/// returned no data — and the handler's own account of WHY is in its log rather than here.
+const LAMBDA_ERROR_MESSAGE: &str = "The Lambda function returned an error";
 
 /// What the answer says when the connector returned points that are not datapoints of the
 /// series this query asked for.
@@ -173,13 +205,28 @@ pub async fn answer(
         });
     }
     let event = event(call, window, period).to_string();
-    let answered = client
+    // The invocation is bounded by the INTEGRATION's own deadline
+    // ([`INTEGRATION_DEADLINE`]): a connector that has not answered by then is abandoned, and
+    // this query reports that it was, rather than waiting for the function's own timeout and
+    // serving data CloudWatch did not obtain in time as though it had.
+    let invoked = client
         .invoke()
         .function_name(&call.function)
         .invocation_type(::aws_sdk_lambda::types::InvocationType::RequestResponse)
         .payload(::aws_smithy_types::Blob::new(event.into_bytes()))
-        .send()
-        .await;
+        .send();
+    let answered = match ::tokio::time::timeout(INTEGRATION_DEADLINE, invoked).await {
+        Ok(answered) => answered,
+        Err(_elapsed) => {
+            ::tracing::warn!(
+                function = %call.function,
+                deadline_secs = INTEGRATION_DEADLINE.as_secs(),
+                "this data source's connector did not answer inside the integration's time \
+                 limit, so its result reports the timed-out integration"
+            );
+            return timed_out();
+        }
+    };
     let answered = match answered {
         Ok(answered) => answered,
         Err(error) => {
@@ -518,13 +565,31 @@ fn whole_seconds(seconds: f64) -> i64 {
 }
 
 /// The outcome of a connector that produced no data of its own: the modelled `InternalError`
-/// status, with no series at all and nothing said about it — the connector answered nothing to
-/// report.
+/// status, no series at all, and the fixed account of a function that returned no data
+/// ([`LAMBDA_ERROR_MESSAGE`]) — so a client reading the result can tell a failed integration
+/// from a series that genuinely holds no datapoint.
 fn failed() -> DataSourceOutcome {
     DataSourceOutcome::Answered(DataSourceAnswer {
         series: Vec::new(),
         status: Some(INTERNAL_ERROR_STATUS.to_string()),
-        messages: Vec::new(),
+        messages: vec![(
+            TRANSLATION_NOTE_CODE.to_string(),
+            LAMBDA_ERROR_MESSAGE.to_string(),
+        )],
+    })
+}
+
+/// The outcome of a connector this service stopped waiting for ([`INTEGRATION_DEADLINE`]): the
+/// same shape as a failure — the modelled `InternalError` status and no series — saying that the
+/// INTEGRATION timed out, which is the signal a caller retries or treats its data as missing on.
+fn timed_out() -> DataSourceOutcome {
+    DataSourceOutcome::Answered(DataSourceAnswer {
+        series: Vec::new(),
+        status: Some(INTERNAL_ERROR_STATUS.to_string()),
+        messages: vec![(
+            TRANSLATION_NOTE_CODE.to_string(),
+            INTEGRATION_TIMED_OUT_MESSAGE.to_string(),
+        )],
     })
 }
 

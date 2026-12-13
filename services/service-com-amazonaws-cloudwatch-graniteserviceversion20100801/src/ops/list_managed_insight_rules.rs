@@ -182,63 +182,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The maximum number of results to return in one operation. If you omit this
         // parameter, the default number is used. The default number is 100."
         // (`ListManagedInsightRulesInput$MaxResults`) — the member's modelled 1..500 range is
-        // enforced by the boundary validator before this handler runs, so a value that somehow
-        // arrives outside it is read at the nearest modelled bound rather than at the default:
-        // a zero can never make the page empty and the paging non-terminating.
-        let page_size = match input.max_results {
-            None => DEFAULT_MAX_RESULTS,
-            Some(requested) => usize::try_from(requested)
-                .unwrap_or(MIN_MAX_RESULTS)
-                .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS),
-        };
+        // enforced by the boundary validator before this handler runs, and the value does not
+        // CUT this answer: the managed rules available for a resource are the TEMPLATES the
+        // service publishes for that kind of resource — fixed text of the API, a handful per
+        // resource type — together with the rules an account has enabled from them, one per
+        // template (`crate::state::insight_rule_records`), and that WHOLE set is what
+        // `ListManagedInsightRulesOutput$ManagedRules` reports: "The managed rules that are
+        // available for the specified Amazon Web Services resource." Recorded behavior: a
+        // listing for a resource whose type publishes four templates answers all four in ONE
+        // answer with no `NextToken`, with `MaxResults` 1 and 3 exactly as with the member
+        // omitted — a resource type publishing four templates, which is the size a catalog of
+        // these has. So the page size a caller chose for its own display cannot hide from it a
+        // template `PutManagedInsightRules` would accept.
 
         // "Include this value to get the next set of rules if the value was returned by the
-        // previous operation." (`ListManagedInsightRulesInput$NextToken`) — a token this
-        // service did not issue is the `InvalidNextToken` this operation models, worded as every
-        // Contributor Insights listing words an unusable token: the fault the token itself has
-        // (`crate::state::invalid_page_token_message`), so the two listings that page these
-        // rules cannot word the same refusal differently. That wording is per FAMILY of
-        // operation, not service-wide — `ListMetricStreams` states its own and `GetMetricData`
-        // answers an EMPTY message — so neither of those is copied onto this one.
-        let start_at = match crate::state::requested_page(input.next_token.as_deref()) {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+        // previous operation." (`ListManagedInsightRulesInput$NextToken`) — no answer of this
+        // read returns one, so every value that arrives here is a token this read did not issue:
+        // the `InvalidNextToken` this operation models, worded as every Contributor Insights
+        // listing words an unusable token (`crate::state::invalid_page_token_message`), so the
+        // two listings that report these rules cannot word the same refusal differently. That
+        // wording is per FAMILY of operation, not service-wide — `ListMetricStreams` states its
+        // own and `GetMetricData` answers an EMPTY message — so neither of those is copied onto
+        // this one. An EMPTY `NextToken` is no token at all and asks for this one answer, by the
+        // one rule every paginated read of this service reads a token under
+        // (`crate::state::requested_page`).
+        if let Some(token) = crate::state::requested_page(input.next_token.as_deref()) {
+            return Err(
                 ListManagedInsightRulesErrorModeled::InvalidNextToken(InvalidNextToken {
                     message: Some(crate::state::invalid_page_token_message(token).to_string()),
                 })
-            })?),
-        };
+                .into(),
+            );
+        }
 
         let store = state.lock();
         let available = store.managed_rules_available_for(&input.resource_arn);
-        // The cursor is the template name the next page starts at. A listing reports at most
-        // ONE entry per template available for the resource, so the template name identifies
-        // the entry — and the entries and their order depend only on what the catalog
-        // publishes, not on what has been enabled, so a token this service issued keeps
-        // pointing at the same entry when a rule is later enabled from that template or the
-        // rule enabled from it is deleted.
-        let cursors: Vec<&str> = available
-            .iter()
-            .map(|reported| reported.template_name)
-            .collect();
-        let from = match start_at.as_deref() {
-            None => 0,
-            // A token naming a template this listing no longer reports names no further entry:
-            // the page is empty and the paging ends, rather than starting over.
-            Some(cursor) => cursors
-                .iter()
-                .position(|at| *at == cursor)
-                .unwrap_or(cursors.len()),
-        };
-        let next_token = cursors
-            .get(from.saturating_add(page_size))
-            .map(|cursor| crate::state::encode_page_token(cursor));
 
         let managed_rules: Vec<ManagedRuleDescription> = available
-            .get(from..)
-            .unwrap_or_default()
             .iter()
-            .take(page_size)
             .map(|reported| ManagedRuleDescription {
                 // "The template name for the managed rule. Used to enable managed rules
                 // using PutManagedInsightRules." (`ManagedRuleDescription$TemplateName`)
@@ -270,17 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListManagedInsightRulesOutput {
             managed_rules: Some(managed_rules),
-            next_token,
+            // "Include this value to get the next set of rules if the value was returned by the
+            // previous operation." (`ListManagedInsightRulesOutput$NextToken`) — this answer
+            // carries every managed rule available for the resource, so there is never a next
+            // set to ask for and no token is ever owed.
+            next_token: None,
         })
     }
 }
-
-/// "If you omit this parameter, the default number is used. The default number is 100."
-/// (`ListManagedInsightRulesInput$MaxResults`)
-const DEFAULT_MAX_RESULTS: usize = 100;
-
-/// `MaxResults`'s modelled minimum (range 1..500).
-const MIN_MAX_RESULTS: usize = 1;
-
-/// `MaxResults`'s modelled maximum (range 1..500).
-const MAX_MAX_RESULTS: usize = 500;

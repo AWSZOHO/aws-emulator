@@ -628,32 +628,40 @@ async fn a_next_token_this_service_did_not_issue_is_refused_with_its_own_sentenc
 }
 
 #[tokio::test]
-async fn the_pages_of_a_listing_report_the_whole_catalog_exactly_once() {
-    // Rows differ along how many descriptions one page may hold: `MaxResults`'s published
-    // minimum (range 1..500), a page smaller than the catalog, one exactly as large as it, and
-    // one larger — plus the default page, which holds all of it.
+async fn one_answer_reports_the_whole_catalog_whatever_max_results_asks_for() {
+    // RULE: the managed rules available for a resource are the TEMPLATES the service publishes
+    // for that kind of resource together with the rules enabled from them, one entry per
+    // template — "The managed rules that are available for the specified Amazon Web Services
+    // resource." (`ListManagedInsightRulesOutput$ManagedRules`) — and that WHOLE set is what one
+    // answer carries: `MaxResults` does not cut it and no `NextToken` is ever owed, so a client
+    // that chose a page size for its own display is never shown an incomplete picture of which
+    // managed rules a resource can enable. Recorded behavior: the four templates of a VPC
+    // endpoint service come back in one answer with no `NextToken` at `MaxResults` 1 and 3
+    // exactly as with the member omitted.
+    //
+    // Rows differ along the page size the request asks for: the member left out, `MaxResults`'s
+    // published minimum (range 1..500), a size smaller than the catalog, one exactly as large as
+    // it, and one larger — and along whether a rule has been enabled from one of the templates,
+    // since an enabled rule is reported as an entry of the same listing.
     let resource_arn = ENDPOINT_SERVICES[0].1;
-    let router = build_router();
-    ok(
-        &router,
-        "PutManagedInsightRules",
-        &json!({"ManagedRules": [managed_rule(PUBLISHED_TEMPLATES[2], resource_arn)]}),
-    )
-    .await;
-    let whole = template_names(&listed(&router, resource_arn).await);
+    for (case, enable) in [("nothing enabled", false), ("one rule enabled", true)] {
+        let router = build_router();
+        if enable {
+            ok(
+                &router,
+                "PutManagedInsightRules",
+                &json!({"ManagedRules": [managed_rule(PUBLISHED_TEMPLATES[2], resource_arn)]}),
+            )
+            .await;
+        }
+        let mut whole = PUBLISHED_TEMPLATES.map(ToString::to_string).to_vec();
+        whole.sort_unstable();
 
-    for max_results in [None, Some(1), Some(3), Some(4), Some(500)] {
-        let case = format!("MaxResults {max_results:?}");
-        let mut seen: Vec<String> = Vec::new();
-        let mut next_token: Option<String> = None;
-        let mut pages = 0;
-        loop {
+        for max_results in [None, Some(1), Some(3), Some(4), Some(500)] {
+            let case = format!("{case}, MaxResults {max_results:?}");
             let mut request = json!({"ResourceARN": resource_arn});
             if let Some(max_results) = max_results {
                 request["MaxResults"] = json!(max_results);
-            }
-            if let Some(token) = &next_token {
-                request["NextToken"] = json!(token);
             }
             let answered = ok(&router, "ListManagedInsightRules", &request).await;
             let page = answered
@@ -661,29 +669,18 @@ async fn the_pages_of_a_listing_report_the_whole_catalog_exactly_once() {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            if let Some(max_results) = max_results {
-                assert!(
-                    page.len() <= max_results,
-                    "case {case:?}: a page holds at most MaxResults descriptions, got {answered}"
-                );
-            }
-            seen.extend(template_names(&page));
-            next_token = answered
-                .get("NextToken")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            pages += 1;
-            assert!(
-                pages <= whole.len() + 1,
-                "case {case:?}: paging must terminate, got {pages} pages"
+            let mut reported = template_names(&page);
+            reported.sort_unstable();
+            assert_eq!(
+                reported, whole,
+                "case {case:?}: one answer must report every published template, got {answered}"
             );
-            if next_token.is_none() {
-                break;
-            }
+            assert_eq!(
+                answered.get("NextToken"),
+                None,
+                "case {case:?}: an answer carrying the whole set owes no NextToken, got \
+                 {answered}"
+            );
         }
-        assert_eq!(
-            seen, whole,
-            "case {case:?}: the pages together report the whole catalog, in its order"
-        );
     }
 }

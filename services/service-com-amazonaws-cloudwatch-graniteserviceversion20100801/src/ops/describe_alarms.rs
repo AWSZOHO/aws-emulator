@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the selection — one minted elsewhere, kept from another walk or rewritten in transit —
         // names the END of the enumeration, so it is answered the empty final page rather than
         // alarms the walk carrying it has already been given.
-        let start_at = crate::state::ResumedAt::of(input.next_token.as_deref());
+        let start_at = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         // One page size for every path below, so paging behaves the same whichever filter
         // was used.
@@ -293,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // listings follows ([`crate::state::ResumedAt::page_of`]).
             related.sort();
             let crate::state::ListingPage { items, next_token } =
-                start_at.page_of(&related, limit, |name| name.as_str());
+                start_at.page_of(LISTING, &related, limit, |name| name.as_str());
             let mut metric_alarms: Vec<ReportedMetricAlarm> = Vec::new();
             let mut composite_alarms: Vec<CompositeAlarm> = Vec::new();
             for name in items {
@@ -440,7 +440,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owed only while an alarm is left over beyond it, and a position at or past the end of
         // the whole selection is served the three lists present and EMPTY with no token.
         let crate::state::ListingPage { items, next_token } =
-            start_at.page_of(&matching, limit, |(name, _)| name.as_str());
+            start_at.page_of(LISTING, &matching, limit, |(name, _)| name.as_str());
 
         let mut metric_alarms: Vec<ReportedMetricAlarm> = Vec::new();
         let mut composite_alarms: Vec<CompositeAlarm> = Vec::new();
@@ -492,6 +492,12 @@ fn excluded_selectors(
 
 /// How many selectors a relationship request excludes ([`excluded_selectors`]).
 const EXCLUDED_SELECTOR_COUNT: usize = 5;
+
+/// This operation, as the listing its continuation tokens are bound to names it
+/// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
+/// of this enumeration, so this read places it nowhere and answers the empty final page
+/// ([`crate::state::ResumedAt`]).
+const LISTING: &str = "DescribeAlarms";
 
 /// How CloudWatch refuses a relationship request that carries a selector too: the relationship
 /// member the request actually used, and the WHOLE list of selectors such a request excludes.

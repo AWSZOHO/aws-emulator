@@ -224,11 +224,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // issue is the `InvalidNextToken` this operation models.
         let start_at = match crate::state::requested_page(input.next_token.as_deref()) {
             None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                DescribeAnomalyDetectorsErrorModeled::InvalidNextToken(InvalidNextToken {
-                    message: Some(rejected_page_token_message(token)),
-                })
-            })?),
+            Some(token) => Some(
+                crate::state::decode_page_token(LISTING, token).ok_or_else(|| {
+                    DescribeAnomalyDetectorsErrorModeled::InvalidNextToken(InvalidNextToken {
+                        message: Some(rejected_page_token_message(token)),
+                    })
+                })?,
+            ),
         };
 
         // "The anomaly detector types to request when using DescribeAnomalyDetectorsInput. If
@@ -287,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = matched.get(from..).unwrap_or_default();
         let next_token = page
             .get(page_size)
-            .map(|stored| crate::state::encode_page_token(detector_id_of(stored)));
+            .map(|stored| crate::state::encode_page_token(LISTING, detector_id_of(stored)));
 
         Ok(DescribeAnomalyDetectorsOutput {
             anomaly_detectors: Some(
@@ -300,6 +302,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// This operation, as the listing its continuation tokens are bound to names it
+/// ([`crate::state::encode_page_token`]): a token of another operation's walk carries no cursor
+/// of this one.
+const LISTING: &str = "DescribeAnomalyDetectors";
 
 /// How this listing states a token it cannot resume from: the token the request sent and the
 /// account the listing was evaluated under, closed by a period.

@@ -175,13 +175,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names no page, so it is a bad parameter value rather than an empty page.
         let start_at = match crate::state::requested_page(input.next_token.as_deref()) {
             None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                invalid_parameter_value(
-                    "The value for field NextToken is not valid. It is not a token this service \
-                     issued.\n"
-                        .to_string(),
-                )
-            })?),
+            Some(token) => Some(
+                crate::state::decode_page_token(LISTING, token).ok_or_else(|| {
+                    invalid_parameter_value(
+                        "The value for field NextToken is not valid. It is not a token this \
+                         service issued.\n"
+                            .to_string(),
+                    )
+                })?,
+            ),
         };
 
         let store = state.lock();
@@ -200,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = names.get(from..).unwrap_or_default();
         let next_token = page
             .get(crate::state::DASHBOARDS_PAGE_SIZE)
-            .map(|name| crate::state::encode_page_token(name));
+            .map(|name| crate::state::encode_page_token(LISTING, name));
 
         let dashboard_entries: Vec<DashboardEntry> = page
             .iter()
@@ -224,6 +226,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// This operation, as the listing its continuation tokens are bound to names it
+/// ([`crate::state::encode_page_token`]): a token of another operation's walk carries no cursor
+/// of this one.
+const LISTING: &str = "ListDashboards";
 
 /// Refuse the request with this operation's modelled `InvalidParameterValueException`
 /// (HTTP 400): "The value of an input parameter is bad or out-of-range."
