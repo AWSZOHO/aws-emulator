@@ -675,8 +675,10 @@ async fn a_next_token_this_listing_did_not_issue_is_refused() {
 }
 
 /// A hypervisor the service holds no inventory for lists no machines — with a 200 and no
-/// token, not a refusal — whether the hypervisor was imported and never synced, was never
-/// imported at all, or the ARN names another kind of resource.
+/// token, not a refusal — whether the hypervisor was imported and never synced or was never
+/// imported at all. Both are facts of the STORE; an ARN that is out of scope for the member
+/// carrying it (another region's, or another kind of resource) is not, and is refused by the
+/// one identifier gate instead (`listing_filter_arn_has_the_same_gate`).
 #[tokio::test]
 async fn a_hypervisor_with_no_inventory_lists_no_machines() {
     let engine = build_engine();
@@ -687,16 +689,14 @@ async fn a_hypervisor_with_no_inventory_lists_no_machines() {
     let stocked = import_hypervisor(&router, "hv-stocked", "10.0.0.1").await;
     let stocked_arns = record_inventory(&engine, &stocked, &first_inventory());
     let never_synced = import_hypervisor(&router, "hv-quiet", "10.0.0.2").await;
-    let gateway_arn = create(&router, "gw-one").await;
 
     // (case, the HypervisorArn the request names)
-    let empty_cases: [(&str, String); 3] = [
+    let empty_cases: [(&str, String); 2] = [
         ("an imported hypervisor that was never synced", never_synced),
         (
             "a well-formed hypervisor ARN nothing imported",
             never_imported_hypervisor_arn(),
         ),
-        ("a gateway ARN of this service", gateway_arn),
     ];
 
     for (case, hypervisor_arn) in &empty_cases {

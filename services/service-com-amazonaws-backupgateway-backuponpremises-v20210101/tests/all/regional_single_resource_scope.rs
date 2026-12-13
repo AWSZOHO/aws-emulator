@@ -840,8 +840,10 @@ const ARN_NAMESPACE: &str = "backup-gateway";
 
 /// The ONE member the model declares that is a listing's optional FILTER and not a resource
 /// a call resolves: `ListVirtualMachines` narrows the listing of the Region it was addressed
-/// to by hypervisor, so its scope is a listing's and `regional_listing_scope` is where it is
-/// pinned.
+/// to by hypervisor, so an ARN it holds no record for selects no machine rather than being
+/// refused as a missing resource, which is why this member is no row of the tables below.
+/// The REGION and KIND scope of that ARN is not an exception at all — it goes through the
+/// same one gate as the members here, pinned in `listing_filter_arn_has_the_same_gate`.
 ///
 /// Shared with the sibling suites that are about the operations which RESOLVE an ARN, so the
 /// one exception is stated once (`missing_resource_refusal_has_one_constructor`).

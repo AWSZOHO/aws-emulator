@@ -362,8 +362,11 @@ async fn a_listing_reports_only_the_records_of_the_region_it_was_addressed_to() 
 }
 
 /// `ListVirtualMachines`'s `HypervisorArn` filter and the region scope compose: a machine
-/// is reported only when it is in the addressed region AND on the named hypervisor, so a
-/// hypervisor of another region selects nothing rather than that region's machines.
+/// is reported only when it is in the addressed region AND on the named hypervisor, and a
+/// hypervisor of another region is not a narrower question this endpoint answers at all —
+/// its ARN identifies no hypervisor here, so the call is refused as the invalid resource
+/// ARN it is, exactly as the operations that RESOLVE such an ARN refuse it (the sentence and
+/// the error code are written out in `listing_filter_arn_has_the_same_gate`).
 #[tokio::test]
 async fn the_hypervisor_filter_does_not_reach_across_regions() {
     let engine = build_engine();
@@ -385,6 +388,24 @@ async fn the_hypervisor_filter_does_not_reach_across_regions() {
                     &json!({ "HypervisorArn": hypervisor }),
                 )
                 .await;
+                if other.region != row.region {
+                    assert_eq!(
+                        (
+                            reply.status,
+                            reply.code.as_deref(),
+                            reply.str_at("/ErrorCode"),
+                        ),
+                        (400, Some("ValidationException"), Some("InvalidResourceARN")),
+                        "case {:?}: a hypervisor of {} named at {}'s endpoint must be refused \
+                         as the invalid resource ARN it is, got {} {:?}",
+                        row.case,
+                        row.region,
+                        other.region,
+                        reply.status,
+                        reply.body
+                    );
+                    continue;
+                }
                 assert_eq!(
                     reply.status, 200,
                     "case {:?} listed from {}: ListVirtualMachines must answer 200, got {} {:?}",
@@ -394,20 +415,12 @@ async fn the_hypervisor_filter_does_not_reach_across_regions() {
                     listed_arns(&reply, "VirtualMachines", "ResourceArn")
                         .into_iter()
                         .collect();
-                let expects_machines = other.region == row.region;
-                assert_eq!(
+                assert!(
                     !listed.is_empty(),
-                    expects_machines,
-                    "case {:?}: a hypervisor of {} listed from {} must report {}, got \
-                     {listed:?}",
+                    "case {:?}: a hypervisor of {} listed from its own endpoint must report \
+                     its machines, got {listed:?}",
                     row.case,
-                    row.region,
-                    other.region,
-                    if expects_machines {
-                        "its machines"
-                    } else {
-                        "nothing"
-                    }
+                    row.region
                 );
                 assert!(
                     listed.iter().all(|arn| records.machines.contains(arn)),

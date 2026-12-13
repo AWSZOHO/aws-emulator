@@ -108,10 +108,13 @@
 //! region the listing request itself was addressed to ([`arn_is_in_region`], applied
 //! before the page is cut), whichever resource it lists: one store serves every region a
 //! client addresses, and a listing is an account-and-region listing, never a listing of
-//! every region at once. That scope is not the listings' alone: an operation that takes
+//! every region at once. That scope is not the listings' alone: an operation that carries
 //! ONE of this service's resource ARNs acts only on the records of the region ITS request
 //! was addressed to ([`arn_is_in_request_region`]), and only on resources of the KIND the
-//! member that carried the ARN names. An ARN failing either — another region's segment, or
+//! member that carried the ARN names — whether that member names the resource the operation
+//! resolves or only narrows a listing to it
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::page_of_virtual_machines`]'s
+//! hypervisor). An ARN failing either — another region's segment, or
 //! a resource type the member does not name — identifies no resource at THIS endpoint, so
 //! it is refused as a fault in the resource IDENTIFIER: the common `ValidationException`
 //! with [`INVALID_RESOURCE_ARN`] and the sentence for the way it failed

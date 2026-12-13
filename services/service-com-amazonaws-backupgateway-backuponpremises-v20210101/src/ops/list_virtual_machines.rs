@@ -4,7 +4,10 @@
 //! Lists the virtual machines of the region the request was addressed to, persisted in
 //! [`crate::state`], ordered by their ARNs, one `MaxResults`-sized page at a time, holding
 //! only the machines of the hypervisor the request names when it names one — a record of
-//! any other region is no part of this listing. @readonly: it writes nothing — a machine
+//! any other region is no part of this listing, and a `HypervisorArn` of another region or
+//! of another kind of resource identifies no hypervisor at this endpoint, so it is refused
+//! as the invalid resource identifier it is ([`crate::state::resolve_resource_arn`]) rather
+//! than answered with an empty page. @readonly: it writes nothing — a machine
 //! reaches the store as part of a hypervisor's inventory, which the hypervisor's METADATA
 //! SYNC records
 //! ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::start_metadata_sync`]),
@@ -148,6 +151,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A `HypervisorArn` is one of THIS service's resource ARNs whichever part it plays
+        // in a request — the hypervisor an operation resolves, or the one hypervisor this
+        // listing is narrowed to — so the region its segment names and the kind of resource
+        // it spells are judged here as they are for every other member that carries one: an
+        // ARN of another region, and one naming another kind of resource, identify no
+        // hypervisor at THIS endpoint, so each is refused as the invalid resource identifier
+        // it is (`crate::state::resolve_resource_arn`, the one place this service answers
+        // that condition) before anything is read — never answered with an empty page, which
+        // a client could not tell from a hypervisor whose inventory holds nothing. That the
+        // ARN names no record HERE is a different question, and this listing's own answer to
+        // it is below.
+        if let Some(hypervisor_arn) = input.hypervisor_arn.as_deref() {
+            crate::state::resolve_resource_arn(
+                hypervisor_arn,
+                &[crate::state::MintedResource::Hypervisor],
+                ctx.parts(),
+                ListVirtualMachinesErrorModeled::ValidationException,
+            )?;
+        }
+
         // A virtual machine is REGIONAL — its ARN carries the region of the hypervisor
         // whose inventory discovered it — so, exactly as for every other listing of this
         // service, the region the listing request was addressed to is what decides which
@@ -187,10 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `HypervisorArn` is an optional FILTER on the listing, not a resource this
         // operation resolves: the model declares no `ResourceNotFoundException` for it
         // (`smithy_query(query="operation",operation="ListVirtualMachines")` — only
-        // `ValidationException`, `ThrottlingException` and `InternalServerException`), so
-        // an ARN the store holds no hypervisor for selects no machine and the listing is
-        // empty rather than refused. The member's length and pattern are refused by the
-        // boundary validator before `handle` runs.
+        // `ValidationException`, `ThrottlingException` and `InternalServerException`), so an
+        // ARN this endpoint CAN identify a hypervisor by and holds no record for selects no
+        // machine and the listing is empty rather than refused — a fact of the STORE, unlike
+        // the region and kind of the ARN itself, which the gate above answered. The member's
+        // length and pattern are refused by the boundary validator before `handle` runs.
         //
         // The clock decides which machines are part of an inventory yet: a sync reports
         // the machines it discovered at the instant it falls due, so the listing is a
