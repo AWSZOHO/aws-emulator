@@ -85,6 +85,7 @@ use crate::ops::types::{
     ConfiguredTableAssociationAnalysisRulePolicyV1, ConfiguredTableAssociationSchemaTypeProperties,
     ConfiguredTableAssociationSummary, DataEncryptionMetadata, DifferentialPrivacyParameters,
     DifferentialPrivacyTemplateParametersOutput, ErrorMessageConfiguration, IdMappingTable,
+    IntermediateTable,
     MLMemberAbilities,
     MemberChangeSpecification, MemberSpecification, MemberSummary, Membership,
     MembershipJobComputePaymentConfig, MembershipMLPaymentConfig,
@@ -130,6 +131,11 @@ pub use id_mapping_tables::*;
 /// through — derived from that one stored job.
 mod protected_jobs;
 pub use protected_jobs::*;
+
+/// The intermediate tables a membership holds: the relations a member with the CAN_QUERY
+/// ability creates in it, to populate from an analysis of the collaboration's data.
+mod intermediate_tables;
+pub use intermediate_tables::*;
 
 /// The analysis templates of a COLLABORATION: the stored templates its members created,
 /// projected onto the collaboration-scoped shape and addressed by ARN.
@@ -970,6 +976,16 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// create under one name a conflict rather than a second resource. The name identifies
     /// a table within its membership, so two of one membership cannot share one.
     pub id_mapping_table_by_name: HashMap<(String, String), String>,
+    /// Intermediate tables by `IntermediateTable.id`. The modelled shape is stored as-is, like
+    /// every other membership sub-resource here: every one of its members is absolute, so
+    /// nothing is derived per caller. See [`intermediate_tables`].
+    pub intermediate_tables: HashMap<String, IntermediateTable>,
+    /// Intermediate table ids in creation order — the order a listing pages in.
+    pub intermediate_table_order: Vec<String>,
+    /// `(membership id, display name) -> intermediate table id`: the index that makes a repeat
+    /// create under one name a conflict rather than a second resource. The display name
+    /// identifies a table within its membership, so two of one membership cannot share one.
+    pub intermediate_table_by_name: HashMap<(String, String), String>,
 }
 
 /// Shorthand for this service's state struct.
@@ -1706,6 +1722,10 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
                 .id_mapping_tables
                 .values()
                 .any(|table| table.arn == resource_arn)
+            || self
+                .intermediate_tables
+                .values()
+                .any(|table| table.arn == resource_arn)
     }
 
     /// Drop every configured table association of `membership_id` — the records, their
@@ -2378,6 +2398,53 @@ pub fn protected_query_not_updatable_message(
         "You can't update protected query {query_id} to {target_status} status because it's in \
          {status} status. Only a protected query that hasn't finished can be updated."
     )
+}
+
+/// How a request that names a SQL analysis the wrong way is refused: the sentence the
+/// `ValidationException` carries, and the sentence its `fieldList` entry for that member
+/// carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqlAnalysisSelection {
+    /// The exception's own `message`: the member, what that member got wrong, and the rule
+    /// it fails.
+    pub message: String,
+    /// The same statement as the `fieldList` entry states it — the member travels in the
+    /// entry's `name`, so the sentence does not repeat it.
+    pub field_message: String,
+}
+
+/// Why a pair of SQL analysis parameters identifies no single analysis, or `None` when it
+/// identifies exactly one.
+///
+/// A SQL analysis is named either inline (a `queryString`) or by reference (an
+/// `analysisTemplateArn`), and in every shape that carries the pair BOTH members are
+/// optional, so a request naming neither, or both, identifies no one analysis. Written once
+/// here, so the two shapes that carry the pair — a protected query's
+/// `ProtectedQuerySQLParameters` and an intermediate table's
+/// `PopulationAnalysisSqlParameters` — cannot drift in how they state it. `member` is the
+/// member path the refusal is about and `subject` what the analysis is FOR, since that is
+/// the only part of the sentence that differs between them.
+pub fn sql_analysis_selection_refusal(
+    query_string: Option<&str>,
+    analysis_template_arn: Option<&str>,
+    member: &str,
+    subject: &str,
+) -> Option<SqlAnalysisSelection> {
+    let has_query_string = query_string.is_some_and(|sql| !sql.trim().is_empty());
+    let has_template = analysis_template_arn.is_some_and(|arn| !arn.is_empty());
+    if has_query_string != has_template {
+        return None;
+    }
+    let detail = if has_query_string {
+        "names both queryString and analysisTemplateArn"
+    } else {
+        "names neither queryString nor analysisTemplateArn"
+    };
+    let field_message = format!("{detail}; exactly one of them identifies {subject}");
+    Some(SqlAnalysisSelection {
+        message: format!("{member} {field_message}"),
+        field_message,
+    })
 }
 
 /// The message an analysis-template lookup reports when the identifier names no template

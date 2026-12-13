@@ -212,6 +212,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.remove_id_namespace_associations_of(&membership_id);
         // So are its ID mapping tables, for the same reason.
         store.remove_id_mapping_tables_of(&membership_id);
+        // So are the intermediate tables created in it, for the same reason.
+        store.remove_intermediate_tables_of(&membership_id);
         Ok(DeleteMembershipOutput {})
     }
 }

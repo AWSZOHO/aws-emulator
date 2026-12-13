@@ -245,33 +245,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ProtectedQuerySQLParameters` carries the SQL either inline (`queryString`)
         // or by reference (`analysisTemplateArn`); both members are optional in the
         // shape, so a request that names neither, or both, identifies no single query
-        // to run and is refused instead of recorded.
+        // to run and is refused instead of recorded. The rule is stated once for every
+        // shape that carries the pair (`st::sql_analysis_selection_refusal`).
         let sql_parameters = input.sql_parameters;
-        let has_query_string = sql_parameters
-            .query_string
-            .as_deref()
-            .is_some_and(|sql| !sql.trim().is_empty());
-        let has_template = sql_parameters
-            .analysis_template_arn
-            .as_deref()
-            .is_some_and(|arn| !arn.is_empty());
-        if has_query_string == has_template {
-            let detail = if has_query_string {
-                "names both queryString and analysisTemplateArn"
-            } else {
-                "names neither queryString nor analysisTemplateArn"
-            };
+        if let Some(refusal) = st::sql_analysis_selection_refusal(
+            sql_parameters.query_string.as_deref(),
+            sql_parameters.analysis_template_arn.as_deref(),
+            SQL_PARAMETERS_MEMBER,
+            "the query to run",
+        ) {
             return Err(StartProtectedQueryErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(format!(
-                        "sqlParameters {detail}; exactly one of them identifies the query to run"
-                    )),
+                    message: Some(refusal.message),
                     reason: Some(st::VALIDATION_REASON_INVALID_QUERY.to_string()),
                     field_list: Some(vec![ValidationExceptionField {
-                        name: "sqlParameters".to_string(),
-                        message: format!(
-                            "{detail}; exactly one of them identifies the query to run"
-                        ),
+                        name: SQL_PARAMETERS_MEMBER.to_string(),
+                        message: refusal.field_message,
                     }]),
                 },
             )
@@ -389,3 +378,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The member whose value names the query to run, as the refusal about it names it.
+const SQL_PARAMETERS_MEMBER: &str = "sqlParameters";

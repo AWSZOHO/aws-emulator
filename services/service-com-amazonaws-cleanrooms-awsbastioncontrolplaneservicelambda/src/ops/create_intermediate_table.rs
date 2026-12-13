@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIntermediateTable
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateIntermediateTable`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateIntermediateTable::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +162,190 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateIntermediateTable` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateIntermediateTableErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateIntermediateTable"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(CreateIntermediateTableErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let caller = st::caller_account_id();
+        let region = st::request_region(ctx.parts());
+        let membership_id = input.membership_identifier;
+
+        let mut store = state.lock();
+
+        // "The unique identifier of the membership where the intermediate table is created": an
+        // unknown membership names nothing to create the table in.
+        let Some(membership) = store.memberships.get(&membership_id).cloned() else {
+            return Err(CreateIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&membership_id, caller),
+                    resource_id: membership_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A membership outlives the collaboration behind it (its status records that), and a
+        // collaboration that is gone can hold no new table.
+        let Some(record) = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .cloned()
+        else {
+            return Err(CreateIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!(
+                        "collaboration {} of membership {} not found",
+                        membership.collaboration_id, membership.id
+                    ),
+                    resource_id: membership.collaboration_id.clone(),
+                    resource_type: st::RESOURCE_TYPE_COLLABORATION.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // "The intermediate table is owned by the member with the CAN_QUERY ability", so the
+        // ability the collaboration granted this account is what decides whether it can create
+        // one — the same ability that lets it run a protected query.
+        let can_query = record.grant_for(caller).is_some_and(|grant| {
+            grant
+                .member_abilities
+                .iter()
+                .any(|ability| ability == st::ABILITY_CAN_QUERY)
+        });
+        if !can_query {
+            return Err(CreateIntermediateTableErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    // Worded as every authorization failure of this service is
+                    // (`st::authorization_denied_message`): the principal, the action and the
+                    // resource. This operation binds the membership identifier as its URI
+                    // label, so the membership is the resource the decision was taken on.
+                    message: Some(st::authorization_denied_message(Self::NAME, &membership.arn)),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The configuration has to identify exactly one analysis to populate the table with:
+        // both members of its SQL variant are optional in the shape, so one naming neither, or
+        // both, configures no single analysis and is refused instead of stored.
+        if let Some(refusal) =
+            st::population_analysis_refusal(&input.population_analysis_configuration)
+        {
+            return Err(CreateIntermediateTableErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal.message),
+                    reason: Some(st::VALIDATION_REASON_INVALID_QUERY.to_string()),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: st::POPULATION_ANALYSIS_SQL_MEMBER.to_string(),
+                        message: refusal.field_message,
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // The display name identifies a table within its membership, so a repeat create under
+        // one collides with the table already stored under it.
+        if let Some(existing) = store.intermediate_table_named(&membership.id, &input.name) {
+            return Err(CreateIntermediateTableErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(st::intermediate_table_exists_message(
+                        &existing.id,
+                        &membership.id,
+                    )),
+                    resource_id: Some(existing.id.clone()),
+                    resource_type: Some(st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string()),
+                    reason: Some(st::CONFLICT_REASON_ALREADY_EXISTS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // Last, AFTER the resource-identity checks, so an unknown membership still answers 404
+        // and a repeat create still answers 409 even at the cap: the store grows by one table
+        // per call and lives for the life of the process, so past the cap the service answers
+        // the quota error it models rather than accepting another entry. See
+        // `st::MAX_INTERMEDIATE_TABLES` — the cap and these quota identifiers are the
+        // emulator's own, not values AWS publishes.
+        if store.intermediate_tables.len() >= st::MAX_INTERMEDIATE_TABLES {
+            return Err(
+                CreateIntermediateTableErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "the number of intermediate tables would exceed the limit of {}",
+                            st::MAX_INTERMEDIATE_TABLES
+                        ),
+                        quota_name: "IntermediateTables".to_string(),
+                        quota_value: st::MAX_INTERMEDIATE_TABLES as f64,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = st::new_uuid();
+        let arn = st::intermediate_table_arn(&region, &membership.id, &id);
+        let created_at = st::now();
+        let table = IntermediateTable {
+            id: id.clone(),
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            membership_arn: membership.arn.clone(),
+            membership_id: membership.id.clone(),
+            collaboration_arn: membership.collaboration_arn.clone(),
+            collaboration_id: membership.collaboration_id.clone(),
+            // "The child resources that depend on this intermediate table": a table that has
+            // only just been created has none.
+            child_resources: Some(Vec::new()),
+            create_time: created_at,
+            update_time: created_at,
+            // Nothing has populated the table yet, and only a population analysis, the data
+            // provider or the retention period moves it out of this status.
+            status: st::INTERMEDIATE_TABLE_STATUS_CREATED.to_string(),
+            // The status needs no explaining: the table is in the one status a create leaves
+            // it in.
+            status_reason: None,
+            kms_key_arn: input.kms_key_arn,
+            population_analysis_configuration: input.population_analysis_configuration,
+            retention_in_days: input.retention_in_days,
+            // The base tables the table depends on, its active version and its column schema
+            // are all products of RUNNING the population analysis — `IntermediateTable$schema`
+            // is "available after the table has been successfully populated" — so a table
+            // nothing has populated reports none of them rather than an empty answer for each.
+            table_dependencies: None,
+            intermediate_table_version: None,
+            // A table is created with no analysis rules of its own; the intermediate-table
+            // analysis-rule operations are what add a type to this list.
+            analysis_rule_types: Some(Vec::new()),
+            schema: None,
+        };
+
+        if let Some(tags) = input.tags.filter(|tags| !tags.is_empty()) {
+            store.tags.insert(arn, tags);
+        }
+        store.insert_intermediate_table(table);
+
+        // Answer from the store, so the response is the persisted resource rather than a value
+        // computed beside it.
+        let Some(intermediate_table) = store.intermediate_tables.get(&id).cloned() else {
+            return Err(CreateIntermediateTableErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!("intermediate table {id} was not persisted")),
+                },
+            )
+            .into());
+        };
+        Ok(CreateIntermediateTableOutput { intermediate_table })
     }
 }
