@@ -405,15 +405,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the nodes it was addressed to are in, so the caller is told what to correct.
         if let Some(config) = input.notification_config.as_ref() {
             let named = non_empty(config.notification_arn.as_deref());
-            let asks_for_notifications = config
-                .notification_events
-                .as_deref()
-                .is_some_and(|events| !events.is_empty())
-                || non_empty(config.notification_type.as_deref()).is_some();
-            if named.is_none() && asks_for_notifications {
+            if named.is_none()
+                && crate::state::command_notifications::configures_notifications(config)
+            {
                 return Err(SendCommandErrorModeled::InvalidNotificationConfig(
                     InvalidNotificationConfig {
-                        message: Some(NOTIFICATION_ARN_IS_REQUIRED.to_string()),
+                        message: Some(
+                            crate::state::command_notifications::required_to_enable_notification_message(
+                                crate::state::command_notifications::NOTIFICATION_ARN_MEMBER,
+                            ),
+                        ),
                     },
                 )
                 .into());
@@ -1300,12 +1301,6 @@ const SNS_TOPIC: ::service_common::arn::Requirement = ::service_common::arn::Req
     resource_type: None,
     label: "an Amazon Simple Notification Service topic",
 };
-
-/// How Run Command words a notification configuration that asks for notifications without
-/// naming the topic to publish them to: fixed text naming the member the configuration needs
-/// to enable what it asked for, with nothing of the request in it.
-const NOTIFICATION_ARN_IS_REQUIRED: &str =
-    "NotificationArn is a required parameter to enable notification.";
 
 /// How Run Command words a notification configuration whose `NotificationArn` names something
 /// other than a topic of Amazon Simple Notification Service: it states the ARN SHAPE the member

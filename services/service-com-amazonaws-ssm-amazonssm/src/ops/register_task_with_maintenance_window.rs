@@ -26,6 +26,11 @@
 //! document ([`crate::state::maintenance_window_task_parameters`]): either way the task could
 //! never be dispatched to the surface its type names.
 //!
+//! A `RUN_COMMAND` block that CONFIGURES notifications is refused the same way when it names no
+//! role to publish them with: the block states the members of the `SendCommand` a dispatch of
+//! the task makes, and the role stated beside a notification configuration there is the one
+//! those notifications are published with ([`crate::state::command_notifications`]).
+//!
 //! Two members are NOT echoes of the request, because the model states what the service
 //! puts there instead: `MaxConcurrency` and `MaxErrors` hold the documented placeholder for a
 //! targetless task, and `Priority` the modelled default
@@ -190,6 +195,9 @@
 //!   is retried and the parameters don't match the original call to the API with the same
 //!   idempotency token.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
+//! * `InvalidNotificationConfig` (HTTP 400, widened in from the service's own errors) — One or
+//!   more configuration items isn't valid: what a `RUN_COMMAND` block asking for notifications
+//!   without the `ServiceRoleArn` that publishes them is refused with.
 //! * `ResourceLimitExceededException` (HTTP 400) — Error returned when the caller has
 //!   exceeded the default resource quotas. For example, too many maintenance windows or patch
 //!   baselines have been created. For information about resource quotas in Systems Manager,
@@ -212,10 +220,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
 // requester doesn't have permissions to perform the requested operation") and this
 // operation's own `errors` list omits it, so the refusal a caller holding no `iam:PassRole`
-// grant gets is that shape rather than some other status.
+// grant gets is that shape rather than some other status. `InvalidNotificationConfig` is
+// widened in the same way and for the same reason: it is the shape this SERVICE answers a
+// notification configuration missing a member the publishing needs with ("one or more
+// configuration items isn't valid"), which is what a `RUN_COMMAND` block asking for
+// notifications without the role that publishes them is.
 #[smithy_macros::operation_error(
     "com.amazonaws.ssm#RegisterTaskWithMaintenanceWindow",
-    extra_errors = ["AccessDeniedException"]
+    extra_errors = ["AccessDeniedException", "InvalidNotificationConfig"]
 )]
 #[derive(Debug)]
 pub enum RegisterTaskWithMaintenanceWindowErrorModeled {
@@ -224,6 +236,7 @@ pub enum RegisterTaskWithMaintenanceWindowErrorModeled {
     FeatureNotAvailableException(FeatureNotAvailableException),
     IdempotentParameterMismatch(IdempotentParameterMismatch),
     InternalServerError(InternalServerError),
+    InvalidNotificationConfig(InvalidNotificationConfig),
     ResourceLimitExceededException(ResourceLimitExceededException),
 }
 
@@ -327,6 +340,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(crate::scaffolded::Scaffolded::validation(why));
             }
+        }
+
+        // "Configurations for sending notifications about command status changes on a
+        // per-managed node basis" are published by the role stated BESIDE them, in the same
+        // `RUN_COMMAND` parameters: those parameters are the members of the `SendCommand` one
+        // dispatch of the task makes, and on a send that role is "the ARN of the Identity and
+        // Access Management (IAM) service role to use to publish Amazon Simple Notification
+        // Service (Amazon SNS) notifications for Run Command commands" — it "must provide the
+        // `sns:Publish` permission for your notification topic". A register whose block asks
+        // for notifications while naming no such role asked for notifications nothing could
+        // ever publish, so it is refused with the shape this service answers a notification
+        // configuration missing a member the publishing needs with, in the one sentence it
+        // words that refusal in
+        // ([`crate::state::maintenance_window_task_parameters::notification_role_violation`]).
+        // Read with the rest of the structure — before the window is resolved and before the
+        // idempotency token is read — because it is a property of the REQUEST.
+        if let Some(why) =
+            crate::state::maintenance_window_task_parameters::notification_role_violation(
+                input.task_invocation_parameters.as_ref(),
+            )
+        {
+            return Err(
+                RegisterTaskWithMaintenanceWindowErrorModeled::InvalidNotificationConfig(
+                    InvalidNotificationConfig { message: Some(why) },
+                )
+                .into(),
+            );
         }
 
         // A window and its tasks live in the Region its endpoint names, which is the signed

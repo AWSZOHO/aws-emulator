@@ -299,6 +299,10 @@ pub mod command_cloudwatch_output;
 /// one invocation's two streams are written to, and the URLs every read of it reports them by.
 pub mod command_s3_output;
 
+/// The notification configuration Run Command publishes command status changes with, and what a
+/// write stating one has to carry for those notifications to be publishable at all.
+pub mod command_notifications;
+
 /// The EventBridge events Run Command publishes when a command, or one node's invocation of
 /// it, reaches a new status.
 pub mod command_events;

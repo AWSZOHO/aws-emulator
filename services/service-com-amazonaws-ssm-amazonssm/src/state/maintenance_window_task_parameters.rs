@@ -23,8 +23,26 @@
 //!   all could never be handed over, so the registration that stated it is refused rather than
 //!   stored.
 //!
-//! Neither refusal is a modelled error of either write, so both are stated as the service's
-//! 400 `ValidationException` (`crate::scaffolded::Scaffolded::validation`), the way this
+//! A THIRD thing makes a stated structure one no task could run as stated, and is refused
+//! before anything is written too ([`notification_role_violation`]): a `RUN_COMMAND` block that
+//! CONFIGURES notifications ([`super::command_notifications`]) while naming no role to publish
+//! them with. The block states "the parameters for a `RUN_COMMAND` task type"
+//! (`MaintenanceWindowRunCommandParameters`), which are the members of the `SendCommand` one
+//! dispatch of the task makes ([`super::maintenance_window_task_calls`]), and on a send the role
+//! stated beside the configuration is "the ARN of the Identity and Access Management (IAM)
+//! service role to use to publish Amazon Simple Notification Service (Amazon SNS) notifications
+//! for Run Command commands", which "must provide the `sns:Publish` permission for your
+//! notification topic" (`SendCommandRequest$ServiceRoleArn`). So a block asking for
+//! notifications without that role asked for notifications nothing could publish — the task's
+//! own `ServiceRoleArn` is the identity Systems Manager runs the task AS, not the one the
+//! command publishes its per-node notifications with — and the write that stated it is refused
+//! rather than stored. That one is answered with `InvalidNotificationConfig`, the shape this
+//! service answers a notification configuration missing a member the publishing needs with, in
+//! the sentence it words that refusal in
+//! ([`super::command_notifications::required_to_enable_notification_message`]).
+//!
+//! The other two refusals are no modelled error of either write, so both are stated as the
+//! service's 400 `ValidationException` (`crate::scaffolded::Scaffolded::validation`), the way this
 //! crate's other unmodelled refusals of a request that cannot hold together are. The JSON
 //! refusal names the member and the task type it was stated for, in the PRODUCT words the
 //! service states a task type in ([`task_type_words`]) rather than in the enum spelling the
@@ -43,6 +61,7 @@ use ::service_common::json_document::is_json_document;
 
 use crate::ops::types::MaintenanceWindowTaskInvocationParameters;
 
+use super::command_notifications;
 use super::maintenance_window_dispatch::{
     TASK_TYPE_AUTOMATION, TASK_TYPE_LAMBDA, TASK_TYPE_RUN_COMMAND, TASK_TYPE_STEP_FUNCTIONS,
 };
@@ -186,12 +205,41 @@ pub fn invocation_parameters_violation(
     None
 }
 
+/// Why `parameters` are parameters whose Run Command notifications could never be published, or
+/// `None` where they could.
+///
+/// Read by both writes — the register, where `parameters` are the ones it states, and the
+/// update, where they are the ones the task holds once the update's members have been applied —
+/// so neither can leave a task configured for notifications nothing is able to publish.
+#[must_use]
+pub fn notification_role_violation(
+    parameters: Option<&MaintenanceWindowTaskInvocationParameters>,
+) -> Option<String> {
+    let run_command = parameters?.run_command.as_ref()?;
+    if !run_command
+        .notification_config
+        .as_ref()
+        .is_some_and(command_notifications::configures_notifications)
+    {
+        return None;
+    }
+    if super::non_empty(run_command.service_role_arn.as_deref()).is_some() {
+        return None;
+    }
+    Some(
+        command_notifications::required_to_enable_notification_message(
+            command_notifications::SERVICE_ROLE_ARN_MEMBER,
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ops::types::{
         MaintenanceWindowAutomationParameters, MaintenanceWindowLambdaParameters,
-        MaintenanceWindowStepFunctionsParameters,
+        MaintenanceWindowRunCommandParameters, MaintenanceWindowStepFunctionsParameters,
+        NotificationConfig,
     };
 
     fn step_functions(input: Option<&str>) -> MaintenanceWindowTaskInvocationParameters {
@@ -283,6 +331,122 @@ mod tests {
                 TASK_TYPE_LAMBDA
             )),
             "a payload that is no JSON document is refused"
+        );
+    }
+
+    /// A `RUN_COMMAND` structure stating `config` as its notification configuration and
+    /// `block_role` as the role inside the block.
+    fn run_command(
+        config: Option<NotificationConfig>,
+        block_role: Option<&str>,
+    ) -> MaintenanceWindowTaskInvocationParameters {
+        MaintenanceWindowTaskInvocationParameters {
+            run_command: Some(MaintenanceWindowRunCommandParameters {
+                notification_config: config,
+                service_role_arn: block_role.map(str::to_string),
+                ..MaintenanceWindowRunCommandParameters::default()
+            }),
+            ..MaintenanceWindowTaskInvocationParameters::default()
+        }
+    }
+
+    /// A configuration asking for notifications about the topic `arn`, or about events, or
+    /// about one type of notification — the three members any of which asks for them.
+    fn topic(arn: &str) -> NotificationConfig {
+        NotificationConfig {
+            notification_arn: Some(arn.to_string()),
+            ..NotificationConfig::default()
+        }
+    }
+
+    #[test]
+    fn notifications_are_refused_where_the_run_command_block_names_no_role() {
+        const TOPIC: &str = "arn:aws:sns:us-west-2:123456789012:command-status";
+        const ROLE: &str = "arn:aws:iam::123456789012:role/SSMNotificationRole";
+        let expected = Some(
+            command_notifications::required_to_enable_notification_message(
+                command_notifications::SERVICE_ROLE_ARN_MEMBER,
+            ),
+        );
+        // (case, the stated structure, whether it is refused)
+        let rows: Vec<(&str, MaintenanceWindowTaskInvocationParameters, bool)> = vec![
+            (
+                "a topic with no role in the block",
+                run_command(Some(topic(TOPIC)), None),
+                true,
+            ),
+            (
+                "a topic with the role in the block",
+                run_command(Some(topic(TOPIC)), Some(ROLE)),
+                false,
+            ),
+            (
+                "a topic with the role in the block set to nothing",
+                run_command(Some(topic(TOPIC)), Some("")),
+                true,
+            ),
+            (
+                "events asked for with no role in the block",
+                run_command(
+                    Some(NotificationConfig {
+                        notification_events: Some(vec!["All".to_string()]),
+                        ..NotificationConfig::default()
+                    }),
+                    None,
+                ),
+                true,
+            ),
+            (
+                "a notification type with no role in the block",
+                run_command(
+                    Some(NotificationConfig {
+                        notification_type: Some("Command".to_string()),
+                        ..NotificationConfig::default()
+                    }),
+                    None,
+                ),
+                true,
+            ),
+            (
+                "every member of the configuration together, with the role",
+                run_command(
+                    Some(NotificationConfig {
+                        notification_arn: Some(TOPIC.to_string()),
+                        notification_events: Some(vec!["Success".to_string()]),
+                        notification_type: Some("Invocation".to_string()),
+                    }),
+                    Some(ROLE),
+                ),
+                false,
+            ),
+            (
+                "a configuration asking for nothing",
+                run_command(Some(NotificationConfig::default()), None),
+                false,
+            ),
+            (
+                "no notification configuration at all",
+                run_command(None, None),
+                false,
+            ),
+            (
+                "no RUN_COMMAND block at all",
+                MaintenanceWindowTaskInvocationParameters::default(),
+                false,
+            ),
+        ];
+        for (case, parameters, refused) in rows {
+            let violation = notification_role_violation(Some(&parameters));
+            assert_eq!(
+                violation,
+                if refused { expected.clone() } else { None },
+                "case {case:?}: expected refused={refused}, got {violation:?}"
+            );
+        }
+        assert_eq!(
+            notification_role_violation(None),
+            None,
+            "a write stating no invocation parameters at all configures no notification"
         );
     }
 
