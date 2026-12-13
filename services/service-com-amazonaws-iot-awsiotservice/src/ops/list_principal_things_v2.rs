@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPrincipalThingsV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPrincipalThingsV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPrincipalThingsV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the things the principal the request names is attached to, each with the
+//! `ThingPrincipalType` ITS attachment was recorded under, read out of the ONE relation this
+//! service keeps of those attachments ([`crate::state::thing_principals`]) — the same rows
+//! `ListPrincipalThings` reports the names of, and the same rows `AttachThingPrincipal`
+//! records. A PURE read, so a later caller sees exactly what this one did.
+//!
+//! The principal is resolved against this account's state the way every other reader and
+//! writer of a principal resolves one
+//! ([`crate::state::ComAmazonawsIotAwsiotserviceState::resolve_thing_principal`]): a value
+//! that is no principal ADDRESS at all is the modelled `InvalidRequestException` (400), and
+//! a well-formed address this account holds no principal under the modelled
+//! `ResourceNotFoundException` (404) — never an empty page standing in for "no such
+//! principal".
+//!
+//! `thingPrincipalType` SELECTS which attachments the listing reports: a request naming one
+//! reports the pairs recorded under that type and a request naming none reports them all, and
+//! the paging is over whichever set the request selected, so one page carries at most as many
+//! rows as it asked for and `nextToken` is present exactly while that set is truncated.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +171,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPrincipalThingsV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPrincipalThingsV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPrincipalThingsV2"))
+        // `ctx` carries request metadata only; this listing needs none of it: every pair it
+        // reports was recorded when the principal was attached to the thing.
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListPrincipalThingsV2ErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("the IoT emulator has no state store attached".to_string()),
+            })
+        })?;
+
+        // `maxResults` is modelled `range 1..250` and documents no default
+        // (`smithy_query(query="operation",operation="ListPrincipalThingsV2")`), so a request
+        // naming none gets the largest page the model admits. The clamp is defensive rather
+        // than load-bearing: a value outside the range is refused before this handler runs.
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_LIST_PAGE_SIZE)
+            }) as usize;
+
+        let store = state.lock();
+
+        // The principal is the resource the listing is OF, so it is resolved against this
+        // account's state before any row is read: a value that is no principal ADDRESS at
+        // all is the modelled `InvalidRequestException` (400), and a well-formed address
+        // naming no principal this account holds the modelled `ResourceNotFoundException`
+        // (404) — the same two classes the attach, the detach and the v1 listing of the
+        // relation answer, never an empty page standing in for "no such principal".
+        let resolved = match store.resolve_thing_principal(&input.principal) {
+            Ok(resolved) => resolved,
+            Err(crate::state::ThingPrincipalLookup::InvalidType) => {
+                return Err(ListPrincipalThingsV2ErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::invalid_principal_type_message(
+                            &input.principal,
+                        )),
+                    },
+                )
+                .into());
+            }
+            Err(crate::state::ThingPrincipalLookup::Missing) => {
+                return Err(
+                    ListPrincipalThingsV2ErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(crate::state::listing_missing_principal_message(
+                                &input.principal,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        };
+
+        // The rows the request SELECTED: the relation read from the principal's end, less the
+        // attachments recorded under another `ThingPrincipalType` when the request named one —
+        // "the type of the relation you want to filter in the response. If no value is
+        // provided in this field, the response will list all things"
+        // (`smithy_query(query="operation",operation="ListPrincipalThingsV2")`). The filter is
+        // applied BEFORE the page is cut, so a page is short only when the selected rows run
+        // out.
+        let selected: ::std::collections::BTreeMap<String, String> = store
+            .principal_thing_attachments(&resolved.key)
+            .into_iter()
+            .filter(|attachment| {
+                input
+                    .thing_principal_type
+                    .as_deref()
+                    .is_none_or(|selected| attachment.principal_type == selected)
+            })
+            .map(|attachment| (attachment.thing_name, attachment.principal_type))
+            .collect();
+
+        // The continuation token belongs to THIS listing — this principal, under this filter
+        // — so one issued for another is refused rather than resuming a position computed
+        // over a different row set.
+        let scope = listing_scope(&resolved.key, input.thing_principal_type.as_deref());
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_next_token(token, &scope)?),
+            None => None,
+        };
+
+        // One page of the selected rows, through the paging every other listing of this
+        // service uses: the marker names a POSITION in the listing's total order, so a page
+        // resumes where the last one ended.
+        let (page, next_token) = crate::state::page_of(
+            selected.keys().cloned().collect(),
+            &scope,
+            resume_after.as_deref(),
+            page_size,
+        );
+
+        Ok(ListPrincipalThingsV2Output {
+            // `PrincipalThingObjects` carries no length constraint, so a principal attached
+            // to no thing answers with an EMPTY list rather than an absent member: "nothing
+            // is attached" is an answer, not a missing one. Each row reports the type its own
+            // attachment was recorded under, which an attach naming none recorded at the
+            // documented default.
+            principal_thing_objects: Some(
+                page.into_iter()
+                    .map(|thing_name| PrincipalThingObject {
+                        thing_principal_type: selected.get(&thing_name).cloned(),
+                        thing_name,
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// The LISTING a continuation token belongs to: the principal whose things it walks, keyed by
+/// the resource the principal names ([`crate::state::ThingPrincipal::key`]), and the
+/// `ThingPrincipalType` the request selected, because that selection is what the walked rows
+/// are. So a token issued for one principal cannot resume another's listing, a token issued
+/// for one selection cannot resume a different set of rows, and two ARNs of the same
+/// certificate name the same listing.
+fn listing_scope(principal_key: &str, thing_principal_type: Option<&str>) -> String {
+    match thing_principal_type {
+        Some(principal_type) => format!("things-v2/{principal_key}/{principal_type}"),
+        None => format!("things-v2/{principal_key}"),
+    }
+}
+
+/// The thing name a `nextToken` resumes after, or `InvalidRequestException` (HTTP 400, "The
+/// request is not valid") when the token is not one this listing issued for THIS principal
+/// under THIS selection.
+///
+/// The decoding is the one every paginated listing of this service shares
+/// ([`crate::state::decode_page_marker`]) and every step of it is fallible on purpose: the
+/// token is caller-supplied, so nothing read out of it may panic the handler.
+fn decode_next_token(token: &str, scope: &str) -> Result<String, ListPrincipalThingsV2Error> {
+    crate::state::decode_page_marker(token, scope).ok_or_else(|| {
+        ListPrincipalThingsV2ErrorModeled::InvalidRequestException(InvalidRequestException {
+            message: Some("nextToken is not a continuation token of this listing".to_string()),
+        })
+        .into()
+    })
 }

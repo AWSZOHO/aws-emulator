@@ -582,10 +582,51 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// second copy keyed by the principal — which is what lets a delete of the PRINCIPAL ask
     /// whether a thing still holds it.
     pub fn things_attached_to_principal(&self, key: &str) -> Vec<String> {
-        self.things
-            .values()
-            .filter(|thing| thing.principals.contains_key(key))
-            .map(|thing| thing.thing_name.clone())
+        self.principal_thing_attachments(key)
+            .into_iter()
+            .map(|attachment| attachment.thing_name)
             .collect()
     }
+
+    /// The relation read from the PRINCIPAL's end: every thing the principal recorded under
+    /// `key` is attached to, each with the `ThingPrincipalType` ITS attachment was recorded
+    /// under, in ASCENDING order of the thing name — the total order that makes a page
+    /// boundary over the listing meaningful, since a page marker names a position in it.
+    ///
+    /// The one reader of that relation from this end, so the names a listing reports and the
+    /// types it reports beside them come from the same rows: a thing cannot be attached in
+    /// one reader's view and absent from another's, and the type reported for a pair is the
+    /// one the attach that recorded it asked for.
+    pub fn principal_thing_attachments(&self, key: &str) -> Vec<PrincipalThingAttachment> {
+        let mut rows: Vec<PrincipalThingAttachment> = self
+            .things
+            .values()
+            .filter_map(|thing| {
+                thing
+                    .principals
+                    .get(key)
+                    .map(|attachment| PrincipalThingAttachment {
+                        thing_name: thing.thing_name.clone(),
+                        principal_type: attachment.principal_type.clone(),
+                    })
+            })
+            .collect();
+        rows.sort_by(|left, right| left.thing_name.cmp(&right.thing_name));
+        rows
+    }
+}
+
+/// One row of the thing-principal relation as the PRINCIPAL's end reads it: a thing the
+/// principal is attached to, and what that attachment is.
+///
+/// The inverse of [`ThingPrincipalAttachment`], which the THING's record holds: there the
+/// row names the principal, here it names the thing. Both carry the recorded
+/// `ThingPrincipalType`, because that type is a property of the PAIR and not of either end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrincipalThingAttachment {
+    /// The `thingName` of the thing the principal is attached to.
+    pub thing_name: String,
+    /// The `ThingPrincipalType` the attachment was recorded under, which an attach naming
+    /// none records at [`DEFAULT_THING_PRINCIPAL_TYPE`].
+    pub principal_type: String,
 }
