@@ -236,8 +236,10 @@ fn create_rows() -> Vec<Row> {
             vending: None,
             encryption: None,
         },
-        // A dictionary with the shortest description the bound allows (empty) and
-        // encryption explicitly off.
+        // A dictionary with the shortest description the bound allows (empty). It
+        // carries no encryption options: a dictionary package has none, and a create
+        // that names them for one is refused
+        // ([`super::unsupported_package_option`]).
         Row {
             name: "my-synonyms-dictionary",
             package_type: "TXT-DICTIONARY",
@@ -245,7 +247,7 @@ fn create_rows() -> Vec<Row> {
             engine_version: None,
             configuration: None,
             vending: None,
-            encryption: Some(json!({ "EncryptionEnabled": false })),
+            encryption: None,
         },
         // A plugin for the OpenSearch engine line, with every optional container.
         Row {

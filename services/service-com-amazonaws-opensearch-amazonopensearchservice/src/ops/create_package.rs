@@ -93,7 +93,8 @@ use super::types::*;
 
 use crate::service::types_local::package_records_wire::CreatePackageAnswer;
 use crate::state::{
-    package_name_exists, OwedStatus, Package, PACKAGE_QUOTA, PACKAGE_STATUS_AVAILABLE,
+    package_name_exists, package_type_takes_encryption_options, unsupported_option, OwedStatus,
+    Package, PACKAGE_ENCRYPTION_OPTIONS_OPTION, PACKAGE_QUOTA, PACKAGE_STATUS_AVAILABLE,
     PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN, PROVISIONING,
 };
 
@@ -185,6 +186,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::authorization::account_domain_resource(ctx),
         )
         .map_err(CreatePackageErrorModeled::AccessDeniedException)?;
+
+        // An option the package type the request NAMES does not have is not an option
+        // this create can apply, so it is refused as the unsupported option it is —
+        // before the content is read and before any record is written, so a caller that
+        // handles the refusal is left with no package it never agreed to create. A
+        // dictionary package carries no encryption parameters of its own
+        // ([`crate::state::package_type_takes_encryption_options`]), and the refusal
+        // states the member the request carried and nothing else of it.
+        if input.package_encryption_options.is_some()
+            && !package_type_takes_encryption_options(&input.package_type)
+        {
+            return Err(CreatePackageErrorModeled::ValidationException(unsupported_option(
+                PACKAGE_ENCRYPTION_OPTIONS_OPTION,
+            ))
+            .into());
+        }
 
         let now = ::std::time::SystemTime::now();
 

@@ -92,7 +92,8 @@
 use super::types::*;
 
 use crate::state::{
-    invalid_next_token, max_results_out_of_range, service_state, state_unavailable, Application,
+    max_results_out_of_range, service_state, state_unavailable, unreadable_pagination_token,
+    Application, LIST_APPLICATIONS_PAGINATION_OPERATION,
 };
 
 /// The largest page this operation answers with: `MaxResults` is `@range(max: 100)`, so
@@ -228,13 +229,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // selected — is a malformed request rather than an empty page. The EMPTY token
         // names no place either, and is the one value a client can send without having
         // been given it, so it starts from the first page.
+        //
+        // A token this listing did not issue is refused as a payload it cannot UNWRAP:
+        // the refusal states the operation the unwrapping belongs to and the
+        // payload-wrapping schema number read from the token itself
+        // ([`crate::state::unreadable_pagination_token`]), so a client can tell a corrupt
+        // token from one another operation minted.
         let start = match input.next_token.as_deref().filter(|token| !token.is_empty()) {
             None => 0,
             Some(token) => selected
                 .iter()
                 .position(|application| application.id == token)
                 .ok_or_else(|| {
-                    ListApplicationsErrorModeled::ValidationException(invalid_next_token())
+                    ListApplicationsErrorModeled::ValidationException(unreadable_pagination_token(
+                        LIST_APPLICATIONS_PAGINATION_OPERATION,
+                        token,
+                    ))
                 })?,
         };
 

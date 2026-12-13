@@ -664,6 +664,49 @@ pub fn invalid_next_token() -> ValidationException {
     }
 }
 
+/// The name the applications listing is served under INSIDE the service, and the
+/// operation its pagination-token refusal names.
+///
+/// The applications this surface models are the service's own web apps, and the refusal
+/// of a token the listing cannot unwrap states the operation that unwrapping belongs to
+/// — the internal one — rather than the modelled name the request was made under.
+/// Recorded behaviour of that refusal: the model says nothing about a token's encoding
+/// or about the operation a refusal of one names.
+pub const LIST_APPLICATIONS_PAGINATION_OPERATION: &str = "ListWebApps";
+
+/// The payload-wrapping schema number a listing reads out of a pagination token: the
+/// big-endian integer formed from the FIRST TWO bytes of the token's base64 decoding.
+///
+/// A token is an opaque WRAPPED payload whose leading two bytes state the schema it was
+/// wrapped with, so a value that was never issued as a token names a schema the service
+/// has no unwrapping for, and the refusal below states the number it read. A byte the
+/// decoding did not produce counts as zero — including for a value that does not decode
+/// at all, which holds no bytes to read a schema from — so the number stated is always
+/// the one read from what the token held.
+pub fn pagination_token_schema(token: &str) -> u16 {
+    let bytes = ::aws_smithy_types::base64::decode(token).unwrap_or_default();
+    u16::from_be_bytes([
+        bytes.first().copied().unwrap_or_default(),
+        bytes.get(1).copied().unwrap_or_default(),
+    ])
+}
+
+/// The `ValidationException` payload for a pagination token a listing cannot unwrap.
+///
+/// The sentence is the service's own, with two variable parts: the operation the
+/// unwrapping belongs to, and the payload-wrapping schema number read from the token
+/// itself ([`pagination_token_schema`]). Everything else is fixed text, and no other
+/// part of the request appears in it — the token is not quoted back.
+pub fn unreadable_pagination_token(operation: &str, token: &str) -> ValidationException {
+    ValidationException {
+        message: Some(format!(
+            "Pagination token exception in operation '{operation}': invalid payload wrapping \
+             schema {}",
+            pagination_token_schema(token)
+        )),
+    }
+}
+
 /// The `ValidationException` payload for a page size outside the range the listing's
 /// `MaxResults` publishes.
 ///

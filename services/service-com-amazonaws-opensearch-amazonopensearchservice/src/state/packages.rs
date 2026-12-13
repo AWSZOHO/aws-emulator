@@ -591,6 +591,39 @@ pub const DOMAIN_PACKAGE_ERROR_TYPE_IN_USE: &str = "ConflictException";
 /// `ReferencePath`.
 pub const PACKAGE_TYPE_TXT_DICTIONARY: &str = "TXT-DICTIONARY";
 
+/// How a request names `CreatePackageRequest$PackageEncryptionOptions` — the member a
+/// refusal of it states, spelled as the model spells it.
+pub const PACKAGE_ENCRYPTION_OPTIONS_OPTION: &str = "PackageEncryptionOptions";
+
+/// Whether a package of `package_type` carries encryption parameters of its own.
+///
+/// `PackageEncryptionOptions` are "the encryption parameters for the package being
+/// created" — a key the service encrypts the package's STORED artifact under. A
+/// dictionary package is not such an artifact: its content is the plain text file a
+/// domain's index settings read by path ([`PACKAGE_TYPE_TXT_DICTIONARY`]), so it carries
+/// no encryption parameters and a request that names them for one asks for an option
+/// that type does not have ([`unsupported_option`]). Every other `PackageType` value is a
+/// stored, vendable package artifact and takes them. Recorded behaviour: the model
+/// declares the member for every type alike and says which types take it nowhere.
+pub fn package_type_takes_encryption_options(package_type: &str) -> bool {
+    package_type != PACKAGE_TYPE_TXT_DICTIONARY
+}
+
+/// The `ValidationException` payload for a request that names an option the resource it
+/// asks for does not have.
+///
+/// One sentence of fixed text — "Operation not allowed. Unsupported option [" … "]
+/// specified in the request." — whose ONLY variable part is the name of the member the
+/// request carried. Nothing else of the request appears in it: neither the value that
+/// member held nor the resource it was sent for.
+pub fn unsupported_option(option: &str) -> ValidationException {
+    ValidationException {
+        message: Some(format!(
+            "Operation not allowed. Unsupported option [{option}] specified in the request."
+        )),
+    }
+}
+
 /// The directory a domain's index settings reference an associated dictionary
 /// package under, from the form the service documents for that reference
 /// (`analyzers/<PackageID>`).
