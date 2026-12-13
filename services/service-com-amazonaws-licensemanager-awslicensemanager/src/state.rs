@@ -26,6 +26,11 @@
 //! mints and `GetGrant` reports — is stored the same way, keyed by its ARN, with the
 //! rules and records that belong to it alone in [`grants`].
 //!
+//! A **license asset ruleset** — the named list of rules `CreateLicenseAssetRuleset`
+//! mints and `GetLicenseAssetRuleset` reports — is stored the same way, keyed by its
+//! ARN, beside the `ClientToken` the request that minted it carried, with the rules
+//! that belong to it alone in [`asset_rulesets`].
+//!
 //! Tags live in their own ARN-keyed map rather than on the record: `TagResource`,
 //! `UntagResource` and `ListTagsForResource` are modelled against a generic
 //! `ResourceArn`, so the map is the single place the tags of any taggable resource
@@ -54,6 +59,11 @@ use crate::ops::types::{
 /// rules that belong to it alone.
 mod grants;
 pub use grants::*;
+
+/// The license asset ruleset — the named list of rules `CreateLicenseAssetRuleset`
+/// mints — and the rules that belong to it alone.
+mod asset_rulesets;
+pub use asset_rulesets::*;
 
 /// The ARN service namespace for this service: the model's `arnNamespace` and sigv4
 /// name, `license-manager`
@@ -744,6 +754,15 @@ pub struct ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// with its grant by [`Self::remove_grant`], so it holds at most one entry per
     /// stored grant and is bounded by [`MAX_GRANTS`].
     pub grant_client_tokens: BTreeMap<String, String>,
+    /// Every license asset ruleset, keyed by its ARN, for the same reason: one record
+    /// per ruleset, walked in one stable total order.
+    pub asset_rulesets: BTreeMap<String, StoredAssetRuleset>,
+    /// The ARN each accepted `CreateLicenseAssetRuleset` `ClientToken` minted, so the
+    /// repeat of a request is idempotent. Written only by
+    /// [`Self::insert_asset_ruleset`] and dropped with its ruleset by
+    /// [`Self::remove_asset_ruleset`], so it holds at most one entry per stored
+    /// ruleset and is bounded by [`MAX_ASSET_RULESETS`].
+    pub asset_ruleset_client_tokens: BTreeMap<String, String>,
     /// Tags, keyed by resource ARN then tag key. Shared by `TagResource`,
     /// `UntagResource` and `ListTagsForResource`, and seeded from the `Tags` passed
     /// to `CreateLicenseConfiguration`, `CreateLicense` or `CreateGrant`.
@@ -1077,9 +1096,10 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     }
 
     /// Whether `arn` names a resource this service stores, and can therefore tag: a
-    /// license configuration, a license or a grant. Each is ARN-keyed and capped, so
-    /// the number of KEYS in the tag map is bounded by
-    /// [`MAX_LICENSE_CONFIGURATIONS`] + [`MAX_LICENSES`] + [`MAX_GRANTS`].
+    /// license configuration, a license, a grant or a license asset ruleset. Each is
+    /// ARN-keyed and capped, so the number of KEYS in the tag map is bounded by
+    /// [`MAX_LICENSE_CONFIGURATIONS`] + [`MAX_LICENSES`] + [`MAX_GRANTS`] +
+    /// [`MAX_ASSET_RULESETS`].
     ///
     /// `TagResource`, `UntagResource` and `ListTagsForResource` are modelled against
     /// a generic `ResourceArn`, so each of them asks THIS question rather than
@@ -1088,6 +1108,7 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
         self.license_configurations.contains_key(arn)
             || self.licenses.contains_key(arn)
             || self.grants.contains_key(arn)
+            || self.asset_rulesets.contains_key(arn)
     }
 
     /// The tags stored for `arn`, as the modelled `TagList`. Empty when none were
@@ -1133,9 +1154,10 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     /// * `arn` must name a resource the store holds, so the number of KEYS in the
     ///   outer map can never exceed the number of stored configurations and
     ///   licenses, and is therefore bounded by [`MAX_LICENSE_CONFIGURATIONS`] +
-    ///   [`MAX_LICENSES`] + [`MAX_GRANTS`]. A tag map entry is also dropped with its
-    ///   resource by [`Self::remove_configuration`], [`Self::remove_license`] or
-    ///   [`Self::remove_grant`], so the map cannot outlive what it describes.
+    ///   [`MAX_LICENSES`] + [`MAX_GRANTS`] + [`MAX_ASSET_RULESETS`]. A tag map entry
+    ///   is also dropped with its resource by [`Self::remove_configuration`],
+    ///   [`Self::remove_license`], [`Self::remove_grant`] or
+    ///   [`Self::remove_asset_ruleset`], so the map cannot outlive what it describes.
     /// * that ARN is length-bounded like every other stored string, so no single
     ///   key can be arbitrarily large.
     /// * the merge may not leave `arn` carrying more than [`MAX_TAGS`] distinct
@@ -1680,6 +1702,15 @@ pub fn arn_parameter_resource(parameter: &str) -> Option<&'static str> {
 /// unresolvable ARN is refused the same way whichever of them was called.
 pub fn invalid_configuration_arn_message(arn: &str) -> String {
     invalid_arn_message(CONFIGURATION_RESOURCE, arn)
+}
+
+/// How this service refuses a license-asset-ruleset ARN it resolves to no stored
+/// ruleset.
+///
+/// The same sentence the pre-handler layer states for an ARN whose grammar no ruleset
+/// ARN could have, so both say the ARN names no such resource.
+pub fn invalid_asset_ruleset_arn_message(arn: &str) -> String {
+    invalid_arn_message(ASSET_RULESET_RESOURCE, arn)
 }
 
 /// How this service refuses a resource ARN it resolves to no stored resource.

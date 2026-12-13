@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The license-asset-ruleset slice of this service's state: the resource
+//! `CreateLicenseAssetRuleset` mints and `GetLicenseAssetRuleset` reports.
+//!
+//! A **license asset ruleset** is a named, caller-supplied list of rules. It is
+//! stored exactly once, keyed by its ARN, beside the `ClientToken` the request that
+//! minted it carried, so a repeat of that request reports the same ruleset instead of
+//! minting a second one — the same shape the license, the grant and the license
+//! configuration are held in.
+//!
+//! A created ruleset is usable at once, so it owes the clock no transition and the
+//! read shape the service reports for it carries no status at all
+//! (`smithy_query(query="shape",shape="LicenseAssetRuleset")`): what a create stored
+//! is what the next read answers.
+
+use crate::ops::types::{
+    AndRuleStatement, InstanceRuleStatement, LicenseAssetRule, LicenseAssetRuleset,
+    LicenseConfigurationRuleStatement, LicenseRuleStatement, MatchingRuleStatement,
+    OrRuleStatement, RuleStatement, ScriptRuleStatement, Tag,
+};
+
+use super::{
+    fresh_id, list_rejection, tag_list_rejection, text_rejection,
+    ComAmazonawsLicensemanagerAwslicensemanagerState, ARN_SERVICE, MAX_COLLECTION_ENTRIES,
+};
+
+/// The resource portion a license-asset-ruleset ARN carries before its id, so a
+/// generated ARN reads
+/// `arn:aws:license-manager:<region>:<account>:license-asset-ruleset:lar-<32 hex>`.
+pub const ASSET_RULESET_ARN_RESOURCE_PREFIX: &str = "license-asset-ruleset:";
+
+/// The prefix of a license-asset-ruleset id, spelled like every other id this service
+/// mints: a short kind prefix followed by 32 hex characters.
+pub const ASSET_RULESET_ID_PREFIX: &str = "lar-";
+
+/// How many license asset rulesets this emulator holds at once, matching the bound on
+/// the other resources this store keeps: every map in it is finite, so no sequence of
+/// accepted requests can grow one without end.
+pub const MAX_ASSET_RULESETS: usize = 500;
+
+/// The most rules one ruleset may carry.
+///
+/// `LicenseAssetRuleList` publishes no `@length`
+/// (`smithy_query(query="shape",shape="LicenseAssetRuleList")`), so the bound is
+/// service-side and lives here: License Manager accepts a ruleset of at most five
+/// rules and refuses a sixth.
+pub const MAX_RULES_PER_RULESET: usize = 5;
+
+/// The wire name of the member the rules of a ruleset arrive at, which its refusal
+/// names.
+pub const RULES_MEMBER: &str = "Rules";
+
+/// How this service refuses a ruleset carrying more rules than [`MAX_RULES_PER_RULESET`].
+///
+/// A broken bound on a request member is stated as the constraint report the
+/// validating front door writes for one: the framework's own envelope
+/// (`1 validation error detected: `) around its own clause, naming the member as that
+/// walk spells it and the bound the list had to stay within. The value half is
+/// dropped, because a list has no scalar rendering — the rule
+/// [`::service_common::validation_message`] applies to every collection a clause is
+/// about. Every part of the sentence comes from there, so this refusal cannot drift
+/// from the one a member whose bound the MODEL publishes is given.
+pub fn too_many_rules_message(rules: usize) -> String {
+    let violation = ::smithy_server_runtime::Violation {
+        path: ::aws_smithy_schema_server::constraints::path::member(RULES_MEMBER),
+        kind: ::smithy_server_runtime::ViolationKind::MaxLength(MAX_RULES_PER_RULESET as i64),
+        // The summary that walk writes in place of a value it has no text for, which
+        // is the half the valueless clause below is built by removing.
+        value: Some(format!("{rules} items")),
+        sensitive: false,
+    };
+    let clause = ::service_common::validation_message::valueless_clause(&violation)
+        .unwrap_or_else(|| violation.message());
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
+
+/// One license asset ruleset, as this service stores it.
+///
+/// Every member a create request carries is held here, plus the identity the service
+/// mints for it, so a read answers from the record rather than from the request that
+/// made it.
+#[derive(Debug, Clone)]
+pub struct StoredAssetRuleset {
+    /// The minted `lar-<32 hex>` id, the last segment of [`Self::arn`].
+    pub id: String,
+    /// The ruleset's ARN: the key this record is stored under.
+    pub arn: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// The rules the ruleset carries, in the order the request listed them: the list
+    /// is ordered caller input, so a read reports it as it was stored.
+    pub rules: Vec<LicenseAssetRule>,
+    /// The `ClientToken` of the request that minted this ruleset, so a repeat of it
+    /// mints nothing.
+    pub client_token: String,
+}
+
+impl StoredAssetRuleset {
+    /// This ruleset as the modelled read shape, member for member.
+    pub fn wire(&self) -> LicenseAssetRuleset {
+        LicenseAssetRuleset {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            rules: self.rules.clone(),
+            license_asset_ruleset_arn: self.arn.clone(),
+        }
+    }
+}
+
+/// The ARN of the license asset ruleset `id` in `region`.
+pub fn asset_ruleset_arn(region: &str, id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{ASSET_RULESET_ARN_RESOURCE_PREFIX}{id}"),
+    )
+}
+
+/// The members a ruleset-writing request persists, borrowed for validation.
+///
+/// A create and an update carry the same ruleset body, so the rule that decides
+/// whether that body is storable lives once, here. Pass `None` for a member the
+/// request does not carry.
+#[derive(Debug)]
+pub struct AssetRulesetInput<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub rules: &'a [LicenseAssetRule],
+    pub tags: Option<&'a [Tag]>,
+}
+
+/// Why the ruleset body `input` carries is unacceptable, or `None` when every member
+/// of it fits the store.
+///
+/// The modelled constraints — the length of `Name` and `Description` — are refused
+/// before any handler runs. What is left is this service's own: how many rules one
+/// ruleset may carry, and the length of the strings and the size of the lists the
+/// rules themselves hold, guarded here so nothing outside a bound can reach the store
+/// whatever the centralized walk does.
+pub fn asset_ruleset_input_rejection(input: &AssetRulesetInput<'_>) -> Option<String> {
+    text_rejection("Name", input.name)
+        .or_else(|| text_rejection("Description", input.description))
+        .or_else(|| {
+            (input.rules.len() > MAX_RULES_PER_RULESET)
+                .then(|| too_many_rules_message(input.rules.len()))
+        })
+        .or_else(|| input.rules.iter().find_map(asset_rule_rejection))
+        .or_else(|| input.tags.and_then(tag_list_rejection))
+}
+
+/// Why one rule of a ruleset is unacceptable, or `None` when all of it fits.
+fn asset_rule_rejection(rule: &LicenseAssetRule) -> Option<String> {
+    rule_statement_rejection(&rule.rule_statement)
+}
+
+/// Why the statement of one rule is unacceptable, or `None` when all of it fits.
+///
+/// `RuleStatement` holds one optional statement per resource the rule can be about,
+/// and each of those holds the same `And`/`Or`/`Matching` statements, so every branch
+/// ends at the same two leaf statements below.
+fn rule_statement_rejection(statement: &RuleStatement) -> Option<String> {
+    statement
+        .license_configuration_rule_statement
+        .as_ref()
+        .and_then(configuration_statement_rejection)
+        .or_else(|| {
+            statement
+                .license_rule_statement
+                .as_ref()
+                .and_then(license_statement_rejection)
+        })
+        .or_else(|| {
+            statement
+                .instance_rule_statement
+                .as_ref()
+                .and_then(instance_statement_rejection)
+        })
+}
+
+/// Why a rule statement about a license configuration is unacceptable.
+fn configuration_statement_rejection(
+    statement: &LicenseConfigurationRuleStatement,
+) -> Option<String> {
+    composite_rejection(
+        statement.and_rule_statement.as_ref(),
+        statement.or_rule_statement.as_ref(),
+        statement.matching_rule_statement.as_ref(),
+        None,
+    )
+}
+
+/// Why a rule statement about a license is unacceptable.
+fn license_statement_rejection(statement: &LicenseRuleStatement) -> Option<String> {
+    composite_rejection(
+        statement.and_rule_statement.as_ref(),
+        statement.or_rule_statement.as_ref(),
+        statement.matching_rule_statement.as_ref(),
+        None,
+    )
+}
+
+/// Why a rule statement about an instance is unacceptable. Only this one can carry a
+/// script statement of its own.
+fn instance_statement_rejection(statement: &InstanceRuleStatement) -> Option<String> {
+    composite_rejection(
+        statement.and_rule_statement.as_ref(),
+        statement.or_rule_statement.as_ref(),
+        statement.matching_rule_statement.as_ref(),
+        statement.script_rule_statement.as_ref(),
+    )
+}
+
+/// Why the statements one rule branch holds are unacceptable, or `None` when all of
+/// them fit: the one rule for every branch that holds this same set of statements.
+fn composite_rejection(
+    and_statement: Option<&AndRuleStatement>,
+    or_statement: Option<&OrRuleStatement>,
+    matching: Option<&MatchingRuleStatement>,
+    script: Option<&ScriptRuleStatement>,
+) -> Option<String> {
+    and_statement
+        .and_then(|and_statement| {
+            statement_lists_rejection(
+                and_statement.matching_rule_statements.as_deref(),
+                and_statement.script_rule_statements.as_deref(),
+            )
+        })
+        .or_else(|| {
+            or_statement.and_then(|or_statement| {
+                statement_lists_rejection(
+                    or_statement.matching_rule_statements.as_deref(),
+                    or_statement.script_rule_statements.as_deref(),
+                )
+            })
+        })
+        .or_else(|| matching.and_then(matching_rejection))
+        .or_else(|| script.and_then(script_rejection))
+}
+
+/// Why the statement lists an `And` or an `Or` statement holds are unacceptable, or
+/// `None` when every entry of both fits.
+fn statement_lists_rejection(
+    matching: Option<&[MatchingRuleStatement]>,
+    script: Option<&[ScriptRuleStatement]>,
+) -> Option<String> {
+    let matching = matching.unwrap_or_default();
+    let script = script.unwrap_or_default();
+    list_rejection(
+        "MatchingRuleStatements",
+        matching.len(),
+        MAX_COLLECTION_ENTRIES,
+    )
+    .or_else(|| list_rejection("ScriptRuleStatements", script.len(), MAX_COLLECTION_ENTRIES))
+    .or_else(|| matching.iter().find_map(matching_rejection))
+    .or_else(|| script.iter().find_map(script_rejection))
+}
+
+/// Why one matching statement is unacceptable, or `None` when every string and list
+/// it holds fits the store.
+fn matching_rejection(matching: &MatchingRuleStatement) -> Option<String> {
+    text_rejection(
+        "a MatchingRuleStatement's KeyToMatch",
+        Some(&matching.key_to_match),
+    )
+    .or_else(|| {
+        text_rejection(
+            "a MatchingRuleStatement's Constraint",
+            Some(&matching.constraint),
+        )
+    })
+    .or_else(|| {
+        list_rejection(
+            "a MatchingRuleStatement's ValueToMatch",
+            matching.value_to_match.len(),
+            MAX_COLLECTION_ENTRIES,
+        )
+    })
+    .or_else(|| {
+        matching.value_to_match.iter().find_map(|value| {
+            text_rejection("a MatchingRuleStatement's ValueToMatch entry", Some(value))
+        })
+    })
+}
+
+/// Why one script statement is unacceptable, or `None` when both strings it holds fit
+/// the store.
+fn script_rejection(script: &ScriptRuleStatement) -> Option<String> {
+    text_rejection(
+        "a ScriptRuleStatement's KeyToMatch",
+        Some(&script.key_to_match),
+    )
+    .or_else(|| text_rejection("a ScriptRuleStatement's Script", Some(&script.script)))
+}
+
+impl ComAmazonawsLicensemanagerAwslicensemanagerState {
+    /// The license asset ruleset `arn` names, for a reporting operation.
+    pub fn asset_ruleset(&self, arn: &str) -> Option<&StoredAssetRuleset> {
+        self.asset_rulesets.get(arn)
+    }
+
+    /// The ruleset the request carrying `client_token` minted, or `None` when no
+    /// accepted `CreateLicenseAssetRuleset` has carried it. This is what makes the
+    /// repeat of a create idempotent: the second call reports this record and mints
+    /// nothing.
+    pub fn asset_ruleset_for_client_token(
+        &self,
+        client_token: &str,
+    ) -> Option<&StoredAssetRuleset> {
+        let arn = self.asset_ruleset_client_tokens.get(client_token)?;
+        self.asset_rulesets.get(arn)
+    }
+
+    /// Store a newly minted ruleset, with the `ClientToken` it was minted under,
+    /// refusing it — and changing nothing — when the store already holds
+    /// [`MAX_ASSET_RULESETS`] or already holds a ruleset under this ARN.
+    ///
+    /// The bound is enforced HERE, at the growth site, like every other store bound
+    /// in this module, so no handler can grow the store past it by forgetting a
+    /// pre-check, and an ARN collision can never silently replace a stored ruleset.
+    /// `false` means nothing was stored.
+    #[must_use]
+    pub fn insert_asset_ruleset(&mut self, ruleset: StoredAssetRuleset) -> bool {
+        if self.asset_rulesets.len() >= MAX_ASSET_RULESETS
+            || self.asset_rulesets.contains_key(&ruleset.arn)
+        {
+            return false;
+        }
+        // The token map is written only here, so it can never name an ARN the store
+        // does not hold.
+        if !ruleset.client_token.is_empty() {
+            self.asset_ruleset_client_tokens
+                .insert(ruleset.client_token.clone(), ruleset.arn.clone());
+        }
+        self.asset_rulesets.insert(ruleset.arn.clone(), ruleset);
+        true
+    }
+
+    /// Remove the ruleset `arn` names, with its tags and the client token it was
+    /// minted under. `None` when nothing matched.
+    pub fn remove_asset_ruleset(&mut self, arn: &str) -> Option<StoredAssetRuleset> {
+        let ruleset = self.asset_rulesets.remove(arn)?;
+        self.tags.remove(arn);
+        self.asset_ruleset_client_tokens
+            .retain(|_, minted| minted != arn);
+        Some(ruleset)
+    }
+
+    /// A `lar-<32 hex>` id no stored ruleset is using.
+    pub fn fresh_asset_ruleset_id(&mut self) -> String {
+        let rulesets = &self.asset_rulesets;
+        fresh_id(
+            &mut self.id_counter,
+            ASSET_RULESET_ID_PREFIX,
+            rulesets.len(),
+            |candidate| rulesets.keys().any(|arn| arn.ends_with(candidate)),
+        )
+    }
+}

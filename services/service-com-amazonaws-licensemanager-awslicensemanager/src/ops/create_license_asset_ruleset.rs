@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateLicenseAssetRuleset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateLicenseAssetRuleset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateLicenseAssetRuleset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints one license asset ruleset and PERSISTS it in [`crate::state`], keyed by the
+//! ARN it returns, so a later `GetLicenseAssetRuleset` reports exactly what this call
+//! stored, and a repeat of the same `ClientToken` reports the ruleset the first call
+//! minted instead of minting a second one.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +151,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateLicenseAssetRuleset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateLicenseAssetRulesetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateLicenseAssetRuleset"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+
+        // The modelled lengths of `Name` and `Description` are refused before this
+        // handler runs. What is checked here is what the model publishes no bound for:
+        // how many rules a ruleset may carry, and the size of the strings and lists
+        // the rules themselves hold.
+        if let Some(why) =
+            crate::state::asset_ruleset_input_rejection(&crate::state::AssetRulesetInput {
+                name: Some(&input.name),
+                description: input.description.as_deref(),
+                rules: &input.rules,
+                tags: input.tags.as_deref(),
+            })
+        {
+            return Err(invalid_parameter(why));
+        }
+
+        let mut store = state.lock();
+
+        // `ClientToken` is the caller's idempotency key, so the repeat of an accepted
+        // create reports the ruleset that create minted and mints nothing: one token,
+        // one ruleset.
+        if let Some(minted) = store.asset_ruleset_for_client_token(&input.client_token) {
+            return Ok(CreateLicenseAssetRulesetOutput {
+                license_asset_ruleset_arn: minted.arn.clone(),
+            });
+        }
+
+        let id = store.fresh_asset_ruleset_id();
+        // A ruleset is a resource OF the Region the request was signed for, which is
+        // the only text this service lets into the Region segment of a generated ARN.
+        let arn = crate::state::asset_ruleset_arn(&crate::state::request_region(ctx.parts()), &id);
+        let ruleset = crate::state::StoredAssetRuleset {
+            id,
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            rules: input.rules,
+            client_token: input.client_token,
+        };
+        // The store is finite, and `insert_asset_ruleset` is what enforces that: a
+        // create that would take it past its cap stores nothing. This operation models
+        // no resource-limit error, so a store this emulator cannot grow is reported on
+        // the modelled server channel rather than blamed on the request.
+        if !store.insert_asset_ruleset(ruleset) {
+            return Err(store_full());
+        }
+
+        // Tags supplied at create time go into the same ARN-keyed map the tagging
+        // operations use, so `ListTagsForResource` reports them. The list was already
+        // bounded above and the ruleset is now stored, so the only way this can be
+        // refused is a bound; the half-made ruleset goes with it.
+        if let Some(tags) = input.tags {
+            if let Err(why) = store.merge_tags(&arn, &tags) {
+                store.remove_asset_ruleset(&arn);
+                return Err(invalid_parameter(why));
+            }
+        }
+
+        crate::state::record_mutation(Self::NAME, &arn, ctx.parts());
+        Ok(CreateLicenseAssetRulesetOutput {
+            license_asset_ruleset_arn: arn,
+        })
     }
+}
+
+/// The modelled server error for a store this handler cannot reach.
+fn store_unavailable() -> CreateLicenseAssetRulesetError {
+    CreateLicenseAssetRulesetErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some("the license asset ruleset store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled server error for a store this emulator will not grow any further.
+fn store_full() -> CreateLicenseAssetRulesetError {
+    CreateLicenseAssetRulesetErrorModeled::ServerInternalException(ServerInternalException {
+        message: Some(format!(
+            "this emulator already holds the maximum of {} license asset rulesets",
+            crate::state::MAX_ASSET_RULESETS
+        )),
+    })
+    .into()
+}
+
+/// The modelled 400 this service answers for a parameter value it will not accept.
+fn invalid_parameter(message: impl Into<String>) -> CreateLicenseAssetRulesetError {
+    CreateLicenseAssetRulesetErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message.into()),
+        },
+    )
+    .into()
 }
