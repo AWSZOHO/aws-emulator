@@ -896,26 +896,35 @@ pub const MIGRATION_LISTING_ADDRESSING_MESSAGE: &str =
 pub const MIGRATION_SOURCE_TYPE_MISMATCH_MESSAGE: &str =
     "The specified sourceType does not match the source.";
 
-/// How this service states a request to continue a migration that is not waiting
-/// for one: `UpdateTableMigration` moves a migration to `queued` only "to
-/// continue a migration in the pendingReview state", so a migration in any other
-/// state conflicts with the request — the `ConflictException` (HTTP 409) the
-/// operation models. FIXED text: it names the class and takes neither the
-/// migration nor its state from the request.
-pub const MIGRATION_NOT_PENDING_REVIEW_MESSAGE: &str =
-    "The specified migration is not waiting for a plan review.";
+/// How this service states an `UpdateTableMigration` whose `requestedState` the
+/// migration's CURRENT state does not admit: `queued` continues a migration only
+/// "in the pendingReview state", and `cancelled` cancels one only "in the new,
+/// planning, pendingReview, queued, or migrating state"
+/// (`UpdateTableMigration$requestedState`). The state a migration stands in is
+/// not a conflict with a concurrent write but a request the resource cannot
+/// carry out at all, so it is the model's `BadRequestException` (HTTP 400).
+/// FIXED text: it names the class and takes neither the migration, the state it
+/// is in nor the state asked for from the request.
+pub const MIGRATION_UPDATE_NOT_ALLOWED_MESSAGE: &str =
+    "The migration is not in a state that allows the requested update.";
 
-/// How this service states a request to cancel a migration that has already
-/// ended — one in the succeeded, failed or cancelled state, which
-/// `UpdateTableMigration` does not list for `cancelled`. FIXED text, as
-/// [`MIGRATION_NOT_PENDING_REVIEW_MESSAGE`].
-pub const MIGRATION_ALREADY_ENDED_MESSAGE: &str = "The specified migration has already ended.";
+/// How this service states a `StartTableMigration` whose destination table name
+/// is already taken: "If a table with the specified name already exists, the
+/// request fails with a ConflictException" (`StartTableMigration`) — HTTP 409.
+/// FIXED text, which is where the operation states the REMEDY: a table an
+/// earlier migration created takes more data through `SyncTableMigration`, and
+/// any other table in the way is replaced by another name or deleted. It takes
+/// neither the name nor the namespace from the request.
+pub const MIGRATION_DESTINATION_TABLE_EXISTS_MESSAGE: &str =
+    "A table already exists at the specified destination. If a migration created the table, use \
+     SyncTableMigration to add data to it. Otherwise, choose a different table name, or delete \
+     the existing table.";
 
 /// How this service states a `CompleteTableMigration` on a table whose most
 /// recent migration is still running: "The table's most recent migration must be
 /// in the succeeded, failed or cancelled state", so a migration that has not
 /// ended conflicts with the request. FIXED text, as
-/// [`MIGRATION_NOT_PENDING_REVIEW_MESSAGE`].
+/// [`MIGRATION_NOT_FOUND_MESSAGE`].
 pub const MIGRATION_HAS_NOT_ENDED_MESSAGE: &str =
     "The most recent migration of the specified table has not ended.";
 
@@ -923,21 +932,21 @@ pub const MIGRATION_HAS_NOT_ENDED_MESSAGE: &str =
 /// "You can't undo this operation. Calling it again for the same table returns a
 /// ConflictException" (`CompleteTableMigration`), and a sync is accepted only
 /// "until you call CompleteTableMigration" for the table. FIXED text, as
-/// [`MIGRATION_NOT_PENDING_REVIEW_MESSAGE`].
+/// [`MIGRATION_HAS_NOT_ENDED_MESSAGE`].
 pub const MIGRATION_ALREADY_COMPLETE_MESSAGE: &str =
     "The migration of the specified table is already complete.";
 
 /// How this service states a sync asked for while a migration of the table is
 /// still running: "You can't sync a table while a start or sync is in progress
 /// for it" (`SyncTableMigration`). FIXED text, as
-/// [`MIGRATION_NOT_PENDING_REVIEW_MESSAGE`].
+/// [`MIGRATION_HAS_NOT_ENDED_MESSAGE`].
 pub const MIGRATION_IN_PROGRESS_MESSAGE: &str =
     "A migration of the specified table is already in progress.";
 
 /// How this service states a sync of a table no migration of which produced a
 /// runnable plan: a sync is accepted only "if an earlier start or sync of the
 /// table has a valid plan (hasValidPlan)" (`SyncTableMigration`). FIXED text, as
-/// [`MIGRATION_NOT_PENDING_REVIEW_MESSAGE`].
+/// [`MIGRATION_HAS_NOT_ENDED_MESSAGE`].
 pub const MIGRATION_HAS_NO_VALID_PLAN_MESSAGE: &str =
     "No migration of the specified table has a valid plan.";
 

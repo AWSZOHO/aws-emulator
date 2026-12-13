@@ -151,44 +151,30 @@ fn migration_not_found() -> UpdateTableMigrationError {
     .into()
 }
 
-/// `ConflictException` (HTTP 409) — the refusal this operation models for a
-/// migration whose current state the request cannot move it out of.
-fn conflict(message: &str) -> UpdateTableMigrationError {
-    UpdateTableMigrationErrorModeled::ConflictException(ConflictException {
-        message: Some(message.to_string()),
-    })
-    .into()
-}
-
-/// The state the migration moves into for `requested`, or the sentence the
-/// request is refused with because the migration's CURRENT state is not one
-/// `requested` moves out of.
+/// The state the migration moves into for `requested`, or `None` when the
+/// migration's CURRENT state is not one `requested` moves it out of.
 ///
 /// The two rules `UpdateTableMigration` states, read off the migration's own
 /// state: `queued` "continue[s] a migration in the pendingReview state", and
 /// `cancelled` cancels "a migration in the new, planning, pendingReview, queued
 /// or migrating state" — which moves it to `cancelling`, because a cancelled
 /// migration "finishes the work in progress, and then ends in the cancelled
-/// state".
+/// state". A `requestedState` the current state does not admit is a request this
+/// resource cannot carry out at all rather than a conflict with a concurrent
+/// write, so the caller is refused the same way whichever of the two rules it
+/// asked against ([`crate::state::MIGRATION_UPDATE_NOT_ALLOWED_MESSAGE`]).
 fn moves_to(
     requested: crate::state::MigrationRequestedState,
     current: crate::state::MigrationState,
-) -> Result<crate::state::MigrationState, &'static str> {
+) -> Option<crate::state::MigrationState> {
     match requested {
         crate::state::MigrationRequestedState::Queued => {
-            if current == crate::state::MigrationState::PendingReview {
-                Ok(crate::state::MigrationState::Queued)
-            } else {
-                Err(crate::state::MIGRATION_NOT_PENDING_REVIEW_MESSAGE)
-            }
+            (current == crate::state::MigrationState::PendingReview)
+                .then_some(crate::state::MigrationState::Queued)
         }
-        crate::state::MigrationRequestedState::Cancelled => {
-            if current.is_cancellable() {
-                Ok(crate::state::MigrationState::Cancelling)
-            } else {
-                Err(crate::state::MIGRATION_ALREADY_ENDED_MESSAGE)
-            }
-        }
+        crate::state::MigrationRequestedState::Cancelled => current
+            .is_cancellable()
+            .then_some(crate::state::MigrationState::Cancelling),
     }
 }
 
@@ -261,7 +247,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let migration = store
             .addressed_migration_mut(&addressed)
             .ok_or_else(migration_not_found)?;
-        let moved_to = moves_to(requested, migration.state).map_err(conflict)?;
+        // A state the migration cannot move to from the one it stands in is
+        // refused as a client-input error, not as a conflict: no retry of the
+        // same request can ever be carried out.
+        let moved_to = moves_to(requested, migration.state)
+            .ok_or(crate::state::MIGRATION_UPDATE_NOT_ALLOWED_MESSAGE)
+            .map_err(bad_request)?;
         // The one place a migration's state is written, so the facts the clock
         // leaves behind and the facts a request leaves behind are the same
         // ([`crate::state::Migration::enter`]). `updateDescription` is

@@ -28,7 +28,10 @@ use super::harness::{
 const NO_MIGRATION: &str = "The specified migration does not exist.";
 const NO_NAMESPACE: &str = "The specified namespace does not exist.";
 const NO_BUCKET: &str = "The specified bucket does not exist.";
-const TABLE_EXISTS: &str = "A table with an identical name already exists in the namespace.";
+const DESTINATION_EXISTS: &str = "A table already exists at the specified destination. If a \
+                                  migration created the table, use SyncTableMigration to add data \
+                                  to it. Otherwise, choose a different table name, or delete the \
+                                  existing table.";
 const ALREADY_COMPLETE: &str = "The migration of the specified table is already complete.";
 const NOT_ENDED: &str = "The most recent migration of the specified table has not ended.";
 const IN_PROGRESS: &str = "A migration of the specified table is already in progress.";
@@ -399,7 +402,7 @@ async fn a_started_migration_creates_the_destination_table_and_is_read_back_whol
         let again = emulator.start_table_migration(region, &request).await;
         assert_eq!(
             (again.status, again.message()),
-            (409, TABLE_EXISTS.to_string()),
+            (409, DESTINATION_EXISTS.to_string()),
             "case {case:?}: a name a table already stands under is the modelled conflict, got \
              {status} {body}",
             status = again.status,

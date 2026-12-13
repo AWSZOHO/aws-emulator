@@ -436,11 +436,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ServiceManagedTableRefusal::NoSuchNamespace => {
                     not_found(crate::state::NAMESPACE_NOT_FOUND_MESSAGE)
                 }
-                // "a table with the specified name must not" already exist: a
-                // name any table stands under is the conflict with a previous
-                // write the model's `ConflictException` names.
+                // "If a table with the specified name already exists, the
+                // request fails with a ConflictException": a name any table
+                // stands under is the conflict with a previous write the model's
+                // `ConflictException` names, worded with the remedy this
+                // operation states for a destination that is already taken.
                 crate::state::ServiceManagedTableRefusal::NameTaken => {
-                    conflict(crate::state::TABLE_ALREADY_EXISTS_MESSAGE)
+                    conflict(crate::state::MIGRATION_DESTINATION_TABLE_EXISTS_MESSAGE)
                 }
                 crate::state::ServiceManagedTableRefusal::NamespaceFull => {
                     bad_request(format!(

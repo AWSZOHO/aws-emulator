@@ -7,8 +7,9 @@
 //! migration that is waiting for a plan review, and `cancelled` cancels one that
 //! has not ended, which moves it to `cancelling` and from there to `cancelled` on
 //! the clock. A request against a migration in any other state is the modelled
-//! conflict and moves nothing; a request that addresses a migration by neither
-//! whole form is the modelled client-input refusal.
+//! client-input refusal and moves nothing, whichever state it asked for; a
+//! request that addresses a migration by neither whole form is refused the same
+//! way.
 //!
 //! The table spans what the rule generalises over: the state requested, the state
 //! the migration is in when the request arrives, and which of the two addressing
@@ -21,8 +22,7 @@ use super::harness::{
 };
 
 /// The fixed sentences this service states the classes below with.
-const NOT_PENDING_REVIEW: &str = "The specified migration is not waiting for a plan review.";
-const ALREADY_ENDED: &str = "The specified migration has already ended.";
+const NOT_ALLOWED: &str = "The migration is not in a state that allows the requested update.";
 const NO_MIGRATION: &str = "The specified migration does not exist.";
 const ADDRESSING: &str = "Invalid input: Must provide either migrationId alone OR tableARN alone";
 
@@ -138,9 +138,9 @@ async fn a_migration_waiting_for_a_review_is_continued_by_queueing_it() {
         let repeated = request_state(&emulator, region, &query, "queued").await;
         assert_eq!(
             (repeated.status, repeated.message()),
-            (409, NOT_PENDING_REVIEW.to_string()),
+            (400, NOT_ALLOWED.to_string()),
             "case {case:?}: queueing a migration that is not waiting for a review is the \
-             modelled conflict, got {status} {body}",
+             modelled client-input refusal, got {status} {body}",
             status = repeated.status,
             body = repeated.body
         );
@@ -177,24 +177,27 @@ async fn a_migration_that_has_not_ended_is_cancelled_and_then_ends_cancelled() {
     );
     await_migration_state(&emulator, region, &migration_id, "cancelled", case).await;
 
-    let repeated = request_state(&emulator, region, &query, "cancelled").await;
-    assert_eq!(
-        (repeated.status, repeated.message()),
-        (409, ALREADY_ENDED.to_string()),
-        "case {case:?}: cancelling a migration that has ended is the modelled conflict, got \
-         {status} {body}",
-        status = repeated.status,
-        body = repeated.body
-    );
-    let queued = request_state(&emulator, region, &query, "queued").await;
-    assert_eq!(
-        (queued.status, queued.message()),
-        (409, NOT_PENDING_REVIEW.to_string()),
-        "case {case:?}: queueing a migration that has ended is the modelled conflict, got \
-         {status} {body}",
-        status = queued.status,
-        body = queued.body
-    );
+    // Both states a request can ask for are refused the same way once the
+    // migration has ended: neither is a transition its state admits.
+    for (asked, reply) in [
+        (
+            "cancelled",
+            request_state(&emulator, region, &query, "cancelled").await,
+        ),
+        (
+            "queued",
+            request_state(&emulator, region, &query, "queued").await,
+        ),
+    ] {
+        assert_eq!(
+            (reply.status, reply.message()),
+            (400, NOT_ALLOWED.to_string()),
+            "case {case:?} (requested {asked:?}): a migration that has ended admits no update, \
+             got {status} {body}",
+            status = reply.status,
+            body = reply.body
+        );
+    }
 }
 
 /// RULE: a request against a state the operation does not move a migration out
@@ -215,7 +218,7 @@ async fn a_state_request_the_migration_does_not_admit_is_refused_and_moves_nothi
     let queued = request_state(&emulator, region, &query, "queued").await;
     assert_eq!(
         (queued.status, queued.message()),
-        (409, NOT_PENDING_REVIEW.to_string()),
+        (400, NOT_ALLOWED.to_string()),
         "case {case:?}: a migration that is not waiting for a review cannot be queued, got \
          {status} {body}",
         status = queued.status,
