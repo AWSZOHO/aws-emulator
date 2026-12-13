@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetEnvironmentBlueprint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetEnvironmentBlueprint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetEnvironmentBlueprint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the one blueprint REGISTERED in a domain under the `EnvironmentBlueprintId` the
+//! request addresses — a blueprint Amazon DataZone manages, which every domain is created
+//! holding (`crate::state::managed_environment_blueprints`), or one a caller created — as
+//! the store holds it. A pure read: the only write it makes is materialising a lifecycle
+//! step the clock already owed.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +163,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetEnvironmentBlueprint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetEnvironmentBlueprintErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetEnvironmentBlueprint"))
+        use crate::state::{now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetEnvironmentBlueprintErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant — the domain whose creation has finished included.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the request is denied
+        // before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetEnvironmentBlueprintErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            GetEnvironmentBlueprintErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        let blueprint = domain
+            .environment_blueprints
+            .get(&input.identifier)
+            .ok_or_else(|| {
+                GetEnvironmentBlueprintErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::EnvironmentBlueprint.not_found_message(),
+                    },
+                )
+            })?;
+
+        Ok(GetEnvironmentBlueprintOutput {
+            id: blueprint.id.clone(),
+            name: blueprint.name.clone(),
+            description: blueprint.description.clone(),
+            provider: blueprint.provider.clone(),
+            provisioning_properties: blueprint.provisioning_properties(),
+            // The deployment timeouts, the parameters an environment of this blueprint
+            // takes and the glossary terms attached to it: nothing registers any of the
+            // three on a blueprint of this store — the managed catalog carries none and
+            // `CreateEnvironmentBlueprint`, which is where a caller would state user
+            // parameters, is still a scaffold with an issue of its own — so each member is
+            // reported absent rather than filled with a value nothing set.
+            deployment_properties: None,
+            user_parameters: None,
+            glossary_terms: None,
+            blueprint_category: blueprint.blueprint_category.clone(),
+            created_at: Some(blueprint.created_at()),
+            updated_at: Some(blueprint.updated_at()),
+        })
     }
 }

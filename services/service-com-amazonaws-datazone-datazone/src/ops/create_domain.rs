@@ -314,6 +314,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let id = format!("dzd_{}", store.mint_id(now));
+        // The blueprints Amazon DataZone MANAGES are registered as part of creating the
+        // domain, so `ListEnvironmentBlueprints` answers for a domain nothing has written
+        // to and an environment profile can name one without any create of a blueprint.
+        // Minted here, before the domain is built, because each one's id and the address
+        // of its template come from the same store and endpoint the domain's own do.
+        let environment_blueprints = crate::state::managed_environment_blueprints(
+            &mut store,
+            &id,
+            ctx.endpoint().as_str(),
+            now,
+        );
         let mut domain = Domain {
             arn: ::engine::emulator_arn("datazone", &region, &format!("domain/{id}")),
             // The data portal this emulator stands up for the domain is addressed on the
@@ -382,6 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A notebook is created by `CreateNotebook`; a freshly created domain holds
             // none.
             notebooks: std::collections::BTreeMap::new(),
+            environment_blueprints,
             id: id.clone(),
         };
         // The `rootDomainUnitId` this response reports names a unit that exists from

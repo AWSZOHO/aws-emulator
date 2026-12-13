@@ -134,6 +134,13 @@ pub use data_sources::*;
 mod data_source_runs;
 pub use data_source_runs::*;
 
+/// Environment blueprints: the blueprints a domain holds, the catalog Amazon DataZone
+/// itself defines and the views a report of one renders it with. A concern of its own, so
+/// it lives in its own module beside this one; everything it declares is re-exported here,
+/// so a handler reaches it as `crate::state::…` like the rest of the store.
+mod environment_blueprints;
+pub use environment_blueprints::*;
+
 /// Notebooks: the record one collaborative document of a project keeps, and the create
 /// request a `clientToken` stands for. A concern of its own, so it lives in its own module
 /// beside this one; everything it declares is re-exported here, so a handler reaches it as
@@ -516,6 +523,17 @@ pub struct Domain {
     /// one stable order and a pagination token can resume from a key. Bounded by
     /// [`MAX_NOTEBOOKS_PER_DOMAIN`].
     pub notebooks: BTreeMap<String, Notebook>,
+    /// The environment blueprints registered in this domain, keyed by their
+    /// `EnvironmentBlueprintId` — the identifier `GetEnvironmentBlueprint` addresses one by
+    /// and an environment profile names — so they go with the domain when it is deleted. A
+    /// `BTreeMap` so every listing iterates in one stable order and a pagination token can
+    /// resume from a key.
+    ///
+    /// Never empty: a domain is created holding the blueprints Amazon DataZone manages
+    /// ([`managed_environment_blueprints`]), which is why a listing answers from a domain
+    /// nothing has written to. A blueprint a caller creates is added beside them, under the
+    /// ceiling [`MAX_ENVIRONMENT_BLUEPRINTS_PER_DOMAIN`].
+    pub environment_blueprints: BTreeMap<String, EnvironmentBlueprint>,
 }
 
 impl Domain {
@@ -4120,6 +4138,7 @@ pub enum ResourceKind {
     LineageNode,
     DataSourceRun,
     Notebook,
+    EnvironmentBlueprint,
 }
 
 impl ResourceKind {
@@ -4147,6 +4166,9 @@ impl ResourceKind {
             Self::LineageNode => "Lineage node",
             Self::DataSourceRun => "Data source run",
             Self::Notebook => "Notebook",
+            // An environment blueprint, named by its own API type name the way every kind
+            // reported with the generic sentence is.
+            Self::EnvironmentBlueprint => "Environment blueprint",
         }
     }
 

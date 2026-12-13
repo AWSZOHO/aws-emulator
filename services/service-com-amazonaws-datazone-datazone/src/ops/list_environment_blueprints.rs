@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListEnvironmentBlueprints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListEnvironmentBlueprints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListEnvironmentBlueprints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one `EnvironmentBlueprintSummary` per blueprint REGISTERED in one domain — the
+//! blueprints Amazon DataZone manages, which every domain is created holding
+//! (`crate::state::managed_environment_blueprints`), plus any a caller created beside them
+//! — in the stored map's order, with `@paginated` `nextToken` pages and the `name` and
+//! `managed` query filters applied. It is a reporting operation: the only write it makes is
+//! materialising a lifecycle step the clock already owed.
 //!
 //! ## Shape of an operation
 //!
@@ -151,6 +149,18 @@ impl<Eng> ListEnvironmentBlueprints<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50 on
+/// `MaxResults`, smithy_query operation="ListEnvironmentBlueprints"). A request naming no
+/// `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live
+/// defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListEnvironmentBlueprints<Eng>
 {
@@ -168,18 +178,104 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListEnvironmentBlueprints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListEnvironmentBlueprintsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListEnvironmentBlueprints"))
+        use crate::state::{decode_page_token, encode_page_token, now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListEnvironmentBlueprintsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant — the domain whose creation has finished included.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is denied
+        // before any pagination token is decoded or any resource looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListEnvironmentBlueprintsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListEnvironmentBlueprintsErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // The blueprints are registered IN a domain, so a domain on its way out no longer
+        // holds them: the miss is the not-found every operation addressing that domain
+        // answers rather than an empty page.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListEnvironmentBlueprintsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+
+        // The blueprints the request asks for, in the one order the store holds them: by
+        // their own identifier, which a blueprint is minted with in increasing order, so a
+        // page's token (which carries that identifier) resumes exactly after the blueprint
+        // this page ended on however the stored map has changed. Both filters narrow the
+        // result, so a blueprint is reported only when it satisfies each one the request
+        // carries: `name` names one blueprint of the domain (a blueprint is addressed by
+        // the whole name it is registered under), and `managed` picks the side of the
+        // catalog it asks for — the blueprints Amazon DataZone manages, or the ones a
+        // caller created.
+        let matching: Vec<&crate::state::EnvironmentBlueprint> = domain
+            .environment_blueprints
+            .values()
+            .filter(|blueprint| {
+                input
+                    .name
+                    .as_deref()
+                    .is_none_or(|named| blueprint.name == named)
+            })
+            .filter(|blueprint| {
+                input
+                    .managed
+                    .is_none_or(|managed| blueprint.managed == managed)
+            })
+            .filter(|blueprint| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| blueprint.id.as_str() > after)
+            })
+            .collect();
+
+        let items: Vec<EnvironmentBlueprintSummary> = matching
+            .iter()
+            .take(page_size)
+            .map(|blueprint| blueprint.summary())
+            .collect();
+        // A token only when a blueprint is left over, and it names the one this page ended
+        // on, so the next call resumes exactly after it.
+        let next_token = matching
+            .get(page_size)
+            .and(matching.get(page_size - 1))
+            .map(|blueprint| encode_page_token(&blueprint.id));
+
+        Ok(ListEnvironmentBlueprintsOutput { items, next_token })
     }
 }
