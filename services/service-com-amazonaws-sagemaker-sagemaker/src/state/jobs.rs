@@ -1098,8 +1098,10 @@ impl HyperParameterTuningJob {
 
     /// Whether the job has reached a status from which nothing more happens on its own.
     ///
-    /// `Deleting` and `DeleteFailed` belong to `DeleteHyperParameterTuningJob`, which this
-    /// slice does not reach, so the terminal statuses are the three a job here can be in.
+    /// `Deleting` and `DeleteFailed` belong to `DeleteHyperParameterTuningJob`, which
+    /// releases the job's whole entry rather than moving it into a status — so no job this
+    /// slice holds is ever in either, and the terminal statuses are the three a job here
+    /// can be in.
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.status.as_str(),

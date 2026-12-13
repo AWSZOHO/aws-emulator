@@ -771,6 +771,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
+        // Each child is a training-job RECORD of this account, so the records this create
+        // would insert are weighed against the same store bound a caller's own
+        // `CreateTrainingJob` is held to ([`crate::state::TRAINING_JOB_QUOTA`]), stated in
+        // the same words with this request's own delta: a create whose children would not
+        // fit is the modelled `ResourceLimitExceeded` rather than a store grown past its
+        // bound. Weighed here rather than beside the tuning-job bound above, because what
+        // the request asks for in training-job records is what the launch plan says it is.
+        if store.training_jobs.len() + children.len() > crate::state::TRAINING_JOB_QUOTA {
+            return Err(CreateHyperParameterTuningJobErrorModeled::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    message: Some(format!(
+                        "The account-level service limit for training jobs is {}, with \
+                         current utilization of {} and a request delta of {}.",
+                        crate::state::TRAINING_JOB_QUOTA,
+                        store.training_jobs.len(),
+                        children.len()
+                    )),
+                },
+            )
+            .into());
+        }
+
         // Which candidate each child is LAUNCHED on, for a definition that states its
         // compute as candidate instance types rather than as one type: resolved once here,
         // the way `CreateTrainingJob` resolves it for a caller's own job

@@ -527,9 +527,8 @@ pub fn default_lineage_group_name(_region: &str) -> String {
 /// addressable by name wherever a reader takes one.
 pub const DEFAULT_LINEAGE_GROUP_NAME: &str = "sagemaker-default-lineage-group";
 
-/// See [`MODEL_QUOTA`]. `DeleteHyperParameterTuningJob` is still a stub, so no call
-/// releases a tuning-job record yet; the bound is what keeps the store finite in the
-/// meantime.
+/// See [`MODEL_QUOTA`]. Every record the bound holds is released by
+/// `DeleteHyperParameterTuningJob`.
 pub const HYPER_PARAMETER_TUNING_JOB_QUOTA: usize = 1_000;
 
 /// The most training jobs one hyperparameter tuning job may be asked to launch

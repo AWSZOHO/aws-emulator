@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteHyperParameterTuningJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteHyperParameterTuningJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteHyperParameterTuningJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Releases the ENTRY of ONE hyperparameter tuning job: this operation "deletes only the
+//! tuning job entry that was created in SageMaker when you called the
+//! CreateHyperParameterTuningJob API. It does not delete training jobs, artifacts, or the
+//! IAM role" (this operation's own doc). So the stored job is removed outright whatever
+//! status it had reached — a later describe answers the tuning-job family's not-found, the
+//! listing stops reporting it, and a create may take the name again — while the training
+//! jobs it launched stay as they are and keep reporting it as their `TuningJobArn`.
+//!
+//! A name this account holds no tuning job under names nothing to release, so the call is
+//! refused rather than answered 200: the modelled `ResourceNotFound`, widened onto this
+//! operation's error channel, carrying the one sentence this family words that fact with.
 //!
 //! ## Shape of an operation
 //!
@@ -59,6 +62,13 @@
 //! * `HyperParameterTuningJobName` (HyperParameterTuningJobName, len 1..32, pattern
 //!   ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,31}$) **required** — The name of the hyperparameter tuning
 //!   job that you want to delete.
+//!
+//! ## Errors
+//!
+//! * `ResourceNotFound` (HTTP 400) — Resource being access is not found. Widened onto this
+//!   operation's error channel through `extra_errors` (see the `#[operation_error]` note
+//!   below): the model lists no error for this operation, while every other operation that
+//!   resolves a tuning job by name declares this one.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -93,9 +103,19 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteHyperParameterTuni
 // here — hence the `DeleteHyperParameterTuningJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.sagemaker#DeleteHyperParameterTuningJob")]
+// `ResourceNotFound` is widened in through `extra_errors`: this operation does not list
+// it, but the SERVICE models the shape and the other operations that resolve a tuning job
+// by name declare it — `DescribeHyperParameterTuningJob` and
+// `StopHyperParameterTuningJob` both state a name they cannot resolve through it — so the
+// delete states that same fact about that same resource under the same code rather than
+// under a second one.
+#[smithy_macros::operation_error(
+    "com.amazonaws.sagemaker#DeleteHyperParameterTuningJob",
+    extra_errors = ["ResourceNotFound"]
+)]
 #[derive(Debug)]
 pub enum DeleteHyperParameterTuningJobErrorModeled {
+    ResourceNotFound(ResourceNotFound),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -149,18 +169,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteHyperParameterTuningJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteHyperParameterTuningJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let mut store = state.lock();
+        // The name is not case sensitive, so the lookup folds it the way the create did: a
+        // delete addressing the job in another casing addresses the SAME job every other
+        // reader of this store resolves.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteHyperParameterTuningJob"))
+        // "Deletes only the tuning job entry that was created in SageMaker": that entry is
+        // the whole subject of this call, so removing it IS the call. No status is weighed
+        // first — the model documents no precondition on the job's status and declares no
+        // error for one, unlike the training-job delete beside it, whose documented
+        // terminal-state rule is refused there.
+        let Some(job) = store
+            .tuning_jobs
+            .remove(&crate::state::entity_key(
+                &input.hyper_parameter_tuning_job_name,
+            ))
+        else {
+            // A name nothing created names no job, so there is nothing to release and
+            // nothing is mutated. The fact is stated the way every other operation that
+            // resolves a tuning job by name states it: the modelled `ResourceNotFound`,
+            // carrying the tuning-job family's own sentence, with the name as the request
+            // spelled it.
+            return Err(DeleteHyperParameterTuningJobErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::tuning_job_not_found(
+                        &input.hyper_parameter_tuning_job_name,
+                    )),
+                },
+            )
+            .into());
+        };
+        // The entry is all this call releases: "It does not delete training jobs,
+        // artifacts, or the IAM role that you specified", so the training jobs the tuning
+        // job launched stay exactly as they are and keep reporting its ARN as their
+        // `TuningJobArn`. The name and the store slot the entry held are free for another
+        // create from here on, and every reader of the job answers as it did before the job
+        // existed.
+        //
+        // The guard is released before anything is recorded, so no record is emitted while
+        // the store is locked.
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &job.arn, ctx);
+        Ok(DeleteHyperParameterTuningJobOutput)
     }
 }
