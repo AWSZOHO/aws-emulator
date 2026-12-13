@@ -71,9 +71,10 @@
 //! The engine is an execution substrate, so every limit lives in this host code, which
 //! a script cannot reach:
 //!
-//! * wall clock — the engine's interrupt handler stops the script once
-//!   [`RUN_WALL_CLOCK`] has passed, which is what bounds a CPU-bound loop a timeout
-//!   alone could not preempt;
+//! * work — the engine's interrupt handler stops the script once it has spent
+//!   [`RUN_INTERRUPT_BUDGET`] asks of the engine's own work, which is what bounds a
+//!   CPU-bound loop a timeout alone could not preempt, and it stops one that took more
+//!   of this host than [`RUN_HOST_CEILING`] whatever work it spent;
 //! * memory and stack — [`RUN_MEMORY_BYTES`] and [`RUN_STACK_BYTES`] are set on the
 //!   engine before anything is evaluated, so an allocation or a recursion past them
 //!   ends that run and nothing else;
@@ -140,6 +141,7 @@ use service_common::event_stream::{
     error_response, event_stream_response, frame_event, read_request, RequestRefusal,
 };
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -159,12 +161,32 @@ pub enum InvokeCodeInterpreterErrorModeled {
     ValidationException(ValidationRefusal),
 }
 
-/// How long one script may run before the engine's interrupt handler stops it.
+/// How many times the engine may ASK the interrupt handler before one script is stopped.
 ///
 /// An EMULATOR bound, not an AWS one: the script runs in this process, so a loop with
-/// no exit would otherwise hold a thread for ever. Long enough for any computation a
-/// test or an agent performs in one tool call.
-const RUN_WALL_CLOCK: Duration = Duration::from_secs(2);
+/// no exit would otherwise hold a thread for ever. The engine asks the handler as it
+/// works — once per fixed number of the operations it performs, and never while it is
+/// idle — so this is a count of the SCRIPT's own work rather than a span of this host's
+/// time: a script is allowed the same work on an idle host and on a loaded one, and
+/// which bound answers a run is what the script did rather than how fast this host
+/// happened to be running.
+///
+/// CHOSEN, far above any computation a tool call performs — the engine asks once per
+/// thousands of its own operations, so this allows hundreds of millions of them — and
+/// far below what a loop with no exit spends, so such a loop is answered by this count.
+const RUN_INTERRUPT_BUDGET: u64 = 20_000;
+
+/// How much of THIS HOST's own time one script may take, past which the run is stopped
+/// whatever it has left of the budget above.
+///
+/// CHOSEN: the budget above is a count of the engine's own asks, so it bounds nothing a
+/// script spends inside ONE native call the engine asks nothing during (a single
+/// operation over a large string, say). This is the backstop for that — not a bound on
+/// the script's own work — so it is generous beside every span a script needs of this
+/// host, because a busy host may need several times as long over the same work and a
+/// script that ANSWERED has to be reported on its answer rather than on this host's
+/// load.
+const RUN_HOST_CEILING: Duration = Duration::from_secs(60);
 
 /// The heap one run may use, set on the engine before anything is evaluated.
 const RUN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
@@ -210,8 +232,8 @@ const PERMIT_WAIT: Duration = Duration::from_secs(5);
 /// A command line may ask to wait (`sleep`), and the caller observes that wait by not being
 /// answered sooner — but the span is the CALLER's text, so what one request may park an async
 /// task, its request state and its connection for is decided here, not by the command. It is
-/// of the same order as every other span one tool call may spend ([`RUN_WALL_CLOCK`],
-/// [`PERMIT_WAIT`]), and it bounds the SYNCHRONOUS tool only: a caller that needs a longer
+/// of the same order as every other span one tool call may spend ([`PERMIT_WAIT`]), and it
+/// bounds the SYNCHRONOUS tool only: a caller that needs a longer
 /// wait submits the command as a TASK, whose waiting is the CLOCK's (nothing is parked for it,
 /// and `getTask` reports it converged once the span has passed).
 const MAX_HONOURED_COMMAND_WAIT: Duration = Duration::from_secs(5);
@@ -1995,7 +2017,10 @@ fn run_script(context_scripts: &[String], script: &str) -> ScriptRun {
     let started = Instant::now();
     let capture = Arc::new(Mutex::new(Capture::default()));
     let failed_context = Arc::new(Mutex::new(Vec::<usize>::new()));
-    let outcome = evaluate(&capture, &failed_context, context_scripts, script);
+    // How many times the engine asked the interrupt handler, which is what says the run
+    // was stopped on the work it did rather than on the exception a script itself threw.
+    let asked = Arc::new(AtomicU64::new(0));
+    let outcome = evaluate(&capture, &failed_context, &asked, context_scripts, script);
     let elapsed = started.elapsed();
     let captured = captured(&capture);
     let mut stdout = captured.stdout.clone();
@@ -2014,13 +2039,14 @@ fn run_script(context_scripts: &[String], script: &str) -> ScriptRun {
             failed_context,
         },
         Err(failure) => {
-            // The engine stops a script that outran the wall clock by raising inside
-            // it; say so as what it is rather than passing the engine's interrupt on.
-            let reason = if elapsed >= RUN_WALL_CLOCK {
-                format!(
-                    "The script was stopped after {} seconds.",
-                    RUN_WALL_CLOCK.as_secs()
-                )
+            // The engine stops a script that spent one of this module's bounds by
+            // raising inside it; say so as what it is rather than passing the engine's
+            // interrupt on. Which bound it was is the host's own reading: the asks the
+            // script spent, and the host time it took, never the engine's exception.
+            let reason = if asked.load(Ordering::Relaxed) >= RUN_INTERRUPT_BUDGET {
+                "The script was stopped after spending its work budget.".to_string()
+            } else if elapsed >= RUN_HOST_CEILING {
+                "The script was stopped: it took more of this host than one run may.".to_string()
             } else {
                 failure
             };
@@ -2048,16 +2074,25 @@ fn run_script(context_scripts: &[String], script: &str) -> ScriptRun {
 fn evaluate(
     capture: &Arc<Mutex<Capture>>,
     failed_context: &Arc<Mutex<Vec<usize>>>,
+    asked: &Arc<AtomicU64>,
     context_scripts: &[String],
     script: &str,
 ) -> Result<(), String> {
     let runtime = Runtime::new().map_err(|error| format!("the engine did not start: {error}"))?;
     runtime.set_memory_limit(RUN_MEMORY_BYTES);
     runtime.set_max_stack_size(RUN_STACK_BYTES);
-    let deadline = Instant::now() + RUN_WALL_CLOCK;
+    let spent = Arc::clone(asked);
+    let host_deadline = Instant::now() + RUN_HOST_CEILING;
     // The only thing that can stop a script with no exit: a timeout cannot preempt a
-    // loop running on this thread, but the engine asks this handler as it works.
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+    // loop running on this thread, but the engine asks this handler as it works. Each
+    // ask is a unit of the script's OWN work, so the run is stopped once it has spent
+    // the work one run may — the same amount of work however fast this host is — and the
+    // host's own clock is read only as the backstop for a run the engine asks nothing
+    // during.
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        let asks = spent.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        asks >= RUN_INTERRUPT_BUDGET || Instant::now() >= host_deadline
+    })));
     let context =
         Context::full(&runtime).map_err(|error| format!("the engine did not start: {error}"))?;
 

@@ -37,11 +37,13 @@
 //!   the engine refuses every host opener, and the `open` the program resolves is the
 //!   kernel's own over an in-memory mapping;
 //! * the host-side bounds around the run: it happens on a thread of its own with the stack a
-//!   run is given, under the run slots of [`crate::ops`]'s own pool, and this module waits
-//!   for its answer no longer than every span the engine spends on one run — standing the
-//!   interpreter up, reading the program's imports, then the program's own wall clock — and a
-//!   grace on top of them; past that the run has been given up on, its thread keeps its place
-//!   in the pool until it really ends, and the call is answered rather than left waiting.
+//!   run is given, under the run slots of [`crate::ops`]'s own pool, and this module waits for
+//!   its answer no longer than the host time one run may take ([`RUN_HOST_CEILING`]) and a
+//!   grace on top of it; past that the run has been given up on, its thread keeps its place in
+//!   the pool until it really ends, and the call is answered rather than left waiting. The
+//!   program's own span is read against a clock the RUN drives ([`run_clock`]), so which bound
+//!   stopped a program is what the program did and not how fast this host happened to be
+//!   running.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -77,35 +79,137 @@ const KERNEL_HANDLER: &str = "code_interpreter_kernel.execute";
 /// any other run of caller-supplied code.
 const RUN_STACK_BYTES: usize = 16 * 1024 * 1024;
 
-/// How long one submitted program may run for.
+/// How long one submitted program may run for, in the RUN'S OWN time.
 ///
 /// An EMULATOR bound, not an AWS one: the program runs in this process, so a loop with no
 /// exit would otherwise hold a thread for ever. Long enough for any computation a tool call
 /// performs.
-const RUN_WALL_CLOCK: Duration = Duration::from_secs(5);
-
-/// How much longer than its own wall clock a run is waited for before it is given up on.
 ///
-/// CHOSEN: a run stops at the next event its interpreter delivers after the deadline, and the
-/// interpreter is then finalized, so the answer of a stopped run arrives a little after its
-/// wall clock rather than at it. Past this the call is answered with the bound the run was
+/// It is a span of the RUN's own time rather than of this host's: it is read against a clock
+/// the run itself drives ([`RUN_CLOCK_TICK`]) and spent by the program's own doings — one tick
+/// per traced event it delivers, and the waits it asks for — and by nothing of this host's
+/// speed. So what a tool call answers is what the submitted program produced on an idle host
+/// and on a loaded one alike: the interpreter one run happens in is built for it, the
+/// session's context programs are re-executed in it and the program's own imports are read
+/// there, work this emulator may need several times as long over when the host is busy, and
+/// none of it is the program's doing. What a run may take of THIS host is bounded beside it
+/// ([`RUN_HOST_CEILING`]).
+pub const RUN_WALL_CLOCK: Duration = Duration::from_secs(5);
+
+/// How many traced events ONE run may spend, which is the step budget it is given
+/// ([`run_budget`]).
+///
+/// CHOSEN: far above what the program of a tool call spends — the frozen standard library's
+/// own import chain, and the session's context programs re-executed before the submitted one,
+/// spend a large share of it — and far below what a loop with no exit spends, so such a loop
+/// is answered by THIS count, a measure of the work the program DID, rather than by a span of
+/// time.
+///
+/// Named here because the tick one reading of the run's clock moves ([`RUN_CLOCK_TICK`]) is
+/// sized against it: the two together decide which bound answers a program that spends
+/// everything it is given.
+const RUN_STEPS: u32 = 1_000_000;
+
+/// How many times the engine reads ONE run's clock per traced event the program delivers.
+///
+/// MEASURED, not chosen: the engine reads the clock to compare the run against its deadline
+/// and reads it again for the span the run has spent of that deadline, so one traced event
+/// moves a clock the run drives by this many ticks. The tick below has to be sized against it:
+/// sized as though an event moved the clock once, the traced events a run is allowed would
+/// spend the whole of the program's own span, and a program that spent the work it is given
+/// would be reported as having run out of TIME rather than on the work it did.
+const CLOCK_READINGS_PER_TRACED_EVENT: u32 = 2;
+
+/// What share of the program's own span the WHOLE step budget may spend: one over this.
+///
+/// CHOSEN: room beside the readings the run's own events take — the host's own watch over the
+/// run reads the same clock, and so does every seam the run makes a blocking call through — so
+/// no reading this emulator took of its own accord spends the span the program is given.
+const STEP_BUDGET_SHARE_OF_THE_SPAN: u32 = 4;
+
+/// How far ONE reading of a run's clock moves it.
+///
+/// DERIVED, not chosen: the whole step budget, at every reading one traced event takes of the
+/// clock, spends the stated SHARE of the program's span and no more. So a program that spends
+/// the traced events it is allowed is answered on that count — what it DID — and the span is
+/// left to be spent by the waits the program itself asks for, which are the other thing a run
+/// spends its own time on.
+pub const RUN_CLOCK_TICK: Duration = match RUN_WALL_CLOCK.checked_div(
+    RUN_STEPS
+        .saturating_mul(CLOCK_READINGS_PER_TRACED_EVENT)
+        .saturating_mul(STEP_BUDGET_SHARE_OF_THE_SPAN),
+) {
+    Some(tick) => tick,
+    // Unreachable while the divisor above is a count of readings: a clock that stood still
+    // would never reach a deadline even the waits a program asked for had spent.
+    None => Duration::from_nanos(1),
+};
+
+/// The CLOCK one submitted program is bounded against.
+///
+/// A clock the RUN's own readings drive, so the span the program is given is spent by what it
+/// did — the traced events it delivers and the waits it asks for — and by no span of this
+/// host's time. What the run may take of THIS host is stated on the clock beside it
+/// ([`RUN_HOST_CEILING`]), which is the bound that holds the CPU one run of caller-supplied
+/// code may take.
+#[must_use]
+pub fn run_clock() -> python::Clock {
+    python::Clock::driven(RUN_CLOCK_TICK).within(RUN_HOST_CEILING)
+}
+
+/// Every span the ENGINE spends on one run, in the run's own time: building the interpreter
+/// the program runs in ([`ENVIRONMENT_BUILD_SPAN`]), reading the program's own imports in it
+/// ([`INIT_PHASE_LIMIT`]) and then the program itself ([`RUN_WALL_CLOCK`]).
+///
+/// The first two are this EMULATOR's own work and not the program's — an interpreter is built
+/// and the kernel's modules are read before a line of the submitted program runs — and the
+/// engine charges them to no bound of this host's. So they are what the host time one run may
+/// take has to cover: a ceiling under this sum stops a run the engine has not finished
+/// standing up yet.
+const ENGINE_SPANS_PER_RUN: Duration = ENVIRONMENT_BUILD_SPAN
+    .saturating_add(INIT_PHASE_LIMIT)
+    .saturating_add(RUN_WALL_CLOCK);
+
+/// How many times the engine's own spans the host ceiling allows for ([`RUN_HOST_CEILING`]).
+const HOST_CEILING_OVER_THE_ENGINE_SPAN: u32 = 3;
+
+/// How much of THIS HOST's own time ONE run may take, past which the engine stops it whatever
+/// the run's own clock reads.
+///
+/// CHOSEN: the span above is the RUN's own time, so it bounds no CPU of this host — a program
+/// spending traced events, or sitting in one long native call that delivers none, would hold a
+/// thread of this process for as long as the host took over it. This is the bound that stops
+/// it: the engine reads it from this host's own clock at every traced event and from the
+/// host's own watch over the run ([`python::Clock::within`]).
+///
+/// It is generous beside EVERY span the engine spends on one run ([`ENGINE_SPANS_PER_RUN`]) —
+/// the interpreter it builds for the run and the imports it reads in it, which is where most
+/// of a run's host time goes, as well as the program's own span — because a busy host may need
+/// several times as long of its own for the same work, and a program that ANSWERED has to be
+/// reported on that answer rather than on this host's load.
+pub const RUN_HOST_CEILING: Duration =
+    ENGINE_SPANS_PER_RUN.saturating_mul(HOST_CEILING_OVER_THE_ENGINE_SPAN);
+
+/// How much longer than the host time one run may take it is waited for before it is given up
+/// on.
+///
+/// CHOSEN: a run stops at the next event its interpreter delivers after a bound was latched,
+/// and the interpreter is then finalized, so the answer of a stopped run arrives a little after
+/// that bound rather than at it. Past this the call is answered with the bound the run was
 /// stopped on instead of waiting for a program that is not coming back.
 const RUN_GRACE: Duration = Duration::from_secs(5);
 
-/// How long this call waits for the thread one run happens on before it gives up on it.
+/// How long this call waits for the thread one run happens on before it gives up on it: the
+/// host time one run may take ([`RUN_HOST_CEILING`]) and the grace the engine's own stop needs
+/// to land.
 ///
-/// DERIVED, not chosen: the program's own span is only the last of the spans the engine
-/// spends on one run. Before a line of the program is read, the interpreter it runs in is
-/// built for it ([`ENVIRONMENT_BUILD_SPAN`]) and the program's own imports are read in it
-/// ([`INIT_PHASE_LIMIT`]) — work this emulator does on whatever host it is running on, which
-/// the engine charges to neither the program's span nor any bound of its own. A wait of the
-/// program's span alone would therefore give up on a run whose own bounds had not been
+/// DERIVED, not chosen: a run that is going to answer at all has answered by then, because
+/// every span the engine spends on one run — standing the interpreter up, reading the
+/// program's imports and running the program — is inside the ceiling the run is held to. A
+/// wait of the program's own span alone would give up on a run whose own bounds had not been
 /// reached yet, and report a program that was still being stood up as one stopped for taking
 /// too long, on a loaded host and never on an idle one.
-const RUN_HOST_WAIT: Duration = ENVIRONMENT_BUILD_SPAN
-    .saturating_add(INIT_PHASE_LIMIT)
-    .saturating_add(RUN_WALL_CLOCK)
-    .saturating_add(RUN_GRACE);
+pub const RUN_HOST_WAIT: Duration = RUN_HOST_CEILING.saturating_add(RUN_GRACE);
 
 /// How many traced events one program may spend, how much memory it may add to this process,
 /// how much of its output is kept, how large its answer may be and how deep it may recurse.
@@ -113,10 +217,11 @@ const RUN_HOST_WAIT: Duration = ENVIRONMENT_BUILD_SPAN
 /// Every one of them is the EMULATOR's: a program is caller-supplied code, so what one tool
 /// call may cost is stated here and enforced by the engine inside the run, in host code the
 /// program cannot reach.
-fn run_budget() -> Budget {
+#[must_use]
+pub fn run_budget() -> Budget {
     Budget {
         wall_clock: RUN_WALL_CLOCK,
-        steps: 20_000_000,
+        steps: u64::from(RUN_STEPS),
         memory_bytes: 256 * 1024 * 1024,
         // The directory a program writes its own files to is a disk on the real sandbox and
         // is held in this process's memory here, so what one run may leave there is bounded
@@ -183,36 +288,42 @@ pub async fn run_python(
                 path: KERNEL_MODULE.to_string(),
                 source: KERNEL_SOURCE.to_string(),
             }];
-            let finished = python::run(&python::Run {
-                modules: &modules,
-                handler: KERNEL_HANDLER,
-                // The program sees no variable of this process and none of another
-                // session: a code interpreter session is given no environment of its own.
-                environment: &BTreeMap::new(),
-                // The instruction set the environment the program runs in has, which the
-                // run reports as its own machine. A session names none, so it is the one
-                // the engine's own runtime reports when none is named.
-                architecture:
-                    ::service_com_amazonaws_lambda_awsgirapiservice::state::DEFAULT_ARCHITECTURE,
-                event: Some(&event),
-                request_id: "",
-                invoked_function_arn: "",
-                client_context: None,
-                tenant_id: None,
-                // Nor an Amazon Cognito identity: a session's program is this service's own
-                // run, made by no identity a pool vended credentials to.
-                cognito_identity: None,
-                budget,
-                // The program reaches no other service of this emulator: this run is given
-                // no seam to dispatch an AWS call on.
-                aws: None,
-                // It is no Lambda durable execution's run either, so it takes no step of one
-                // and checkpoints nothing onto one.
-                durable: None,
-                // And it mounts no Amazon EFS file system: the files the program reaches are
-                // the session's own, which this service holds.
-                file_systems: &[],
-            });
+            let finished = python::run_against(
+                &python::Run {
+                    modules: &modules,
+                    handler: KERNEL_HANDLER,
+                    // The program sees no variable of this process and none of another
+                    // session: a code interpreter session is given no environment of its own.
+                    environment: &BTreeMap::new(),
+                    // The instruction set the environment the program runs in has, which the
+                    // run reports as its own machine. A session names none, so it is the one
+                    // the engine's own runtime reports when none is named.
+                    architecture:
+                        ::service_com_amazonaws_lambda_awsgirapiservice::state::DEFAULT_ARCHITECTURE,
+                    event: Some(&event),
+                    request_id: "",
+                    invoked_function_arn: "",
+                    client_context: None,
+                    tenant_id: None,
+                    // Nor an Amazon Cognito identity: a session's program is this service's own
+                    // run, made by no identity a pool vended credentials to.
+                    cognito_identity: None,
+                    budget,
+                    // The program reaches no other service of this emulator: this run is given
+                    // no seam to dispatch an AWS call on.
+                    aws: None,
+                    // It is no Lambda durable execution's run either, so it takes no step of one
+                    // and checkpoints nothing onto one.
+                    durable: None,
+                    // And it mounts no Amazon EFS file system: the files the program reaches are
+                    // the session's own, which this service holds.
+                    file_systems: &[],
+                },
+                // The clock the program's own span is read against: one the RUN drives, a tick
+                // per traced event it delivers, stating what the run may take of THIS host
+                // besides ([`run_clock`]).
+                &run_clock(),
+            );
             let _ = sender.send(finished);
         });
     if spawned.is_err() {
@@ -277,10 +388,15 @@ fn not_run(reason: String) -> PythonRun {
 /// How a run the engine STOPPED is reported, in the words of the bound it ran past.
 fn stopped_reason(stop: Stop) -> String {
     match stop {
-        Stop::Deadline | Stop::HostCeiling => format!(
+        Stop::Deadline => format!(
             "The program was stopped after {} seconds.",
             RUN_WALL_CLOCK.as_secs()
         ),
+        // Not a span of the program's own: this is the run having taken more of THIS host than
+        // one run may, so it says that rather than naming a span the program never spent.
+        Stop::HostCeiling => {
+            "The program was stopped: it took more of this host than one run may.".to_string()
+        }
         Stop::Steps => "The program was stopped after spending its step budget.".to_string(),
         Stop::Memory => "The program was stopped after taking more memory than one run may.".to_string(),
         Stop::Response => {
