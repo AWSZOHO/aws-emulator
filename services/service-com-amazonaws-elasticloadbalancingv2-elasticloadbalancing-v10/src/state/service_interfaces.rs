@@ -6,7 +6,9 @@
 //! Balancing puts one service-managed elastic network interface in each subnet the load
 //! balancer is attached to, takes a private address of that subnet for it — and, for a load
 //! balancer whose nodes carry public addresses, the PUBLIC address its published name
-//! resolves to beside it ([`served_node_address`], [`place_in_subnets`]) — and those
+//! resolves to beside it ([`served_node_address`], [`place_in_subnets`]), plus an IPv6
+//! address out of that subnet's own IPv6 range for a load balancer whose `IpAddressType`
+//! gives it IPv6 addresses ([`node_ipv6_address`]) — and those
 //! interfaces are ordinary describable EC2 network
 //! interfaces — the model itself carries the
 //! `NetworkInterfaceType` values a load balancer's interface is of
@@ -91,6 +93,103 @@ pub fn served_node_address(record: &LoadBalancerRecord) -> Option<String> {
         .map(|address| address.to_string())
 }
 
+/// How many IPv6 addresses ONE node of a load balancer holds: `IpAddressType`'s `dualstack`
+/// is "(IPv4 and IPv6 addresses)" — one address of each family per node — so a name of the
+/// load balancer answers one IPv6 address per node it names, the way it answers one IPv4
+/// address per node.
+const IPV6_ADDRESSES_PER_NODE: usize = 1;
+
+/// The IPv6 address the node a load balancer puts in the subnet `subnet_id` holds, or `None`
+/// when that subnet has no IPv6 range of its own and there is therefore no address to take.
+///
+/// A node is reached at an address OF the subnet it sits in, so its IPv6 address comes out of
+/// that subnet's own IPv6 CIDR block
+/// ([`ec2::ComAmazonawsEc2Amazonec2State::subnet_ipv6_cidr_block`]) and out of EC2's one
+/// choice-and-take of a free address in it ([`ec2::free_subnet_ipv6_addresses`], judged
+/// against every address and prefix the account's interfaces already hold) — so no two
+/// resources of a subnet can be handed the same address, and an address a load balancer holds
+/// cannot be handed to anything else.
+///
+/// Nothing is minted here: an address this emulator could not take out of the subnet's range
+/// leaves the node with none rather than carrying an invented one.
+fn node_ipv6_address(
+    store: &ec2::ComAmazonawsEc2Amazonec2State,
+    subnet_id: &str,
+) -> Option<String> {
+    let block = store.subnet_ipv6_cidr_block(subnet_id)?;
+    let taken_addresses = store.assigned_ipv6_addresses();
+    let taken_prefixes = store.assigned_ipv6_prefixes();
+    ec2::free_subnet_ipv6_addresses(
+        &block,
+        &taken_addresses,
+        &taken_prefixes,
+        IPV6_ADDRESSES_PER_NODE,
+    )?
+    .into_iter()
+    .next()
+}
+
+/// Make the IPv6 addresses the interfaces `network_interface_ids` hold agree with the address
+/// type `record` carries NOW, inside an inventory guard the caller already holds.
+///
+/// A load balancer whose `IpAddressType` gives it IPv6 addresses
+/// ([`crate::state::carries_ipv6_node_addresses`]) is reached over IPv6 at its nodes, so each
+/// of its node interfaces holds one address out of the IPv6 range of its own subnet
+/// ([`node_ipv6_address`]); one whose type gives it none holds none, so the addresses go back
+/// to the subnets they came out of. An interface that already holds one keeps it — the node
+/// never stopped being reachable there — so only the delta moves, exactly as
+/// [`reconcile_load_balancer_interfaces`] moves only the interfaces themselves.
+fn reconcile_node_ipv6(
+    store: &mut ec2::ComAmazonawsEc2Amazonec2State,
+    record: &LoadBalancerRecord,
+    network_interface_ids: &[String],
+) {
+    let carries_ipv6 = crate::state::carries_ipv6_node_addresses(&record.ip_address_type);
+    for network_interface_id in network_interface_ids {
+        let Some(interface) = store.network_interfaces.get(network_interface_id) else {
+            continue;
+        };
+        let held = interface.ipv6_addresses.iter().flatten().count();
+        if !carries_ipv6 {
+            if held > 0 {
+                if let Some(interface) = store.network_interfaces.get_mut(network_interface_id) {
+                    interface.ipv6_addresses = Some(Vec::new());
+                }
+            }
+            continue;
+        }
+        if held >= IPV6_ADDRESSES_PER_NODE {
+            continue;
+        }
+        let subnet_id = interface.subnet_id.clone().unwrap_or_default();
+        // The address is chosen with the inventory read-only, and written through the guard
+        // afterwards, so each node's address is judged against the ones already handed out.
+        let Some(address) = node_ipv6_address(store, &subnet_id) else {
+            continue;
+        };
+        if let Some(interface) = store.network_interfaces.get_mut(network_interface_id) {
+            interface
+                .ipv6_addresses
+                .get_or_insert_with(Vec::new)
+                .push(node_ipv6_record(address));
+        }
+    }
+}
+
+/// How the account's inventory carries ONE IPv6 address of a load balancer's node interface:
+/// the address itself, as `NetworkInterface$Ipv6Addresses` reports it.
+///
+/// Neither of the other two members is one this service turns on: `IsPrimaryIpv6` belongs to
+/// an interface whose primary IPv6 has been enabled (`EnablePrimaryIpv6`), and
+/// `PublicIpv6DnsName` to one with public DNS names.
+fn node_ipv6_record(address: String) -> ec2_types::NetworkInterfaceIpv6Address {
+    ec2_types::NetworkInterfaceIpv6Address {
+        ipv6_address: Some(address),
+        is_primary_ipv6: None,
+        public_ipv6_dns_name: None,
+    }
+}
+
 /// Put one service-managed interface in each subnet `record` is attached to, and answer the
 /// `NetworkInterfaceId` of each one placed.
 ///
@@ -166,6 +265,11 @@ pub fn reconcile_load_balancer_interfaces<Eng: Send + Sync + 'static>(
         .filter(|zone| !covered.contains(&zone.subnet_id))
         .collect();
     kept.extend(place_in_subnets(&mut store, record, &opening));
+    // And the addresses each interface holds are made to agree with the load balancer as it
+    // stands now: its `IpAddressType` decides whether its nodes are reached over IPv6 as well,
+    // and a call that changed that type leaves the interfaces it RETAINED to be reconciled
+    // ([`reconcile_node_ipv6`]) — a freshly placed one was given its addresses above.
+    reconcile_node_ipv6(&mut store, record, &kept);
     kept
 }
 
@@ -197,6 +301,10 @@ fn place_in_subnets(
     // its own, whose nodes then carry an address out of Amazon's own pool as any other
     // interface of the account does.
     let node_address = public_nodes.then(|| served_node_address(record)).flatten();
+    // Whether this load balancer's nodes are reached over IPv6 as well, which is its
+    // `IpAddressType`'s to decide ([`crate::state::carries_ipv6_node_addresses`], this
+    // crate's one reading of that pairing).
+    let carries_ipv6 = crate::state::carries_ipv6_node_addresses(&record.ip_address_type);
     // The groups the load balancer carries govern traffic to its network interfaces
     // (`CreateLoadBalancer$SecurityGroups`), so they are the groups of those interfaces.
     let groups: Vec<ec2_types::GroupIdentifier> = record
@@ -227,6 +335,13 @@ fn place_in_subnets(
         let Some(address) = store.mint_private_ip_in_cidr(&vpc_id, &cidr_block) else {
             continue;
         };
+        // And the IPv6 address this node holds, for a load balancer whose address type gives
+        // it IPv6 addresses: one out of the IPv6 range of THIS subnet ([`node_ipv6_address`]),
+        // which is the range a node sitting in it is reached at.
+        let ipv6_addresses: Vec<String> = match carries_ipv6 {
+            true => node_ipv6_address(store, &zone.subnet_id).into_iter().collect(),
+            false => Vec::new(),
+        };
         let spec = ec2::NetworkInterfaceSpec {
             subnet_id: zone.subnet_id.clone(),
             vpc_id: vpc_id.clone(),
@@ -244,8 +359,10 @@ fn place_in_subnets(
             // The load balancer carries the create's tags; its interfaces are not the
             // resource the request tagged.
             tags: Vec::new(),
-            // A load balancer's interface here is reached over IPv4 alone, so it asks for
-            // no IPv6 space.
+            // The IPv6 address the node is reached at, and none at all for a load balancer
+            // whose address type gives it none — which is every interface of an IPv4-only
+            // placement.
+            ipv6_addresses,
             ..Default::default()
         };
         match store.insert_network_interface(spec) {

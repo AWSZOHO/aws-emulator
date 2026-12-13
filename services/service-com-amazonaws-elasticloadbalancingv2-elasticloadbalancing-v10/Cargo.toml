@@ -208,6 +208,12 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # The .zip deployment package such a function is created from, written in memory the way a
 # caller uploads one — the same reader/writer the Lambda crate's own invoke suites use.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# Writes the DNS QUERY a client asks a load balancer's published name with and reads the
+# reply, so the suite that asserts what that name answers (`tests/all/dualstack_node_addresses.rs`)
+# frames a real message rather than hand-rolling the wire form — the maintained crate the
+# server side of the same exchange is written and read by
+# (`service_common::dns_record_wire`), at the version this workspace already locks.
+simple-dns = "0.13"
 # A trust store is built from an object Amazon S3 holds, so the object store is MOUNTED
 # beside this service on the suite's own engine and every CA certificates bundle a case
 # names is staged through Amazon S3's own `PutObject` — the very seam the handler reads it

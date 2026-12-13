@@ -18,6 +18,12 @@
 //! subnets carry IPv6 ranges is dualstack like any other. An ARN this store holds no load
 //! balancer for is the modelled `LoadBalancerNotFoundException`.
 //!
+//! What the set CHANGES beside the record: the addresses of the load balancer's own nodes.
+//! Every type but `ipv4` gives it IPv6 addresses, so each of its node interfaces then holds
+//! one out of the IPv6 range of the subnet it sits in, and one back at `ipv4` holds none —
+//! the reconcile `crate::state::service_interfaces` performs for a load balancer whose nodes
+//! have changed, which is what its published names then resolve to.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -220,10 +226,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(&input.load_balancer_arn));
         };
         load_balancer.ip_address_type = input.ip_address_type.clone();
+        // What the load balancer now carries, read back off the record rather than echoed
+        // from the request, and the record itself — copied so the interfaces below are
+        // reconciled with no lock of this service's held.
+        let record = load_balancer.clone();
+        drop(guard);
+        // The nodes of a load balancer hold the addresses its type gives it, so the
+        // interfaces it already has are made to agree with the type it now carries: a load
+        // balancer that has become dualstack holds an IPv6 address of each node's own subnet,
+        // and one that has gone back to `ipv4` holds none. The same reconcile `SetSubnets`
+        // performs, over the interfaces this load balancer holds
+        // ([`crate::state::service_interfaces`]).
+        let held = record.network_interface_ids.clone();
+        let placed = crate::state::reconcile_load_balancer_interfaces(&*self.engine, &record, &held);
+        if placed != held {
+            let mut guard = state.lock();
+            if let Some(load_balancer) = guard.load_balancers.get_mut(&input.load_balancer_arn) {
+                load_balancer.network_interface_ids = placed;
+            }
+        }
         Ok(SetIpAddressTypeOutput {
-            // What the load balancer now carries, read back off the record rather than
-            // echoed from the request.
-            ip_address_type: Some(load_balancer.ip_address_type.clone()),
+            ip_address_type: Some(record.ip_address_type),
         })
     }
 }

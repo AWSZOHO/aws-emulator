@@ -16346,6 +16346,7 @@ dependencies = [
  "service-com-amazonaws-wafv2-awswaf-20190729",
  "service-common",
  "sha2 0.10.9",
+ "simple-dns",
  "tokio",
  "tokio-rustls",
  "tracing",

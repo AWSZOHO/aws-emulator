@@ -2006,6 +2006,26 @@ pub fn check_ip_address_type(
     Ok(())
 }
 
+/// Whether a load balancer carrying `ip_address_type` reaches its nodes over IPv6 as well —
+/// so each node holds an IPv6 address out of the IPv6 range of the subnet it sits in
+/// ([`service_interfaces`]), which is what its published names then resolve to
+/// ([`published_names`]).
+///
+/// `IpAddressType`'s own documentation pairs each value with the families of address a load
+/// balancer then has: `ipv4` is "(IPv4 addresses)", `dualstack` "(IPv4 and IPv6 addresses)"
+/// and `dualstack-without-public-ipv4` "(public IPv6 addresses and private IPv4 and IPv6
+/// addresses)" — so every value but [`IPV4_ADDRESS_TYPE`] gives the load balancer IPv6
+/// addresses. One reading of that pairing, which is what [`check_subnet_ipv6_cidrs`] holds a
+/// placement to and what the node interfaces are given their addresses by, so the type that
+/// needs an IPv6 range and the type whose nodes hold an IPv6 address cannot drift apart.
+///
+/// A load balancer carrying no type at all — a record nothing has set one on — asks for no
+/// IPv6 space, exactly as `ipv4` does.
+#[must_use]
+pub fn carries_ipv6_node_addresses(ip_address_type: &str) -> bool {
+    !ip_address_type.is_empty() && ip_address_type != IPV4_ADDRESS_TYPE
+}
+
 /// What a placement asking for IPv6 addresses needs of the subnets it names, in the words
 /// Elastic Load Balancing refuses one without it with.
 pub const IPV6_CIDR_REQUIRED: &str = "You must specify subnets with an associated IPv6 CIDR block.";
@@ -2030,7 +2050,7 @@ pub fn check_subnet_ipv6_cidrs(
     ip_address_type: &str,
     resolved: Option<&[network::SubnetFacts]>,
 ) -> Result<(), Refusal> {
-    if ip_address_type == IPV4_ADDRESS_TYPE {
+    if !carries_ipv6_node_addresses(ip_address_type) {
         return Ok(());
     }
     let Some(resolved) = resolved else {
