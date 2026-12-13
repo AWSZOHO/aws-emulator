@@ -109,11 +109,11 @@ mod tags;
 pub use tags::*;
 
 use crate::ops::types::{
-    AWSResources, AgentSpace, ApplicationSummary, Artifact, ArtifactMetadataItem, ArtifactSummary,
-    Assets, BatchCreateSecurityRequirementResult, BatchGetSecurityRequirementResult,
-    CodeReviewSettings, DnsVerification, HttpVerification, IdCConfiguration,
-    PrivateConnectionSummary, SecurityRequirementPackSummary, SecurityRequirementSummary,
-    TargetDomain, VerificationDetails,
+    AWSResources, AgentSpace, AgentSpaceSummary, ApplicationSummary, Artifact, ArtifactMetadataItem,
+    ArtifactSummary, Assets, BatchCreateSecurityRequirementResult,
+    BatchGetSecurityRequirementResult, CodeReviewSettings, DnsVerification, HttpVerification,
+    IdCConfiguration, PrivateConnectionSummary, SecurityRequirementPackSummary,
+    SecurityRequirementSummary, TargetDomain, VerificationDetails,
 };
 
 /// The region every value this service derives from the request's region carries when
@@ -666,6 +666,11 @@ const PRIVATE_CONNECTION_PAGE_TOKEN_PREFIX: &str = "privconn-v1:";
 /// listing minted is not read as a resume point in the artifact key space.
 const ARTIFACT_PAGE_TOKEN_PREFIX: &str = "artifact-v1:";
 
+/// The same, for `ListAgentSpaces`: its cursor names the `agentSpaceId` the next page
+/// resumes at, a key space of its own, so it carries its own prefix and a cursor another
+/// listing minted is refused rather than resumed in it.
+const AGENT_SPACE_PAGE_TOKEN_PREFIX: &str = "agentspace-v1:";
+
 /// The same, for `ListSecurityRequirements`: its cursor names the security requirement
 /// NAME the next page resumes at, within the pack the request names, so it is its own
 /// key space and carries its own prefix.
@@ -814,6 +819,26 @@ impl AgentSpaceRecord {
                     .map(TargetDomainRecord::modelled)
                     .collect()
             }),
+        }
+    }
+
+    /// This agent space projected onto the [`AgentSpaceSummary`] shape a LISTING of the
+    /// account's agent spaces answers: the four members the shape declares
+    /// (`smithy_query(query="shape",shape="AgentSpaceSummary")` — `agentSpaceId` and
+    /// `name`, both `@required`, plus `createdAt` and `updatedAt`), read off this stored
+    /// record.
+    ///
+    /// A summary carries neither the association nor the settings an agent space holds:
+    /// those are reported by a read of the agent space itself ([`Self::read_view`]), so a
+    /// listing stays one page of identities and timestamps however large a record is. The
+    /// values are the SAME stored ones that read reports, so the two cannot disagree about
+    /// an id's name or when it was last written.
+    pub fn summary(&self) -> AgentSpaceSummary {
+        AgentSpaceSummary {
+            agent_space_id: self.agent_space_id.clone(),
+            name: self.name.clone(),
+            created_at: Some(timestamp(self.created_at)),
+            updated_at: Some(timestamp(self.updated_at)),
         }
     }
 
@@ -2964,6 +2989,19 @@ pub fn encode_connection_page_token(name: &str) -> String {
 /// `None` when the token is not one this listing minted.
 pub fn decode_connection_page_token(token: &str) -> Option<String> {
     decode_cursor(PRIVATE_CONNECTION_PAGE_TOKEN_PREFIX, token)
+}
+
+/// Encode the `agentSpaceId` a `ListAgentSpaces` page resumes at as an opaque
+/// `nextToken`, on [`encode_page_token`]'s resume-AT rule.
+pub fn encode_agent_space_page_token(agent_space_id: &str) -> String {
+    encode_cursor(AGENT_SPACE_PAGE_TOKEN_PREFIX, agent_space_id)
+}
+
+/// The `agentSpaceId` a `ListAgentSpaces` `nextToken` resumes at, or `None` when the
+/// token is not one this listing minted (the caller answers that with a
+/// `ValidationException`).
+pub fn decode_agent_space_page_token(token: &str) -> Option<String> {
+    decode_cursor(AGENT_SPACE_PAGE_TOKEN_PREFIX, token)
 }
 
 /// Encode the point a `ListArtifacts` page resumes at as an opaque `nextToken`, on

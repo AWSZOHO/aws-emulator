@@ -18,14 +18,50 @@ pub struct ListAgentSpacesInput {
     pub max_results: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#ListAgentSpacesOutput")]
+/// `ListAgentSpacesOutput`, with its schema and serializer written out because its
+/// ELEMENT shape is: the derive's read path for the list member demands a
+/// `DeserializableStruct` on [`AgentSpaceSummary`], which an output-only shape has no
+/// caller for (see `super::wire_shape`). The wire form of this shape is otherwise exactly
+/// the model's.
+///
+/// `agentSpaceSummaries` is a plain `Vec`, so a page ALWAYS carries the list: a listing
+/// is a read of the store, and an account that holds no agent space is reported by an
+/// EMPTY array rather than by a missing member, so a caller iterates the page
+/// unconditionally. The final page carries no `nextToken`, which is what tells a paging
+/// client the walk is over.
 #[derive(Debug, Clone, Default)]
 pub struct ListAgentSpacesOutput {
-    pub agent_space_summaries: Option<Vec<AgentSpaceSummary>>,
+    pub agent_space_summaries: Vec<AgentSpaceSummary>,
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#AgentSpaceSummary")]
+sa_schema_and_codec!(
+    ListAgentSpacesOutput,
+    LIST_AGENT_SPACES_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#ListAgentSpacesOutput",
+    "com.amazonaws.securityagent",
+    "ListAgentSpacesOutput",
+    modelled: [
+        (
+            M_AGENT_SPACE_SUMMARIES,
+            agent_space_summaries,
+            "agentSpaceSummaries",
+            0,
+            req,
+            list_of_struct(AgentSpaceSummary)
+        ),
+        (M_NEXT_TOKEN, next_token, "nextToken", 1, opt, string),
+    ],
+    recorded: [],
+);
+
+/// `AgentSpaceSummary`, with its schema and serializer written out instead of derived:
+/// `createdAt` and `updatedAt` carry `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="AgentSpaceSummary",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+/// which the derive drops, so each one would go onto the wire as an epoch-second number
+/// where the model requires an RFC 3339 string. Same reason, same machinery as the other
+/// `date-time`-bearing shapes of this service — see `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct AgentSpaceSummary {
     pub agent_space_id: String,
@@ -34,3 +70,17 @@ pub struct AgentSpaceSummary {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
+sa_schema_and_codec!(
+    AgentSpaceSummary,
+    AGENT_SPACE_SUMMARY_SCHEMA,
+    "com.amazonaws.securityagent#AgentSpaceSummary",
+    "com.amazonaws.securityagent",
+    "AgentSpaceSummary",
+    modelled: [
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 0, req, string),
+        (M_NAME, name, "name", 1, req, string),
+        (M_CREATED_AT, created_at, "createdAt", 2, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 3, opt, date_time),
+    ],
+    recorded: [],
+);

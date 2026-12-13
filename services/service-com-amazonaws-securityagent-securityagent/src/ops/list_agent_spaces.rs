@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAgentSpaces
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAgentSpaces`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAgentSpaces::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Enumerates the agent spaces the store holds as `AgentSpaceSummary` entries, in one
+//! stable order, a page at a time.
+//!
+//! The cursor names the `agentSpaceId` the next page resumes AT rather than an offset, so
+//! a record deleted between two pages cannot make the next page skip or repeat an agent
+//! space — and a deleted record, being gone from the store, is simply absent from every
+//! later page. The final page carries no `nextToken`.
 //!
 //! ## Shape of an operation
 //!
@@ -76,12 +75,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `ListAgentSpacesError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#ListAgentSpaces")]
+// here — hence the `ListAgentSpacesError` alias below.
+//
+// `ListAgentSpaces` lists no errors of its own, so the two service-wide shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400, for
+// a `nextToken` or `maxResults` this service cannot act on) and `InternalServerException`
+// (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#ListAgentSpaces",
+    extra_errors = ["InternalServerException", "ValidationException"]
+)]
 #[derive(Debug)]
 pub enum ListAgentSpacesErrorModeled {
+    InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -135,18 +142,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAgentSpaces` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAgentSpacesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAgentSpaces"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListAgentSpacesErrorModeled::InternalServerException(InternalServerException {
+                message: "the agent space store is unavailable".to_string(),
+            })
+        })?;
+
+        // Where this page starts. An absent token starts at the first agent space; a
+        // token this listing minted names the `agentSpaceId` to resume at. A token it did
+        // not mint — including one another listing of this service minted — is refused
+        // rather than read as a resume point past every record.
+        let resume_from = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_agent_space_page_token(token) {
+                Some(agent_space_id) => Some(agent_space_id),
+                None => {
+                    return Err(ListAgentSpacesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: "Member must be a nextToken returned by a previous \
+                                      ListAgentSpaces call: nextToken"
+                                .to_string(),
+                            field_list: Some(vec![ValidationExceptionField {
+                                path: "nextToken".to_string(),
+                                message: "must be a nextToken returned by a previous \
+                                          ListAgentSpaces call"
+                                    .to_string(),
+                            }]),
+                        },
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // `MaxResults` carries no `@default` and no `@range` in the model, so an absent
+        // page size takes this service's own default, exactly as every other paginated
+        // listing of this service does. A non-positive one is refused rather than
+        // clamped: a zero-item page that still carried a cursor would be a client loop
+        // that never terminates. A page size above the service's ceiling is clamped
+        // rather than refused, so the caller still reaches every agent space — one page at
+        // a time — while the work and the response one call can demand stay bounded.
+        let requested = input.max_results.unwrap_or(crate::state::DEFAULT_MAX_RESULTS);
+        let page_size = match usize::try_from(requested) {
+            Ok(size) if size >= 1 => size.min(crate::state::MAX_PAGE_SIZE as usize),
+            _ => {
+                return Err(ListAgentSpacesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!(
+                            "Member must have value greater than or equal to 1: maxResults {requested}"
+                        ),
+                        field_list: Some(vec![ValidationExceptionField {
+                            path: "maxResults".to_string(),
+                            message: "must have value greater than or equal to 1".to_string(),
+                        }]),
+                    },
+                )
+                .into())
+            }
+        };
+
+        // A read (`@readonly`): it walks the stored agent spaces and writes nothing. A
+        // summary carries no resolved association, so this listing reaches none of the
+        // other records a full read of an agent space expands.
+        let state = state.lock();
+        // Borrowed bounds, so resuming copies no id.
+        let start = match resume_from.as_deref() {
+            Some(agent_space_id) => ::std::ops::Bound::Included(agent_space_id),
+            None => ::std::ops::Bound::Unbounded,
+        };
+        let mut remaining = state
+            .agent_spaces
+            .range::<str, _>((start, ::std::ops::Bound::Unbounded));
+
+        let mut agent_space_summaries = Vec::new();
+        for (_, agent_space) in remaining.by_ref().take(page_size) {
+            agent_space_summaries.push(agent_space.summary());
+        }
+        // The cursor is the first agent space AFTER this page, so `nextToken` is present
+        // exactly when one remains.
+        let next_token = remaining
+            .next()
+            .map(|(agent_space_id, _)| crate::state::encode_agent_space_page_token(agent_space_id));
+
+        Ok(ListAgentSpacesOutput {
+            agent_space_summaries,
+            next_token,
+        })
     }
 }
