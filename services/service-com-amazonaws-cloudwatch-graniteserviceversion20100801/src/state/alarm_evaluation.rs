@@ -3160,11 +3160,11 @@ fn document_seconds(secs: f64) -> Value {
 /// The UNIT the graded series was read under is part of the record too — "The unit of the metric
 /// associated with the alarm." (`MetricAlarm$Unit`) is what selects which datapoints of the
 /// series the alarm grades at all ([`alarm_grades_unit`]), so a reader cannot tell which
-/// measurements the state was decided over without it. It is stated for EVERY evaluated alarm,
-/// as the NULL it is for an alarm that selects by no unit and so grades the series whatever unit
-/// its datapoints were published under: a reader keys on the member to learn how the series was
-/// selected, and is answered there either way rather than having to tell an absent member from a
-/// record that does not report the selection at all.
+/// measurements the state was decided over without it. It is stated ONLY for an alarm that
+/// really selects its datapoints by a unit: an alarm that names none grades the series whatever
+/// unit its datapoints were published under, so there is no selection to report and the record
+/// carries no `unit` member at all — like every other member of this document, which reports
+/// what the evaluation HAD rather than placing a null where it had nothing.
 ///
 /// Every instant it names is the start of the period it belongs to on the grid the evaluation
 /// graded ([`EvaluationGrid::window_start`]), so an alarm with an aligned window reports the
@@ -3205,14 +3205,13 @@ fn state_reason_data(
     // WHICH datapoints of the series the evaluation read at all: "If you specify a unit, the
     // operation returns only data that was collected with that unit specified", so the unit the
     // alarm selects its datapoints by belongs to the record of what it graded, stated between
-    // the span it read and the statistic it folded that span by. Stated for EVERY evaluated
-    // alarm, as the NULL it is for an alarm that selects by no unit at all and so grades the
-    // series whatever unit its datapoints carry: a reader keys on the member to learn which
-    // measurements the state was decided over, and finds the answer there either way.
-    document.insert(
-        "unit".to_string(),
-        unit.map_or(Value::Null, Value::from),
-    );
+    // the span it read and the statistic it folded that span by. An alarm that names NO unit
+    // selects by none and grades the series whatever unit its datapoints carry, so it has no
+    // selection to report: the member is left out rather than stated as a null, exactly as the
+    // statistic and the threshold are for an alarm that has neither.
+    if let Some(unit) = unit {
+        document.insert("unit".to_string(), Value::from(unit));
+    }
     // ONE member carries the statistic however the alarm spelled it: the name the windows were
     // folded by, whether that is one of the basic five (`MetricAlarm$Statistic`) or the
     // percentile `MetricAlarm$ExtendedStatistic` names, so a reader recovers the statistic from
@@ -3259,9 +3258,6 @@ fn state_reason_data(
             {
                 entry.insert("timestamp".to_string(), Value::from(at));
             }
-            // What was MEASURED over that period, for a period that held a datapoint: nothing
-            // was measured over a period the treatment substituted a datapoint for, so its
-            // entry names the period and reports no measurement of it.
             // What was MEASURED over that period, for a period that held a datapoint: nothing
             // was measured over a period the treatment substituted a datapoint for, so its
             // entry names the period and reports no measurement of it.

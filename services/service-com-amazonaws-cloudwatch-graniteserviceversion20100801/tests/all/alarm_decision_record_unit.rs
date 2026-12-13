@@ -5,12 +5,12 @@
 //! ONE rule, asserted over a table: the machine-readable explanation of a state an evaluation
 //! computed ("An explanation for the alarm state, in JSON format.",
 //! `smithy_query(query="shape",shape="MetricAlarm")`) states the unit the alarm SELECTED its
-//! datapoints by under a `unit` member of its own — the alarm's `MetricAlarm$Unit` where it
-//! names one ("The unit of the metric associated with the alarm.") and the NULL that member is
-//! for an alarm that names none and so grades the series whatever unit its datapoints carry.
-//! The member is part of the record whichever way the alarm is configured, so a consumer that
-//! reconstructs how a state was decided reads the selection from the same place for every alarm
-//! instead of having to tell an absent member from a record that reports no selection at all.
+//! datapoints by under a `unit` member of its own — the alarm's `MetricAlarm$Unit` ("The unit of
+//! the metric associated with the alarm.") — ONLY for an alarm that really selects by one. An
+//! alarm that names no unit selects by none and grades the series whatever unit its datapoints
+//! carry, so the record has no selection to report and carries no `unit` member at all: like
+//! every other member of the document, the member reports what the evaluation HAD rather than
+//! standing in the record as a null a consumer would have to tell apart from a unit.
 //!
 //! The rows differ along what the rule generalises over: which `StandardUnit` the alarm selects
 //! by (a time unit, a rate unit written with a solidus, the value the enumeration gives a
@@ -147,17 +147,14 @@ async fn until_explained(router: &MultiServiceRouter, case: &str, name: &str) ->
     }
 }
 
-/// The `unit` the record `raw` states, as the JSON value it is.
-fn stated_unit(case: &str, raw: &str) -> Value {
+/// The `unit` the record `raw` states, and `None` for a record that states no `unit` member.
+fn stated_unit(case: &str, raw: &str) -> Option<Value> {
     let document = serde_json::from_str::<Value>(raw)
         .unwrap_or_else(|error| panic!("case {case:?}: the record is not JSON: {error} in {raw}"));
     let members = document
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: a record is a JSON object, got {raw}"));
-    members
-        .get("unit")
-        .cloned()
-        .unwrap_or_else(|| panic!("case {case:?}: a record states a unit member, got {raw}"))
+    members.get("unit").cloned()
 }
 
 /// Assert that `raw` writes the unit between the span the evaluation read and the statistic it
@@ -264,14 +261,16 @@ async fn a_decision_record_states_the_unit_the_alarm_selected_its_datapoints_by(
 
     for (row, name) in rows.iter().zip(&names) {
         let case = row.case;
-        let expected = row.unit.map_or(Value::Null, Value::from);
+        let expected = row.unit.map(Value::from);
         let raw = until_explained(&router, case, name).await;
         let stated = stated_unit(case, &raw);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected the record to state the unit {expected:?}, got {raw}"
         );
-        assert_unit_position(case, &raw);
+        if row.unit.is_some() {
+            assert_unit_position(case, &raw);
+        }
 
         // The metric-scoped read reports the record the evaluation stored, so it carries the
         // same member.
@@ -297,6 +296,14 @@ async fn a_decision_record_states_the_unit_the_alarm_selected_its_datapoints_by(
             expected,
             "case {case:?}: the metric-scoped read states the same unit, got {by_metric}"
         );
+        // A record that reports no selection reports it NOWHERE: the member is absent from the
+        // document rather than present with a null beside it.
+        assert_eq!(
+            by_metric.contains("\"unit\""),
+            row.unit.is_some(),
+            "case {case:?}: a unit member is written only for an alarm that selects by one, got \
+             {by_metric}"
+        );
 
         // …and so does the state-transition history item that embeds the document.
         let history = ok(
@@ -311,14 +318,13 @@ async fn a_decision_record_states_the_unit_the_alarm_selected_its_datapoints_by(
             .unwrap_or_else(|| panic!("case {case:?}: expected a transition item, got {history}"));
         let document = serde_json::from_str::<Value>(item)
             .unwrap_or_else(|error| panic!("case {case:?}: HistoryData is not JSON: {error}"));
-        let embedded = document
-            .pointer("/newState/stateReasonData/unit")
-            .cloned()
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: expected the embedded record to state a unit, got {item}")
-            });
+        let embedded = document.pointer("/newState/stateReasonData").cloned();
+        let embedded = embedded.unwrap_or_else(|| {
+            panic!("case {case:?}: expected the embedded decision record, got {item}")
+        });
         assert_eq!(
-            embedded, expected,
+            embedded.get("unit").cloned(),
+            expected,
             "case {case:?}: the history item embeds a record stating the same unit, got {item}"
         );
     }
