@@ -430,12 +430,22 @@ fn write_alarm(
 
     // "When you create a log alarm, the operation creates a service-managed CloudWatch
     // Logs scheduled query that runs the query string you provide on the schedule you
-    // configure." — the alarm's configuration therefore names that managed query, and
-    // `QueryARN` "is populated in DescribeAlarms responses"
-    // (`ScheduledQueryConfiguration$QueryARN`). The ARN is the service's to mint, so
-    // whatever the request carried in that member is replaced.
+    // configure." — that query is a resource of CloudWatch Logs, identified by a value this
+    // service mints for it, and a write that "replaces the previous configuration of that
+    // alarm" reconfigures the query already there rather than creating another one: the
+    // identifier carries over such a replacement, exactly as the query's creation instant does
+    // ([`crate::state::managed_scheduled_queries`]).
+    let query_id = store
+        .log_alarms
+        .get(&input.alarm_name)
+        .and_then(|stored| stored.query_id.clone())
+        .unwrap_or_else(crate::state::minted_scheduled_query_id);
+
+    // The alarm's configuration names that managed query, and `QueryARN` "is populated in
+    // DescribeAlarms responses" (`ScheduledQueryConfiguration$QueryARN`). The ARN is the
+    // service's to mint, so whatever the request carried in that member is replaced.
     let scheduled_query_configuration = ScheduledQueryConfiguration {
-        query_arn: Some(crate::state::scheduled_query_arn(region, &input.alarm_name)),
+        query_arn: Some(crate::state::scheduled_query_arn(region, &query_id)),
         ..input.scheduled_query_configuration.clone()
     };
 
@@ -551,6 +561,7 @@ fn write_alarm(
             query_execution_due_secs: now
                 + crate::state::log_alarm_evaluation::QUERY_EXECUTION_SPAN_SECS,
             query_created_secs: Some(query_created_secs),
+            query_id: Some(query_id),
             query_executions,
             query_results: Vec::new(),
         },

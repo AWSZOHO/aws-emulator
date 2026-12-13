@@ -3986,8 +3986,9 @@ fn filter_pattern_structure(pattern: &str, opened: char) -> Result<(), PatternDe
 /// ([`ComAmazonawsCloudwatchlogsLogs20140328State::scheduled_query`]) and not by this. What
 /// this answers is the segment itself, which is what the two readers of it need: the bound a
 /// NAME is held to applies to the name form alone ([`scheduled_query_identifier_refusal`]),
-/// and the query CloudWatch manages for a log alarm is named by that alarm, whose ARN carries
-/// the alarm's name as its segment ([`log_alarm_queries`]).
+/// and a managed query is reached by the managed NAME of the alarm it backs
+/// ([`log_alarm_queries`]) rather than by its ARN's segment, which names the query by a minted
+/// identifier like any other query's.
 pub fn scheduled_query_name_from_identifier(identifier: &str) -> &str {
     const MARKER: &str = ":scheduled-query:";
     match identifier.find(MARKER) {

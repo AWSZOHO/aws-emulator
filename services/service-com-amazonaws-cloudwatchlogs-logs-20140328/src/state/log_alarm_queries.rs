@@ -52,10 +52,11 @@ pub fn managed_scheduled_query_name(alarm_name: &str) -> String {
 ///
 /// "The ARN or name of the scheduled query": a managed query's name is its owner's under the
 /// managed prefix ([`managed_scheduled_query_name`]), so the owner is what is left once that
-/// prefix is stripped — from the identifier itself, and from the resource segment of a
-/// scheduled-query ARN of this service's own form ([`super::scheduled_query_arn`]), which carries
-/// that name. An identifier carrying no such prefix names no managed query: the alarm's own name
-/// is the alarm's, not the query's.
+/// prefix is stripped. The NAME form is what this reaches an alarm by; the ARN form names the
+/// query by the identifier CloudWatch minted for it rather than by any name, so it answers
+/// `None` here and is resolved against each derived query's own ARN instead. An identifier
+/// carrying no managed prefix names no managed query either: the alarm's own name is the
+/// alarm's, not the query's.
 fn managed_query_owner(identifier: &str) -> Option<&str> {
     scheduled_query_name_from_identifier(identifier).strip_prefix(MANAGED_QUERY_NAME_PREFIX)
 }

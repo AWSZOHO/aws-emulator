@@ -280,18 +280,27 @@ fn ids(reported: &[Value]) -> Vec<String> {
     reported.iter().map(query_id).collect()
 }
 
+/// The query a read addresses: the `ScheduledQueryIdentifier` it states, and the ARN the alarm's
+/// own configuration names that query by — which is what every answer about it must carry,
+/// whichever form addressed it.
+struct Addressed<'a> {
+    identifier: &'a str,
+    arn: &'a str,
+}
+
 /// Read a whole history enumeration, walking `nextToken` until the last page — so what comes back
 /// is every record of the window rather than one page of it. `max_results` is the page size the
 /// request states, or `None` to state none.
 async fn read_history(
     router: &MultiServiceRouter,
     case: &str,
-    identifier: &str,
+    query: &Addressed<'_>,
     start: i64,
     end: i64,
     statuses: Option<&[&str]>,
     max_results: Option<i64>,
 ) -> Vec<Value> {
+    let identifier = query.identifier;
     let mut collected: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     // A page per record is the most pages an enumeration of a bounded history can need; the guard
@@ -320,11 +329,11 @@ async fn read_history(
             Some(managed_scheduled_query_name(ALARM).as_str()),
             "case {case:?}: the history names the query it is of, got {body}"
         );
-        assert!(
-            body["scheduledQueryArn"]
-                .as_str()
-                .is_some_and(|arn| arn.ends_with(&format!(":scheduled-query:{ALARM}"))),
-            "case {case:?}: the history names the query's ARN, got {body}"
+        assert_eq!(
+            body["scheduledQueryArn"].as_str(),
+            Some(query.arn),
+            "case {case:?}: the history names the query's ARN, the one the alarm's configuration \
+             names it by, got {body}"
         );
         let page = records(&body);
         if let Some(max_results) = max_results {
@@ -545,7 +554,19 @@ async fn a_log_alarms_managed_query_records_each_evaluation_in_its_trigger_histo
     loop {
         alarm = described(&router, suite).await;
         delivered.extend(drain(&router, suite, REGION, &url).await);
-        reported = read_history(&router, suite, &arn, 0, now_secs() + 60, None, None).await;
+        reported = read_history(
+            &router,
+            suite,
+            &Addressed {
+                identifier: &arn,
+                arn: &arn,
+            },
+            0,
+            now_secs() + 60,
+            None,
+            None,
+        )
+        .await;
         let complete = reported
             .iter()
             .filter(|record| execution_status(record) == COMPLETE)
@@ -651,7 +672,19 @@ async fn a_log_alarms_managed_query_records_each_evaluation_in_its_trigger_histo
         .unwrap_or_else(|| panic!("a query that has run names how it last ended, got {query}"))
         .to_string();
     let last_triggered_secs = last_triggered_ms.div_euclid(1_000);
-    let upto = read_history(&router, suite, &arn, 0, last_triggered_secs, None, None).await;
+    let upto = read_history(
+        &router,
+        suite,
+        &Addressed {
+            identifier: &arn,
+            arn: &arn,
+        },
+        0,
+        last_triggered_secs,
+        None,
+        None,
+    )
+    .await;
     let newest = upto
         .iter()
         .max_by_key(|record| triggered(record))
@@ -670,7 +703,19 @@ async fn a_log_alarms_managed_query_records_each_evaluation_in_its_trigger_histo
     // ONE frozen record set for the table: every window below ends no later than its newest run,
     // so a run the clock makes while the rows are read cannot enter any of them.
     let newest_secs = upto.iter().map(triggered).max().unwrap_or_default();
-    let frozen = read_history(&router, suite, &arn, 0, newest_secs, None, None).await;
+    let frozen = read_history(
+        &router,
+        suite,
+        &Addressed {
+            identifier: &arn,
+            arn: &arn,
+        },
+        0,
+        newest_secs,
+        None,
+        None,
+    )
+    .await;
     let oldest_secs = frozen.iter().map(triggered).min().unwrap_or_default();
     assert!(
         frozen.len() >= WANTED_RUNS,
@@ -698,7 +743,10 @@ async fn a_log_alarms_managed_query_records_each_evaluation_in_its_trigger_histo
         let got = read_history(
             &router,
             case,
-            &identifier,
+            &Addressed {
+                identifier: &identifier,
+                arn: &arn,
+            },
             start,
             end,
             row.statuses,

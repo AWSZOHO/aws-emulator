@@ -15,7 +15,7 @@
 //! * a request that breaks one of the operation's documented value rules is refused with
 //!   HTTP 400 under the request-validation class, and the published bounds themselves are accepted.
 
-use crate::harness::{build_router, call, error_code, ok};
+use crate::harness::{build_router, call, error_code, is_uuid, ok};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -172,10 +172,24 @@ async fn the_log_alarm_configuration_round_trips_through_describe_alarms() {
             stored_query.get(member)
         );
     }
-    assert_eq!(
-        stored_query.get("QueryARN").and_then(Value::as_str),
-        Some("arn:aws:logs:us-east-1:000000000000:scheduled-query:error-rate-high"),
-        "QueryARN: expected the ARN of the managed scheduled query, got {stored_query}"
+    // The managed query is a resource of CloudWatch Logs in the caller's own partition, Region
+    // and account, named by an identifier the service minted for the QUERY rather than by the
+    // alarm's name.
+    let query_arn = stored_query.get("QueryARN").and_then(Value::as_str);
+    let minted = query_arn
+        .and_then(|arn| {
+            arn.strip_prefix("arn:aws:logs:us-east-1:000000000000:scheduled-query:")
+        })
+        .unwrap_or_default();
+    assert!(
+        is_uuid(minted),
+        "QueryARN: expected the ARN of the managed scheduled query under \
+         arn:aws:logs:us-east-1:000000000000:scheduled-query: with a minted identifier, got \
+         {query_arn:?}"
+    );
+    assert_ne!(
+        minted, "error-rate-high",
+        "QueryARN: expected an identifier of the query, not the alarm's name, got {query_arn:?}"
     );
 
     // The members the SERVICE owns.

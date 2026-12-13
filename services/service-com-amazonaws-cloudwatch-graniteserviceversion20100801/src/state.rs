@@ -93,6 +93,13 @@ pub mod log_alarm_evaluation;
 
 pub use log_alarm_evaluation::{LogQueryExecution, LogQueryResult};
 
+/// The CloudWatch Logs scheduled query this service manages for a log alarm: the identifier it
+/// is minted under, and the ARN a read of the alarm names it by. Re-exported below, so a
+/// handler reaches them as `crate::state::…` like every other part of this store.
+pub mod managed_scheduled_queries;
+
+pub use managed_scheduled_queries::*;
+
 /// What a READ of a metric alarm reports: the identity of the write that created it, and the
 /// metric identity it was configured with. Re-exported below, so a handler reaches them as
 /// `crate::state::…` like every other part of this store.
@@ -1664,6 +1671,17 @@ pub struct StoredLogAlarm {
     /// query's configuration rather than creating another query, which is why the instant carries
     /// over a replacement. CloudWatch Logs reports it as that query's creation instant.
     pub query_created_secs: Option<f64>,
+    /// The identifier of this alarm's service-managed scheduled query — the resource segment of
+    /// the ARN the alarm's configuration names that query by
+    /// ([`managed_scheduled_queries::scheduled_query_arn`]) — and `None` for an alarm no write
+    /// of this service created.
+    ///
+    /// The query is a resource of CloudWatch Logs, identified by a value this service MINTS for
+    /// it ([`managed_scheduled_queries::minted_scheduled_query_id`]) rather than by the alarm's
+    /// name. It is kept here because a write that "replaces the previous configuration of that
+    /// alarm" (`PutLogAlarm`) reconfigures the query that is already there: the identifier, like
+    /// the instant the query was created at, carries over such a replacement.
+    pub query_id: Option<String>,
     /// The runs of that query, oldest first: what CloudWatch Logs reports as the managed query's
     /// own trigger history, held here because the alarm's `ScheduledQueryConfiguration` is the
     /// one home of that query.
@@ -2602,17 +2620,6 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// A metric alarm's ARN: `arn:aws:cloudwatch:<region>:<account>:alarm:<AlarmName>`.
 pub fn alarm_arn(region: &str, alarm_name: &str) -> String {
     ::engine::emulator_arn("cloudwatch", region, &format!("alarm:{alarm_name}"))
-}
-
-/// The ARN of the CloudWatch Logs scheduled query a log alarm's configuration names:
-/// `arn:aws:logs:<region>:<account>:scheduled-query:<AlarmName>`.
-///
-/// "When you create a log alarm, the operation creates a service-managed CloudWatch Logs
-/// scheduled query" (`PutLogAlarm`), whose ARN `DescribeAlarms` reports back
-/// (`ScheduledQueryConfiguration$QueryARN`). It is derived from the alarm's own name, so it
-/// is stable across reads and names the same managed query for the life of the alarm.
-pub fn scheduled_query_arn(region: &str, alarm_name: &str) -> String {
-    ::engine::emulator_arn("logs", region, &format!("scheduled-query:{alarm_name}"))
 }
 
 /// A metric stream's ARN: `arn:aws:cloudwatch:<region>:<account>:metric-stream/<Name>`.
