@@ -151,19 +151,19 @@ const ROWS: &[Row] = &[
         metric: Metric::None,
     },
     // The storage plane that binding displaced, now published under `L-9CF3C2EB`, the code
-    // the recorded listing states for it; the Cold HDD (sc1) storage plane THAT binding
-    // displaced is what `L-8656991D` carries, a code whose own quota no source names — at
-    // the adjustability that listing reports for ITS code, which is the member of the row
-    // the code's own listing states.
+    // the recorded listing states for it; the Throughput Optimized HDD (st1) storage plane
+    // the sourced `L-17AF77E8` binding displaced is what `L-8656991D` carries, a code whose
+    // own quota no source names — at the adjustability that listing reports for ITS code,
+    // which is the member of the row the code's own listing states.
     Row {
         service_code: "ebs",
         quota_code: "L-8656991D",
-        quota_name: "Storage for Cold HDD (sc1) volumes, in TiB",
+        quota_name: "Storage for Throughput Optimized HDD (st1) volumes, in TiB",
         value: 50.0,
         unit: "None",
         adjustable: false,
         description: "The maximum aggregated amount of storage, in TiB, that can be provisioned \
-                      across Cold HDD (sc1) volumes in this Region.",
+                      across Throughput Optimized HDD (st1) volumes in this Region.",
         period: None,
         metric: Metric::None,
     },
@@ -788,7 +788,7 @@ async fn a_rows_family_carries_its_services_wording_on_every_row() {
     for (family, wanted) in [
         ("ebs capacity", 7),
         ("ebs modifications", 3),
-        ("ecr rates", 12),
+        ("ecr rates", 10),
         ("efs planes", 10),
         ("eks specified-at", 2),
         ("elb planes", 25),
@@ -821,7 +821,6 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
         ("elasticfilesystem", "VPCs per file system", "L-207AE8E0"),
         ("elasticloadbalancing", "Listeners per Gateway Load Balancer", "L-52964454"),
-        ("elasticloadbalancing", "Network Load Balancers per Region", "L-1A491844"),
         ("elasticloadbalancing", "Target Groups per Region", "L-A8F7060B"),
         ("elasticloadbalancing", "Load balancers per target group", "L-B22855CB"),
     ];
@@ -858,8 +857,8 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("elasticfilesystem", "Rate of DeleteAccessPoint requests"),
         ("elasticfilesystem", "Security groups per mount target"),
         ("elasticfilesystem", "Rate of DescribeReplicationConfigurations requests"),
-        ("elasticloadbalancing", "Application Load Balancers per Region"),
         ("elasticloadbalancing", "Gateway Load Balancers per Region"),
+        ("elasticloadbalancing", "Network Load Balancers per Region"),
         ("elasticloadbalancing", "Tags per load balancer"),
         ("elasticloadbalancing", "Subnets per Availability Zone per load balancer"),
         ("elasticloadbalancing", "Target groups per Region"),

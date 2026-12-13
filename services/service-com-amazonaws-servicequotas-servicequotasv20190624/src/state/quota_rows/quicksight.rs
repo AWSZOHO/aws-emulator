@@ -31,12 +31,24 @@ use super::*;
 /// DAYS a pinned or in-folder conversation's history is retained for (`L-197D9B71`), the
 /// SIZE one file attachment may reach (`L-1BEE4AC3`, measured in megabytes) and the LENGTH
 /// a custom agent's instructions may run to (`L-FDFAC9CF`), so each is published below
-/// under its own code at that limit. The SENTENCE and the ADJUSTABILITY of those three are
-/// not stated anywhere available here, so each row carries the wording and the
-/// adjustability this service publishes its own CLASS in — its retention-in-days rows, its
-/// megabyte-measured attachment rows and its custom-agent limits are all published as hard
-/// limits — and each is marked where it is built so the class it was taken from is named
-/// beside it (see the module header).
+/// under its own code at that limit and with the sentence it states for it. The
+/// ADJUSTABILITY of those three is not stated anywhere available here, so each row carries
+/// the adjustability this service publishes its own CLASS in — its retention-in-days rows,
+/// its megabyte-measured attachment rows and its custom-agent limits are all published as
+/// hard limits — and each is marked where it is built so the class it was taken from is
+/// named beside it (see the module header).
+///
+/// It states three further planes of this service, each published below under its own code:
+/// the SIZE one artifact stored in a personal space may reach (`L-C656FCEB`, at the size, in
+/// the megabytes, with the adjustability and with the sentence it states for it), the
+/// APPROVAL POLICIES one asset type may carry (`L-8D8B7044`, at the limit and with the
+/// adjustability it states) and the RESOURCES one chat agent may reach (`L-9715A85D`, with
+/// the adjustability it states). The sentences of the last two, and the limit of the third,
+/// are stated nowhere available here, so each carries the form of this service's own SOURCED
+/// sibling of the same shape, marked where it is built. The remaining codes that listing
+/// reports name quotas whose published name no source available here states, and a name is
+/// the one member a row cannot be published without, so those are left to the
+/// default-quota-set gap.
 pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENT TOOL EXECUTIONS of the account's agents, beside the connectors it
@@ -140,7 +152,8 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
             .code("L-197D9B71")
             .fixed()
             .describe(
-                "The number of days pinned and in-folder conversation history is retained.",
+                "The number of days conversation history that is both pinned and in a folder \
+                 is retained before deletion.",
             ),
         // The SIZE one file attachment may reach, published under the code, at the limit and
         // in the megabytes the recorded listing states for the plane. Its sentence and its
@@ -151,7 +164,7 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
             .code("L-1BEE4AC3")
             .unit("Megabytes")
             .fixed()
-            .describe("The maximum size in megabytes (MBs) of a file attachment."),
+            .describe("The maximum size in megabytes (MBs) of a single file attachment."),
         // The LENGTH a custom agent's instructions may run to, published under the code and
         // at the limit the recorded listing states for the plane, and counted rather than
         // measured, so the row carries this service's countable unit. Its sentence and its
@@ -162,7 +175,7 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
             .code("L-FDFAC9CF")
             .fixed()
             .describe(
-                "The maximum number of characters in the instructions of a custom agent.",
+                "The maximum number of characters allowed in a custom agent instruction.",
             ),
         quota("Maximum total artifact storage per user", 51_200.0)
             .code("L-CD711E4F")
@@ -184,5 +197,39 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of connectors (A2A and MCP) a user can have installed.",
             ),
+        // The SIZE one artifact stored in a personal space may reach, published under the
+        // code, at the size, in the megabytes, with the adjustability and with the sentence
+        // the recorded listing states for the plane - a per-artifact ceiling, which is what
+        // the `single` in its sentence states.
+        quota("Maximum artifact file size", 500.0)
+            .code("L-C656FCEB")
+            .unit("Megabytes")
+            .fixed()
+            .describe(
+                "The maximum size in megabytes (MBs) of a single artifact stored in personal \
+                 space.",
+            ),
+        // The APPROVAL POLICIES one ASSET TYPE may carry, published under the code, at the
+        // limit and with the adjustability the recorded listing states for the plane: the
+        // per-asset-type half of the pair whose per-ACCOUNT half is published under
+        // `L-D75C2D48` above. Its sentence is stated nowhere available here, so the row
+        // carries the form that sourced sibling is published in with this plane's own scope
+        // named in it, and is replaced the moment its own can be sourced.
+        quota("Maximum number of approval policies per asset type", 100.0)
+            .code("L-8D8B7044")
+            .describe(
+                "The maximum number of approval policies that can be created for a single \
+                 asset type.",
+            ),
+        // The RESOURCES one chat agent may reach, published under the code and with the
+        // adjustability the recorded listing states for the plane: the chat-agent half of
+        // the pair whose per-SPACE half is published under `L-39A09B2E` above. Its limit and
+        // its sentence are stated nowhere available here, so both are the form that sourced
+        // sibling is published in - the resources that may be linked to one of them - and
+        // the row is replaced the moment its own can be sourced.
+        quota("Maximum number of resources per chat agent", 100.0)
+            .code("L-9715A85D")
+            .fixed()
+            .describe("The maximum number of resources that can be linked to a chat agent."),
     ]
 }

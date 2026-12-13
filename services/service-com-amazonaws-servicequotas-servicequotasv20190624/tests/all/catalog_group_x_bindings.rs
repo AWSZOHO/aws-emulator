@@ -366,7 +366,7 @@ const ROWS: &[Row] = &[
         "ebs",
         "L-AFAE1BE8",
         "PutSnapshotBlock requests per account",
-        1000.0,
+        5000.0,
     )
     .period(1, "SECOND")
     .describe("The maximum number of PutSnapshotBlock requests allowed per account."),
@@ -387,9 +387,11 @@ const ROWS: &[Row] = &[
     // the API.
     row("ecr", "L-343F3D94", "Maximum layer part size", 10.0)
         .fixed()
-        // The recorded listing's sentence for this code OPENS with this text; the rest of it
-        // is not among the data available here, so the row publishes the sourced opening.
-        .describe("The maximum size (MiB) of a layer part."),
+        .describe(
+            "The maximum size (MiB) of a layer part. This is only applicable if you are using \
+             Amazon ECR API actions directly to initiate multipart uploads for image push \
+             operations.",
+        ),
     row("ecr", "L-C0B33BA1", "Lifecycle policy length", 30_720.0)
         .fixed()
         .describe("The maximum number of characters in a lifecycle policy."),
@@ -409,8 +411,8 @@ const ROWS: &[Row] = &[
         .metered(call_count("ECR", "UploadLayerPart"))
         .describe(
             "The maximum number of UploadLayerPart requests that you can make per second in \
-             the current Region. When an image is pushed, the UploadLayerPart API is called \
-             once per each new image layer part.",
+             the current Region. When an image is pushed, each new image layer is uploaded in \
+             parts and the UploadLayerPart API is called once per each new image layer part.",
         ),
     // elasticfilesystem — the BURSTING throughput of a file system's connected clients,
     // published in megabytes over the one-second window a throughput is counted in, beside
@@ -481,8 +483,9 @@ const ROWS: &[Row] = &[
         "elasticloadbalancing",
         "L-F31E307C",
         "CA certificates subject size per trust store",
-        50.0,
-    ),
+        10_000.0,
+    )
+    .describe("The maximum number of CA certificates subject size per trust store"),
     // glue — the SCHEMA-REGISTRY planes of an AWS Region and of one schema version, the
     // workflows of an account and the jobs one trigger may start: the rows whose names end on
     // a full stop as this service publishes them, beside the ones that do not.
@@ -538,7 +541,6 @@ const UNCITED: &[(&str, &str)] = &[
         "elasticfilesystem",
         "Rate of DescribeReplicationConfigurations requests",
     ),
-    ("elasticloadbalancing", "Application Load Balancers per Region"),
     ("elasticloadbalancing", "Gateway Load Balancers per Region"),
     ("elasticloadbalancing", "Tags per load balancer"),
 ];

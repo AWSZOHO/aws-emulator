@@ -415,16 +415,15 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-53DA6B97",
-        quota_name: "Network Load Balancers per Region",
+        quota_name: "Application Load Balancers per Region",
         value: 50.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of Network Load Balancers in this account in the \
-                      current Region",
+        description: "The maximum number of Application Load Balancers per Region",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "Elastic Load Balancing",
-            resource: "NetworkLoadBalancersPerRegion",
+            resource: "ApplicationLoadBalancersPerRegion",
         },
     },
 ];
@@ -683,7 +682,6 @@ async fn a_plane_a_rekey_displaced_never_answers_the_code_it_left() {
         ("ecr", "Rate of BatchGetImage requests", "L-95B28F8D"),
         ("elasticache", "Nodes per cluster (Memcached)", "L-7D6587E6"),
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
-        ("elasticloadbalancing", "Network Load Balancers per Region", "L-1A491844"),
     ];
     // The planes no source here can cite a code for: published under NO row, rather than
     // under a neighbour's code.
@@ -696,6 +694,7 @@ async fn a_plane_a_rekey_displaced_never_answers_the_code_it_left() {
         ("elasticache", "Shards per cluster (cluster mode enabled)"),
         ("elasticfilesystem", "Rate of DeleteAccessPoint requests"),
         ("elasticloadbalancing", "Condition wildcards per rule"),
+        ("elasticloadbalancing", "Network Load Balancers per Region"),
         ("elasticloadbalancing", "Target groups per Region"),
     ];
 

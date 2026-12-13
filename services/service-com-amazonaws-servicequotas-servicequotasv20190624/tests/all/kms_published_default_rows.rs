@@ -71,7 +71,27 @@ pub(crate) struct PublishedRow {
 /// `pub(crate)` so the suite that asserts the same class over the served listing
 /// (`default_quota_published_codes.rs`) pins the same set instead of keeping a copy.
 pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] =
-    &[0.5, 1.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
+    &[1.0, 4.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
+
+/// The same, for the rows of the PER-OPERATION rate class alone: the set above without the
+/// rate KMS publishes as a quota SHARED by two operations for one key spec
+/// ([`SHARED_KEY_SPEC_RATE_CODES`]).
+///
+/// `pub(crate)` so the suite that asserts the per-operation class over the served listing
+/// (`default_quota_published_codes.rs`) pins this set exactly instead of keeping a copy.
+pub(crate) const PUBLISHED_PER_OPERATION_RATES_PER_SECOND: &[f64] =
+    &[1.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
+
+/// The codes of the rate rows KMS publishes as a quota SHARED by two operations for one key
+/// spec, rather than as a throttle on one operation.
+///
+/// Such a row carries the one-second window and the `AWS/Usage` call count of the
+/// per-operation class, but its name, its usage series and its sentence name the KEY SPEC,
+/// each in its own form, so the per-operation class checks do not hold over it.
+///
+/// `pub(crate)` so the suite that asserts the per-operation class over the served listing
+/// (`default_quota_published_codes.rs`) reads the one list rather than keeping a copy.
+pub(crate) const SHARED_KEY_SPEC_RATE_CODES: &[&str] = &["L-AE57B391"];
 
 /// The quotas this catalog publishes for [`KMS`], each under the `QuotaCode` AWS
 /// publishes it as.
@@ -196,18 +216,34 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
         description: "Maximum UntagResource requests per second. When you reach this quota, KMS \
                       rejects requests for this operation for the remainder of the interval.",
     },
+    // The `ListRetirableGrants` rate, published under the code and at the limit the
+    // recorded listing states for it.
+    PublishedRow {
+        quota_code: "L-161E93A6",
+        quota_name: "ListRetirableGrants request rate",
+        value: 100.0,
+        adjustable: true,
+        throttled_api: Some("ListRetirableGrants"),
+        description: "Maximum ListRetirableGrants requests per second. When you reach this \
+                      quota, KMS rejects requests for this operation for the remainder of the \
+                      interval.",
+    },
     // The rate SHARED by `GenerateDataKeyPair` and `GenerateDataKeyPairWithoutPlaintext` for
-    // the RSA_3072 key spec: the throttled-operation phrase names the key spec the rate is
-    // published for, and the published rate is half a request per second.
+    // the RSA_3072 key spec: its name parenthesises the key spec the rate is published for,
+    // its usage series joins that spec to the operation with a HYPHEN, and its sentence
+    // states that the quota is shared between the two operations and so applies to requests
+    // of this TYPE rather than to one operation.
     PublishedRow {
         quota_code: "L-AE57B391",
         quota_name: "GenerateDataKeyPair (RSA_3072) request rate",
-        value: 0.5,
+        value: 4.0,
         adjustable: true,
-        throttled_api: Some("GenerateDataKeyPair (RSA_3072)"),
-        description: "Maximum GenerateDataKeyPair (RSA_3072) requests per second. When you reach \
-                      this quota, KMS rejects requests for this operation for the remainder of \
-                      the interval.",
+        throttled_api: Some("GenerateDataKeyPair-RSA_3072"),
+        description: "Maximum requests per second to generate RSA_3072 data key pairs. This \
+                      shared quota applies to GenerateDataKeyPair and \
+                      GenerateDataKeyPairWithoutPlaintext requests for RSA_3072 data key \
+                      pairs. When you reach this quota, KMS rejects this type of request for \
+                      the remainder of the interval.",
     },
 ];
 

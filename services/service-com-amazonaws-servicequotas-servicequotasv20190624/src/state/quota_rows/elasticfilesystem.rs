@@ -60,6 +60,17 @@ const EFS_USAGE_SERVICE: &str = "EFS";
 /// displaced joins the same gap — and the sentences published under `L-03A6A61D`,
 /// `L-1E30FF38`, `L-29770CF9` and `L-336A920F` are the ones it states for those codes
 /// rather than this catalog's wording of the plane.
+///
+/// It states three further bindings this catalog had bound to per-API rates or to another
+/// plane, and each is published below under the code it names: the OPEN FILES one NFS client
+/// may have at the same time (`L-48B15094`, at the limit, in the `None` it is counted in and
+/// with the sentence it states for it), the SIZE a single file on a file system may reach
+/// (`L-7FEABCD7`, at the size, in the bytes and with the sentence it states for it) and the
+/// MINIMUM WAIT between two changes of a file system's THROUGHPUT MODE (`L-D6548EE7`, with
+/// the sentence it states for it). The per-file-system provisioned-throughput plane and the
+/// `CreateReplicationConfiguration` and `PutBackupPolicy` rates those bindings displaced
+/// name no other code that listing states, so all three are left to the default-quota-set
+/// gap.
 pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
     // This service publishes its per-API rates as NOT adjustable — a per-second API rate is
     // a property of the service rather than a ceiling an account can have raised — so the
@@ -156,10 +167,10 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .code("L-336A920F")
             .fixed()
             .describe(
-                "The maximum number of file operations per second for all connected clients \
-                 on an EFS file system that is configured in General Purpose mode. Data or \
-                 metadata read operations consume one file operation, and data or metadata \
-                 write operations consume five file operations.",
+                "The maximum number of file system operations per second, for all connected \
+                 clients, on an EFS file system that is configured in General Purpose mode. \
+                 Data or metadata read operations consume one file operation, and data or \
+                 metadata write operations consume five file operations.",
             ),
         quota("Replication configurations per file system", 1.0)
             .code("L-3D348029")
@@ -167,13 +178,19 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .describe(&plane_sentence(
                 "The maximum number of replication configurations per file system.",
             )),
-        quota("Provisioned throughput per file system", 1024.0)
+        // The OPEN-FILE plane of ONE NFS client: how many files a single client may have
+        // open at the same time, published under the code, at the limit, in the `None` it is
+        // counted in and with the sentence the recorded listing states for it — a count,
+        // which is why it carries no throughput unit. It sits beside the active-USER plane
+        // of one NFS client (`L-FA0AAA42`) the way this service publishes the pair. The
+        // per-file-system provisioned-throughput plane this catalog had served here names no
+        // other code that listing states, so it is left to the default-quota-set gap.
+        quota("Open files per NFS client", 65_536.0)
             .code("L-48B15094")
-            .unit("Megabytes/Second")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum throughput, in MiB/s, that can be provisioned for one file \
-                 system.",
+                "The maximum number of files that can be open at the same time for each NFS \
+                 client",
             )),
         quota("Access points per file system", 10_000.0)
             .code("L-4CCB99B3")
@@ -194,7 +211,19 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .describe(&plane_sentence(
                 "The maximum number of EFS mount targets allowed for each VPC",
             )),
-        rate("L-7FEABCD7", "CreateReplicationConfiguration", 5.0),
+        // The FILE-SIZE plane of a file system: how large a single file on it may be,
+        // published under the code, at the size, in the BYTES and with the sentence the
+        // recorded listing states for it — a measured plane rather than a rate, so it
+        // carries neither a window nor an API's call count. The
+        // `CreateReplicationConfiguration` rate this catalog had served here names no other
+        // code that listing states, so it is left to the default-quota-set gap.
+        quota("File size", 52_673_613_135_872.0)
+            .code("L-7FEABCD7")
+            .unit("Bytes")
+            .fixed()
+            .describe(&plane_sentence(
+                "The maximum size of a single file on an EFS file system",
+            )),
         // The file-system plane of the account, published under the code the recorded
         // listing states for it and with that code's published adjustability: the file
         // systems one account may have in a Region. The `DeleteAccessPoint` rate this
@@ -261,7 +290,25 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                 "The maximum total bursting throughput for all connected clients on an EFS \
                  file system",
             )),
-        rate("L-D6548EE7", "PutBackupPolicy", 10.0),
+        // The MINIMUM WAIT between two changes of a file system's THROUGHPUT MODE, published
+        // under the code and with the sentence the recorded listing states for it, and as
+        // fixed: the wait is a property of the throughput mode rather than an account
+        // allowance, exactly as the provisioned-throughput decrease wait beside it
+        // (`L-1E30FF38`) is. That listing states neither the row's name nor its limit or
+        // unit, so each is the form this service publishes that sourced sibling in — the
+        // wait named for what it is between, counted in seconds, at the one-day figure the
+        // "Quotas for Amazon EFS file systems" table publishes for a mode change — and the
+        // row is replaced the moment its own can be sourced. The `PutBackupPolicy` rate this
+        // catalog had served here names no other code that listing states, so it is left to
+        // the default-quota-set gap.
+        quota("Minimum wait time between Throughput mode changes", 86_400.0)
+            .code("L-D6548EE7")
+            .unit("Seconds")
+            .fixed()
+            .describe(&plane_sentence(
+                "The minimum amount of time that you have to wait after changing the \
+                 Throughput mode before you can change it again",
+            )),
         rate("L-F3C5D9EF", "PutLifecycleConfiguration", 10.0),
         // The user plane of ONE NFS client: how many users it may have files open for at
         // the same time, which AWS publishes as fixed.

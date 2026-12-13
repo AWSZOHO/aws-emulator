@@ -32,6 +32,38 @@ fn kms_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
         .describe(&interval_rate_description(KMS_USAGE_SERVICE, api_name))
 }
 
+/// One AWS KMS data-key-pair rate that is SHARED by `GenerateDataKeyPair` and
+/// `GenerateDataKeyPairWithoutPlaintext` for one key spec: the most requests of either
+/// operation KMS serves per second for pairs of that spec together.
+///
+/// It is published as a rate like [`kms_request_rate`] — the one-second window and the
+/// `AWS/Usage` `CallCount` under the `KMS` service dimension — but its three identifying
+/// members name the KEY SPEC rather than one operation, and each in its own form: the
+/// `QuotaName` parenthesises the spec, the usage series joins it to the operation with a
+/// HYPHEN, and the sentence states that the quota is shared between the two operations and
+/// so applies to requests of this TYPE rather than to one operation.
+///
+/// SOURCE: the recorded default-quota listing of `kms`, whose RSA_3072 data-key-pair row
+/// carries those three forms, and the "Shared quotas for cryptographic operations" table of
+/// the KMS Developer Guide's "Quotas" chapter for the class.
+fn kms_shared_data_key_pair_rate(key_spec: &str, requests_per_second: f64) -> QuotaRow {
+    quota(
+        format!("GenerateDataKeyPair ({key_spec}) request rate"),
+        requests_per_second,
+    )
+    .period(1, "SECOND")
+    .metric(call_count_metric(
+        KMS_USAGE_SERVICE,
+        &format!("GenerateDataKeyPair-{key_spec}"),
+    ))
+    .describe(&format!(
+        "Maximum requests per second to generate {key_spec} data key pairs. This shared \
+         quota applies to GenerateDataKeyPair and GenerateDataKeyPairWithoutPlaintext \
+         requests for {key_spec} data key pairs. When you reach this quota, \
+         {KMS_USAGE_SERVICE} rejects this type of request for the remainder of the interval."
+    ))
+}
+
 /// AWS Key Management Service's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `kms` service code (what `aws
@@ -45,7 +77,12 @@ fn kms_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
 /// quota it names, with that quota's own published value, adjustability and sentence —
 /// never a neighbouring row's. The rest of the service's published catalog names no code
 /// this catalog can cite for the quota it names, so it is left to the default-quota-set
-/// gap rather than published under a code this catalog would be pairing by guess.
+/// gap rather than published under a code this catalog would be pairing by guess. The
+/// recorded listing reports further codes of the request-rate class without stating which
+/// operation each throttles, and an operation is the one member of that class no other
+/// member can be derived from, so those codes are left to the same gap: a row under them
+/// would assert a binding between a code and an operation that no source available here
+/// makes.
 pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
     vec![
         // The on-demand rotations one customer managed key may be given. KMS publishes
@@ -75,13 +112,15 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         // tagging operation's - publishes 5 requests per second.
         kms_request_rate("UntagResource", 5.0).code("L-6375F442"),
         // The DATA-KEY-PAIR rate of the RSA_3072 key spec, which the recording publishes
-        // under this code: one quota SHARED by `GenerateDataKeyPair` and
-        // `GenerateDataKeyPairWithoutPlaintext`, so the throttled-operation phrase that
-        // fills the row's name, its sentence and its `AWS/Usage` series names the key spec
-        // the rate is published for rather than one of the two operations. SOURCE for the
-        // 0.5: the "Shared quotas for cryptographic operations" table of the same chapter,
-        // whose RSA_3072 data-key-pair row publishes half a request per second.
-        kms_request_rate("GenerateDataKeyPair (RSA_3072)", 0.5).code("L-AE57B391"),
+        // under this code, at the limit, with the usage series and with the sentence it
+        // states for the row: one quota SHARED by `GenerateDataKeyPair` and
+        // `GenerateDataKeyPairWithoutPlaintext`, which is its own class
+        // ([`kms_shared_data_key_pair_rate`]) rather than one of the per-operation rates
+        // above.
+        kms_shared_data_key_pair_rate("RSA_3072", 4.0).code("L-AE57B391"),
+        // The `ListRetirableGrants` rate, published under the code, at the limit and with
+        // the adjustability the recorded listing states for it.
+        kms_request_rate("ListRetirableGrants", 100.0).code("L-161E93A6"),
         // The recording states this code's throttled operation but not its value. SOURCE
         // for the 5: the "Request quotas for each AWS KMS API operation" table of the KMS
         // Developer Guide's "Quotas" chapter, whose row for `DisableKeyRotation` — like

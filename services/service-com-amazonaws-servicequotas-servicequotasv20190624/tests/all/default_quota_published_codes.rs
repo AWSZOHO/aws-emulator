@@ -36,7 +36,7 @@ use crate::catalog_identity::is_aws_minted_shape;
 // The KMS rate rows are read out of the ONE table of this catalog's published KMS facts,
 // owned by `kms_published_default_rows.rs`, so the two suites cannot drift apart about
 // what KMS publishes.
-use crate::kms_published_default_rows::{PublishedRow, KMS_ROWS};
+use crate::kms_published_default_rows::{PublishedRow, KMS_ROWS, SHARED_KEY_SPEC_RATE_CODES};
 use crate::quota_workflow::{client, default_quotas as defaults, emulator, walk_pages, Client};
 
 /// The services whose published default quotas AWS keys ENTIRELY on its own `L-` codes,
@@ -76,11 +76,16 @@ fn covered_services() -> BTreeSet<&'static str> {
 }
 
 /// The KMS per-operation request rates this catalog publishes: the rows of the shared
-/// table that throttle one API operation.
+/// table that throttle ONE API operation. A rate KMS publishes as a quota SHARED by two
+/// operations for one key spec ([`SHARED_KEY_SPEC_RATE_CODES`]) is a class of its own, whose
+/// name, usage series and sentence name the key spec rather than an operation, so it is not
+/// one of these.
 fn kms_request_rates() -> Vec<&'static PublishedRow> {
     KMS_ROWS
         .iter()
-        .filter(|row| row.throttled_api.is_some())
+        .filter(|row| {
+            row.throttled_api.is_some() && !SHARED_KEY_SPEC_RATE_CODES.contains(&row.quota_code)
+        })
         .collect()
 }
 
@@ -339,11 +344,11 @@ async fn a_kms_request_rate_is_published_as_its_whole_class_is() {
         .collect();
     assert_eq!(
         values,
-        crate::kms_published_default_rows::PUBLISHED_RATES_PER_SECOND
+        crate::kms_published_default_rows::PUBLISHED_PER_OPERATION_RATES_PER_SECOND
             .iter()
             .map(|rate| rate.to_string())
             .collect(),
-        "case kms: the served rows must span every published rate, got {values:?}"
+        "case kms: the served rows must span every published per-operation rate, got {values:?}"
     );
     let names: BTreeSet<&str> = rate_rows
         .iter()

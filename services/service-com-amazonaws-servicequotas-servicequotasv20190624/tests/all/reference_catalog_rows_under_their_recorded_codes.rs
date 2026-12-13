@@ -90,16 +90,19 @@ const ROWS: &[Row] = &[
         description: Some("The maximum number of Event Sources owned by this account per Region."),
         period: Some((5, "MINUTE")),
     },
-    // fms — two capacity planes the recording states no sentence for, one per-policy count
-    // with the sentence this service words every per-policy count with, and the remediation
-    // plane whose sentence the recording states.
+    // fms — two capacity planes, one per-policy count with the sentence this service words
+    // every per-policy count with, and the remediation plane; the recording states the
+    // sentence of each.
     Row {
         service_code: "fms",
         quota_code: "L-450C679C",
         quota_name: "Accounts per Firewall Manager admin",
         value: 10_000.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of accounts that you can be managed by Firewall Manager under \
+             a single FMS admin.",
+        ),
         period: None,
     },
     Row {
@@ -108,7 +111,10 @@ const ROWS: &[Row] = &[
         quota_name: "Explicitly included or excluded accounts per policy per Region",
         value: 200.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of accounts per Region that you can explicitly include in \
+             scope or explicitly exclude from scope for a Firewall Manager policy.",
+        ),
         period: None,
     },
     Row {
@@ -143,7 +149,10 @@ const ROWS: &[Row] = &[
         quota_name: "OpenZFS backups",
         value: 10_000.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of user-initiated backups for all Amazon FSx for OpenZFS file \
+             systems that you can have in this account.",
+        ),
         period: None,
     },
     Row {
@@ -152,7 +161,10 @@ const ROWS: &[Row] = &[
         quota_name: "Windows HDD storage capacity",
         value: 524_288.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum amount of HDD storage capacity (in GiB) allowed for all Amazon FSx \
+             for Windows File Server file systems in this account.",
+        ),
         period: None,
     },
     Row {
@@ -161,7 +173,10 @@ const ROWS: &[Row] = &[
         quota_name: "ONTAP throughput capacity",
         value: 10_240.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The total amount of throughput capacity (in MBps) allowed for all Amazon FSx for \
+             NetApp ONTAP file systems in this account.",
+        ),
         period: None,
     },
     Row {
@@ -170,7 +185,10 @@ const ROWS: &[Row] = &[
         quota_name: "ONTAP SSD IOPS",
         value: 2_000_000.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The total amount of SSD IOPS allowed for all Amazon FSx for NetApp ONTAP file \
+             systems in this account.",
+        ),
         period: None,
     },
     Row {
@@ -193,7 +211,9 @@ const ROWS: &[Row] = &[
         quota_name: "Managed EC2 fleets per region",
         value: 20.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of managed EC2 fleets allowed (in any status) per region.",
+        ),
         period: None,
     },
     Row {
@@ -202,7 +222,9 @@ const ROWS: &[Row] = &[
         quota_name: "Player attributes per matchmaking player",
         value: 10.0,
         adjustable: false,
-        description: None,
+        description: Some(
+            "The maximum number of player attributes for each player in a matchmaking ticket.",
+        ),
         period: None,
     },
     Row {
@@ -211,7 +233,10 @@ const ROWS: &[Row] = &[
         quota_name: "Maximum PolicyPeriodInMinutes per fleet configuration",
         value: 60.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum period (in minutes) allowed in a fleet's resource policy \
+             configuration.",
+        ),
         period: None,
     },
     Row {
@@ -512,18 +537,20 @@ async fn a_reference_row_carries_the_quota_published_under_its_code() {
 
     // A guard on the TABLE, not on the emulator: the rows must span the classes the rule
     // generalises over, so the assertions above are not one shape of row repeated. It fails
-    // only if a later edit narrows the table.
+    // only if a later edit narrows the table. A recording now states the sentence of EVERY
+    // row this table holds, which the equality below pins, so the class of rows with none is
+    // empty and what the table spans is the services, the windows and the adjustability.
     let services: BTreeSet<&str> = ROWS.iter().map(|row| row.service_code).collect();
     let rates = ROWS.iter().filter(|row| row.period.is_some()).count();
     let undescribed = ROWS.iter().filter(|row| row.description.is_none()).count();
     let fixed = ROWS.iter().filter(|row| !row.adjustable).count();
+    assert_eq!(
+        undescribed, 0,
+        "case table: a recording states the sentence of every row of this table, got \
+         {undescribed} with none"
+    );
     assert!(
-        services.len() >= 7
-            && rates >= 3
-            && undescribed >= 3
-            && fixed >= 3
-            && rates < ROWS.len()
-            && undescribed < ROWS.len(),
+        services.len() >= 7 && rates >= 3 && fixed >= 3 && rates < ROWS.len(),
         "case table: expected a table spanning the rule's classes, got {} services, {rates} \
          rate rows, {undescribed} rows with no published sentence and {fixed} fixed rows of \
          {} rows",

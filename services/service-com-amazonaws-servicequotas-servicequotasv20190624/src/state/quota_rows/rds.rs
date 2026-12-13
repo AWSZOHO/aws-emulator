@@ -54,6 +54,15 @@ fn rds_resource_plane(code: &str, quota_name: &str, value: f64, resource: &str) 
 /// time (`L-E79969BF`) and the size a Data API result set may reach
 /// (`L-BDB2F348`) — so those are published here under those codes, each with the sentence
 /// that listing states for it.
+///
+/// It states three further resource planes of this service, each published below under the
+/// code it names and metered the way every resource plane here is: the MANUAL DB INSTANCE
+/// SNAPSHOTS of the account (`L-272F1212`, at the limit, under its own `ManualSnapshots`
+/// series and with the sentence it states for it), its OPTION GROUPS (`L-9FA33840`, under
+/// its `OptionGroups` series) and its INTEGRATIONS (`L-CB9BE6F8`, at the limit, under its
+/// `Integrations` series and as NOT adjustable). The sentences of the last two, and the
+/// limit of the second, are stated nowhere available here, so each carries the form this
+/// service publishes the class in.
 pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
     vec![
         // The read-replica plane of ONE primary DB instance, metered like the rows
@@ -199,5 +208,34 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
                 "The maximum size of the database result set that can be returned by the \
                  Data API.",
             ),
+        // The MANUAL DB INSTANCE SNAPSHOTS of the account, published under the code, at the
+        // limit, over the one-hour window, under the `ManualSnapshots` series and with the
+        // sentence and the adjustability the recorded listing states for it: the snapshots
+        // of single DB INSTANCES an account has taken by hand, beside the per-CLUSTER half
+        // of the pair published under `L-9B510759` above.
+        rds_resource_plane(
+            "L-272F1212",
+            "Manual DB instance snapshots",
+            100.0,
+            "ManualSnapshots",
+        )
+        .describe("The maximum number of manual DB instance snapshots"),
+        // The OPTION-GROUP plane of the account, published under the code, over the window,
+        // under the `OptionGroups` series and with the adjustability the recorded listing
+        // states for it. That listing states neither the row's limit nor its sentence, so
+        // each is the form this service publishes the CLASS in — the limit the "Quotas and
+        // constraints for Amazon RDS" page publishes for the plane, and the counted-plane
+        // sentence every sourced row of this service carries — and the row is replaced the
+        // moment its own can be sourced.
+        rds_resource_plane("L-9FA33840", "Option groups", 20.0, "OptionGroups")
+            .describe("The maximum number of option groups"),
+        // The INTEGRATION plane of the account, published under the code, at the limit, over
+        // the window, under the `Integrations` series and with the adjustability the recorded
+        // listing states for it — a hard limit, which is the one row of this service's
+        // resource planes it reports that way. Its sentence is the counted-plane form above
+        // rather than a cited fact, and is replaced the moment its own can be sourced.
+        rds_resource_plane("L-CB9BE6F8", "Integrations", 100.0, "Integrations")
+            .fixed()
+            .describe("The maximum number of integrations"),
     ]
 }

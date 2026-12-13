@@ -1945,8 +1945,8 @@ const ROWS: &[Row] = &[
         value: 750.0,
         unit: "None",
         adjustable: false,
-        description: "The number of days pinned and in-folder conversation history is \
-                      retained.",
+        description: "The number of days conversation history that is both pinned and in a \
+                      folder is retained before deletion.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1959,7 +1959,7 @@ const ROWS: &[Row] = &[
         value: 50.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "The maximum size in megabytes (MBs) of a file attachment.",
+        description: "The maximum size in megabytes (MBs) of a single file attachment.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1972,7 +1972,53 @@ const ROWS: &[Row] = &[
         value: 50_000.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of characters in the instructions of a custom agent.",
+        description: "The maximum number of characters allowed in a custom agent instruction.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    // quicksight — three further planes the recording states: the SIZE one artifact stored
+    // in a personal space may reach, the APPROVAL POLICIES one asset type may carry and the
+    // RESOURCES one chat agent may reach. The sentences of the last two, and the limit of
+    // the third, are stated nowhere available here, so each carries the form of this
+    // service's own sourced sibling of the same shape.
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-C656FCEB",
+        quota_name: "Maximum artifact file size",
+        value: 500.0,
+        unit: "Megabytes",
+        adjustable: false,
+        description: "The maximum size in megabytes (MBs) of a single artifact stored in \
+                      personal space.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-8D8B7044",
+        quota_name: "Maximum number of approval policies per asset type",
+        value: 100.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of approval policies that can be created for a \
+                      single asset type.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-9715A85D",
+        quota_name: "Maximum number of resources per chat agent",
+        value: 100.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of resources that can be linked to a chat agent.",
         period: None,
         metric: Metric::None,
         context: None,

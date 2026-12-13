@@ -197,12 +197,12 @@ const PUBLISHED: &[Published] = &[
         "fsx",
         "L-736F3D6F",
         "Lustre Persistent HDD storage capacity (per file system)",
-        100_800.0,
+        102_000.0,
         "None",
         true,
         Some(
             "The maximum amount of HDD storage capacity (in GiB) that you can configure for \
-             a single Amazon FSx for Lustre persistent file system.",
+             an Amazon FSx for Lustre persistent file system.",
         ),
     ),
     // gamelift — a code that answered a per-API throttle now answering a MEASURED plane, in
@@ -269,14 +269,16 @@ const PUBLISHED: &[Published] = &[
         service_code: "kms",
         quota_code: "L-AE57B391",
         quota_name: "GenerateDataKeyPair (RSA_3072) request rate",
-        value: 0.5,
+        value: 4.0,
         unit: "None",
         adjustable: true,
         description: Some(
-            "Maximum GenerateDataKeyPair (RSA_3072) requests per second. When you reach this \
-             quota, KMS rejects requests for this operation for the remainder of the interval.",
+            "Maximum requests per second to generate RSA_3072 data key pairs. This shared \
+             quota applies to GenerateDataKeyPair and GenerateDataKeyPairWithoutPlaintext \
+             requests for RSA_3072 data key pairs. When you reach this quota, KMS rejects \
+             this type of request for the remainder of the interval.",
         ),
-        rate: Some((1, "SECOND", "KMS", "GenerateDataKeyPair (RSA_3072)")),
+        rate: Some((1, "SECOND", "KMS", "GenerateDataKeyPair-RSA_3072")),
     },
 ];
 

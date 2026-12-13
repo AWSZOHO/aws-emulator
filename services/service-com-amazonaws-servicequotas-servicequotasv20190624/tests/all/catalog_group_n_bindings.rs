@@ -771,7 +771,7 @@ async fn a_displaced_plane_leaves_the_code_it_moved_off() {
     // A plane a sourced binding took the code of is published under the ONE code that
     // carries it now, never under two.
     const REBOUND: &[(&str, &str, &str)] = &[
-        ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-8656991D"),
+        ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-17AF77E8"),
         ("ebs", "Storage for Magnetic (standard) volumes, in TiB", "L-9CF3C2EB"),
         ("ecr", "Repository policy length", "L-CFEB8E8D"),
         (

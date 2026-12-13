@@ -281,7 +281,9 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum size (MiB) of a layer part.",
+        description: "The maximum size (MiB) of a layer part. This is only applicable if you \
+                      are using Amazon ECR API actions directly to initiate multipart uploads \
+                      for image push operations.",
         period: None,
         metric: Metric::None,
     },

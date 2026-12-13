@@ -49,29 +49,18 @@ const SERVICE_CODES: &[&str] = &[
 
 /// The `(ServiceCode, QuotaCode)` pairs published WITHOUT a `Description`.
 ///
-/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of each service states which
-/// quota some of its codes publish without stating every member of those rows. For the
-/// accounts one Firewall Manager admin account manages and the accounts a policy explicitly
-/// includes or excludes (`fms`), the four per-family planes of `fsx`, and the managed EC2
-/// fleets of a Region, the attributes of one matchmaking player and the
-/// `PolicyPeriodInMinutes` ceiling of a fleet configuration (`gamelift`), it states the
-/// quota's name and — for most of them — its
-/// limit, while stating no sentence, so each of those rows carries none rather than a
-/// sentence this catalog would be wording itself, which is what the rule forbids.
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of each service. Every code
+/// these catalogs publish is one a recording states a sentence for, so the list is EMPTY:
+/// the accounts one Firewall Manager admin account manages and the accounts a policy
+/// explicitly includes or excludes (`fms`), the four per-family planes of `fsx` and the
+/// managed EC2 fleets of a Region, the attributes of one matchmaking player and the
+/// `PolicyPeriodInMinutes` ceiling of a fleet configuration (`gamelift`) were the last rows
+/// no recording stated a sentence for, and a later recording states all nine, so each now
+/// publishes the sentence AWS publishes under its own code.
 ///
 /// `pub(crate)` so the suites that assert "every row carries its published sentence"
 /// read the one list rather than each keeping a copy of it.
-pub(crate) const PUBLISHED_WITHOUT_A_DESCRIPTION: &[(&str, &str)] = &[
-    ("fms", "L-450C679C"),
-    ("fms", "L-98694ACE"),
-    ("fsx", "L-57578687"),
-    ("fsx", "L-84EAF187"),
-    ("fsx", "L-C5F860DD"),
-    ("fsx", "L-DD0F7417"),
-    ("gamelift", "L-9F9DE0B2"),
-    ("gamelift", "L-CCBBB4DA"),
-    ("gamelift", "L-FDDD1260"),
-];
+pub(crate) const PUBLISHED_WITHOUT_A_DESCRIPTION: &[(&str, &str)] = &[];
 
 /// Whether the row `service_code` publishes under `quota_code` is one whose own published
 /// sentence no source available here states — the question the per-service suites ask of

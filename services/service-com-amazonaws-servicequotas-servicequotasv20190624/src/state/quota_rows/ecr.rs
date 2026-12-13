@@ -86,12 +86,24 @@ fn request_rate_with_invocation_clause(
 /// available here names (see the module header).
 ///
 /// It states the quota published under two more such codes: the LAYER-PART size plane under
-/// `L-343F3D94` (at the limit, in the unit and with the opening of the sentence it states
-/// for it) and the LIFECYCLE-POLICY length plane under `L-C0B33BA1` (at the limit and with
-/// the sentence it states), and the sentence published under two codes whose quota this
-/// catalog already serves (`L-0A556EFC` and `L-CB63E564`). The image-LAYER size plane and
-/// the image plane of a repository those two bindings displaced name no code any source
-/// available here states, so both are left to the default-quota-set gap.
+/// `L-343F3D94` (at the limit, in the unit and with the WHOLE of the sentence it states for
+/// it, which closes on the clause stating when the quota applies) and the
+/// LIFECYCLE-POLICY length plane under `L-C0B33BA1` (at the limit and with the sentence it
+/// states), and the sentence published under two codes whose quota this
+/// catalog already serves (`L-0A556EFC` and `L-CB63E564`). The image plane of a repository
+/// the second binding displaced names no code any source available here states, so it is
+/// left to the default-quota-set gap.
+///
+/// It states four further bindings this catalog had bound to a per-API rate or to another
+/// plane, and each is published below under the code it names: the TAG plane of one IMAGE
+/// (`L-9C9D5A08`, at the limit and with the sentence it states for it), the image-LAYER size
+/// plane (`L-A71EAF5A`, under the name and with the sentence it states for it), the RULE
+/// plane of a replication configuration (`L-9B60BFFB`, under the name and with the sentence
+/// it states for it, with the limit and adjustability that code has carried) and the WHOLE of
+/// the `UploadLayerPart` sentence (`L-A1670B10`). The `CreateRepository` and
+/// `DescribeRepositories` rates and the registry-DESTINATION plane those bindings displaced
+/// name no code any source available here states, so all three are left to the
+/// default-quota-set gap.
 ///
 /// Adjustability is published PER CODE rather than per class: the recorded listing reports
 /// part of this service's rate planes and part of its counted planes as not adjustable, so
@@ -156,14 +168,18 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
         // and with the adjustability the recorded listing states for it: the MiB a part is
         // measured in is named in the sentence that listing publishes for the quota rather
         // than in a `Unit` of its own, so the row counts in `None` as that listing reports.
-        // Only the opening of that sentence is among the data available here, so the row
-        // carries the sourced opening and is replaced the moment the whole of it can be
-        // sourced. The image-LAYER size plane this catalog had served here names no code
-        // any source available here states, so it is left to the default-quota-set gap.
+        // Its sentence is the whole of the one that listing states under the code, which
+        // closes on the clause stating WHEN the quota applies. The image-LAYER size plane
+        // this catalog had served here is published under `L-A71EAF5A` below, the code that
+        // listing states for it.
         quota("Maximum layer part size", 10.0)
             .code("L-343F3D94")
             .fixed()
-            .describe("The maximum size (MiB) of a layer part."),
+            .describe(
+                "The maximum size (MiB) of a layer part. This is only applicable if you are \
+                 using Amazon ECR API actions directly to initiate multipart uploads for \
+                 image push operations.",
+            ),
         request_rate_with_invocation_clause(
             "L-44194860",
             "CompleteLayerUpload",
@@ -191,25 +207,37 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
              layer that has not already been uploaded. Whether or not an image layer has \
              been uploaded is determined by the BatchCheckLayerAvailability API action.",
         ),
-        quota("Replication destinations per registry", 25.0)
+        // The RULE plane of a registry's replication configuration, published under the
+        // code, with the name and the sentence the recorded listing states for it: the rules
+        // one configuration may hold, which is a different quota from the destinations those
+        // rules replicate to. That listing reports no divergence in the row's limit or
+        // adjustability, so both stay as this code has carried them. The
+        // registry-DESTINATION plane this catalog had served here names no code any source
+        // available here states, so it is left to the default-quota-set gap.
+        quota("Rules per replication configuration", 25.0)
             .code("L-9B60BFFB")
             .fixed()
-            .describe(
-                "The maximum number of destinations in one registry's replication \
-                 configuration.",
-            ),
-        rate("L-9C9D5A08", "CreateRepository", 10.0).fixed(),
+            .describe("The maximum number of rules in a replication configuration."),
+        // The TAG plane of one image, published under the code, at the limit and with the
+        // sentence the recorded listing states for it: a count of what an image may carry
+        // rather than a per-second rate, so it carries neither a window nor an API's call
+        // count. The `CreateRepository` rate this catalog had served here names no code any
+        // source available here states, so it is left to the default-quota-set gap.
+        quota("Tags per image", 1000.0)
+            .code("L-9C9D5A08")
+            .fixed()
+            .describe("The maximum number of tags per image."),
         // The layer-PART upload rate of the push path, published under the code, at the
         // limit, with the call count and with the SENTENCE the recorded listing states for
         // it — the class sentence closing on the clause that states when a push calls the
-        // API. The `DeleteRepository` rate this catalog had served here takes the code this
-        // binding vacated.
+        // API, which names that each new layer is uploaded IN PARTS. The `DeleteRepository`
+        // rate this catalog had served here takes the code this binding vacated.
         request_rate_with_invocation_clause(
             "L-A1670B10",
             "UploadLayerPart",
             500.0,
-            "When an image is pushed, the UploadLayerPart API is called once per each new \
-             image layer part.",
+            "When an image is pushed, each new image layer is uploaded in parts and the \
+             UploadLayerPart API is called once per each new image layer part.",
         ),
         // The layer-download rate of the pull path, published under the code the recorded
         // listing states for it, closing on the clause that listing publishes for the API:
@@ -225,7 +253,19 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
              image layer that is not already cached. If you request a quota increase for \
              this API, review your BatchGetImage usage as well.",
         ),
-        rate("L-A71EAF5A", "DescribeRepositories", 100.0).fixed(),
+        // The image-LAYER size plane, published under the code and with the name and the
+        // sentence the recorded listing states for it: the MiB a layer is measured in is
+        // named in that sentence rather than in a `Unit` of its own, exactly as the
+        // layer-PART size plane above (`L-343F3D94`) publishes it, so the row counts in
+        // `None`. That listing does not state the limit, so the row carries the figure the
+        // "Amazon ECR service quotas" page of the Amazon ECR User Guide publishes for the
+        // plane, in the MiB its sentence names. The `DescribeRepositories` rate this catalog
+        // had served here names no code any source available here states, so it is left to
+        // the default-quota-set gap.
+        quota("Maximum layer size", 52_000.0)
+            .code("L-A71EAF5A")
+            .fixed()
+            .describe("The maximum size (MiB) of a layer."),
         // The push-path image rate, published under the code the recorded listing states
         // for it; the pull-path layer-download rate this catalog had served here takes the
         // code that binding vacated.
