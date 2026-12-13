@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeOrderableReplicationInstances
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeOrderableReplicationInstances`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeOrderableReplicationInstances::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This operation reports the catalog of replication instances a caller can ORDER in the
+//! Region the request was signed for — one entry per engine version and instance class
+//! this service offers, each carrying that class's storage and the Region's Availability
+//! Zones. The catalog itself lives in [`crate::state::orderable_replication_instances`];
+//! the zones come from the service that owns the account's network.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +136,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeOrderableReplicationInstances` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeOrderableReplicationInstancesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeOrderableReplicationInstances"))
+        // Reference data: what can be ORDERED is a fact about the service rather than
+        // about the account's resources, so nothing in the store on `self.engine` is read
+        // and nothing is written — two calls in a row answer the same thing.
+        let _ = &self.engine;
+
+        // "Default: 100 Constraints: Minimum 20, maximum 100" (`MaxRecords`) — the window
+        // every paginated DMS describe shares.
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // "List of Availability Zones for this replication instance": the zones of the
+        // Region the request was signed for, read from the service that owns the account's
+        // network rather than written down here, because those are the zones an instance
+        // ordered from this catalog can be placed in.
+        let region = crate::state::request_region(ctx);
+        let availability_zones = crate::state::region_availability_zones(ctx, &region).await;
+
+        let catalog = crate::state::orderable_replication_instances();
+        let (page, marker) =
+            crate::state::paginate(&catalog, input.marker.as_ref(), size, |entry| {
+                entry.key.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeOrderableReplicationInstancesOutput {
+            orderable_replication_instances: Some(
+                catalog[page]
+                    .iter()
+                    .map(|entry| entry.to_shape(&availability_zones))
+                    .collect(),
+            ),
+            marker,
+        })
     }
 }

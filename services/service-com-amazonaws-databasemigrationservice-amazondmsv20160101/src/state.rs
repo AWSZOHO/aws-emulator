@@ -62,6 +62,11 @@ pub mod instance_profiles;
 /// providers a schema-conversion workload reads and writes.
 pub mod migration_projects;
 
+/// The replication instances a caller can ORDER in a Region, which is what
+/// `DescribeOrderableReplicationInstances` reports: the engine versions this service
+/// offers, the classes it offers them on, and the storage each class is offered with.
+pub mod orderable_instances;
+
 /// The DMS Serverless replication CONFIGURATION: the record `CreateReplicationConfig`
 /// persists, the compute parameters it resolves a caller's `ComputeConfig` into, and the
 /// one projection every operation that answers with a `ReplicationConfig` goes through.
@@ -133,6 +138,12 @@ pub use migration_projects::{
     DataProviderDescriptorRecord, MigrationProjectRecord, INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE,
     INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE, MAX_MIGRATION_PROJECTS,
     MIGRATION_PROJECT_RESOURCE_TYPE, NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
+};
+pub use orderable_instances::{
+    included_storage_for, orderable_replication_instances, OrderableInstanceRecord,
+    BURSTABLE_CLASS_FAMILIES, ENGINE_VERSIONS, INCLUDED_STORAGE_BURSTABLE,
+    INCLUDED_STORAGE_OPTIMIZED, MAX_ORDERABLE_STORAGE, MIN_ORDERABLE_STORAGE,
+    ORDERABLE_STORAGE_TYPE, RELEASE_STATUS_PROD,
 };
 pub use replication_configs::{
     compute_config_refusal, replication_config_not_found_message, resolve_compute_config,
@@ -461,6 +472,37 @@ pub fn is_known_replication_instance_class(class: &str) -> bool {
     REPLICATION_INSTANCE_CLASS_FAMILIES
         .iter()
         .any(|(known_family, sizes)| *known_family == family && sizes.contains(&size))
+}
+
+/// The family field of `class`, or `None` when the value is not written as a replication
+/// instance class at all.
+///
+/// A class is `dms.<family>.<size>`, so the family is the middle field — which is the part
+/// the capacity of a class follows, as the instance-class table the member doc links groups
+/// it.
+pub fn replication_instance_class_family(class: &str) -> Option<&str> {
+    class
+        .strip_prefix("dms.")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(family, _)| family)
+}
+
+/// Every replication instance class DMS offers, in the order
+/// [`REPLICATION_INSTANCE_CLASS_FAMILIES`] publishes them: each family's sizes, smallest
+/// first.
+///
+/// The one expansion of that catalog, so the report of what can be ORDERED
+/// ([`orderable_replication_instances`]) lists exactly the classes a create accepts
+/// ([`is_known_replication_instance_class`]).
+pub fn replication_instance_classes() -> Vec<String> {
+    REPLICATION_INSTANCE_CLASS_FAMILIES
+        .iter()
+        .flat_map(|(family, sizes)| {
+            sizes
+                .iter()
+                .map(move |size| format!("dms.{family}.{size}"))
+        })
+        .collect()
 }
 
 /// Smallest `MaxRecords` a paginated DMS describe accepts, per the member doc:
