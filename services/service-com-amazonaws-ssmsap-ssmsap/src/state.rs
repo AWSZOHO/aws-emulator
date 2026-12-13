@@ -176,6 +176,11 @@ pub use configuration_checks::*;
 mod page_token;
 pub use page_token::*;
 
+/// How a Region keeps each of its record stores within [`MAX_RETAINED_OPERATIONS`]: the
+/// ONE eviction policy every kind of retained record is bounded by.
+mod retention;
+use retention::evict_oldest;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
@@ -1817,12 +1822,6 @@ impl OperationTarget {
 }
 
 impl StoredOperation {
-    /// How this record ranks for eviction when the store is full: see [`evict_oldest`].
-    /// The record with the smallest rank goes first, so a finished record is dropped
-    /// before any that is still running, oldest first.
-    fn eviction_rank(&self) -> (bool, SystemTime) {
-        (self.status == OPERATION_STATUS_INPROGRESS, self.start_time)
-    }
     /// Materialise the terminal status the clock already owes this operation: it was
     /// due to reach [`Self::terminal_status`] at [`Self::terminal_due_at`] whether or not
     /// anybody asked.
@@ -2876,7 +2875,7 @@ impl RegionState {
                 targets: Vec::new(),
             },
         );
-        evict_oldest(&mut self.operations, StoredOperation::eviction_rank);
+        evict_oldest(&mut self.operations);
         id
     }
 
@@ -2970,10 +2969,7 @@ impl RegionState {
         };
         self.configuration_check_operations
             .insert(record.id.clone(), record.clone());
-        evict_oldest(
-            &mut self.configuration_check_operations,
-            StoredConfigurationCheckOperation::eviction_rank,
-        );
+        evict_oldest(&mut self.configuration_check_operations);
         record
     }
 
@@ -3069,32 +3065,6 @@ impl RegionState {
             latest.into_values().collect();
         kept.sort_by(|left, right| left.id.cmp(&right.id));
         kept
-    }
-}
-
-/// Keep `records` within [`MAX_RETAINED_OPERATIONS`], dropping the oldest record that
-/// has already reached a terminal status first so a caller polling a fresh record can
-/// still resolve it.
-///
-/// `rank` orders the candidates for eviction: the record with the smallest rank goes
-/// first, so a rank of `(still running, start time)` evicts the oldest finished record
-/// before any running one.
-fn evict_oldest<T, F, K>(records: &mut BTreeMap<String, T>, rank: F)
-where
-    F: Fn(&T) -> K,
-    K: Ord,
-{
-    while records.len() > MAX_RETAINED_OPERATIONS {
-        let victim = records
-            .iter()
-            .min_by_key(|(_, record)| rank(record))
-            .map(|(id, _)| id.clone());
-        match victim {
-            Some(id) => {
-                records.remove(&id);
-            }
-            None => break,
-        }
     }
 }
 

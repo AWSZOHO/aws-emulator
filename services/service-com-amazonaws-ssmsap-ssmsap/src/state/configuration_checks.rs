@@ -878,11 +878,6 @@ pub struct StoredConfigurationCheckOperation {
 }
 
 impl StoredConfigurationCheckOperation {
-    /// How this record ranks for eviction when the store is full; see
-    /// [`StoredOperation::eviction_rank`], which the two records share the policy of.
-    pub(super) fn eviction_rank(&self) -> (bool, SystemTime) {
-        (self.status == OPERATION_STATUS_INPROGRESS, self.start_time)
-    }
     /// Whether the terminal status of this run has fallen due by `now` and has not been
     /// materialised yet — which is when [`Self::settle`] has something to do.
     pub fn terminal_due(&self, now: SystemTime) -> bool {
