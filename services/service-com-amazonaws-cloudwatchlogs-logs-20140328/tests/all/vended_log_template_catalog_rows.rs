@@ -770,6 +770,12 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                     "event-busv2",
                     &[(TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY)],
                 ),
+                // The publisher that puts events on a bus vends its traces to the trace
+                // destination alone, like the bus itself.
+                (
+                    "publisher",
+                    &[(TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY)],
+                ),
             ],
         ),
     ];

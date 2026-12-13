@@ -510,13 +510,14 @@ async fn one_senders_templates_are_published_in_the_order_the_sender_publishes_t
 
     // EventBridge vends the two log types the `logType` member's catalogue names from either of
     // two kinds of resource, and publishes the error logs of each kind before the info logs of
-    // either; between them it publishes the TRACES of its newer event-bus resource, which are
-    // delivered to the trace destination alone: (log type, resource type, destination types) in
-    // published order.
-    const PUBLISHED_ORDER: [(&str, &str, &[&str]); 5] = [
+    // either; between them it publishes the TRACES of its newer event-bus resource and of the
+    // publisher that puts events on a bus, both delivered to the trace destination alone:
+    // (log type, resource type, destination types) in published order.
+    const PUBLISHED_ORDER: [(&str, &str, &[&str]); 6] = [
         ("ERROR_LOGS", "subscriber", &RECORD_DESTINATION_TYPES),
         ("ERROR_LOGS", "event-bus", &RECORD_DESTINATION_TYPES),
         ("TRACES", "event-busv2", &TRACE_DELIVERY_ONLY),
+        ("TRACES", "publisher", &TRACE_DELIVERY_ONLY),
         ("INFO_LOGS", "subscriber", &RECORD_DESTINATION_TYPES),
         ("INFO_LOGS", "event-bus", &RECORD_DESTINATION_TYPES),
     ];

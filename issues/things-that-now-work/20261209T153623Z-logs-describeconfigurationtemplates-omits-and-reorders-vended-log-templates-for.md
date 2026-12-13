@@ -75,3 +75,47 @@ logs-catalog-describe-configuration-templates#task#1: $.configurationTemplates[0
 2. Replay fixture logs-b2-delivery-source-destination-pipeline step task#2 and fixture logs-catalog-describe-configuration-templates steps task#1, task#3, task#4, task#5, task#10, task#11, task#12, task#14, task#18.
 3. Each step calls DescribeConfigurationTemplates with a service/logType/resourceType/destination filter and compares $.configurationTemplates element-by-element against the recorded AWS page.
 4. Observe missing rows (got None), rows carrying a different logType/resourceType/deliveryDestinationType than AWS at the same index, and present rows missing allowedFieldDelimiters / allowedSuffixPathFields / s3TablesIntegration.
+
+## Resolution (what was fixed, and the residue that was not)
+
+Everything this report states about AWS's published content that the catalogue
+(`src/state/vended_log_templates.rs`) did not yet publish is now published, as RULES over the whole
+catalogue rather than as rows fitted to the cited filters:
+
+* the delimiters a caller MAY choose between (`allowedFieldDelimiters`) bound the delivery
+  configuration the sending service accepts, so EVERY template publishes them — the templates for
+  the X-Ray trace destination included, which the report states twice (the Bedrock and EventBridge
+  trace rows). The delimiter a delivery that names none is GIVEN
+  (`defaultDeliveryConfigValues.fieldDelimiter`) stays where a delivery writes a record of fields;
+* a sender publishes one row per KIND OF RESOURCE it vends logs from, so the kinds this report
+  names and the catalogue lacked are published: the AutoLoop data connector (ERROR_LOGS), the
+  EventBridge publisher (its traces, to the trace destination alone, beside the event bus's), and
+  the AWS Elemental inference feed (APPLICATION_LOGS);
+* a log type whose delivered objects its sender catalogues binds them to the datasource published
+  for them, one per sending resource kind with the kind of log as its `datasourceType`, so the
+  Application Load Balancer's health-check log binds to `aws_alb`/`health_check` beside the
+  connection and access logs, and stands in the position this sender publishes it (its second log
+  type);
+* a sender that vends the log types of its own resource AND of that resource's capabilities
+  publishes one log type of every kind of resource that sends one before the next of each (the EKS
+  slice), so the Argo CD commit-server log type follows the cluster's load-balancing log type.
+
+Residue, still diverging on replay (the key
+`logs|DescribeConfigurationTemplates|2xx->2xx|$.configurationTemplates[*]`): recorded catalogue
+content that neither the model, nor this report, nor the replay states — the replay withholds every
+recorded value of a 200/200 body mismatch — so no row, field name or ordering was invented to reach
+it:
+
+* the record schemas the report gives only a count, a prefix or an example of: the DevOps Agent
+  rows (cause 2), the AgentCore mandatory flags (cause 5), the MediaTailor ad-insertion record's
+  tail (cause 10), the EKS capability rows beyond the Argo CD commit-server one (cause 6), and the
+  kinds of resource behind the AutoLoop data connector's 18 recorded templates (cause 3 names one
+  of its log types);
+* the delivery-pipeline scope's remaining element (cause 1), which after this fix is the row the
+  report itself states AWS publishes at index [6] of the Bedrock page (cause 4), so the two
+  statements cannot both be satisfied from what is published here;
+* cause 4's second half — the knowledge base's trace template standing at the trace destination
+  immediately after the agentic one — which cannot be reconciled with the destination order the
+  same catalogue's recorded AgentCore slice fixes (48 templates, i.e. four destination types per
+  trace log type), so the trace rows stay in the order the model's `DeliveryDestinationType` enum
+  declares.

@@ -64,8 +64,8 @@ const OBJECT_DESTINATION_TYPE: &str = "S3";
 const SOURCES_WITHOUT_COLUMNAR_OBJECTS: [(&str, &str); 1] = [("codewhisperer", "EVENT_LOGS")];
 const COLUMNAR_FORMAT: &str = "parquet";
 
-/// The field delimiters the operation publishes for a delivery whose destination receives a
-/// RECORD, and the one a template defaults to: `FieldDelimiter` is modelled `@length 0..5`, so
+/// The field delimiters the operation publishes for EVERY template, and the one a delivery whose
+/// destination receives a RECORD defaults to: `FieldDelimiter` is modelled `@length 0..5`, so
 /// NO delimiter is a value in its own right and it is the published default.
 const FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 const DEFAULT_FIELD_DELIMITER: &str = "";
@@ -605,8 +605,8 @@ async fn the_packaging_a_template_publishes_follows_from_its_destination_type() 
                 );
                 assert_eq!(
                     template.get("allowedFieldDelimiters"),
-                    None,
-                    "case {case}: no field delimiter applies to a trace delivery"
+                    Some(&json!(FIELD_DELIMITERS)),
+                    "case {case}: the delimiters a caller may choose between are published by every template, the trace destination's included"
                 );
                 assert_eq!(
                     template
@@ -883,7 +883,7 @@ async fn the_s3_tables_datasource_is_published_for_the_log_types_that_have_one()
             "elasticloadbalancing",
             "ALB_HEALTH_CHECK_LOGS",
             "loadbalancer",
-            None,
+            Some(("aws_alb", "health_check")),
         ),
         ("workmail", "ACCESS_CONTROL_LOGS", "organization", None),
     ];

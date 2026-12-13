@@ -15,8 +15,9 @@
 //!   and a log type whose record IS one document is on offer as that document alone, while a
 //!   delivery to the trace destination carries the trace itself and is on offer in no rendering
 //!   of a record at all. `allowedFieldDelimiters` — "the valid values that a caller can use as
-//!   field delimiters" — and `defaultDeliveryConfigValues.fieldDelimiter` are published wherever
-//!   the destination receives a RECORD, whatever renderings that record is on offer in.
+//!   field delimiters" — bounds the delivery configuration the SENDER accepts and is published by
+//!   every template, while `defaultDeliveryConfigValues.fieldDelimiter` is published wherever the
+//!   destination receives a RECORD, whatever renderings that record is on offer in.
 //! * `mandatory` says "the record field must be present in the recordFields parameter", which is
 //!   a statement about the record: the vended-log envelope a sender attributes its records with
 //!   (the record's own ingestion timestamp, the resource the record came from and the instant of
@@ -270,10 +271,10 @@ async fn a_templates_renderings_are_its_destinations_narrowed_by_its_record() {
                 "case {case}: expected the renderings {expected:?}, got {formats:?}"
             );
 
-            // The delimiters: published wherever the destination receives a RECORD, with the
-            // default published beside them — no delimiter at all. A delimiter is part of the
-            // delivery configuration such a destination accepts rather than of any one
-            // rendering, so a record on offer in a single rendering publishes the same set.
+            // The delimiters: published by EVERY template, because they bound the delivery
+            // configuration the sending service accepts rather than any one rendering of the
+            // record; the delimiter a delivery that names none is GIVEN is published wherever the
+            // destination receives a record — no delimiter at all.
             let receives_records = destination_type != TRACE_DESTINATION_TYPE;
             let delimiters = strings(template, "allowedFieldDelimiters");
             let default_delimiter = template
@@ -281,12 +282,12 @@ async fn a_templates_renderings_are_its_destinations_narrowed_by_its_record() {
                 .and_then(|defaults| defaults.get("fieldDelimiter"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            let published: Option<Vec<String>> = receives_records.then(|| {
+            let published: Option<Vec<String>> = Some(
                 FIELD_DELIMITERS
                     .iter()
                     .map(|delimiter| (*delimiter).to_string())
-                    .collect()
-            });
+                    .collect(),
+            );
             assert_eq!(
                 delimiters, published,
                 "case {case}: expected the delimiters {published:?}, got {delimiters:?}"

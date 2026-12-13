@@ -133,7 +133,7 @@ const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 /// send one — the only kind of destination that sender delivers to — an Amazon Q Business
 /// event log delivered to a log group, and the TRACES of two resources whose logs are vended as
 /// traces alone, delivered to the X-Ray trace destination.
-const CATALOGUE_TEMPLATES: usize = 194;
+const CATALOGUE_TEMPLATES: usize = 201;
 const PINNED_TEMPLATES: [&str; 12] = [
     "cloudfront|ACCESS_LOGS|distribution|S3",
     "workmail|ACCESS_CONTROL_LOGS|organization|CWL",
@@ -545,17 +545,17 @@ async fn every_template_derives_its_allowed_values_from_its_destination_type() {
             );
         }
 
-        // The delimiter: the delimiters a caller MAY choose apply exactly where the destination
-        // receives a RECORD — a delimiter is part of the delivery configuration such a
-        // destination accepts rather than of any one rendering of the record — while the DEFAULT
-        // every one of those templates publishes is the same one: none at all.
+        // The delimiter: the delimiters a caller MAY choose are published by EVERY template —
+        // they bound the delivery configuration the sending service accepts rather than any one
+        // rendering of the record — while the DEFAULT a delivery that names none is given is
+        // published where the destination receives a RECORD, and is the same one everywhere: none
+        // at all.
         let delimiters = template
             .get("allowedFieldDelimiters")
             .map(|_| strings(template, "allowedFieldDelimiters", &case));
-        assert_eq!(
+        assert!(
             delimiters.is_some(),
-            receives_records,
-            "case {case}: delimiters are published exactly where the destination receives a record, got {delimiters:?}"
+            "case {case}: the delimiters a caller may choose between are published by every template, got {delimiters:?}"
         );
         let defaults = template.get("defaultDeliveryConfigValues").unwrap_or_else(|| {
             panic!("case {case}: a template carries defaultDeliveryConfigValues, got {template}")
@@ -564,14 +564,14 @@ async fn every_template_derives_its_allowed_values_from_its_destination_type() {
             .get("fieldDelimiter")
             .and_then(Value::as_str)
             .map(ToString::to_string);
-        // The default delimiter is published exactly where the delimiters to choose from are,
-        // and it is the one a delivery that names none is given: `FieldDelimiter` is
+        // The default delimiter is published where the delivery writes a record of fields, and it
+        // is the one a delivery that names none is given: `FieldDelimiter` is
         // `@length 0..5`, so NO delimiter is a value in its own right.
         assert_eq!(
             default_delimiter.as_deref(),
-            delimiters.as_ref().map(|_| DEFAULT_FIELD_DELIMITER),
+            receives_records.then_some(DEFAULT_FIELD_DELIMITER),
             "case {case}: expected the default delimiter {DEFAULT_FIELD_DELIMITER:?} exactly \
-             where delimiters are allowed, got {default_delimiter:?} and {delimiters:?}"
+             where the destination receives a record, got {default_delimiter:?}"
         );
         if let Some(allowed) = &delimiters {
             assert_eq!(

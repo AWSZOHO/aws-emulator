@@ -7,14 +7,15 @@
 //!
 //! The rules under test:
 //!
-//! * the delimiters a caller may choose between, and the delimiter a delivery that names none is
-//!   given, are published for EVERY template whose destination receives a RECORD — a delimiter is
-//!   part of the delivery configuration such a destination accepts rather than of any one
-//!   rendering of the record, so a log type on offer in a single rendering publishes the same set
-//!   as one on offer in all of them;
+//! * the delimiters a caller may choose between are published by EVERY template — they bound the
+//!   delivery configuration the sending service accepts rather than any one rendering of the
+//!   record, so a log type on offer in a single rendering publishes the same set as one on offer
+//!   in all of them, and so does one whose delivery carries no record of fields at all — while
+//!   the delimiter a delivery that names none is GIVEN is published where the destination
+//!   receives a record;
 //! * a log type a sender vends AS TRACES publishes a template for the X-Ray trace destination
 //!   too, and what THAT delivery carries is the trace itself — no rendering of a record is on
-//!   offer for it, and no delimiter applies;
+//!   offer for it, and no default delimiter is published with it;
 //! * the record of a log type is the SENDER'S own: the fields it publishes, in the order a
 //!   caller restates them in, with the ones a delivery may not drop marked mandatory, and the
 //!   ones that are allowed without being delivered when a delivery names none left out of the
@@ -136,11 +137,13 @@ impl Row {
             .map(|(name, _mandatory)| *name)
             .collect();
         let mut defaults = json!({"recordFields": record_fields});
-        // A delimiter applies wherever the destination receives a record of fields, and the
-        // trace destination is the one that does not.
+        // The delimiters a caller may choose between bound the delivery configuration the sender
+        // accepts, so every template publishes them; the delimiter a delivery that names none is
+        // GIVEN belongs to a delivery that writes a record of fields, and the trace destination is
+        // the one that receives no such record.
+        template["allowedFieldDelimiters"] = json!(DELIMITERS);
         if self.destination_type != "XRAY" {
             defaults["fieldDelimiter"] = json!(DEFAULT_DELIMITER);
-            template["allowedFieldDelimiters"] = json!(DELIMITERS);
         }
         if let Some((suffix_path_fields, suffix_path)) = self.suffix {
             defaults["s3DeliveryConfiguration"] = json!({
@@ -618,8 +621,9 @@ async fn the_trace_destination_is_published_for_the_traces_log_type_alone() {
         );
         assert_eq!(
             template.get("allowedFieldDelimiters"),
-            None,
-            "case {case}: no field delimiter applies to a trace delivery, got {template}"
+            Some(&json!(DELIMITERS)),
+            "case {case}: the delimiters a caller may choose between are published by every \
+             template, the trace destination's included, got {template}"
         );
         let defaults = template
             .get("defaultDeliveryConfigValues")
@@ -685,9 +689,9 @@ async fn the_trace_destination_is_published_for_the_traces_log_type_alone() {
     }
 }
 
-/// The delimiters a caller may choose between, and the delimiter a delivery that names none is
-/// given, are published for every template whose destination receives a RECORD — whatever
-/// renderings that record is on offer in.
+/// The delimiters a caller may choose between are published for EVERY template, whatever
+/// renderings its record is on offer in and whatever receives it; the delimiter a delivery that
+/// names none is given is published where the destination receives a RECORD.
 #[tokio::test]
 async fn every_record_delivery_publishes_the_delimiters_whatever_its_renderings() {
     let logs = Logs::new();
@@ -715,9 +719,9 @@ async fn every_record_delivery_publishes_the_delimiters_whatever_its_renderings(
             .and_then(|defaults| defaults.get("fieldDelimiter"));
         assert_eq!(
             delimiters,
-            receives_records.then(|| json!(DELIMITERS)).as_ref(),
-            "case {case}: expected the delimiters {DELIMITERS:?} exactly where the destination \
-             receives a record, got {delimiters:?}"
+            Some(&json!(DELIMITERS)),
+            "case {case}: expected the delimiters {DELIMITERS:?} on every template, got \
+             {delimiters:?}"
         );
         assert_eq!(
             default_delimiter,

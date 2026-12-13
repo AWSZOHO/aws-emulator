@@ -31,13 +31,16 @@
 //!   CloudWatch-Logs-generated `@`-prefixed Insights fields: those are the fields of an event
 //!   INGESTED into a log group, not of a record a vending service sends.
 //! * The DESTINATION decides the packaging: the renderings a delivery can be written in,
-//!   whether a field delimiter applies at all, and whether an S3 object layout (a suffix path
+//!   whether a delivery that names no field delimiter is GIVEN one, and whether an S3 object
+//!   layout (a suffix path
 //!   and its variables) applies. That part is DERIVED from the destination type — except that a
 //!   rendering is only on offer where it says something about the RECORD, so a log type whose
 //!   record is one document narrows them to the document itself
 //!   ([`ConfigurationTemplateLogType::document_record`]), and a log type whose delivered objects
 //!   the sender publishes no columnar file layout for narrows them by that layout
-//!   ([`ConfigurationTemplateLogType::columnar_objects`]).
+//!   ([`ConfigurationTemplateLogType::columnar_objects`]). The delimiters a caller MAY choose
+//!   between bound the delivery configuration the SENDER accepts and are published by every
+//!   template ([`CONFIGURATION_TEMPLATE_FIELD_DELIMITERS`]).
 //!
 //! ## Where the rows come from
 //!
@@ -79,17 +82,19 @@ use super::{
 /// template names the action as `<service>:<this>`.
 pub const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 
-/// The field delimiters a delivery to a destination that receives RECORDS may be configured
-/// with.
+/// The field delimiters a delivery may be configured with.
 ///
 /// `FieldDelimiter` is modelled only as a string of up to 5 characters and AWS publishes the
 /// permitted set through this operation alone: a tab, a space and a comma.
 ///
-/// The set is published for EVERY template whose destination receives a record — a delimiter is
-/// part of the delivery configuration such a destination accepts, not of any one rendering of
-/// the record, so a log type on offer in a single rendering publishes the same set as one on
-/// offer in all of them. A delivery to the X-Ray trace destination carries the trace itself, so
-/// no delimiter applies to it and none is published.
+/// The set is published by EVERY template, whatever receives the delivery: it states which
+/// values `FieldDelimiter` ADMITS on a delivery of these logs — a bound on the delivery
+/// configuration the sending service accepts — rather than which rendering of a record a
+/// delimiter would separate, so a log type on offer in a single rendering publishes the same set
+/// as one on offer in all of them, and so does one whose delivery to the X-Ray trace destination
+/// carries the trace itself. What such a delivery is GIVEN when it names no delimiter is a
+/// different statement, published only where the delivery writes a record of fields
+/// ([`CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER`]).
 pub const CONFIGURATION_TEMPLATE_FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 
 /// The field delimiter a delivery to a destination that receives RECORDS is given when the
@@ -342,6 +347,9 @@ const APIGATEWAY_EXECUTION_FIELDS: &[TemplateField] = &[
 /// the line itself was logged, the identifiers of the transformer, object, event and trace the
 /// line belongs to, and the line.
 ///
+/// It is the record of EVERY kind of resource this sender vends from — the subscription and the
+/// data connector alike — because the record is the SENDER's rather than one kind of resource's.
+///
 /// This sender publishes no variable naming the sending resource among its suffix path fields
 /// ([`ACCOUNT_SUFFIX_PATH_FIELDS`]), and so publishes no bare `resource_id` field either: the
 /// two are the same identifier, and a sender that identifies the sending resource by its ARN
@@ -360,6 +368,22 @@ const AUTOLOOP_FIELDS: &[TemplateField] = &[
     ("event_identifier", false),
     ("trace_identifier", false),
     ("log_message", false),
+];
+
+/// The record schema of an AWS Elemental inference FEED's application logs: the vended-log
+/// envelope this sender attributes its records with — the record's own ingestion timestamp, the
+/// ARN and the bare id of the feed the record came from and the instant of the event, with the
+/// ARN and the instant MANDATORY ([`VENDED_LOG_ENVELOPE_FIELDS`]).
+///
+/// The dimensions this sender carries BESIDE the envelope are its own published data, which
+/// nothing available here states, so the row publishes the envelope alone rather than field
+/// names chosen for it: a caller discovers from it that the log type, the kind of resource and
+/// the destinations it can be delivered to exist.
+const ELEMENTAL_INFERENCE_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("resource_arn", true),
+    ("resource_id", false),
+    ("event_timestamp", true),
 ];
 
 /// The record schema of a Bedrock AGENT ALIAS's application logs: the alias the record came
@@ -1269,12 +1293,16 @@ impl ConfigurationTemplateSource {
                 "{}:{VENDED_LOGS_DELIVERY_ACTION}",
                 self.service
             )),
-            allowed_field_delimiters: receives_records.then(|| {
+            // The delimiters a caller MAY choose between bound the delivery configuration this
+            // sender accepts, so every template publishes them — including the one for the trace
+            // destination, whose defaults still name no delimiter of their own
+            // ([`CONFIGURATION_TEMPLATE_FIELD_DELIMITERS`]).
+            allowed_field_delimiters: Some(
                 CONFIGURATION_TEMPLATE_FIELD_DELIMITERS
                     .iter()
                     .map(|delimiter| (*delimiter).to_string())
-                    .collect()
-            }),
+                    .collect(),
+            ),
             allowed_suffix_path_fields: writes_objects.then(|| {
                 self.suffix_path_fields
                     .iter()
@@ -1402,6 +1430,12 @@ const fn log_type_delivered_to(
         ..base
     }
 }
+
+/// The `S3TablesIntegration$datasourceName` the Application Load Balancer's log types bind
+/// their delivered objects to: ONE datasource per sending resource kind, named for it, whose
+/// `datasourceType` is the kind of log the table holds (the connection, health-check or access
+/// log).
+const ALB_DATASOURCE_NAME: &str = "aws_alb";
 
 /// One log type of a row, with the S3 Tables datasource AWS publishes for it.
 const fn log_type_with_s3_tables(
@@ -1561,6 +1595,16 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     ConfigurationTemplateSource {
         service: "autoloop",
         resource_type: "subscription",
+        suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("ERROR_LOGS", AUTOLOOP_FIELDS)],
+    },
+    // AutoLoop vends the same error logs from its DATA CONNECTOR as from a subscription — the
+    // connector is a kind of resource of its own, published after the subscription — and the
+    // record is the sender's own either way ([`AUTOLOOP_FIELDS`]).
+    ConfigurationTemplateSource {
+        service: "autoloop",
+        resource_type: "dataconnector",
         suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("ERROR_LOGS", AUTOLOOP_FIELDS)],
@@ -1780,51 +1824,35 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type_of_structured_records("ACTION_LOGS", ECS_ACTION_FIELDS)],
     },
+    // The EKS CAPABILITY logs are sent by the capability that writes them rather than by the
+    // cluster itself, so each of them belongs to a kind of resource of its own — the capability.
+    // This sender publishes its templates ACROSS its kinds of resource: one log type of every
+    // kind of resource that sends one, then the next of each (see this module's own documentation
+    // on ordering), so the cluster's load-balancing log type is followed by the Argo CD capability's
+    // commit-server log type rather than by the cluster's second Auto Mode type. Each position is
+    // stated as a row of its own, as the EventBridge rows below state theirs.
+    //
+    // An EKS cluster partitions its delivered objects by time alone, under the Region the delivery
+    // was made in: the cluster the logs came from is a variable a caller MAY write into a suffix
+    // path of its own rather than part of the default this sender publishes — and a capability's
+    // records are the records of a capability OF A CLUSTER, so every one of these rows publishes
+    // the cluster's own suffix path variables ([`EKS_SUFFIX_PATH_FIELDS`]).
     ConfigurationTemplateSource {
         service: "eks",
         resource_type: "cluster",
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        // An EKS cluster partitions its delivered objects by time alone, under the Region the
-        // delivery was made in: the cluster the logs came from is a variable a caller MAY write
-        // into a suffix path of its own rather than part of the default this sender publishes.
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        // The CLUSTER's own Auto Mode log types, the load-balancing one first, as this sender
-        // publishes them — all of them before the log types its capabilities send.
-        log_types: &[
-            log_type("AUTO_MODE_LOAD_BALANCING_LOGS", EKS_FIELDS),
-            log_type("AUTO_MODE_BLOCK_STORAGE_LOGS", EKS_FIELDS),
-            log_type("AUTO_MODE_COMPUTE_LOGS", EKS_FIELDS),
-            log_type("AUTO_MODE_IPAM_LOGS", EKS_FIELDS),
-        ],
+        log_types: &[log_type("AUTO_MODE_LOAD_BALANCING_LOGS", EKS_FIELDS)],
     },
-    // The EKS CAPABILITY logs are sent by the capability that writes them rather than by the
-    // cluster itself, so each of them is a row of its own kind of resource — the capability —
-    // and the catalogue publishes those rows after the cluster's own log types, in the position
-    // this sender publishes each (see this module's own documentation on ordering).
     ConfigurationTemplateSource {
         service: "eks",
         resource_type: "argocd",
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[
-            log_type(
-                "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
-                EKS_CAPABILITY_FIELDS,
-            ),
-            log_type(
-                "EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS",
-                EKS_CAPABILITY_FIELDS,
-            ),
-            log_type(
-                "EKS_CAPABILITY_ARGOCD_APPLICATIONSET_LOGS",
-                EKS_CAPABILITY_FIELDS,
-            ),
-            log_type(
-                "EKS_CAPABILITY_ARGOCD_REPOSERVER_LOGS",
-                EKS_CAPABILITY_FIELDS,
-            ),
-            log_type("EKS_CAPABILITY_ARGOCD_SERVER_LOGS", EKS_CAPABILITY_FIELDS),
-        ],
+        log_types: &[log_type(
+            "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
+            EKS_CAPABILITY_FIELDS,
+        )],
     },
     ConfigurationTemplateSource {
         service: "eks",
@@ -1841,24 +1869,104 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         log_types: &[log_type("EKS_CAPABILITY_KRO_LOGS", EKS_CAPABILITY_FIELDS)],
     },
     ConfigurationTemplateSource {
+        service: "eks",
+        resource_type: "cluster",
+        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("AUTO_MODE_BLOCK_STORAGE_LOGS", EKS_FIELDS)],
+    },
+    ConfigurationTemplateSource {
+        service: "eks",
+        resource_type: "argocd",
+        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type(
+            "EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS",
+            EKS_CAPABILITY_FIELDS,
+        )],
+    },
+    ConfigurationTemplateSource {
+        service: "eks",
+        resource_type: "cluster",
+        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("AUTO_MODE_COMPUTE_LOGS", EKS_FIELDS)],
+    },
+    ConfigurationTemplateSource {
+        service: "eks",
+        resource_type: "argocd",
+        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type(
+            "EKS_CAPABILITY_ARGOCD_APPLICATIONSET_LOGS",
+            EKS_CAPABILITY_FIELDS,
+        )],
+    },
+    ConfigurationTemplateSource {
+        service: "eks",
+        resource_type: "cluster",
+        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("AUTO_MODE_IPAM_LOGS", EKS_FIELDS)],
+    },
+    ConfigurationTemplateSource {
+        service: "eks",
+        resource_type: "argocd",
+        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_REPOSERVER_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type("EKS_CAPABILITY_ARGOCD_SERVER_LOGS", EKS_CAPABILITY_FIELDS),
+        ],
+    },
+    ConfigurationTemplateSource {
         service: "elasticloadbalancing",
         resource_type: "loadbalancer",
         suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DAILY_SUFFIX_PATH,
-        // The connection log is published FIRST, as this sender publishes it, then the access
-        // log and the health-check log of an Application Load Balancer and the access log of a
-        // Network Load Balancer.
+        // The connection log is published FIRST, as this sender publishes it, then the
+        // health-check log and the access log of an Application Load Balancer and the access log
+        // of a Network Load Balancer.
+        //
+        // Each log type of an APPLICATION Load Balancer binds its delivered objects to the
+        // table that sender publishes for them — one datasource named for the load balancer,
+        // with the kind of log as its datasource type — so the connection, health-check and
+        // access logs each publish their own ([`log_type_with_s3_tables`]).
         log_types: &[
             log_type_with_s3_tables(
                 "ALB_CONNECTION_LOGS",
                 ALB_CONNECTION_FIELDS,
-                "aws_alb",
+                ALB_DATASOURCE_NAME,
                 "connection",
             ),
-            log_type_with_s3_tables("ALB_ACCESS_LOGS", ALB_ACCESS_FIELDS, "aws_alb", "access"),
-            log_type("ALB_HEALTH_CHECK_LOGS", ALB_HEALTH_CHECK_FIELDS),
+            log_type_with_s3_tables(
+                "ALB_HEALTH_CHECK_LOGS",
+                ALB_HEALTH_CHECK_FIELDS,
+                ALB_DATASOURCE_NAME,
+                "health_check",
+            ),
+            log_type_with_s3_tables(
+                "ALB_ACCESS_LOGS",
+                ALB_ACCESS_FIELDS,
+                ALB_DATASOURCE_NAME,
+                "access",
+            ),
             log_type("NLB_ACCESS_LOGS", NLB_ACCESS_FIELDS),
         ],
+    },
+    // AWS Elemental's inference plane vends the application logs of a FEED, to the destinations
+    // that receive records. What a feed's record carries beyond the envelope this sender
+    // attributes it with is the sender's own published data, so the row publishes the envelope
+    // and nothing invented beside it ([`ELEMENTAL_INFERENCE_FIELDS`]).
+    ConfigurationTemplateSource {
+        service: "elemental-inference",
+        resource_type: "feed",
+        suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("APPLICATION_LOGS", ELEMENTAL_INFERENCE_FIELDS)],
     },
     // EventBridge sends these logs from either of two kinds of resource, and partitions its
     // delivered objects by TIME ALONE for both: the subscriber or the event bus the logs came
@@ -1910,6 +2018,24 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     ConfigurationTemplateSource {
         service: "events",
         resource_type: "event-busv2",
+        suffix_path_fields: &[
+            "accountid",
+            "event_bus_name",
+            "region",
+            "yyyy",
+            "MM",
+            "dd",
+            "HH",
+        ],
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[trace_only_log_type()],
+    },
+    // The PUBLISHER that puts events on a bus vends its traces too, to the trace destination
+    // ALONE like the bus itself: this sender publishes the trace template of every kind of
+    // resource whose traces it vends, one after the other.
+    ConfigurationTemplateSource {
+        service: "events",
+        resource_type: "publisher",
         suffix_path_fields: &[
             "accountid",
             "event_bus_name",
