@@ -15,7 +15,12 @@
 //! * the default body a gateway response carries is the bytes API Gateway sends, which for
 //!   the two responses the REQUEST VALIDATOR produces carry a space after the member
 //!   separator, and for the bodies rendered from a response type's own default template carry
-//!   no space — neither carries anything after the document.
+//!   no space — neither carries anything after the document, and the `Content-Length` the
+//!   answer announces is that document's own byte length;
+//! * a developer's own response template is served as written, over the forms a template
+//!   takes — including one whose own text ends with a line terminator, which is carried as
+//!   written, so the serializer neither appends a terminator nor strips one the template
+//!   states.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -25,13 +30,24 @@ use crate::execute_api_data_plane::{
 };
 use crate::rest_api_lifecycle::{create_api, resource_under, Gateway};
 use crate::stage_edge_admission::invoke_bytes;
+use crate::stage_internal_error_class::{
+    authorizer, not_a_function_uri, IDENTITY_HEADER, IDENTITY_VALUE,
+};
 use crate::stage_request_validation::{create_validator, order_schema, create_model};
 
 /// The stage every case deploys to.
-const STAGE: &str = "wire";
+///
+/// `pub(crate)` with [`gated_route`] for the sibling `served_refusal_body_framing` suite, which
+/// serves a refusal from a customization it round-trips first and stands its gated route up
+/// through this harness rather than a second copy of it.
+pub(crate) const STAGE: &str = "wire";
 
 /// The media type the methods here declare and the requests send.
 const JSON: &str = "application/json";
+
+/// The response type a call its authorizer produced no decision for is answered through, whose
+/// own default body is the one the gateway sets NO error message for.
+const AUTHORIZER_CONFIGURATION_ERROR: &str = "AUTHORIZER_CONFIGURATION_ERROR";
 
 /// `PutGatewayResponse` for `response_type`, carrying `members`, asserting the modelled
 /// 201.
@@ -217,10 +233,75 @@ async fn a_gateway_responses_response_parameters_are_written_on_the_response_it_
     }
 }
 
+/// A `GET` method gated by an authorizer of `kind` that names no function to invoke, with a
+/// `MOCK` integration behind it: a call reaching it is left with no authorizer decision, which
+/// is the one refusal class the gateway sets NO error message for. Shared with the sibling
+/// `served_refusal_body_framing` suite; see [`STAGE`].
+pub(crate) async fn gated_route(gateway: &Gateway, api: &str, root: &str, route: &str, kind: &str) {
+    let authorizer = authorizer(
+        gateway,
+        api,
+        &format!("{route}-authorizer"),
+        kind,
+        &not_a_function_uri(),
+    )
+    .await;
+    let resource = resource_under(gateway, api, root, route).await;
+    put_method(
+        gateway,
+        api,
+        &resource,
+        "GET",
+        json!({ "authorizationType": "CUSTOM", "authorizerId": authorizer }),
+    )
+    .await;
+    put_integration(
+        gateway,
+        api,
+        &resource,
+        "GET",
+        json!({
+            "type": "MOCK",
+            "requestTemplates": { JSON: r#"{"statusCode": 200}"# },
+        }),
+    )
+    .await;
+    method_response(gateway, api, &resource, "GET", "200", json!({})).await;
+    integration_response(
+        gateway,
+        api,
+        &resource,
+        "GET",
+        "200",
+        json!({ "responseTemplates": { JSON: r#"{"integration":"ran"}"# } }),
+    )
+    .await;
+}
+
+/// Assert the FRAMING of an answered refusal: its body verbatim, and that the length it
+/// announces is that body's own byte count — which an appended byte would overstate.
+fn assert_framed(case: &str, answered: &crate::stage_edge_admission::Answered, body: &str) {
+    assert_eq!(
+        answered.body,
+        body.as_bytes(),
+        "case {case:?}: expected the body {body:?} byte for byte, got {:?}",
+        answered.text()
+    );
+    assert_eq!(
+        answered.header("content-length"),
+        Some(body.len().to_string().as_str()),
+        "case {case:?}: expected the announced length {}, got {:?}",
+        body.len(),
+        answered.header("content-length")
+    );
+}
+
 #[tokio::test]
 async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "gateway-response-bodies").await;
+    gated_route(&gateway, &api, &root, "token-gate", "TOKEN").await;
+    gated_route(&gateway, &api, &root, "request-gate", "REQUEST").await;
     create_model(&gateway, &api, "Order", order_schema()).await;
     let validator = create_validator(&gateway, &api, "both", true, true).await;
     mock_route(
@@ -240,6 +321,9 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
 
     struct Case {
         name: &'static str,
+        /// The verb the request is sent with: the validated method's own `POST`, and the `GET`
+        /// the authorizer-gated rows address.
+        verb: &'static str,
         path: &'static str,
         headers: &'static [(&'static str, &'static str)],
         payload: &'static str,
@@ -249,12 +333,32 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
     }
 
     // Rows differ along which gateway response answers the request: the two the request
-    // VALIDATOR produces, whose default body carries a space after the member separator, and
-    // the refusals the EDGE itself writes, whose bodies carry no space — and neither carries
-    // anything after the rendered document.
+    // VALIDATOR produces, whose default body carries a space after the member separator, the
+    // refusals the EDGE itself writes, whose bodies carry no space, and the class the gateway
+    // sets NO error message for, whose body is the JSON literal `null` the response type's own
+    // default template renders — and none carries anything after the rendered document.
     let cases = [
         Case {
+            name: "a TOKEN authorizer that produced no decision",
+            verb: "GET",
+            path: "token-gate",
+            headers: &[(IDENTITY_HEADER, IDENTITY_VALUE)],
+            payload: "",
+            status: 500,
+            body: r#"{"message":null}"#,
+        },
+        Case {
+            name: "a REQUEST authorizer that produced no decision",
+            verb: "GET",
+            path: "request-gate",
+            headers: &[(IDENTITY_HEADER, IDENTITY_VALUE)],
+            payload: "",
+            status: 500,
+            body: r#"{"message":null}"#,
+        },
+        Case {
             name: "a request missing a required header",
+            verb: "POST",
             path: "orders",
             headers: &[("content-type", JSON)],
             payload: r#"{"id":"a1","qty":2}"#,
@@ -265,6 +369,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             // The required header is matched case-insensitively, as a header name compares:
             // sent lowercased, it is carried, so the refusal below is the BODY one.
             name: "a payload the model does not admit",
+            verb: "POST",
             path: "orders",
             headers: &[("content-type", JSON), ("x-required", "yes")],
             payload: r#"{"id":"a1"}"#,
@@ -273,6 +378,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
         },
         Case {
             name: "a route the deployment holds no method for",
+            verb: "POST",
             path: "nowhere",
             headers: &[],
             payload: "",
@@ -281,6 +387,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
         },
         Case {
             name: "a stage the api does not hold",
+            verb: "POST",
             path: "orders",
             headers: &[("content-type", JSON)],
             payload: "",
@@ -300,7 +407,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
         let answered = invoke_bytes(
             &gateway,
             &api,
-            "POST",
+            case.verb,
             &format!("/{stage}/{}", case.path),
             case.headers,
             Bytes::from(case.payload.to_owned()),
@@ -314,13 +421,73 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             answered.status,
             answered.text()
         );
+        assert_framed(case.name, &answered, case.body);
+    }
+}
+
+#[tokio::test]
+async fn a_customized_gateway_responses_template_is_served_as_written() {
+    struct Case {
+        name: &'static str,
+        /// The `application/json` response template the developer stores for the response type
+        /// the refusal is answered through.
+        template: &'static str,
+        /// The bytes the stage serves for it, verbatim.
+        expected: &'static str,
+    }
+
+    // Rows differ along the FORM of the template: a compact object, a document whose own text
+    // ends with a line terminator, and a body that is not JSON at all. Each is rendered as
+    // WRITTEN, so the serializer appends nothing to it and strips nothing from it, and the
+    // unset message of this class reaches the template as JSON `null` wherever it is named.
+    let cases = [
+        Case {
+            name: "a compact object template",
+            template: "{\"m\":$context.error.messageString,\
+                        \"t\":\"$context.error.responseType\"}",
+            expected: r#"{"m":null,"t":"AUTHORIZER_CONFIGURATION_ERROR"}"#,
+        },
+        Case {
+            name: "a template whose own text ends with a line terminator",
+            template: "{\"m\":$context.error.messageString}\n",
+            expected: "{\"m\":null}\n",
+        },
+        Case {
+            name: "a template that is not a JSON document at all",
+            template: "refused: $context.error.responseType",
+            expected: "refused: AUTHORIZER_CONFIGURATION_ERROR",
+        },
+    ];
+
+    for case in cases {
+        let gateway = Gateway::new();
+        let (api, root) = create_api(&gateway, "gateway-response-templates").await;
+        gated_route(&gateway, &api, &root, "token-gate", "TOKEN").await;
+        customize(
+            &gateway,
+            &api,
+            AUTHORIZER_CONFIGURATION_ERROR,
+            json!({ "responseTemplates": { JSON: case.template } }),
+        )
+        .await;
+        deploy(&gateway, &api, STAGE).await;
+
+        let answered = invoke_bytes(
+            &gateway,
+            &api,
+            "GET",
+            &format!("/{STAGE}/token-gate"),
+            &[(IDENTITY_HEADER, IDENTITY_VALUE)],
+            Bytes::new(),
+        )
+        .await;
         assert_eq!(
-            answered.text(),
-            case.body,
-            "case {:?}: expected the body {:?} byte for byte, got {:?}",
+            answered.status, 500,
+            "case {:?}: expected 500, got {} with {:?}",
             case.name,
-            case.body,
+            answered.status,
             answered.text()
         );
+        assert_framed(case.name, &answered, case.expected);
     }
 }

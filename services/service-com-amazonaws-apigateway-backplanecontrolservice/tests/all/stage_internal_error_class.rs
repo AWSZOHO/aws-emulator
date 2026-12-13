@@ -88,8 +88,13 @@ const JSON: &str = "application/json";
 /// The header every authorizer below declares as its identity source, and the value the rows
 /// carry for it — a request carrying none is refused `401` before the authorizer is reached,
 /// which is a different refusal and not what these rows are about.
-const IDENTITY_HEADER: &str = "Auth";
-const IDENTITY_VALUE: &str = "a-token";
+///
+/// `pub(crate)` with [`authorizer`] and [`not_a_function_uri`] for the sibling
+/// `gateway_response_wire_rendering` suite, which gates a route the same way to assert what the
+/// undecided class's refusal looks like ON THE WIRE, so both suites stand one up through this
+/// harness rather than a second copy of it.
+pub(crate) const IDENTITY_HEADER: &str = "Auth";
+pub(crate) const IDENTITY_VALUE: &str = "a-token";
 
 /// A route under `root` whose method is open and whose integration is `integration`.
 async fn route(
@@ -143,7 +148,8 @@ async fn mock_route(
 }
 
 /// An `Authorizer` of `api` of `kind` (`TOKEN` or `REQUEST`) naming `uri`, answering its id.
-async fn authorizer(gateway: &Gateway, api: &str, name: &str, kind: &str, uri: &str) -> String {
+/// Shared with the sibling `gateway_response_wire_rendering` suite; see [`IDENTITY_HEADER`].
+pub(crate) async fn authorizer(gateway: &Gateway, api: &str, name: &str, kind: &str, uri: &str) -> String {
     let answer = gateway
         .call(
             "POST",
@@ -168,7 +174,9 @@ async fn authorizer(gateway: &Gateway, api: &str, name: &str, kind: &str, uri: &
 /// function-invoking one, so it names no function to invoke: `Integration$uri` gives the AWS
 /// form as `arn:aws:apigateway:{region}:{subdomain.service|service}:path|action/{path}`, and
 /// this one names the S3 subdomain's path form.
-fn not_a_function_uri() -> String {
+///
+/// Shared with the sibling `gateway_response_wire_rendering` suite; see [`IDENTITY_HEADER`].
+pub(crate) fn not_a_function_uri() -> String {
     "arn:aws:apigateway:us-east-1:s3:path/bucket/key".to_string()
 }
 
