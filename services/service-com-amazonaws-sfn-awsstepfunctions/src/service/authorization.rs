@@ -53,6 +53,12 @@
 //! ([`super::authorization_details`]). Every other refusal states its decision in that
 //! sentence alone.
 //!
+//! What the decision is taken UNDER is the request's condition context: the keys the request
+//! itself fixes ([`super::request_conditions`]) and the keys the CREDENTIAL it was signed with
+//! fixes ([`decided_context`]) — a call a running Lambda function made carries the ARN of that
+//! function — so a statement narrowed with a `Condition` over either is decided on its own
+//! terms rather than left undecided.
+//!
 //! Only the store LOOKUPS of the first two pieces live in [`super::request_caller`];
 //! neither the decision nor the ARN readings do, and the lookups stay in this service
 //! crate because hoisting them into `service-common` would make every service depending
@@ -147,7 +153,7 @@ pub fn pass_role_denial<Eng: Send + Sync + 'static>(
     role_arn: &str,
 ) -> Option<String> {
     let caller = caller(engine, ctx);
-    let context = pass_context();
+    let context = decided_context(engine, ctx, &pass_context());
     refusal_message(
         engine,
         ctx,
@@ -196,6 +202,7 @@ pub fn caller_action_denial<Eng: Send + Sync + 'static>(
     about: AuthorizedResource,
 ) -> Option<String> {
     let caller = caller(engine, ctx);
+    let context = decided_context(engine, ctx, &conditions.context);
     refusal_message(
         engine,
         ctx,
@@ -203,10 +210,38 @@ pub fn caller_action_denial<Eng: Send + Sync + 'static>(
         &Asked {
             action,
             resource,
-            context: &conditions.context,
+            context: &context,
             published: &conditions.published,
             about,
         },
+    )
+}
+
+/// The condition context a call of this service is DECIDED under: the keys the REQUEST fixes
+/// ([`super::request_conditions`]), with the keys the CREDENTIAL it was signed with fixes
+/// chained onto them.
+///
+/// A credential can fix a key of its own: a call an AWS SDK makes from inside a running Lambda
+/// function carries the ARN of the FUNCTION whose code made it, which Lambda puts into the
+/// request context of every call made with that function's execution-role credentials. That is
+/// what lets ONE statement of a shared execution role be narrowed to a single function — the
+/// documented way to stop one function from using that role to reach another function's
+/// resources — so a service that handed the evaluator no value for the key would refuse even the
+/// function the statement names. The pairs are read through the ONE reading of them the owning
+/// service publishes
+/// ([`::service_com_amazonaws_lambda_awsgirapiservice::state::decision_context`]), against the
+/// access key id in the request's own credential scope, so nothing a client can send carries a
+/// value for such a key and a call no function made carries none at all — which leaves a clause
+/// over it undecided, the fail-closed reading the shared evaluator takes.
+fn decided_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    request_context: &[(String, String)],
+) -> Vec<(String, String)> {
+    ::service_com_amazonaws_lambda_awsgirapiservice::state::decision_context(
+        engine,
+        ctx,
+        request_context,
     )
 }
 

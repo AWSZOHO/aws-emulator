@@ -52,6 +52,12 @@
 //! credential variables a managed runtime sets for its handler
 //! ([`super::runtime_environment`]), which is where an SDK's default credential chain inside
 //! the handler reads it. It reaches no response and no log of this emulator's.
+//!
+//! WHICH FUNCTION a credential belongs to is recorded beside it for the seam a LAMBDA
+//! invocation gets ([`function_sdk_access_in_vpc`]): the service serving a call the run makes
+//! decides it as a call that function made, which is what a grant narrowed to one function of a
+//! shared execution role turns on ([`crate::state::source_function_credentials`]). The record
+//! is keyed by the credential's own access key id and given up with it.
 
 use ::std::collections::BTreeMap;
 use ::std::time::{Duration, SystemTime};
@@ -159,6 +165,23 @@ pub fn function_sdk_access<Eng: Send + Sync + 'static>(
         session_name,
         SystemTime::now(),
     );
+    signing_access(engine, ctx, region, identity)
+}
+
+/// The seam itself, over a credential already resolved: the callback this emulator is reached
+/// through, signing as `identity`, carrying the addresses and the planes a run's SDK resolves
+/// through.
+///
+/// Separated from the two readings around it so the credential is resolved ONCE per run however
+/// the seam is built — which is what lets the seam a LAMBDA invocation gets record WHICH
+/// FUNCTION that credential belongs to ([`function_sdk_access_in_vpc`]) without resolving or
+/// minting a second session.
+fn signing_access<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    identity: Option<CallerIdentity>,
+) -> Option<super::AwsAccess> {
     Some(
         super::AwsAccess::new(ctx.callback().clone(), region)?
             .signing_as(identity)
@@ -176,7 +199,16 @@ pub fn function_sdk_access<Eng: Send + Sync + 'static>(
 }
 
 /// The seam [`function_sdk_access`] builds, for an invocation of a Lambda FUNCTION: the same
-/// access, with the VPC the function is ATTACHED to on it.
+/// access, with the VPC the function is ATTACHED to on it — and with the credential it signs
+/// with recorded as THAT FUNCTION's, so the service serving a call the run makes decides it as
+/// a call that function made.
+///
+/// `function_name` is the function being invoked, which is both the name its execution-role
+/// session is opened under (see the module docs) and what the value this service puts into the
+/// request context of every call the run makes is built from: the function's UNQUALIFIED ARN,
+/// whichever qualifier the invoke named ([`crate::state::source_function_credentials`]). The
+/// record is written against the access key id the run's calls present, so only a call really
+/// signed with that credential carries the value, and it is given up with the session itself.
 ///
 /// `vpc_network_interface_ids` are the interfaces Lambda stood up for the function's
 /// `VpcConfig` ([`crate::state::vpc_interfaces`]), and they are what attaches the run to a
@@ -190,11 +222,25 @@ pub fn function_sdk_access_in_vpc<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     role_arn: &str,
-    session_name: &str,
+    function_name: &str,
     vpc_network_interface_ids: &[String],
 ) -> Option<super::AwsAccess> {
+    let now = SystemTime::now();
+    let held = held_session(engine, ctx.credential_store(), role_arn, function_name, now);
+    if let Some(held) = &held {
+        if let Some(source_function_arn) = crate::state::source_function_arn(region, function_name) {
+            crate::state::remember_source_function(
+                engine,
+                &held.identity.access_key_id,
+                &source_function_arn,
+                held.expires_at,
+                now,
+            );
+        }
+    }
+    let identity = held.map(|held| held.identity);
     Some(
-        function_sdk_access(engine, ctx, region, role_arn, session_name)?.attached_in_vpc(
+        signing_access(engine, ctx, region, identity)?.attached_in_vpc(
             super::vpc_network::attachment_of(engine, region, vpc_network_interface_ids),
         ),
     )
@@ -210,6 +256,22 @@ pub fn execution_role_identity<Eng: Send + Sync + 'static>(
     session_name: &str,
     now: SystemTime,
 ) -> Option<CallerIdentity> {
+    held_session(engine, store, role_arn, session_name, now).map(|held| held.identity)
+}
+
+/// The whole held session a run's calls are signed with — the credential AND the instant it
+/// stops being valid — minted exactly as [`execution_role_identity`] describes.
+///
+/// The expiry is what a caller that records something ABOUT the credential needs beside the
+/// credential itself, so such a record is given up with the session rather than outliving it
+/// ([`function_sdk_access_in_vpc`], which records which function the credential belongs to).
+fn held_session<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &CredentialStore,
+    role_arn: &str,
+    session_name: &str,
+    now: SystemTime,
+) -> Option<Held> {
     let role = held_role(engine, role_arn)?;
     let sessions = sessions_state(engine)?;
     let key = (role_arn.to_string(), session_name.to_string());
@@ -234,16 +296,16 @@ pub fn execution_role_identity<Eng: Send + Sync + 'static>(
         .get(&key)
         .filter(|held| held.expires_at > now + REFRESH_MARGIN);
     if let Some(held) = still_good {
-        return Some(held.identity.clone());
+        return Some(held.clone());
     }
     let minted = mint(engine, store, &role, session_name, now)?;
-    let identity = minted.identity.clone();
+    let held = minted.clone();
     // The session this one replaces is forgotten where it was held, so a credential this
     // environment no longer presents stops being valid.
     if let Some(replaced) = sessions.held.insert(key, minted) {
         forget(engine, store, &replaced.identity.access_key_id);
     }
-    Some(identity)
+    Some(held)
 }
 
 /// What the IAM store holds about one execution role, as a session of it is minted from.
@@ -341,15 +403,18 @@ fn mint<Eng: Send + Sync + 'static>(
     })
 }
 
-/// Forget a session this module minted, in both stores that held it: the credential store
-/// (so a request presenting it no longer verifies) and the token service's own registry (so
-/// it names no identity either).
+/// Forget a session this module minted, in every store that held it: the credential store
+/// (so a request presenting it no longer verifies), the token service's own registry (so
+/// it names no identity either) and the directory naming WHICH FUNCTION the credential
+/// belonged to (so a call can no longer be decided as that function's —
+/// [`crate::state::source_function_credentials`]).
 fn forget<Eng: Send + Sync + 'static>(
     engine: &Eng,
     store: &CredentialStore,
     access_key_id: &str,
 ) {
     sts_store::forget_audited_session(engine, access_key_id);
+    crate::state::forget_source_function(engine, access_key_id);
     match sts_store::service_state(engine) {
         Some(registry) => registry.lock().discard(access_key_id, store),
         None => {

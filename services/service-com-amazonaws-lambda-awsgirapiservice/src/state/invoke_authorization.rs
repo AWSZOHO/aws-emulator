@@ -489,6 +489,11 @@ fn permits<Eng: Send + Sync + 'static>(
     published: &[&str],
 ) -> Result<(), String> {
     let caller = caller(engine, ctx);
+    // Beside what the request itself fixes, the call is decided under what the CREDENTIAL it
+    // was signed with fixes: a call a function's code made carries that function's ARN, which is
+    // what a grant narrowed to one function of a shared execution role turns on
+    // (`crate::state::source_function_credentials`).
+    let context = &crate::state::decision_context(engine, ctx, context)[..];
     let refusal =
         |reason: &str| Err(not_authorized(&caller.arn, action, resource, reason));
     // The principal spellings travel with the request because that is what a statement's

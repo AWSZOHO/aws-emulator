@@ -410,6 +410,20 @@ pub use invoke_authorization::{
 pub mod caller_authorization;
 pub use caller_authorization::{authorize_caller, published_action};
 
+/// WHICH FUNCTION a call made with an execution-role credential came from — the value this
+/// service puts into the request context of every AWS API call a function's code makes, which
+/// is what lets a grant on a shared execution role be narrowed to one function — lives in
+/// [`source_function_credentials`], beside the gates above that decide a call of this service
+/// under it. It is re-exported here for the same reason as [`capacity_provider`]: the seam that
+/// writes a record names it as `crate::state::…`, and so does every other service that decides
+/// a call a function made.
+pub mod source_function_credentials;
+pub use source_function_credentials::{
+    decision_context, forget_source_function, remember_source_function, source_function_arn,
+    source_function_conditions, source_function_of, SourceFunctionCredentials,
+    SOURCE_FUNCTION_ARN_CONDITION_KEY,
+};
+
 /// The CONDITION KEY a call that names a code-signing configuration publishes into that
 /// decision — the value of its own member, which a policy writer narrows the grant by — lives
 /// in [`code_signing_conditions`], beside the gate that carries it. It is re-exported here for

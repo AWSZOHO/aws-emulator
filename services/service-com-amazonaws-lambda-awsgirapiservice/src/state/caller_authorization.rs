@@ -40,6 +40,12 @@
 //! left undecidable — which is what makes a grant written over such a key constrain the call
 //! that supplies none.
 //!
+//! Beside those, the call carries the condition keys the CREDENTIAL it was signed with fixes:
+//! the function an AWS API call was made from, which this service puts into the request context
+//! of every call a function's code makes ([`crate::state::source_function_credentials`]). So a
+//! grant narrowed to one function of a shared execution role is decided on its own terms,
+//! whichever operation the request asks for.
+//!
 //! The resource is the ARN the REQUEST addresses, built from the request alone, so the
 //! decision does not depend on whether that resource exists — which is also what keeps a
 //! refused call from telling an unauthorized caller what the account holds. A request that
@@ -129,7 +135,12 @@ pub fn authorize_caller<Eng: Send + Sync + 'static>(
     context: &[(String, String)],
     published: &[&str],
 ) -> Result<(), AccessDeniedException> {
-    authorize_action(&caller(engine, ctx), action, resource, context, published)
+    // Beside what the request itself fixes, the call is decided under what the CREDENTIAL it was
+    // signed with fixes: a call a function's code made carries that function's ARN, which is
+    // what a grant narrowed to one function of a shared execution role turns on
+    // ([`crate::state::source_function_credentials`]).
+    let context = crate::state::decision_context(engine, ctx, context);
+    authorize_action(&caller(engine, ctx), action, resource, &context, published)
 }
 
 /// The decision itself, over a principal already read: separated from the reading above so it
