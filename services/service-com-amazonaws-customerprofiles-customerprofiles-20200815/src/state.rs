@@ -175,7 +175,15 @@ pub use segment_definitions::{
 /// definition persisted, against the profile its domain holds.
 pub mod segment_membership;
 
-pub use segment_membership::{profile_membership, QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT};
+pub use segment_membership::{
+    profile_member_value, profile_membership, QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT,
+};
+
+/// The attribute values of a domain's customer profiles: the values the profiles one domain
+/// holds carry for one attribute of the standard profile.
+pub mod profile_attribute_values;
+
+pub use profile_attribute_values::{profile_attribute_value, profile_attribute_values};
 
 /// The domain layouts a domain holds: the layout each one persisted, the version its
 /// create minted, and the sentences the operations addressing one word their refusals

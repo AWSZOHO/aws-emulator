@@ -446,7 +446,7 @@ fn handlebar_reference(value: &str) -> Option<&str> {
 /// (`Attributes.Name`), or a member of one of its four addresses (`Address.City`).
 ///
 /// The counterpart of [`super::apply_profile_target`], which writes the same member paths.
-fn profile_member_value(profile: &Profile, member: &str) -> Option<String> {
+pub fn profile_member_value(profile: &Profile, member: &str) -> Option<String> {
     if let Some((container, inner)) = member.split_once('.') {
         return match container {
             "Attributes" => profile
