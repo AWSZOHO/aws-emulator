@@ -179,3 +179,118 @@ async fn a_value_outside_its_bound_keeps_the_frameworks_own_sentence() {
         );
     }
 }
+
+/// A request that leaves a required QUERY parameter out matches no route, and
+/// is refused as the client-input error it is — 400 `ValidationException`
+/// naming that parameter in brackets — rather than answered 501, which would
+/// claim nobody implemented the operation the route has.
+///
+/// The rows are every route of this service whose operation requires a query
+/// parameter, so they differ along what the rule generalises over: the method,
+/// the shape of the URI (a literal path, a nested one, and one carrying an
+/// `@httpLabel`), the parameter's name, and whether the operation behind the
+/// route is implemented at all — a stub still owes the refusal, because request
+/// syntax is settled before anything runs.
+#[tokio::test]
+async fn a_request_leaving_a_required_query_parameter_out_names_that_parameter() {
+    let arn = format!(
+        "arn:aws:macie2:{REGION}:{}:allow-list/aaaaaaaaaaaaaaaaaaaaaa",
+        ::engine::emulator_account_id()
+    );
+    let rows: Vec<(&str, &str, String, &str, &str)> = vec![
+        (
+            "an administrator account removal naming no account",
+            "DELETE",
+            "/admin".to_string(),
+            "adminAccountId",
+            "000000000000",
+        ),
+        (
+            "a resource profile read naming no bucket",
+            "GET",
+            "/resource-profiles".to_string(),
+            "resourceArn",
+            "arn:aws:s3:::records-archive",
+        ),
+        (
+            "a resource profile write naming no bucket",
+            "PATCH",
+            "/resource-profiles".to_string(),
+            "resourceArn",
+            "arn:aws:s3:::records-archive",
+        ),
+        (
+            "an artifact listing naming no bucket",
+            "GET",
+            "/resource-profiles/artifacts".to_string(),
+            "resourceArn",
+            "arn:aws:s3:::records-archive",
+        ),
+        (
+            "a detection listing naming no bucket",
+            "GET",
+            "/resource-profiles/detections".to_string(),
+            "resourceArn",
+            "arn:aws:s3:::records-archive",
+        ),
+        (
+            "a detection write naming no bucket",
+            "PATCH",
+            "/resource-profiles/detections".to_string(),
+            "resourceArn",
+            "arn:aws:s3:::records-archive",
+        ),
+        (
+            "a tag removal naming no key",
+            "DELETE",
+            format!("/tags/{}", encoded(&arn)),
+            "tagKeys",
+            "owner",
+        ),
+    ];
+
+    let router = emulator();
+    for (case, method, uri, parameter, value) in &rows {
+        let (status, reply) = call(&router, REGION, method, uri, "{}").await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a request leaving {parameter:?} out must be refused 400, \
+             got {status} with {reply:?}"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "ValidationException",
+            "case {case:?}: the refusal must be the modelled ValidationException, got {reply:?}"
+        );
+        let message = error_message(&reply);
+        let expected = format!("[{parameter}]");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+
+        // The SAME request carrying the parameter routes to its operation,
+        // which is what makes the refusal above about the parameter and not
+        // about the route: whatever that operation answers, it is never this
+        // refusal.
+        let with_parameter = format!("{uri}?{parameter}={}", encoded(value));
+        let (status, reply) = call(&router, REGION, method, &with_parameter, "{}").await;
+        assert_ne!(
+            (status, error_message(&reply)),
+            (400, expected.as_str()),
+            "case {case:?}: carrying {parameter:?} must reach the operation, got {status} \
+             with {reply:?}"
+        );
+    }
+
+    // A path no route of this service is bound to keeps the framework's own
+    // protocol-correct answer, so the rule above reaches no further than the
+    // routes it is about.
+    let (status, reply) = call(&router, REGION, "GET", "/resource-profiles/nothing-here", "").await;
+    assert_eq!(
+        status, 501,
+        "case {:?}: a path no route is bound to keeps the protocol default, got {status} \
+         with {reply:?}",
+        "an unbound path"
+    );
+}

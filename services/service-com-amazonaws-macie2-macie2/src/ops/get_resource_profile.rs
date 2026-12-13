@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetResourceProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetResourceProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetResourceProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: projects the resource profile `crate::state` holds for the S3 bucket the
+//! request's `resourceArn` names — the sensitive data discovery statistics derived from the
+//! analysis results Macie holds for that bucket, and the sensitivity score that follows
+//! from them or the score a request assigned by hand.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,672 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetResourceProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetResourceProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetResourceProfile"))
+        // The bucket the request addresses, read from its `resourceArn` BEFORE
+        // anything is looked up: a value this service cannot read as the ARN of
+        // an S3 bucket is one the caller has to correct, and it is refused in
+        // the service's own sentence for such a value, carrying the value the
+        // request sent. Decided from the request alone, so it is decided before
+        // the store is reached and regardless of whether Macie is enabled. A
+        // request that carries no `resourceArn` parameter at all never reaches
+        // here: it matches no route, and `crate::service` answers it with the
+        // parameter the REST front door finds missing.
+        let Some(bucket_name) = crate::state::profiled_bucket_name(&input.resource_arn) else {
+            return Err(GetResourceProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_resource_arn_message(
+                        &input.resource_arn,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(GetResourceProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the resource profile store is unavailable on this engine".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx);
+        let state = store.lock();
+
+        if state.session(&region).is_none() {
+            return Err(GetResourceProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::MACIE_NOT_ENABLED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "Retrieves (queries) sensitive data discovery statistics and the
+        // sensitivity score for an S3 bucket": the statistics are derived from
+        // the analysis results Macie holds for the bucket and the score from
+        // the statistics or the settings written for it, so this read reports
+        // what the store says NOW and writes nothing.
+        let Some(profile) = state.resource_profile(&region, bucket_name) else {
+            return Err(GetResourceProfileErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::bucket_profile_absent_message(bucket_name)),
+                },
+            )
+            .into());
+        };
+
+        Ok(GetResourceProfileOutput {
+            profile_updated_at: Some(crate::state::to_date_time(profile.profile_updated_at)),
+            sensitivity_score: Some(profile.sensitivity_score),
+            sensitivity_score_overridden: Some(profile.sensitivity_score_overridden),
+            statistics: Some(profile.statistics.to_modeled()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The resource-profile plane end to end, through the production
+    //! `MultiServiceRouter` with this service mounted on one shared engine:
+    //! every case dispatches a real `restJson1` request, so what is pinned is
+    //! the HTTP behaviour and the response BODY rather than a handler called
+    //! directly.
+    //!
+    //! The rules each table states, over a SET of inputs rather than one
+    //! request:
+    //!
+    //! * a request that carries no `resourceArn` parameter at all matches no
+    //!   route, and is refused 400 `ValidationException` with that parameter in
+    //!   brackets; one that carries a value this service cannot read as the ARN
+    //!   of an S3 bucket is refused 400 with the service's own sentence for such
+    //!   a value, carrying the value the request sent — both settled before
+    //!   anything about the account is consulted, so the same words come back
+    //!   whether or not Macie is enabled;
+    //! * a bucket Macie holds nothing about in the addressed region has no
+    //!   profile, and a call addressing it is refused 404;
+    //! * the statistics a profile reports are the analysis results Macie holds
+    //!   for the bucket, counted object by object, and its sensitivity score
+    //!   follows from them until a request assigns one by hand;
+    //! * a score assigned by hand comes back as the bucket's score, marked as
+    //!   assigned, until a request hands it back to Macie to calculate.
+
+    use serde_json::Value;
+    use smithy_server_runtime::MultiServiceRouter;
+
+    use crate::service::test_emulator::{
+        call, emulator, enable, encoded, error_code, error_message,
+    };
+
+    /// The region most cases sign for.
+    const REGION: &str = "us-west-2";
+
+    /// A second region, for the cases that pin the per-region scope of a
+    /// profile.
+    const OTHER_REGION: &str = "eu-west-1";
+
+    /// The URI the two operations that address a bucket's profile itself share,
+    /// from their `@http` bindings.
+    const PROFILE_URI: &str = "/resource-profiles";
+
+    /// Where a sample finding is created, from `CreateSampleFindings`'s own
+    /// binding.
+    const SAMPLE_URI: &str = "/findings/sample";
+
+    /// The bucket every sample finding of this service applies to. Written out
+    /// here rather than read from the crate, so this expectation can fail.
+    const SAMPLE_BUCKET: &str = "amzn-s3-demo-bucket";
+
+    /// The bytes of the example object a sample sensitive data finding reports
+    /// as analysed, likewise written out here.
+    const SAMPLE_OBJECT_BYTES: i64 = 1_024;
+
+    /// How this service refuses a request that carries no `resourceArn`
+    /// parameter at all: the parameter the REST front door finds missing, in
+    /// brackets. Written out here rather than read from the crate, so this
+    /// expectation can fail.
+    const MISSING_RESOURCE_ARN_MESSAGE: &str = "[resourceArn]";
+
+    /// How it refuses a `resourceArn` it cannot read as the ARN of an S3
+    /// bucket: fixed text, with the value the request carried in brackets.
+    fn invalid_resource_arn_message(value: &str) -> String {
+        format!("Invalid resource arn [{value}]")
+    }
+
+    /// The same form for a score the `sensitivityScoreOverride` member does not
+    /// admit.
+    fn invalid_score_message(score: i64) -> String {
+        format!("Invalid sensitivity score override [{score}]")
+    }
+
+    /// How it refuses a call addressing a bucket it holds no profile for.
+    fn absent_bucket_message(bucket_name: &str) -> String {
+        format!("The S3 bucket doesn't exist: {bucket_name}")
+    }
+
+    /// The ARN of the S3 bucket `name`, as a request addresses one.
+    fn bucket_arn(name: &str) -> String {
+        format!("arn:aws:s3:::{name}")
+    }
+
+    /// The profile URI, with `resource_arn` on the query string when the case
+    /// carries one at all.
+    fn profile_uri(resource_arn: Option<&str>) -> String {
+        match resource_arn {
+            Some(value) => format!("{PROFILE_URI}?resourceArn={}", encoded(value)),
+            None => PROFILE_URI.to_string(),
+        }
+    }
+
+    /// `GET /resource-profiles`.
+    async fn read_profile(
+        router: &MultiServiceRouter,
+        region: &str,
+        resource_arn: Option<&str>,
+    ) -> (u16, Value) {
+        call(router, region, "GET", &profile_uri(resource_arn), "").await
+    }
+
+    /// `PATCH /resource-profiles`, with the body the case sends.
+    async fn write_profile(
+        router: &MultiServiceRouter,
+        region: &str,
+        resource_arn: Option<&str>,
+        body: &str,
+    ) -> (u16, Value) {
+        call(router, region, "PATCH", &profile_uri(resource_arn), body).await
+    }
+
+    /// Create the sample findings of `finding_types`, requiring the documented
+    /// 200.
+    async fn sample(router: &MultiServiceRouter, region: &str, finding_types: &[&str], case: &str) {
+        let body = serde_json::json!({ "findingTypes": finding_types }).to_string();
+        let (status, reply) = call(router, region, "POST", SAMPLE_URI, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateSampleFindings must answer 200, got {status} with {reply:?}"
+        );
+    }
+
+    /// One statistic of a profile, by the name the response carries it under.
+    fn statistic(profile: &Value, member: &str, case: &str) -> i64 {
+        profile["statistics"][member].as_i64().unwrap_or_else(|| {
+            panic!("case {case:?}: statistics.{member} must be a number, got {profile:?}")
+        })
+    }
+
+    /// A read of a bucket's profile, requiring the documented 200.
+    async fn profile_of(
+        router: &MultiServiceRouter,
+        region: &str,
+        bucket_name: &str,
+        case: &str,
+    ) -> Value {
+        let (status, reply) = read_profile(router, region, Some(&bucket_arn(bucket_name))).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a bucket Macie holds a profile for must answer 200, got {status} \
+             with {reply:?}"
+        );
+        reply
+    }
+
+    /// A request that carries no `resourceArn` is refused with that parameter
+    /// in brackets, and one carrying a value that names no S3 bucket with the
+    /// service's own sentence for such a value — both whether or not Macie is
+    /// enabled, because each is settled from the request alone.
+    ///
+    /// The rows differ along what the rule generalises over: a request that
+    /// carries no parameter at all, one that carries it empty, a value that is
+    /// no ARN, an ARN of another service, an ARN naming an object inside a
+    /// bucket, and ARNs writing a Region or an account a bucket ARN never
+    /// carries. Each row is sent to BOTH operations of the plane, which read
+    /// the parameter the same way.
+    #[tokio::test]
+    async fn a_resource_arn_naming_no_bucket_is_refused_with_what_the_request_sent() {
+        let other_service_arn =
+            "arn:aws:macie2:us-west-2:000000000000:allow-list/aaaaaaaaaaaaaaaaaaaaaa";
+        let rows: Vec<(&str, Option<&str>, String)> = vec![
+            (
+                "no parameter at all",
+                None,
+                MISSING_RESOURCE_ARN_MESSAGE.to_string(),
+            ),
+            (
+                "the parameter carrying nothing",
+                Some(""),
+                invalid_resource_arn_message(""),
+            ),
+            (
+                "the parameter carrying blanks",
+                Some("   "),
+                invalid_resource_arn_message("   "),
+            ),
+            (
+                "a value that is no ARN",
+                Some("not-an-arn"),
+                invalid_resource_arn_message("not-an-arn"),
+            ),
+            (
+                "a bucket name on its own",
+                Some("sensitive-data"),
+                invalid_resource_arn_message("sensitive-data"),
+            ),
+            (
+                "an ARN of another service",
+                Some(other_service_arn),
+                invalid_resource_arn_message(other_service_arn),
+            ),
+            (
+                "an ARN naming an object inside a bucket",
+                Some("arn:aws:s3:::sensitive-data/records.csv"),
+                invalid_resource_arn_message("arn:aws:s3:::sensitive-data/records.csv"),
+            ),
+            (
+                "an ARN naming a Region",
+                Some("arn:aws:s3:us-west-2::sensitive-data"),
+                invalid_resource_arn_message("arn:aws:s3:us-west-2::sensitive-data"),
+            ),
+            (
+                "an ARN naming an account",
+                Some("arn:aws:s3::000000000000:sensitive-data"),
+                invalid_resource_arn_message("arn:aws:s3::000000000000:sensitive-data"),
+            ),
+        ];
+
+        // The same rows twice: with no Macie session in the region, and with
+        // one. Request syntax is settled before the account is consulted, so
+        // neither state changes the answer.
+        let without_session = emulator();
+        let with_session = emulator();
+        enable(&with_session, REGION).await;
+        for (enabled, router) in [(false, &without_session), (true, &with_session)] {
+            for (case, resource_arn, expected) in &rows {
+                for operation in ["read", "write"] {
+                    let (status, reply) = if operation == "read" {
+                        read_profile(router, REGION, *resource_arn).await
+                    } else {
+                        write_profile(router, REGION, *resource_arn, "{}").await
+                    };
+                    assert_eq!(
+                        status, 400,
+                        "case {case:?} ({operation}, Macie enabled: {enabled}): expected 400, \
+                         got {status} with {reply:?}"
+                    );
+                    assert_eq!(
+                        error_code(&reply),
+                        "ValidationException",
+                        "case {case:?} ({operation}, Macie enabled: {enabled}): expected the \
+                         modelled ValidationException, got {reply:?}"
+                    );
+                    let message = error_message(&reply);
+                    assert_eq!(
+                        message, expected,
+                        "case {case:?} ({operation}, Macie enabled: {enabled}): expected \
+                         {expected:?}, got {message:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A bucket Macie holds nothing about has no profile, and a region with no
+    /// Macie session answers for the session before any bucket is looked up.
+    ///
+    /// The rows differ along the bucket named: one Macie has never reported
+    /// anything about, and one it reports on only in another region.
+    #[tokio::test]
+    async fn a_bucket_macie_holds_nothing_about_has_no_profile() {
+        let router = emulator();
+        let arn = bucket_arn(SAMPLE_BUCKET);
+
+        // No session: the request is well formed, so the account's state is
+        // what answers it.
+        let (status, reply) = read_profile(&router, REGION, Some(&arn)).await;
+        assert_eq!(
+            status, 403,
+            "case {:?}: expected 403 before Macie is enabled, got {status} with {reply:?}",
+            "no Macie session"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "AccessDeniedException",
+            "case {:?}: expected AccessDeniedException, got {reply:?}",
+            "no Macie session"
+        );
+
+        enable(&router, REGION).await;
+        enable(&router, OTHER_REGION).await;
+        sample(
+            &router,
+            OTHER_REGION,
+            &["SensitiveData:S3Object/Financial"],
+            "another region",
+        )
+        .await;
+
+        for (case, bucket) in [
+            ("a bucket nothing was ever reported about", "records-archive"),
+            ("a bucket reported on in another region only", SAMPLE_BUCKET),
+        ] {
+            let (status, reply) = read_profile(&router, REGION, Some(&bucket_arn(bucket))).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404, got {status} with {reply:?}"
+            );
+            assert_eq!(
+                error_code(&reply),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {reply:?}"
+            );
+            let message = error_message(&reply);
+            let expected = absent_bucket_message(bucket);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+
+        // The region the results WERE reported in still has the profile, which
+        // is what makes the refusals above a scope and not an absence.
+        let profile =
+            profile_of(&router, OTHER_REGION, SAMPLE_BUCKET, "the reporting region").await;
+        assert_eq!(
+            statistic(&profile, "totalItemsClassified", "the reporting region"),
+            1,
+            "the profile of the region the result was reported in must count it, got {profile:?}"
+        );
+    }
+
+    /// The statistics a profile reports are the analysis results Macie holds
+    /// for the bucket, counted object by object, and the score follows from
+    /// them.
+    ///
+    /// The rows differ along what the rule generalises over: how many objects
+    /// Macie analysed, how many categories of sensitive data one result
+    /// reports, whether a custom or a managed data identifier detected it, and
+    /// a result that is no analysis of an object at all (a policy finding,
+    /// which reports a change to the bucket).
+    #[tokio::test]
+    async fn the_profile_counts_the_analysis_results_macie_holds_for_the_bucket() {
+        /// What one set of sampled finding types must leave in the profile:
+        /// the objects analysed, the bytes of them, the ones sensitive data was
+        /// found in, the occurrences found, and the score that follows.
+        struct Row {
+            case: &'static str,
+            sampled: &'static [&'static str],
+            classified: i64,
+            bytes: i64,
+            sensitive: i64,
+            detections: i64,
+            score: i64,
+        }
+        let rows: &[Row] = &[
+            Row {
+                case: "a policy finding alone, which analyses no object",
+                sampled: &["Policy:IAMUser/S3BucketPublic"],
+                classified: 0,
+                bytes: 0,
+                sensitive: 0,
+                detections: 0,
+                score: 0,
+            },
+            Row {
+                case: "one object with one category of sensitive data",
+                sampled: &["SensitiveData:S3Object/Financial"],
+                classified: 1,
+                bytes: SAMPLE_OBJECT_BYTES,
+                sensitive: 1,
+                detections: 1,
+                score: 100,
+            },
+            Row {
+                case: "one object with two categories",
+                sampled: &["SensitiveData:S3Object/Multiple"],
+                classified: 1,
+                bytes: SAMPLE_OBJECT_BYTES,
+                sensitive: 1,
+                detections: 2,
+                score: 100,
+            },
+            Row {
+                case: "one object a custom data identifier matched",
+                sampled: &["SensitiveData:S3Object/CustomIdentifier"],
+                classified: 1,
+                bytes: SAMPLE_OBJECT_BYTES,
+                sensitive: 1,
+                detections: 1,
+                score: 100,
+            },
+            Row {
+                case: "two analysed objects beside a policy finding",
+                sampled: &[
+                    "SensitiveData:S3Object/Financial",
+                    "SensitiveData:S3Object/Personal",
+                    "Policy:IAMUser/S3BucketPublic",
+                ],
+                classified: 2,
+                bytes: 2 * SAMPLE_OBJECT_BYTES,
+                sensitive: 2,
+                detections: 2,
+                score: 100,
+            },
+        ];
+
+        for row in rows {
+            // One emulator per row, so each row's counts are its own results
+            // and nothing else's.
+            let router = emulator();
+            enable(&router, REGION).await;
+            sample(&router, REGION, row.sampled, row.case).await;
+            let profile = profile_of(&router, REGION, SAMPLE_BUCKET, row.case).await;
+
+            for (member, expected) in [
+                ("totalItemsClassified", row.classified),
+                ("totalBytesClassified", row.bytes),
+                ("totalItemsSensitive", row.sensitive),
+                ("totalDetections", row.detections),
+                ("totalDetectionsSuppressed", 0),
+                ("totalItemsSkipped", 0),
+                ("totalItemsSkippedInvalidEncryption", 0),
+                ("totalItemsSkippedInvalidKms", 0),
+                ("totalItemsSkippedPermissionDenied", 0),
+            ] {
+                let actual = statistic(&profile, member, row.case);
+                assert_eq!(
+                    actual, expected,
+                    "case {:?}: expected statistics.{member} {expected}, got {actual}",
+                    row.case
+                );
+            }
+            assert_eq!(
+                profile["sensitivityScore"].as_i64(),
+                Some(row.score),
+                "case {:?}: expected the score {}, got {profile:?}",
+                row.case,
+                row.score
+            );
+            assert_eq!(
+                profile["sensitivityScoreOverridden"].as_bool(),
+                Some(false),
+                "case {:?}: nothing assigned this score by hand, got {profile:?}",
+                row.case
+            );
+            // The instant is reported in the form the member documents, "in
+            // UTC and extended ISO 8601 format", rather than as epoch seconds.
+            let reported_at = profile["profileUpdatedAt"].as_str().unwrap_or_default();
+            assert!(
+                reported_at.contains('T') && reported_at.ends_with('Z'),
+                "case {:?}: the profile must report when it was settled in extended ISO 8601 \
+                 form, got {profile:?}",
+                row.case
+            );
+
+            // A read reports what the store says and changes nothing, so the
+            // same request answers the same thing again.
+            let again = profile_of(&router, REGION, SAMPLE_BUCKET, row.case).await;
+            assert_eq!(
+                again, profile,
+                "case {:?}: a second read must report the same profile, got {again:?}",
+                row.case
+            );
+        }
+    }
+
+    /// A score assigned by hand is the bucket's score until it is handed back
+    /// to Macie to calculate, and a score outside the one value the member
+    /// admits changes nothing.
+    ///
+    /// The rows differ along what the rule generalises over: assigning the
+    /// score, assigning it again, handing it back, and every way a write is
+    /// refused — a score the member does not admit, a bucket with no profile,
+    /// and a region with no Macie session.
+    #[tokio::test]
+    async fn an_assigned_score_is_reported_back_until_it_is_handed_back() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        // A bucket Macie reports on but has analysed nothing in, so the score
+        // it calculates and the score a request assigns differ.
+        sample(
+            &router,
+            REGION,
+            &["Policy:IAMUser/S3BucketPublic"],
+            "a reported bucket",
+        )
+        .await;
+        let arn = bucket_arn(SAMPLE_BUCKET);
+
+        let calculated = profile_of(&router, REGION, SAMPLE_BUCKET, "before any write").await;
+        assert_eq!(
+            (
+                calculated["sensitivityScore"].as_i64(),
+                calculated["sensitivityScoreOverridden"].as_bool()
+            ),
+            (Some(0), Some(false)),
+            "case {:?}: Macie calculates the score of a bucket nothing assigned one to, \
+             got {calculated:?}",
+            "before any write"
+        );
+
+        /// One write and the profile it must leave behind.
+        struct Row {
+            case: &'static str,
+            body: &'static str,
+            score: i64,
+            overridden: bool,
+        }
+        for row in &[
+            Row {
+                case: "assigning the maximum score",
+                body: r#"{"sensitivityScoreOverride":100}"#,
+                score: 100,
+                overridden: true,
+            },
+            Row {
+                case: "assigning it again",
+                body: r#"{"sensitivityScoreOverride":100}"#,
+                score: 100,
+                overridden: true,
+            },
+            Row {
+                case: "handing the score back to Macie",
+                body: "{}",
+                score: 0,
+                overridden: false,
+            },
+        ] {
+            let (status, reply) = write_profile(&router, REGION, Some(&arn), row.body).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: the write must answer 200, got {status} with {reply:?}",
+                row.case
+            );
+            let profile = profile_of(&router, REGION, SAMPLE_BUCKET, row.case).await;
+            assert_eq!(
+                (
+                    profile["sensitivityScore"].as_i64(),
+                    profile["sensitivityScoreOverridden"].as_bool()
+                ),
+                (Some(row.score), Some(row.overridden)),
+                "case {:?}: expected the score {} assigned-by-hand {}, got {profile:?}",
+                row.case,
+                row.score,
+                row.overridden
+            );
+            // The write changes the score and nothing Macie analysed.
+            assert_eq!(
+                statistic(&profile, "totalItemsClassified", row.case),
+                0,
+                "case {:?}: a score write must leave the statistics alone, got {profile:?}",
+                row.case
+            );
+        }
+
+        // A score the member does not admit is refused, naming the value the
+        // request sent, and leaves the profile as it was.
+        for (case, body, score) in [
+            (
+                "a score below the one value admitted",
+                r#"{"sensitivityScoreOverride":50}"#,
+                50,
+            ),
+            (
+                "a score above it",
+                r#"{"sensitivityScoreOverride":101}"#,
+                101,
+            ),
+            ("a negative score", r#"{"sensitivityScoreOverride":-1}"#, -1),
+        ] {
+            let (status, reply) = write_profile(&router, REGION, Some(&arn), body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {reply:?}"
+            );
+            let message = error_message(&reply);
+            let expected = invalid_score_message(score);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            let profile = profile_of(&router, REGION, SAMPLE_BUCKET, case).await;
+            assert_eq!(
+                (
+                    profile["sensitivityScore"].as_i64(),
+                    profile["sensitivityScoreOverridden"].as_bool()
+                ),
+                (Some(0), Some(false)),
+                "case {case:?}: a refused write must change nothing, got {profile:?}"
+            );
+        }
+
+        // A write naming a bucket with no profile has nothing to change.
+        let unknown = bucket_arn("records-archive");
+        let (status, reply) = write_profile(&router, REGION, Some(&unknown), "{}").await;
+        assert_eq!(
+            status, 404,
+            "case {:?}: expected 404, got {status} with {reply:?}",
+            "a write naming a bucket with no profile"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "ResourceNotFoundException",
+            "case {:?}: expected ResourceNotFoundException, got {reply:?}",
+            "a write naming a bucket with no profile"
+        );
+
+        // A region with no Macie session holds no profile to write.
+        let (status, reply) = write_profile(&router, OTHER_REGION, Some(&arn), "{}").await;
+        assert_eq!(
+            status, 403,
+            "case {:?}: expected 403, got {status} with {reply:?}",
+            "a write in a region where Macie is off"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "AccessDeniedException",
+            "case {:?}: expected AccessDeniedException, got {reply:?}",
+            "a write in a region where Macie is off"
+        );
     }
 }

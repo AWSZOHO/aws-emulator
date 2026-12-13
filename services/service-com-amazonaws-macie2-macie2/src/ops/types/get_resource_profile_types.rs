@@ -17,13 +17,89 @@ pub struct GetResourceProfileInput {
     pub resource_arn: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.macie2#GetResourceProfileResponse")]
+// `GetResourceProfileOutput`'s schema and codec are written out by hand rather
+// than derived with `#[smithy_macros::smithy(shape = ...)]`, because
+// `profileUpdatedAt` targets `__timestampIso8601` and the derive drops that
+// shape's `@timestampFormat("date-time")`. See `super::date_time_wire` for the
+// whole reason and for when to delete this block; everything else below mirrors
+// the derive exactly.
 #[derive(Debug, Clone, Default)]
 pub struct GetResourceProfileOutput {
     pub profile_updated_at: Option<::aws_smithy_types::DateTime>,
     pub sensitivity_score: Option<i32>,
     pub sensitivity_score_overridden: Option<bool>,
     pub statistics: Option<ResourceStatistics>,
+}
+
+impl GetResourceProfileOutput {
+    /// `@timestampFormat("date-time")`, from the `__timestampIso8601` shape it
+    /// targets. THE reason this schema is hand-written.
+    pub const M_PROFILE_UPDATED_AT: ::aws_smithy_schema::Schema =
+        super::date_time_wire::date_time_member(
+            "com.amazonaws.macie2#GetResourceProfileResponse$profileUpdatedAt",
+            "profileUpdatedAt",
+            0,
+        );
+    pub const M_SENSITIVITY_SCORE: ::aws_smithy_schema::Schema = super::date_time_wire::member(
+        "com.amazonaws.macie2#GetResourceProfileResponse$sensitivityScore",
+        "sensitivityScore",
+        ::aws_smithy_schema::ShapeType::Integer,
+        1,
+    );
+    pub const M_SENSITIVITY_SCORE_OVERRIDDEN: ::aws_smithy_schema::Schema =
+        super::date_time_wire::member(
+            "com.amazonaws.macie2#GetResourceProfileResponse$sensitivityScoreOverridden",
+            "sensitivityScoreOverridden",
+            ::aws_smithy_schema::ShapeType::Boolean,
+            2,
+        );
+    pub const M_STATISTICS: ::aws_smithy_schema::Schema = super::date_time_wire::member(
+        "com.amazonaws.macie2#GetResourceProfileResponse$statistics",
+        "statistics",
+        ::aws_smithy_schema::ShapeType::Structure,
+        3,
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.macie2#GetResourceProfileResponse",
+            "com.amazonaws.macie2",
+            "GetResourceProfileResponse",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_PROFILE_UPDATED_AT,
+            &Self::M_SENSITIVITY_SCORE,
+            &Self::M_SENSITIVITY_SCORE_OVERRIDDEN,
+            &Self::M_STATISTICS,
+        ],
+    );
+}
+
+pub static GET_RESOURCE_PROFILE_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema =
+    &GetResourceProfileOutput::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GetResourceProfileOutput {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        // Every member is optional, so each is written only when present — the
+        // derive's `is_option` split.
+        if let Some(value) = self.profile_updated_at.as_ref() {
+            s.write_timestamp(&Self::M_PROFILE_UPDATED_AT, value)?;
+        }
+        if let Some(value) = self.sensitivity_score.as_ref() {
+            s.write_integer(&Self::M_SENSITIVITY_SCORE, *value)?;
+        }
+        if let Some(value) = self.sensitivity_score_overridden.as_ref() {
+            s.write_boolean(&Self::M_SENSITIVITY_SCORE_OVERRIDDEN, *value)?;
+        }
+        if let Some(value) = self.statistics.as_ref() {
+            s.write_struct(&Self::M_STATISTICS, value)?;
+        }
+        Ok(())
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.macie2#ResourceStatistics")]
@@ -39,4 +115,3 @@ pub struct ResourceStatistics {
     pub total_items_skipped_invalid_kms: Option<i64>,
     pub total_items_skipped_permission_denied: Option<i64>,
 }
-

@@ -49,6 +49,12 @@
 //! [`classification_jobs`]. Everything any of them declares is re-exported
 //! here, so a handler reaches all of this service's state through
 //! `crate::state::…` whichever plane it touches.
+//!
+//! The resource-profile plane is in [`resource_profiles`]: what Macie reports
+//! about ONE S3 bucket it has analysed, which `GetResourceProfile` projects and
+//! `UpdateResourceProfile` writes the manually assigned score of. Its
+//! statistics are DERIVED from the analysis results the findings plane holds,
+//! for the reason stated there.
 
 /// The per-ACCOUNT status of automated sensitive data discovery, which
 /// `BatchUpdateAutomatedDiscoveryAccounts` writes and
@@ -95,9 +101,16 @@ pub mod invitations;
 /// record each resource's own read reports them from.
 pub mod tagging;
 
+/// What Macie reports about ONE S3 bucket it has analysed: the sensitive data
+/// discovery statistics `GetResourceProfile` projects, the sensitivity score
+/// that follows from them, and the score `UpdateResourceProfile` assigns by
+/// hand.
+pub mod resource_profiles;
+
 pub use allow_lists::{AllowList, AllowListCriterion};
 pub use constraint_refusal::*;
 pub use invitations::*;
+pub use resource_profiles::*;
 pub use tagging::{missing_parameter_message, TAG_KEYS_PARAMETER};
 
 /// Region used when a request carries no SigV4 credential scope to read one
@@ -755,6 +768,11 @@ pub struct ComAmazonawsMacie2Macie2State {
     /// order. A job's own `region` is what scopes it, the same way a custom
     /// data identifier's does.
     pub classification_jobs: BTreeMap<String, ClassificationJob>,
+    /// The sensitivity scoring settings written for each bucket of each
+    /// region, keyed by that region and the bucket's name — the one part of a
+    /// bucket's resource profile that is stored rather than derived from the
+    /// analysis results Macie holds for it; see [`resource_profiles`].
+    pub resource_profile_settings: BTreeMap<(String, String), ResourceProfileSettings>,
     /// [`idempotency_key`] -> the resource the call carrying that client token
     /// produced: the region for `EnableMacie`, the minted id for
     /// `CreateCustomDataIdentifier` and for `CreateClassificationJob`. This is
@@ -1017,7 +1035,8 @@ impl ComAmazonawsMacie2Macie2State {
     /// account", so the session, the region's automated-discovery
     /// configuration, its custom data identifiers, its classification jobs,
     /// its findings, its findings filters, its allow lists, its member
-    /// associations and the client tokens that minted them all go.
+    /// associations, the sensitivity scoring settings of its buckets and the
+    /// client tokens that minted them all go.
     ///
     /// The invitations the region's endpoint RECEIVED stay where they are: they
     /// were sent to this account rather than created by it, which is why a
@@ -1040,6 +1059,8 @@ impl ComAmazonawsMacie2Macie2State {
         self.allow_lists
             .retain(|_, allow_list| allow_list.region != region);
         self.members.retain(|_, member| member.region != region);
+        self.resource_profile_settings
+            .retain(|(settings_region, _), _| settings_region != region);
         let prefix = region_key_prefix(region);
         self.idempotency.retain(|key, _| !key.starts_with(&prefix));
     }

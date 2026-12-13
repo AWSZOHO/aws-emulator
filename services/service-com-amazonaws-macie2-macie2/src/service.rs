@@ -55,77 +55,149 @@ pub(crate) mod test_emulator;
 #[cfg(test)]
 mod tests;
 
-/// The HTTP method of the one route of this service whose model requires a
-/// query parameter: `UntagResource` is `DELETE /tags/{resourceArn}`
-/// (`smithy_query(query="operation",operation="UntagResource")`).
-const TAG_REMOVAL_METHOD: &str = "DELETE";
-
-/// The first and only literal segment of the URI the three tagging operations
-/// share, `/tags/{resourceArn}`. Compared the way the router compares it:
-/// the path's leading and trailing `/` are trimmed and the rest is split into
-/// segments, so `/tags/<arn>` and `/tags/<arn>/` are the same two segments and
-/// anything else is another route.
-const TAG_PATH_SEGMENT: &str = "tags";
-
-/// How many segments that URI has: the literal above plus the one `@httpLabel`.
-const TAG_PATH_SEGMENTS: usize = 2;
-
-/// The `@httpQuery`-bound input members of `UntagResource`, as `(member path,
-/// parameter name)`, read off the generated input schema rather than written out
-/// here so the model stays the one source of both names.
+/// A route of this service whose operation declares a `@required`
+/// `@httpQuery` parameter, and the input member that carries it.
 ///
-/// `tagKeys` is the only one, and it is `@required`
-/// (`smithy_query(query="operation",operation="UntagResource")`), which is
-/// exactly the set the REST router's generated required-binding table holds for
-/// this route — so a name here that a request leaves out is a name the router
-/// refused to match the route for.
-fn tag_removal_parameters() -> impl Iterator<Item = (String, &'static str)> {
-    crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA
-        .members()
-        .iter()
-        .filter_map(|member| {
-            let parameter = member.http_query()?.value();
-            let path = aws_smithy_schema_server::constraints::path::member(member.member_name()?);
-            Some((path, parameter))
-        })
+/// The REST router tells the operations bound to one URI apart by the required
+/// header and query parameters each model declares, so a request that leaves
+/// one of these parameters out matches NO route at all — which is what brings
+/// it to [`Service::override_routing_error`] below rather than to a handler.
+struct RequiredQueryRoute {
+    /// The method the route is bound to.
+    method: &'static str,
+    /// The route's URI as the model spells it, `{label}` segments included.
+    uri: &'static str,
+    /// The operation's generated input schema, which is where the parameter's
+    /// WIRE name is read from rather than written out here, so the model stays
+    /// the one source of it.
+    input: &'static ::aws_smithy_schema::Schema,
+    /// The member of that input the model marks `@required` and binds to the
+    /// query string.
+    member: &'static str,
 }
 
-/// The query parameters of the tag-removal route that `req` leaves out, as the
-/// violations the boundary validator would have raised for them — or `None` when
-/// `req` addresses another route, or carries them all (in which case it failed
-/// to route for some other reason and the framework's default stands).
+/// Every route of this service whose operation requires a query parameter.
+///
+/// Read off the model — the operations whose input declares a member that is
+/// both `required` and `httpQuery`-bound
+/// (`smithy_query(query="operation",operation="<Op>",
+/// model_path="services/service-com-amazonaws-macie2-macie2/smithy-model/com-amazonaws-macie2-macie2.json")`
+/// for each, over the operation list `query="digest"` gives) — because the
+/// router's own required-binding table is not reachable from here. Each of
+/// these operations declares exactly ONE such member, so a refusal names one
+/// parameter; none of these URIs carries a greedy (`{label+}`) segment, so a
+/// route matches a path of exactly as many segments as its pattern.
+static REQUIRED_QUERY_ROUTES: &[RequiredQueryRoute] = &[
+    RequiredQueryRoute {
+        method: "DELETE",
+        uri: "/admin",
+        input: crate::ops::types::DISABLE_ORGANIZATION_ADMIN_ACCOUNT_INPUT_SCHEMA,
+        member: "adminAccountId",
+    },
+    RequiredQueryRoute {
+        method: "GET",
+        uri: "/resource-profiles",
+        input: crate::ops::types::GET_RESOURCE_PROFILE_INPUT_SCHEMA,
+        member: "resourceArn",
+    },
+    RequiredQueryRoute {
+        method: "PATCH",
+        uri: "/resource-profiles",
+        input: crate::ops::types::UPDATE_RESOURCE_PROFILE_INPUT_SCHEMA,
+        member: "resourceArn",
+    },
+    RequiredQueryRoute {
+        method: "GET",
+        uri: "/resource-profiles/artifacts",
+        input: crate::ops::types::LIST_RESOURCE_PROFILE_ARTIFACTS_INPUT_SCHEMA,
+        member: "resourceArn",
+    },
+    RequiredQueryRoute {
+        method: "GET",
+        uri: "/resource-profiles/detections",
+        input: crate::ops::types::LIST_RESOURCE_PROFILE_DETECTIONS_INPUT_SCHEMA,
+        member: "resourceArn",
+    },
+    RequiredQueryRoute {
+        method: "PATCH",
+        uri: "/resource-profiles/detections",
+        input: crate::ops::types::UPDATE_RESOURCE_PROFILE_DETECTIONS_INPUT_SCHEMA,
+        member: "resourceArn",
+    },
+    RequiredQueryRoute {
+        method: "DELETE",
+        uri: "/tags/{resourceArn}",
+        input: crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
+        member: "tagKeys",
+    },
+];
+
+/// The WIRE name of `route`'s required query parameter, read off the generated
+/// input schema, or `None` when that member binds no query parameter — which
+/// would mean the model moved and this table is stale.
+fn required_query_parameter(route: &RequiredQueryRoute) -> Option<&'static str> {
+    for member in route.input.members() {
+        if member.member_name() != Some(route.member) {
+            continue;
+        }
+        return member.http_query().map(|query| query.value());
+    }
+    None
+}
+
+/// The segments of a path, as the router segments one: the leading and trailing
+/// `/` are trimmed and the rest split on `/`, with an INTERIOR empty segment
+/// kept — so a path the router matches to no route (`/tags//<arn>`, three
+/// segments to it) is not read here as the two-segment tagging route either.
+fn path_segments(path: &str) -> Vec<&str> {
+    let trimmed = path.trim_matches('/');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    trimmed.split('/').collect()
+}
+
+/// Whether `segments` is a request path the route `uri` is bound to: one
+/// segment per segment of the pattern, a literal matching itself and an
+/// `@httpLabel` segment matching any one non-empty segment.
+fn route_matches(uri: &str, segments: &[&str]) -> bool {
+    let pattern = path_segments(uri);
+    pattern.len() == segments.len()
+        && pattern
+            .iter()
+            .zip(segments)
+            .all(|(expected, actual)| match expected.strip_prefix('{') {
+                Some(label) if label.ends_with('}') => !actual.is_empty(),
+                _ => expected == actual,
+            })
+}
+
+/// The required query parameter of the route `req` addresses that `req` leaves
+/// out, as the violation the boundary validator would have raised for it and
+/// the refusal this service words it with — or `None` when `req` addresses no
+/// such route, or carries the parameter (in which case it failed to route for
+/// some other reason and the framework's default stands).
 ///
 /// A parameter counts as present when its NAME is on the query string, whatever
 /// value it carries, which is precisely the test the router's own
 /// required-binding check applies (`required_binding_score`,
 /// `vendor/smithy-schema-server/src/rest_xml.rs`): it reads raw `key[=value]`
-/// pairs and asks whether the name occurs. A parameter that IS present but names
-/// no key is not this function's business — the route then matches and the
-/// handler refuses the request itself, with the same words.
-fn absent_tag_removal_parameters(
+/// pairs and asks whether the name occurs. A parameter that IS present but
+/// carries nothing usable is not this function's business — the route then
+/// matches and the operation refuses the request itself.
+fn absent_required_query_parameter(
     req: &aws_smithy_runtime_api::http::Request,
-) -> Option<Vec<Violation>> {
-    if req.method() != TAG_REMOVAL_METHOD {
-        return None;
-    }
+) -> Option<(Vec<Violation>, Refused)> {
     // Parsed with `http::Uri` rather than by hand, so an absolute-form URI, an
     // origin-form one, and the userinfo/port/fragment variants all yield the
-    // same path and query the router reads. A URI that does not parse is not
-    // this route's.
+    // same path and query the router reads. A URI that does not parse is no
+    // route's.
     let uri: http::Uri = req.uri().parse().ok()?;
-    // Segmented exactly as the router segments it, with an INTERIOR empty
-    // segment kept — so a path the router matches to no route (`/tags//<arn>`,
-    // three segments to it) is not read here as the two-segment tagging route
-    // either.
-    let trimmed = uri.path().trim_matches('/');
-    let segments: Vec<&str> = if trimmed.is_empty() {
-        Vec::new()
-    } else {
-        trimmed.split('/').collect()
-    };
-    if segments.len() != TAG_PATH_SEGMENTS || segments[0] != TAG_PATH_SEGMENT {
-        return None;
-    }
+    let segments = path_segments(uri.path());
+    let route = REQUIRED_QUERY_ROUTES
+        .iter()
+        .find(|route| route.method == req.method() && route_matches(route.uri, &segments))?;
+    let parameter = required_query_parameter(route)?;
 
     let query = uri.query().unwrap_or_default();
     let supplied: Vec<&str> = query
@@ -133,38 +205,22 @@ fn absent_tag_removal_parameters(
         .filter(|pair| !pair.is_empty())
         .map(|pair| pair.split_once('=').map_or(pair, |(name, _)| name))
         .collect();
-    let absent: Vec<Violation> = tag_removal_parameters()
-        .filter(|(_, parameter)| !supplied.contains(parameter))
-        .map(|(path, _)| Violation {
-            path,
+    if supplied.contains(&parameter) {
+        return None;
+    }
+
+    Some((
+        vec![Violation {
+            path: aws_smithy_schema_server::constraints::path::member(route.member),
             kind: ViolationKind::MissingRequiredMember,
             value: None,
             sensitive: false,
-        })
-        .collect();
-    (!absent.is_empty()).then_some(absent)
-}
-
-/// How this service states a request that left a required query parameter out:
-/// the modelled client-input error, carrying the parameter the request is
-/// missing — the one wording [`crate::ops::untag_resource`] states for the same
-/// request when the parameter is present but names no key.
-///
-/// The route this is reached for has exactly ONE query parameter
-/// ([`tag_removal_parameters`]), so the refusal names the first parameter the
-/// router found absent and nothing else: how a model that grew a second one
-/// would list two is not something any answer of this service shows, so it is
-/// not invented here.
-fn missing_parameters_refusal(absent: &[Violation]) -> Option<Refused> {
-    let named = absent.iter().find_map(|violation| {
-        tag_removal_parameters()
-            .find(|(path, _)| *path == violation.path)
-            .map(|(_, parameter)| parameter)
-    })?;
-    Some(Refused {
-        code: VALIDATION_EXCEPTION_CODE.to_string(),
-        message: crate::state::missing_parameter_message(named),
-    })
+        }],
+        Refused {
+            code: VALIDATION_EXCEPTION_CODE.to_string(),
+            message: crate::state::missing_parameter_message(parameter),
+        },
+    ))
 }
 
 /// The wire error code of the modelled error this service refuses invalid client
@@ -244,9 +300,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // a BODY, and nothing else about a refused request is reworded here. A
         // `@required` member of this model that travels OUTSIDE the body never reaches
         // this seam at all — a path label is part of the route the request matched, and
-        // the one `@required` query parameter (`UntagResource$tagKeys`) is settled by the
-        // router's required-binding match, which `override_routing_error` below answers —
-        // so a missing required member seen here is a body property.
+        // a `@required` query parameter is settled by the router's required-binding
+        // match, which `override_routing_error` below answers — so a missing required
+        // member seen here is a body property.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
@@ -290,21 +346,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // ONE class of request lands here that this service DOES serve: the REST
         // router tells the operations bound to one URI apart by the required
-        // header and query parameters each model declares, so a
-        // `DELETE /tags/{resourceArn}` carrying no `tagKeys` parameter matches no
-        // route at all — and the protocol default would answer 501
-        // `NotImplemented`, claiming nobody implemented the removal, when what
-        // happened is that the request left a required parameter out. That
-        // discrimination exists to pick BETWEEN operations bound to one route; it
-        // cannot un-name the only operation a route has.
+        // header and query parameters each model declares, so a request that
+        // leaves a required query parameter out — a
+        // `DELETE /tags/{resourceArn}` carrying no `tagKeys`, a
+        // `GET /resource-profiles` carrying no `resourceArn` — matches no route
+        // at all, and the protocol default would answer 501 `NotImplemented`,
+        // claiming nobody implemented the operation, when what happened is that
+        // the request left a required parameter out. That discrimination exists
+        // to pick BETWEEN operations bound to one route; it cannot un-name the
+        // only operation a route has.
         //
-        // Such a request is therefore stated as the refusal it is, in the same
-        // words `UntagResource` itself states for a `tagKeys` parameter that is
-        // present but names no key, so one failure is worded one way however the
-        // request spelled it. Anything else — another path, another method —
-        // keeps the framework's protocol-correct default.
-        let absent = absent_tag_removal_parameters(req)?;
-        let chosen = missing_parameters_refusal(&absent)?;
+        // Such a request is therefore stated as the refusal it is, wherever it
+        // holds ([`REQUIRED_QUERY_ROUTES`]), in the words the REST front door
+        // states for a parameter it finds missing, so one failure is worded one
+        // way however the request spelled it. Anything else — another path,
+        // another method — keeps the framework's protocol-correct default.
+        let (absent, chosen) = absent_required_query_parameter(req)?;
         // Rendered through the generated entry, so this refusal lands in the same
         // envelope as one the boundary validator raises.
         Some(self.entry.refusal_response(

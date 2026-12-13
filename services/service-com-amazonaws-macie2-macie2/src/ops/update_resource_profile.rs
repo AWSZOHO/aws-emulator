@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateResourceProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateResourceProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateResourceProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: writes the sensitivity score a request assigns the S3 bucket its
+//! `resourceArn` names, or hands the score back to Amazon Macie to calculate — the one part
+//! of a bucket's resource profile a caller owns, which `GetResourceProfile` reports back.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +145,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateResourceProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateResourceProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateResourceProfile"))
+        // The bucket the request addresses, read from its `resourceArn` the way
+        // every operation of this plane reads it: a value this service cannot
+        // read as the ARN of an S3 bucket is refused in its own sentence for
+        // such a value, carrying the value the request sent.
+        let Some(bucket_name) = crate::state::profiled_bucket_name(&input.resource_arn) else {
+            return Err(UpdateResourceProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_resource_arn_message(
+                        &input.resource_arn,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "Valid values are: 100, assign the maximum score and apply the
+        // Sensitive label to the bucket; and, null (empty), assign a score that
+        // Amazon Macie calculates automatically after you submit the request."
+        // — so the member carries one of exactly two things, and any other score
+        // is a value the caller has to correct. The model declares no range for
+        // it, so no walk ahead of this handler refuses it; it is refused in the
+        // same form as the ARN above, naming the value the request sent.
+        if let Some(score) = input
+            .sensitivity_score_override
+            .filter(|score| *score != crate::state::MANUAL_SENSITIVITY_SCORE)
+        {
+            return Err(UpdateResourceProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_sensitivity_score_message(score)),
+                },
+            )
+            .into());
+        }
+
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateResourceProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the resource profile store is unavailable on this engine".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        let mut state = store.lock();
+
+        if state.session(&region).is_none() {
+            return Err(UpdateResourceProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::MACIE_NOT_ENABLED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A score can only be assigned to a bucket Macie holds a profile for:
+        // one it has analysed or has already been given a score for in this
+        // region. A bucket it holds nothing about has no profile to change,
+        // which is the resource this refusal is about.
+        if state.resource_profile(&region, bucket_name).is_none() {
+            return Err(UpdateResourceProfileErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::bucket_profile_absent_message(bucket_name)),
+                },
+            )
+            .into());
+        }
+
+        // "Updates the sensitivity score for an S3 bucket": the score the
+        // request names is stored, and a request naming none hands the score
+        // back to Macie to calculate — the two things the member admits, and
+        // the only thing this call changes.
+        state.set_sensitivity_score_override(
+            &region,
+            bucket_name,
+            input.sensitivity_score_override,
+            now,
+        );
+
+        Ok(UpdateResourceProfileOutput {})
     }
 }
