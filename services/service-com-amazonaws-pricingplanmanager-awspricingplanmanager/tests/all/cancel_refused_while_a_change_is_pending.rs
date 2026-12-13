@@ -53,9 +53,12 @@ use super::subscription_lifecycle::{hosted_zone, move_change_instants};
 use super::subscription_wire_form::{call, create, create_body, router_on, Answer};
 
 /// The conflict every mutator of this service answers a change already scheduled with.
-const PENDING_CHANGE_MESSAGE: &str = "the subscription has a scheduled change pending; \
-                                      cancel it with CancelSubscriptionChange before making \
-                                      another change";
+///
+/// Visible to the sibling suites of this test crate, so the crate states this sentence once.
+pub(crate) const PENDING_CHANGE_MESSAGE: &str = "the subscription has a scheduled change \
+                                                pending; cancel it with \
+                                                CancelSubscriptionChange before making \
+                                                another change";
 
 /// An instant well past the end of any test run, so a change placed on it is outside the
 /// window in which it can no longer be cancelled however long the host takes between two
@@ -178,7 +181,7 @@ const CASES: &[Case] = &[
 /// The stored pending change of `arn`, reduced to the values a refused call must not touch:
 /// its type, whether it has been confirmed, a downgrade's target tier and usage level, and
 /// the three instants it carries, each as (seconds, nanoseconds).
-type Snapshot = (
+pub(crate) type Snapshot = (
     &'static str,
     bool,
     Option<String>,
@@ -194,7 +197,11 @@ type Snapshot = (
 /// being overwritten, and the instants of an existing change being moved forward by each
 /// repeated call — are about members the wire does not publish while a change is undated, so
 /// they are checked where the service keeps them.
-fn stored_change(engine: &Arc<engine::InMemoryEngine>, arn: &str, case: &str) -> Snapshot {
+pub(crate) fn stored_change(
+    engine: &Arc<engine::InMemoryEngine>,
+    arn: &str,
+    case: &str,
+) -> Snapshot {
     let state = engine.state::<ServiceState>();
     let store = state.lock();
     let record = store

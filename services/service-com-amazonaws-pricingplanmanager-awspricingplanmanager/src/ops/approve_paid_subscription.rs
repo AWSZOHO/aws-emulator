@@ -4,7 +4,10 @@
 //!
 //! Moves a `PENDING_APPROVAL` subscription to `ACTIVE` under `If-Match`. A subscription
 //! in any other status is not in the state this operation requires, which is the modelled
-//! business-rule refusal every mutator of a subscription answers it with.
+//! business-rule refusal every mutator of a subscription answers it with, and a
+//! subscription that already carries a scheduled change is answered the modelled conflict
+//! every mutator refuses a change stacked on a pending one with, rather than being
+//! activated and billed while that change is still pending.
 //!
 //! ## Shape of an operation
 //!
@@ -245,6 +248,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &arn,
                     record.status,
                 ),
+            )
+            .into());
+        }
+
+        // A change is never stacked on one the record already has pending: "You cannot
+        // update a subscription while a scheduled change is pending. To make a new change,
+        // first cancel the pending change using CancelSubscriptionChange" — the rule every
+        // mutator of a subscription states through the one shared constructor, so a record
+        // already carrying a change answers this call the same conflict it answers the
+        // others with. Activating it would start billing a subscription whose cancellation
+        // or downgrade is still pending, so the pending change is the caller's to drop with
+        // `CancelSubscriptionChange` first and nothing is written here.
+        if record.scheduled_change.is_some() {
+            return Err(ApprovePaidSubscriptionErrorModeled::ConflictException(
+                crate::state::scheduled_change_pending(&arn),
             )
             .into());
         }
