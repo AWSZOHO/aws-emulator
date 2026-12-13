@@ -2188,12 +2188,12 @@ impl TableEntry {
     /// representations, so an update that submits one is refused by the handler rather
     /// than accepted and dropped.
     ///
-    /// The submitted `Name` is folded and written like any other member, but it can
-    /// only ever be the name this table already has: `UpdateTable` refuses a request
-    /// whose `TableInput$Name` is not the table it addresses, so the entry's key in
-    /// [`DatabaseEntry::tables`] stays correct. A caller that ever applies an input
-    /// under a different name must relocate the entry under its new key, the way
-    /// `UpdateDatabase` does for [`DatabaseEntry::apply_input`].
+    /// The submitted `Name` is folded and written like any other member, and it is
+    /// always the name this table already has: the table an update applies to is the one
+    /// its `TableInput` NAMES, so the entry this is called on is the one keyed under that
+    /// folded name in [`DatabaseEntry::tables`] and the key stays correct. A caller that
+    /// ever applies an input under a different name must relocate the entry under its new
+    /// key, the way `UpdateDatabase` does for [`DatabaseEntry::apply_input`].
     ///
     /// `archive_previous` keeps the definition this write replaces as the version it was
     /// current under ([`Self::archived_versions`]), which is what a later version read

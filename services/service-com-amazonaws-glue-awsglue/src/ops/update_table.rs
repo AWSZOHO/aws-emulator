@@ -4,6 +4,13 @@
 //!
 //! This is the ONLY file to touch for this operation.
 //!
+//! The table this write applies to is the one its `TableInput` names, and the request's
+//! `Name` — which the model leaves optional — is not required to name that same table: a
+//! request carrying both is served against `TableInput$Name`, and a `TableInput` naming a
+//! table the database does not hold is refused as the missing entity it is
+//! (`EntityNotFoundException`), never as invalid input. A successful write advances the
+//! table's `VersionId`.
+//!
 //! An update that names a `VersionId` is an optimistic-concurrency write: it applies only
 //! while that version is the table's current one, and is refused with
 //! `ConcurrentModificationException` — writing nothing at all — when it is not.
@@ -232,26 +239,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "UpdateTable with TableInput.ViewDefinition",
             ));
         }
-        // The table a `TableInput` updates is the one it names; `Name` is how a request
-        // that carries no `TableInput` (an open-table-format update) addresses a table.
-        // `UpdateTable` does not move a table to another name, so when both are present
-        // they must name the same table rather than one silently winning.
+        // The table a `TableInput` updates is the one THAT INPUT names: "An updated
+        // `TableInput` object to define the metadata table in the catalog"
+        // (`UpdateTableRequest$TableInput`) is the definition, and the table it defines is
+        // the one it is written to. `Name` is how a request that carries no `TableInput`
+        // (an open-table-format update) addresses a table, and it is not required to
+        // repeat the input's name: nothing in the model constrains the two to be equal, so
+        // a request carrying both is served against the table `TableInput` names and `Name`
+        // decides nothing — a table the catalog does not hold under that name is the
+        // missing entity this write is refused for below.
         let folded_table = crate::state::fold_name(&table_input.name);
-        if let Some(named) = input.name.as_ref() {
-            let folded_named = crate::state::fold_name(named);
-            if folded_named != folded_table {
-                return Err(UpdateTableErrorModeled::InvalidInputException(
-                    InvalidInputException {
-                        message: Some(format!(
-                            "Name {folded_named} and TableInput.Name {folded_table} must name \
-                             the same table"
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
-            }
-        }
+        let _ = input.name.as_ref();
         // "By default, `UpdateTable` always creates an archived version of the table
         // before updating it. However, if `SkipArchive` is set to true, `UpdateTable`
         // does not create the archived version" — so unless this request asks

@@ -874,8 +874,7 @@ async fn mutations_on_absent_resources_answer_the_modelled_error() {
 /// A member these mutations cannot serve faithfully is REFUSED, never accepted and
 /// dropped: the transactional and versioned write paths and the view/open-table-format
 /// updates answer 501 `NotImplemented` ("nobody has written it yet"), while a request
-/// that names no table to update, or names two different ones, is the modelled
-/// `InvalidInputException`.
+/// that names no table to update at all is the modelled `InvalidInputException`.
 #[tokio::test]
 async fn unsupported_update_members_are_refused_not_silently_dropped() {
     let router = emulator();
@@ -951,22 +950,11 @@ async fn unsupported_update_members_are_refused_not_silently_dropped() {
         );
     }
 
-    let invalid: Vec<(&str, &str, Value)> = vec![
-        (
-            "UpdateTable with no TableInput at all",
-            "UpdateTable",
-            json!({ "DatabaseName": "guarded_db", "Name": "events" }),
-        ),
-        (
-            "UpdateTable whose Name and TableInput.Name disagree",
-            "UpdateTable",
-            json!({
-                "DatabaseName": "guarded_db",
-                "Name": "events",
-                "TableInput": { "Name": "renamed_events" }
-            }),
-        ),
-    ];
+    let invalid: Vec<(&str, &str, Value)> = vec![(
+        "UpdateTable with no TableInput at all",
+        "UpdateTable",
+        json!({ "DatabaseName": "guarded_db", "Name": "events" }),
+    )];
 
     for (case, operation, body) in &invalid {
         let (status, answer) = call(&router, operation, body).await;
