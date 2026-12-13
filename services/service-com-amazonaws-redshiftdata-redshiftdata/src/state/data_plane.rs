@@ -91,6 +91,13 @@ pub struct StatementFacts {
     /// has not been given a value for is absent, and the published default
     /// stands for it ([`super::session_settings`]).
     pub settings: BTreeMap<String, String>,
+    /// The identifier of the NAMESPACE holding the warehouse's data, as the
+    /// control plane that owns the warehouse publishes it
+    /// ([`super::warehouse::TargetFacts::namespace`]), which is what the
+    /// leader-node context function `CURRENT_NAMESPACE` answers
+    /// ([`super::functions::Session::namespace`]). `None` for a warehouse whose
+    /// owner reported none, and the function then answers NULL.
+    pub namespace: Option<String>,
 }
 
 impl DataPlane {

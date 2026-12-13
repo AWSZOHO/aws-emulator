@@ -96,6 +96,16 @@ pub struct TargetFacts {
     /// owner reports; a target whose shape the owner did not report is at the
     /// published floor.
     pub slices: i64,
+    /// The unique identifier of the NAMESPACE holding the warehouse's data, as
+    /// the control plane that owns the warehouse publishes it: the identifier
+    /// terminating a provisioned cluster's `ClusterNamespaceArn` ("the namespace
+    /// Amazon Resource Name (ARN) of the cluster") and a serverless namespace's
+    /// own `namespaceId` ("the unique identifier of a namespace").
+    ///
+    /// `None` for a target whose owner could not be asked and for one that
+    /// reported no namespace at all — an identifier is never invented from
+    /// silence, and the function that reports it then answers NULL.
+    pub namespace: Option<String>,
 }
 
 impl TargetFacts {
@@ -108,6 +118,7 @@ impl TargetFacts {
             dropped_databases: Vec::new(),
             arn: None,
             slices: super::storage_blocks::cluster_slices(None, 0),
+            namespace: None,
         }
     }
 
@@ -201,6 +212,25 @@ impl TargetFacts {
 /// cluster by the same ARN the service that owns it does.
 pub fn cluster_arn(identifier: &str, region: &str) -> String {
     ::engine::emulator_arn("redshift", region, &format!("cluster:{identifier}"))
+}
+
+/// The namespace IDENTIFIER a namespace ARN names: the token the ARN's resource
+/// part ends with.
+///
+/// Both control planes that hold a namespace name it in an ARN whose resource is
+/// the namespace — `namespace:<identifier>` for a provisioned cluster
+/// (`Cluster$ClusterNamespaceArn`) and `namespace/<identifier>` for Amazon
+/// Redshift Serverless (`Namespace$namespaceArn`) — so the identifier is what
+/// follows the last separator of either form. `None` for a value that carries no
+/// identifier at all, so nothing is read out of an empty or truncated ARN.
+#[must_use]
+pub fn namespace_identifier(namespace_arn: &str) -> Option<String> {
+    let identifier = namespace_arn
+        .rsplit([':', '/'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    (!identifier.is_empty()).then(|| identifier.to_string())
 }
 
 /// The message a connection to a database the warehouse has none of fails with.
@@ -555,6 +585,16 @@ async fn describe_cluster(
                 })
                 .max()
                 .unwrap_or_else(|| super::storage_blocks::cluster_slices(None, 0)),
+            // The identifier of the namespace holding this cluster's data, as
+            // its owner publishes it: the token its `ClusterNamespaceArn` ends
+            // with. Read from the owner's answer rather than derived here,
+            // because the namespace is the owner's to mint and this service
+            // holds no cluster of its own.
+            namespace: answer
+                .clusters()
+                .iter()
+                .filter_map(::aws_sdk_redshift::types::Cluster::cluster_namespace_arn)
+                .find_map(namespace_identifier),
         },
         Err(error) => {
             if error
@@ -606,8 +646,11 @@ async fn describe_workgroup(
         .iter()
         .map(|database| (*database).to_string())
         .collect();
+    let mut namespace_identifier = None;
     if let Some(namespace) = resolved.namespace {
-        provisioned_databases.extend(namespace_databases(ctx, region, &namespace).await);
+        let read = namespace_facts(ctx, region, &namespace).await;
+        provisioned_databases.extend(read.databases);
+        namespace_identifier = read.identifier;
     }
     TargetFacts {
         resolution: resolved.resolution,
@@ -619,6 +662,9 @@ async fn describe_workgroup(
         // Redshift Serverless publishes no node type for a workgroup's compute,
         // so its slices are at the published floor.
         slices: super::storage_blocks::cluster_slices(None, 0),
+        // The identifier of the namespace the workgroup is the compute of, as
+        // the control plane that owns that namespace minted it.
+        namespace: namespace_identifier,
     }
 }
 
@@ -692,34 +738,51 @@ async fn resolve_workgroup(
     }
 }
 
-/// The databases one serverless NAMESPACE was created with: its `dbName`, read
-/// from the control plane that owns the namespace. Empty when that control plane
-/// could not be asked — a database is never invented from silence.
-async fn namespace_databases(
+/// What one serverless NAMESPACE answers about itself, as the control plane that
+/// owns it reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct NamespaceFacts {
+    /// The databases it was created with: its `dbName`.
+    databases: Vec<String>,
+    /// Its own unique identifier (`Namespace$namespaceId`).
+    identifier: Option<String>,
+}
+
+/// What one serverless NAMESPACE was created with — its `dbName` — and the
+/// identifier the control plane that owns it minted for it, read from that
+/// control plane. Empty when it could not be asked: neither a database nor an
+/// identifier is ever invented from silence.
+async fn namespace_facts(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     namespace: &str,
-) -> Vec<String> {
+) -> NamespaceFacts {
     let answer = redshift_serverless(ctx, region)
         .get_namespace()
         .namespace_name(namespace)
         .send()
         .await;
     match answer {
-        Ok(answer) => answer
-            .namespace()
-            .and_then(::aws_sdk_redshiftserverless::types::Namespace::db_name)
-            .map(str::to_string)
-            .into_iter()
-            .collect(),
+        Ok(answer) => NamespaceFacts {
+            databases: answer
+                .namespace()
+                .and_then(::aws_sdk_redshiftserverless::types::Namespace::db_name)
+                .map(str::to_string)
+                .into_iter()
+                .collect(),
+            identifier: answer
+                .namespace()
+                .and_then(::aws_sdk_redshiftserverless::types::Namespace::namespace_id)
+                .map(str::to_string),
+        },
         Err(error) => {
             ::tracing::warn!(
                 %region,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the namespace a workgroup serves could not be read, so the databases it was \
-                 created with are unknown"
+                 created with and the identifier it carries are unknown"
             );
-            Vec::new()
+            NamespaceFacts::default()
         }
     }
 }

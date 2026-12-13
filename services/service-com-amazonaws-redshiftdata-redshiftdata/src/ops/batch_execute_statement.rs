@@ -472,6 +472,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports it: how many slices a table it stores is spread over.
             slices: warehouse.slices,
             settings: engine_settings,
+            // The namespace holding that warehouse's data, as the same owner
+            // publishes its identifier.
+            namespace: warehouse.namespace.clone(),
         };
 
         let submission = Submission {

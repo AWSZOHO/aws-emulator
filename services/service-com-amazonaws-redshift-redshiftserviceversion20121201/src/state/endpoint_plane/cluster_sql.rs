@@ -66,6 +66,8 @@
 //!   is handed the table without;
 //! * the sentence `version()` answers, which names Amazon Redshift and the
 //!   engine build this service publishes;
+//! * the identifier `CURRENT_NAMESPACE` answers, which is the namespace holding
+//!   this cluster's data as its control-plane record publishes it;
 //! * the `SQLSTATE` a refused statement is reported under, which for this
 //!   warehouse is not always the class a PostgreSQL server would use.
 
@@ -78,7 +80,7 @@ use ::service_com_amazonaws_redshiftdata_redshiftdata::state::wire_front_end::{
     WarehouseDatabase, WireSession,
 };
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
-    database_principals, join_planning, query_plan, redshift_sql, table_distribution,
+    database_principals, join_planning, query_plan, redshift_sql, table_distribution, warehouse,
     TempRelations, MAX_SCHEMAS_PER_DATABASE,
 };
 use ::service_common::sql_wire_planes::catalog_views;
@@ -290,6 +292,26 @@ impl ClusterSql {
             .flatten()
     }
 
+    /// The identifier of the NAMESPACE holding this cluster's data, which is
+    /// what the leader-node context function `CURRENT_NAMESPACE` answers for a
+    /// statement of this endpoint.
+    ///
+    /// The identifier is the control plane's: it is the token the cluster's
+    /// `ClusterNamespaceArn` ends with, read back off the stored cluster so that
+    /// a session reading it and a `DescribeClusters` publishing it cannot
+    /// disagree. `None` for a dialect standing on its own and for a cluster this
+    /// endpoint could not read, and the function then answers NULL.
+    fn namespace(&self) -> Option<String> {
+        self.cluster
+            .as_ref()
+            .and_then(|lookup| {
+                lookup.with_cluster(|stored| stored.cluster.cluster_namespace_arn.clone())
+            })
+            .flatten()
+            .as_deref()
+            .and_then(warehouse::namespace_identifier)
+    }
+
     /// The DATABASE USERS the cluster behind this endpoint holds, and `None`
     /// where that cluster could not be read at all.
     ///
@@ -422,6 +444,14 @@ impl ClusterSql {
             return Reading::Answered(DialectReading::Refused(refused));
         }
         if let Err(error) = prepare_catalogue(statement, session, view) {
+            return Reading::Answered(DialectReading::Refused(error));
+        }
+        // The leader-node context function this endpoint's statements may read:
+        // the identifier of the namespace holding this cluster's data, bound
+        // before the statement runs for the same reason the session's own facts
+        // are — the warehouse is the control plane's and the store this database
+        // lives in cannot answer for it.
+        if let Err(error) = session.bind_namespace(self.namespace().as_deref()) {
             return Reading::Answered(DialectReading::Refused(error));
         }
         // `EXPLAIN` asks what the engine WILL do rather than for it to be done,

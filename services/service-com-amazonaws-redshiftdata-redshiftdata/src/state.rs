@@ -2307,6 +2307,7 @@ fn carry_out(
             user: non_empty(Some(&plane.facts.user)),
             database: non_empty(Some(&plane.facts.database)),
             schema: session_schema(database, plane, effects.scope.key()),
+            namespace: plane.facts.namespace.clone(),
         },
     )?;
     // The work this statement asked the warehouse for is read off the planning:

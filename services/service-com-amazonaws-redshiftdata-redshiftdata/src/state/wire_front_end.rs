@@ -500,6 +500,22 @@ impl WireSession<'_> {
     pub fn connection(&self) -> &str {
         self.scope.key()
     }
+
+    /// Bind the warehouse's NAMESPACE for the statements this session runs:
+    /// what the leader-node context function `CURRENT_NAMESPACE` answers on
+    /// this connection ([`super::functions::bind_namespace`]).
+    ///
+    /// The identifier is the front end's to supply, because it is a fact of the
+    /// WAREHOUSE and the control plane that owns the warehouse is what publishes
+    /// it — the same seam the rest of a session's own facts cross
+    /// ([`sql_engine::install_server_functions`]). A front end that establishes
+    /// none passes `None`, and the function then answers NULL rather than naming
+    /// an identifier nothing published.
+    pub fn bind_namespace(&self, namespace: Option<&str>) -> Result<(), EngineError> {
+        let database = self.database.borrow();
+        super::functions::bind_namespace(&database.connection, namespace)
+            .map_err(sql_engine::classify)
+    }
 }
 
 /// `BASE TABLE` / `VIEW`, as the standard catalog view's `table_type` classifies

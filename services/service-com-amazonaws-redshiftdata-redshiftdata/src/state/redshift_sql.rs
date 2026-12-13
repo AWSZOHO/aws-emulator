@@ -30,9 +30,11 @@
 //!   ([`merge_named_relations`]) — unmerged, the engine would read that qualifier
 //!   as naming a database;
 //! * a niladic SESSION function is written as a bare name in this dialect
-//!   (`current_user`), which the engine reads as a column: it is re-spelled as
-//!   the call its implementation is registered under ([`SESSION_FUNCTIONS`], and
-//!   [`super::functions::bind_session`] for the session it reads);
+//!   (`current_user`), which the engine reads as a column, and so is the
+//!   leader-node CONTEXT function naming the warehouse's namespace: each is
+//!   re-spelled as the call its implementation is registered under
+//!   ([`SESSION_FUNCTIONS`], and [`super::functions::bind_session`] for the
+//!   session and the namespace it reads);
 //! * a statement whose CAST names a TYPE the warehouse's type system does not
 //!   define asks for a value of a type that does not exist, so it is REFUSED
 //!   rather than run ([`Translated::Refused`], [`super::data_types`]): the
@@ -435,9 +437,10 @@ impl Visitor for CastTypes {
     }
 }
 
-/// The niladic SESSION functions of this dialect: the ones a statement writes
-/// as a bare name, with no argument list at all, and whose value is a fact about
-/// the session the statement runs in rather than about the data.
+/// The niladic SESSION and CONTEXT functions of this dialect: the ones a
+/// statement writes as a bare name, with no argument list at all, and whose
+/// value is a fact about the session the statement runs in, or about the
+/// warehouse it runs on, rather than about the data.
 ///
 /// Source: the Amazon Redshift *Database Developer Guide*'s "Information and
 /// access functions" and "System information functions" — `CURRENT_USER`
@@ -445,15 +448,17 @@ impl Visitor for CastTypes {
 /// `SESSION_USER` ("returns the user name of the user who is connected to the
 /// database"), `CURRENT_DATABASE` ("returns the name of the database where you
 /// are currently connected") and `CURRENT_SCHEMA` ("returns the name of the
-/// schema at the front of the search path"). Each is also callable with an empty
-/// argument list, which is the spelling the implementations behind them are
-/// registered under ([`super::functions`]), so a bare name is re-spelled as that
-/// call.
+/// schema at the front of the search path") — and its leader-node function
+/// `CURRENT_NAMESPACE` ("returns the unique identifier for the Amazon Redshift
+/// cluster's namespace"). Each is also callable with an empty argument list,
+/// which is the spelling the implementations behind them are registered under
+/// ([`super::functions`]), so a bare name is re-spelled as that call.
 pub(super) const SESSION_FUNCTIONS: &[&str] = &[
     "current_user",
     "session_user",
     "current_database",
     "current_schema",
+    "current_namespace",
 ];
 
 /// The session function a bare name spells, in the spelling its implementation

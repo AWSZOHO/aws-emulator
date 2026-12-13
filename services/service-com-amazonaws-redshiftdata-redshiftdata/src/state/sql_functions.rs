@@ -76,11 +76,13 @@ const INSTALLED_FUNCTIONS: &[&str] = &[
     // The clock.
     "getdate",
     "now",
-    // The niladic SESSION functions, bound before each statement runs.
+    // The niladic SESSION functions, bound before each statement runs, and the
+    // leader-node context function bound with them.
     "current_user",
     "session_user",
     "current_database",
     "current_schema",
+    "current_namespace",
     // `super::date_parts`: the functions a date part is the first argument of.
     "datediff",
     "dateadd",

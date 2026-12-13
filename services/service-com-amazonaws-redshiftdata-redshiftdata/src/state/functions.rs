@@ -16,7 +16,10 @@
 //! bound per STATEMENT rather than once per connection: what `CURRENT_USER`
 //! reads is the database user the submission running authenticated as, so the
 //! value is the statement's own session and not a value fixed when the
-//! connection was opened.
+//! connection was opened. The leader-node context function `CURRENT_NAMESPACE`
+//! is bound the same way ([`bind_namespace`]): what it reads is the namespace of
+//! the warehouse the statement runs on, as that warehouse's own control plane
+//! publishes it.
 //!
 //! Each one follows the function it emulates: a `NULL` argument makes the result
 //! `NULL` (the whole family is strict), a character count is counted in
@@ -188,10 +191,16 @@ pub struct Session {
     /// reports, and `None` when the database holds none of the schemas that
     /// path names — which is what `CURRENT_SCHEMA` answers for one.
     pub schema: Option<String>,
+    /// The identifier of the NAMESPACE holding the data of the warehouse the
+    /// statement runs on, which `CURRENT_NAMESPACE` reports: the identifier that
+    /// warehouse's own control plane publishes for its namespace, and `None`
+    /// when that control plane reported none.
+    pub namespace: Option<String>,
 }
 
 /// Bind the niladic SESSION functions on `connection` to the session `session`
-/// describes.
+/// describes, and the warehouse's namespace with them
+/// ([`bind_namespace`]).
 ///
 /// Called before each statement runs, because the session is the STATEMENT's
 /// and not the connection's: two submissions against one database authenticate
@@ -215,7 +224,32 @@ pub fn bind_session(connection: &Connection, session: &Session) -> Result<()> {
     ] {
         connection.create_scalar_function(function, 0, flags, move |_ctx| Ok(value.clone()))?;
     }
-    Ok(())
+    bind_namespace(connection, session.namespace.as_deref())
+}
+
+/// Bind the leader-node context function `CURRENT_NAMESPACE` on `connection` to
+/// the namespace identifier `namespace`.
+///
+/// What it answers is a fact about the WAREHOUSE the statement runs on rather
+/// than about the data: "the unique identifier of the cluster's namespace" —
+/// the identifier that warehouse's control plane publishes for the namespace
+/// holding its data. It is bound on its own as well as with the rest of the
+/// session ([`bind_session`]) because a front end that serves this database
+/// beside the Data API establishes the other facts itself and reads the
+/// namespace from the same owner.
+///
+/// A warehouse whose owner reported no namespace at all establishes none, which
+/// the function answers NULL for rather than naming an identifier nothing
+/// published. Not declared deterministic, for the same reason the rest of the
+/// session is not.
+pub fn bind_namespace(connection: &Connection, namespace: Option<&str>) -> Result<()> {
+    let value = namespace.map(str::to_string);
+    connection.create_scalar_function(
+        "current_namespace",
+        0,
+        FunctionFlags::SQLITE_UTF8,
+        move |_ctx| Ok(value.clone()),
+    )
 }
 
 /// Which end of a string [`sliced`] keeps.
