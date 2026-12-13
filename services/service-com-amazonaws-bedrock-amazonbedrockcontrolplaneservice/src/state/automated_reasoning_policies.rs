@@ -818,6 +818,189 @@ pub fn undefined_variable_type_message(
         .map(|variable| format!("Variable \"{}\" uses a type that is not defined.", variable.name))
 }
 
+/// The `ValidationException` message a policy definition that is structurally well formed but
+/// is NOT a valid policy is refused with, WORD FOR WORD.
+///
+/// RECORDED behaviour: Amazon Bedrock states that the policy is not valid and nothing else —
+/// neither the rule that broke, nor the concept that did not resolve, nor the member that
+/// carried the definition — so the sentence is entirely fixed text and a diagnosis of the
+/// defect in its place is a different error on the wire.
+pub const AUTOMATED_REASONING_POLICY_NOT_VALID: &str = "Policy is not valid.";
+
+/// The words a rule expression may carry BESIDE the concepts its own definition declares: the
+/// logic language's own operators, quantifiers and literals.
+///
+/// `AutomatedReasoningPolicyDefinitionRule$expression` is "the formal logic expression of the
+/// rule" and the rule itself is documented as an if-then statement over the policy's concepts
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionRule")`), so every
+/// NAME an expression carries is either one the definition declares or one of the language's
+/// own words — the connectives and quantifiers of first-order logic, the boolean literals, and
+/// the arithmetic words an expression over `int` and `real` variables needs. The model declares
+/// no member listing them, so they are stated here, read without regard to case.
+const AUTOMATED_REASONING_POLICY_EXPRESSION_WORDS: &[&str] = &[
+    "abs", "and", "ceil", "div", "else", "exists", "false", "floor", "forall", "if", "iff",
+    "implies", "in", "is", "let", "max", "min", "mod", "not", "null", "or", "then", "true",
+    "xor",
+];
+
+/// The `ValidationException` message a policy definition that is not a VALID policy is refused
+/// with, or `None` for a definition whose every rule is formal logic over the concepts the
+/// definition declares.
+///
+/// A policy definition is "the formal logic rules, variables, and custom variable types that
+/// define an Automated Reasoning policy"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinition")`), so a definition
+/// is a policy only where that logic can be read:
+///
+/// * each name the definition DECLARES has to denote one thing — two variables, two custom
+///   types, two values of one type or two rules under one id leave the definition saying two
+///   things under one name, which is no single policy;
+/// * each rule's `expression` has to be ONE expression: its parentheses close, and no group of
+///   it is empty ([`unreadable_expression`]);
+/// * each WORD a rule's `expression` names has to be one of the words of a name the definition
+///   declares — a variable's, a custom type's, or a value one of those types enumerates — or one
+///   of the language's own words ([`names_an_undeclared_concept`]), since a rule over a concept
+///   the policy does not have constrains nothing a response could be checked against.
+///
+/// A definition breaking any of them is no policy Amazon Bedrock could reason with, so the
+/// write carrying it is refused before it lands — which is also what keeps a policy's stored
+/// definition one a later build, test or read runs against.
+///
+/// The rules are read over `expression` alone. `alternateExpression` is "the human-readable
+/// form of the rule expression, often in natural language", so the names in it are prose
+/// rather than references and it is held to none of this.
+#[must_use]
+pub fn invalid_policy_definition_message(
+    definition: Option<&AutomatedReasoningPolicyDefinition>,
+) -> Option<String> {
+    let definition = definition?;
+    // Every WORD of every name the definition declares. A declared name may be several words
+    // (`AutomatedReasoningPolicyDefinitionVariableName` admits `^\p{L}[\p{L}\p{M}0-9_]*(
+    // [\p{L}\p{M}0-9_]+)*$`), while the names an expression carries are read word by word, so
+    // the declaration is held in the same form the reading produces.
+    let mut declared: BTreeSet<&str> = BTreeSet::new();
+    for variable in definition.variables.iter().flatten() {
+        declared.extend(variable.name.split(' '));
+    }
+    for declared_type in definition.types.iter().flatten() {
+        declared.extend(declared_type.name.split(' '));
+        for value in &declared_type.values {
+            declared.extend(value.value.split(' '));
+        }
+    }
+    let ambiguous = declares_one_name_twice(definition);
+    let unreadable = definition.rules.iter().flatten().any(|rule| {
+        unreadable_expression(&rule.expression)
+            || names_an_undeclared_concept(&rule.expression, &declared)
+    });
+    (ambiguous || unreadable).then(|| AUTOMATED_REASONING_POLICY_NOT_VALID.to_string())
+}
+
+/// Whether `definition` declares one name twice: two variables, two custom types, two values
+/// of one type, or two rules under one id.
+///
+/// Each of those names IDENTIFIES what it is written on — a rule names a variable by its name
+/// and an annotation addresses a rule by its id — so a definition declaring one of them twice
+/// says two things under one name, and which of them a rule is about cannot be read.
+fn declares_one_name_twice(definition: &AutomatedReasoningPolicyDefinition) -> bool {
+    repeats(
+        definition
+            .variables
+            .iter()
+            .flatten()
+            .map(|variable| variable.name.as_str()),
+    ) || repeats(
+        definition
+            .types
+            .iter()
+            .flatten()
+            .map(|declared| declared.name.as_str()),
+    ) || repeats(definition.rules.iter().flatten().map(|rule| rule.id.as_str()))
+        || definition.types.iter().flatten().any(|declared| {
+            repeats(declared.values.iter().map(|value| value.value.as_str()))
+        })
+}
+
+/// Whether `names` carries one name twice.
+fn repeats<'a>(names: impl Iterator<Item = &'a str>) -> bool {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    names.into_iter().any(|name| !seen.insert(name))
+}
+
+/// A quoted literal of a rule expression: the text between a pair of quotes, which carries
+/// characters rather than logic — the parentheses in it are not groups and the words in it name
+/// no concept. Read with the maintained regular-expression engine rather than with a scan
+/// written here, so one request buys one bounded, linear pass over the text.
+static QUOTED_LITERAL: ::std::sync::LazyLock<::regex::Regex> = ::std::sync::LazyLock::new(|| {
+    ::regex::Regex::new("\"[^\"]*\"|'[^']*'").expect("the quoted-literal expression compiles")
+});
+
+/// A group of a rule expression that holds nothing: an operand that is nothing at all.
+static EMPTY_GROUP: ::std::sync::LazyLock<::regex::Regex> = ::std::sync::LazyLock::new(|| {
+    ::regex::Regex::new(r"\(\s*\)").expect("the empty-group expression compiles")
+});
+
+/// One WORD of a name, in the form the MODEL declares a name in: every name of a policy
+/// definition — a variable's, a custom type's, a type value's — targets a shape whose
+/// `@pattern` is `^\p{L}[\p{L}\p{M}0-9_]*( [\p{L}\p{M}0-9_]+)*$`
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionVariable")`), so a word
+/// of a name opens with a letter and carries letters, marks, digits and underscores. What is
+/// read as naming something is therefore what the model admits as a name, not a form taken from
+/// one expression.
+///
+/// A numeric literal matches none of this — it opens with no letter — so it names nothing, and
+/// the digits and letters inside one are part of the literal rather than a word of their own.
+static NAME_WORD: ::std::sync::LazyLock<::regex::Regex> = ::std::sync::LazyLock::new(|| {
+    ::regex::Regex::new(r"[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|\p{L}[\p{L}\p{M}0-9_]*")
+        .expect("the name-word expression compiles")
+});
+
+/// Whether `expression` is not ONE readable expression: a group of it does not close, a group
+/// closes that was never opened, or a group holds nothing.
+///
+/// The parentheses of a formal logic expression are what say which operator an operand belongs
+/// to, so a text whose groups do not close states no constraint at all, whatever its names are.
+/// Read outside quoted literals ([`QUOTED_LITERAL`]), and by counting rather than by descending,
+/// so a deeply nested text costs one pass and no stack.
+fn unreadable_expression(expression: &str) -> bool {
+    let logic = QUOTED_LITERAL.replace_all(expression, " ");
+    if EMPTY_GROUP.is_match(&logic) {
+        return true;
+    }
+    let mut depth: i64 = 0;
+    for character in logic.chars() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth != 0
+}
+
+/// Whether `expression` names a concept that is not among `declared` — the words of the names
+/// the definition declares — and not one of the language's own words
+/// ([`AUTOMATED_REASONING_POLICY_EXPRESSION_WORDS`]).
+///
+/// The names are read with [`NAME_WORD`], so what counts as naming something is what the model
+/// admits as a name; the quoted literals are taken out first, their text being characters rather
+/// than references.
+fn names_an_undeclared_concept(expression: &str, declared: &BTreeSet<&str>) -> bool {
+    let logic = QUOTED_LITERAL.replace_all(expression, " ");
+    NAME_WORD.find_iter(&logic).any(|named| {
+        let named = named.as_str();
+        named.starts_with(|first: char| first.is_alphabetic())
+            && !declared.contains(named)
+            && !AUTOMATED_REASONING_POLICY_EXPRESSION_WORDS
+                .contains(&named.to_lowercase().as_str())
+    })
+}
+
 /// What a request addressing an Automated Reasoning policy this account holds no record of
 /// answers as its `ResourceNotFoundException` message: a read of the policy, a listing of
 /// its children, or a call that reads or writes one of those children.

@@ -153,13 +153,18 @@ fn policy_variable(index: usize) -> Value {
 /// One rule, as `AutomatedReasoningPolicyDefinitionRule` spells it (`id` is
 /// `^[A-Z][0-9A-Z]{11}$`); `alternate_expression` exercises the one OPTIONAL member a rule
 /// carries.
+///
+/// The expression names NO variable and no type value: the rows below vary which of the
+/// definition's three lists are present, and a rule naming a concept would require the
+/// definition carrying it to declare that concept too, which is a rule of its own suite
+/// (`tests/all/automated_reasoning_policy_definition_validity.rs`).
 fn policy_rule(index: usize, alternate: bool) -> Value {
     let mut rule = json!({
         "id": format!("R{index:011}"),
-        "expression": format!("variable{index} == Value{index}A"),
+        "expression": format!("(>= {index} 0)"),
     });
     if alternate {
-        rule["alternateExpression"] = json!(format!("variable {index} must be the first value"));
+        rule["alternateExpression"] = json!(format!("rule {index} must always hold"));
     }
     rule
 }

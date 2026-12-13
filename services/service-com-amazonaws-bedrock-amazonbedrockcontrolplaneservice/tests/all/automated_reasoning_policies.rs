@@ -330,7 +330,11 @@ async fn the_definition_hash_is_a_function_of_the_definition_alone() {
 
     let one_rule = definition(1);
     let mut renamed_value = definition(1);
-    renamed_value["types"][0]["values"][0]["value"] = json!("Renamed");
+    // The value renamed is the one NO rule names: a rule names the type value it compares
+    // against, so renaming that one would leave the definition's rule over a value the
+    // definition no longer declares — a definition the service does not store at all
+    // (`tests/all/automated_reasoning_policy_definition_validity.rs`).
+    renamed_value["types"][0]["values"][1]["value"] = json!("Renamed");
     let mut reordered = definition(2);
     let swapped = json!([reordered["rules"][1].clone(), reordered["rules"][0].clone()]);
     reordered["rules"] = swapped;
@@ -796,13 +800,18 @@ fn full_type(index: usize) -> Value {
 }
 
 /// One rule, carrying `alternateExpression` only when `alternate`.
+///
+/// The expression names NO variable and no type value: the rows below vary which of the
+/// definition's three lists are present, and a rule naming a concept would require the
+/// definition carrying it to declare that concept too, which is a rule of its own suite
+/// (`tests/all/automated_reasoning_policy_definition_validity.rs`).
 fn full_rule(index: usize, alternate: bool) -> Value {
     let mut rule = json!({
         "id": format!("R{index:011}"),
-        "expression": format!("variable{index} == Value{index}A"),
+        "expression": format!("(>= {index} 0)"),
     });
     if alternate {
-        rule["alternateExpression"] = json!(format!("variable {index} is the first value"));
+        rule["alternateExpression"] = json!(format!("rule {index} always holds"));
     }
     rule
 }

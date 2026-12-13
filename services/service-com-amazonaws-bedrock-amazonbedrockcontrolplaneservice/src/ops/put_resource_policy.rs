@@ -20,11 +20,15 @@
 //!
 //! * `resourcePolicy` must be an IAM resource-based policy document — the ONE grammar in
 //!   [`service_common::iam_policy`], so this service and every other handed the same
-//!   document agree about whether it is a policy. The member's `@length` and `@pattern`
-//!   are already enforced ahead of this handler, which is why only the grammar is read
-//!   here. WHICH part of the grammar a document broke is not reported: every
-//!   non-conforming document is refused with the one fixed sentence
-//!   [`NONCONFORMING_POLICY_DOCUMENT`];
+//!   document agree about whether it is a policy — and it must grant only the actions Amazon
+//!   Bedrock shares the addressed resource's family through ([`shared_actions`]), since a
+//!   document delegating something that family is not shared for names a grant no resource
+//!   policy of this service carries. The member's `@length` and `@pattern` are already
+//!   enforced ahead of this handler, which is why only those two readings are made here. WHICH
+//!   of them a document broke is not reported: every non-conforming document is refused with
+//!   the one fixed sentence [`NONCONFORMING_POLICY_DOCUMENT`], and refused BEFORE the store is
+//!   written, so the document the resource already holds survives a put this service does not
+//!   admit;
 //! * `resourceArn` must name a resource this account HOLDS
 //!   ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::policy_resource`]):
 //!   a resource policy is attached TO a resource, so an ARN of another vendor, another
@@ -152,6 +156,82 @@ const NONCONFORMING_POLICY_DOCUMENT: &str =
      more information about valid policy document formats, check out the Amazon Bedrock \
      Guardrails documentation";
 
+/// The actions a resource policy may GRANT on a GUARDRAIL: applying the guardrail to an
+/// inference, and reading the guardrail itself.
+///
+/// The two actions Amazon Bedrock's guardrail-sharing documentation writes into its
+/// resource-policy example — the documentation the refusal
+/// [`NONCONFORMING_POLICY_DOCUMENT`] itself points a caller at — and the two the RECORDED
+/// accepted document of a shared guardrail grants. A guardrail's management actions (updating
+/// it, deleting it, cutting a version of it) are the owner's alone and the sharing format
+/// delegates none of them.
+const GUARDRAIL_SHARED_ACTIONS: [&str; 2] = ["bedrock:ApplyGuardrail", "bedrock:GetGuardrail"];
+
+/// The actions a resource policy may GRANT on a MODEL of this account: copying the model.
+///
+/// A model is shared for the one thing Amazon Bedrock documents sharing a model for — letting
+/// another account COPY it, which is what the model-copy documentation's resource-policy
+/// example grants — so the grant a model's policy carries is that copy and not the owner's
+/// own reads or writes of it.
+const MODEL_SHARED_ACTIONS: [&str; 1] = ["bedrock:CopyModel"];
+
+/// The actions a resource policy attached to `resource` may GRANT, or `None` for a family
+/// Amazon Bedrock documents no sharing format for.
+///
+/// WHICH actions a resource policy grants is a property of the RESOURCE, not of this
+/// operation: Amazon Bedrock shares a guardrail so another principal can apply and read it
+/// ([`GUARDRAIL_SHARED_ACTIONS`]) and a model so another account can copy it
+/// ([`MODEL_SHARED_ACTIONS`]), and those sets are disjoint — a document granting a model copy
+/// on a guardrail describes a grant the guardrail cannot carry just as much as one granting a
+/// guardrail's management.
+///
+/// `None` is the honest answer for the other families this service attaches a policy to (a
+/// prompt router, a Provisioned Throughput, an inference profile, a job, an Automated
+/// Reasoning policy): Amazon Bedrock documents no sharing format for them, so there is no set
+/// of actions to hold such a document to and only the policy GRAMMAR decides it. A family
+/// whose format Amazon Bedrock documents is added here, beside the two above, rather than by
+/// widening either of them.
+fn shared_actions(resource: &crate::state::TaggedResource) -> Option<&'static [&'static str]> {
+    match resource {
+        crate::state::TaggedResource::Guardrail(_) => Some(&GUARDRAIL_SHARED_ACTIONS),
+        crate::state::TaggedResource::ImportedModel(_) => Some(&MODEL_SHARED_ACTIONS),
+        _ => None,
+    }
+}
+
+/// The statement element that names the actions a statement GRANTS, as the IAM JSON policy
+/// language spells it.
+///
+/// Its complement `NotAction` is not read here: that element names the actions a statement
+/// states nothing about, so a document carrying one grants no action it names.
+const ACTION_ELEMENT: &str = "Action";
+
+/// Whether a statement of `document` grants an action Amazon Bedrock does not share
+/// `resource`'s family through ([`shared_actions`]).
+///
+/// Read off the same statements the shared grammar walks
+/// (`service_common::iam_policy::statements`), in the same two forms an element's values are
+/// written in, so the actions judged here are exactly the ones that grammar read. An action
+/// name is matched without regard to case, as IAM reads one; a wildcard matches no action name
+/// and so covers actions the family is not shared through.
+fn grants_an_unshared_action(
+    document: &::serde_json::Value,
+    resource: &crate::state::TaggedResource,
+) -> bool {
+    let Some(shared) = shared_actions(resource) else {
+        return false;
+    };
+    ::service_common::iam_policy::statements(document)
+        .into_iter()
+        .filter_map(|statement| statement.get(ACTION_ELEMENT))
+        .flat_map(::service_common::iam_policy::element_values)
+        .any(|action| {
+            !shared
+                .iter()
+                .any(|granted| granted.eq_ignore_ascii_case(&action))
+        })
+}
+
 /// Refuse this request with the MODELLED `ValidationException` (HTTP 400) — the error
 /// this operation declares for a request it cannot accept, so the refusal carries the
 /// model's own shape rather than the scaffold channel's synthetic one.
@@ -217,9 +297,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answer — every such document is the one refusal
         // [`NONCONFORMING_POLICY_DOCUMENT`] states — so the defect is read as a verdict
         // and not as a sentence.
-        if ::service_common::iam_policy::resource_policy_defect(&input.resource_policy)
-            .is_some()
-        {
+        let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(&input.resource_policy)
+        else {
+            return Err(refused(NONCONFORMING_POLICY_DOCUMENT.to_string()));
+        };
+        if ::service_common::iam_policy::resource_policy_defect_of(&document).is_some() {
             return Err(refused(NONCONFORMING_POLICY_DOCUMENT.to_string()));
         }
 
@@ -230,6 +312,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.resource_arn
             )));
         };
+
+        // A document the grammar admits is held to one thing more, and it is a question about
+        // the RESOURCE the policy is being attached to: the actions the document grants have to
+        // be the ones Amazon Bedrock shares that resource's family through
+        // ([`shared_actions`]). A grant of anything else is no supported policy format either,
+        // so it is the same refusal and the same single sentence — and, because it is read
+        // before the store is written, a refused put leaves the document the resource already
+        // holds exactly as it was.
+        if grants_an_unshared_action(&document, &resource) {
+            return Err(refused(NONCONFORMING_POLICY_DOCUMENT.to_string()));
+        }
         // Stored CANONICAL, not verbatim: the service parses the document and serializes
         // it again on read, so the whitespace between its tokens is not part of what it
         // holds. Only that whitespace is dropped — member order, string literals and

@@ -220,6 +220,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // A rule is formal logic over the concepts the definition ITSELF declares, so a
+        // definition whose rule names something it never declared is no policy Amazon Bedrock
+        // could reason with: it is refused before anything is minted, in the one sentence
+        // every such definition is refused with
+        // ([`crate::state::invalid_policy_definition_message`]).
+        if let Some(refusal) =
+            crate::state::invalid_policy_definition_message(input.policy_definition.as_ref())
+        {
+            return Err(
+                CreateAutomatedReasoningPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
+                    },
+                )
+                .into(),
+            );
+        }
         // The key the policy reports, resolved before this service's own store is locked:
         // an alias is a question for AWS KMS, and one request holds one lock.
         let kms_key_arn =

@@ -23,6 +23,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# The maintained regular-expression engine the names and the quoted literals of an Automated
+# Reasoning policy's rule expression are read with (see `src/state/automated_reasoning_policies.rs`),
+# in the form the model declares a policy name in.
+regex = "1.13"
 # The digest an Automated Reasoning policy's `definitionHash` is, and its hex rendering.
 sha2 = { workspace = true }
 hex = { workspace = true }

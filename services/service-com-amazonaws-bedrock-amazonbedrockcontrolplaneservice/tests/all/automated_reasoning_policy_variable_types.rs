@@ -34,8 +34,15 @@ const REFUSED_STATUS: u16 = 400;
 const REFUSED_CODE: &str = "ValidationException";
 
 /// One policy definition carrying `variables` and, where the row declares them, the custom
-/// `types` those variables may name. A rule id is `^[A-Z][0-9A-Z]{11}$`.
+/// `types` those variables may name. A rule id is `^[A-Z][0-9A-Z]{11}$`, and the rule is over
+/// the FIRST variable the row declares — a rule is formal logic over the concepts the
+/// definition itself declares, so a row that declares none carries no rule either.
 fn definition(types: Vec<Value>, variables: Vec<(&str, &str)>) -> Value {
+    let rules: Vec<Value> = variables
+        .first()
+        .map(|(name, _)| json!({"id": "ARPOLICYRULE", "expression": *name}))
+        .into_iter()
+        .collect();
     let variables: Vec<Value> = variables
         .into_iter()
         .map(|(name, named_type)| {
@@ -50,7 +57,7 @@ fn definition(types: Vec<Value>, variables: Vec<(&str, &str)>) -> Value {
         "version": "1",
         "types": types,
         "variables": variables,
-        "rules": [{"id": "ARPOLICYRULE", "expression": "isRaining"}],
+        "rules": rules,
     })
 }
 

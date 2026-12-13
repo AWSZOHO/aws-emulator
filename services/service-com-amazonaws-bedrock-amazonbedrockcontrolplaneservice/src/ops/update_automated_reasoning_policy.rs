@@ -198,6 +198,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A rule is formal logic over the concepts the definition ITSELF declares, so a
+        // definition whose rule names something it never declared is no policy Amazon Bedrock
+        // could reason with: it is refused before the draft is written, in the one sentence
+        // every such definition is refused with
+        // ([`crate::state::invalid_policy_definition_message`]).
+        if let Some(refusal) =
+            crate::state::invalid_policy_definition_message(Some(&input.policy_definition))
+        {
+            return Err(
+                UpdateAutomatedReasoningPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // `policyArn` "must be the ARN of a draft policy", so the `:<version>` suffix
         // `AutomatedReasoningPolicyArn` also admits names a snapshot this operation cannot
         // write: a version is frozen at the instant it was cut. Refused in the words every
