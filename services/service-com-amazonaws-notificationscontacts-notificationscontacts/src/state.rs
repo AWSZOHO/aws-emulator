@@ -138,7 +138,8 @@ pub const VALIDATION_REASON_FIELD: &str = "fieldValidationFailed";
 /// The modelled `TagMap` is `len 0..200` (`smithy_query(query="shape",shape="TagMap")`)
 /// and `ListTagsForResourceResponse$tags` reports the stored set through that very
 /// shape, so a set grown past the bound could not be reported: `TagResource` refuses a
-/// merge that would exceed it rather than persisting one.
+/// merge that would exceed it rather than persisting one, in the words
+/// [`refuse_map_over_its_entry_maximum`] states that same modelled maximum in.
 pub const MAX_TAGS_PER_CONTACT: usize = 200;
 
 /// The modelled `TagKey` pattern, verbatim
@@ -348,6 +349,55 @@ pub fn declared_violations(
             sensitive: true,
         })
         .collect()
+}
+
+/// How the framework's centralized constraint walk renders the SIZE of a MAP it
+/// length-checked: `<n> entries`, the summary
+/// [`::service_common::validation_message::map_entry_count`] reads a count back out of.
+///
+/// Written here because the walk hands that summary straight to the violation it collects
+/// and exposes no constructor for it, while a refusal this service words for a map's entry
+/// maximum has to carry the same value half the walk's own violation carries — the half the
+/// stated count is read out of. The unit tests below pin this rendering against that reader,
+/// so the two cannot drift apart silently.
+fn rendered_map_size(entries: usize) -> String {
+    format!("{entries} entries")
+}
+
+/// `Ok` when a map member that would hold `entries` entries is inside the `maximum` its
+/// modelled shape declares, else the ONE modelled 400 stating that count.
+///
+/// The ONE refusal path for a map ENTRY MAXIMUM this service has to count ITSELF, so no
+/// caller of it can word such a refusal its own way. A bound on the set a request would
+/// leave STORED is one the centralized walk cannot count — the walk sees the request and
+/// never the store — yet it is the SAME modelled maximum the walk applies to the request's
+/// own map, so the two are stated by one renderer: the words are the ones
+/// [`crate::service::validation::boundary_exception`] states for that violation when the
+/// walk finds it, down to the sentence, the `reason` and the members the answer blames. A
+/// bound this service counts therefore reads exactly like one the walk counted.
+///
+/// It carries the COUNT at fault and the maximum, and no entry of the set, because the
+/// layer that states this bound states it about the object's property count alone.
+pub fn refuse_map_over_its_entry_maximum(
+    member: &str,
+    entries: usize,
+    maximum: usize,
+) -> Result<(), ValidationException> {
+    let over = (entries > maximum).then(|| ::aws_smithy_schema_server::Violation {
+        path: member.to_string(),
+        kind: ::aws_smithy_schema_server::ViolationKind::MaxLength(
+            i64::try_from(maximum).unwrap_or(i64::MAX),
+        ),
+        // The value half the walk's own violation about a length-checked map carries: its
+        // size summary, which is what the stated count is read from.
+        value: Some(rendered_map_size(entries)),
+        sensitive: false,
+    });
+    // `None` is "nothing to state", which for this bound is a count inside the maximum.
+    match crate::service::validation::boundary_exception(over.as_slice()) {
+        Some(exception) => Err(exception),
+        None => Ok(()),
+    }
 }
 
 /// The modelled `EmailContactName` pattern, verbatim
@@ -1053,4 +1103,97 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsNotificationscontactsNotificationscontactsState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The size summary this module writes for a map is the one the shared reader reads a
+    /// count back out of, so a refusal worded here states the count it was handed — at the
+    /// bound, past it, far past it and for an empty map.
+    #[test]
+    fn a_rendered_map_size_is_read_back_as_the_count_it_states() {
+        for entries in [0usize, 1, MAX_TAGS_PER_CONTACT, MAX_TAGS_PER_CONTACT + 1, 4_096] {
+            let rendering = rendered_map_size(entries);
+            let read = ::service_common::validation_message::map_entry_count(&rendering);
+            assert_eq!(
+                read,
+                Some(entries),
+                "case {entries} entries: expected {rendering:?} to be read back as the count, \
+                 got {read:?}"
+            );
+        }
+    }
+
+    /// A count inside the maximum is nothing to state, whichever member carried the map and
+    /// whatever the maximum is.
+    #[test]
+    fn a_map_inside_its_entry_maximum_is_not_refused() {
+        // (case, the member, the entries counted, the maximum)
+        for (case, member, entries, maximum) in [
+            ("an empty map", "tags", 0, MAX_TAGS_PER_CONTACT),
+            ("one entry", "tags", 1, MAX_TAGS_PER_CONTACT),
+            (
+                "exactly the maximum",
+                "tags",
+                MAX_TAGS_PER_CONTACT,
+                MAX_TAGS_PER_CONTACT,
+            ),
+            ("another member at its own maximum", "addedTags", 5, 5),
+        ] {
+            let stated = refuse_map_over_its_entry_maximum(member, entries, maximum);
+            assert!(
+                stated.is_ok(),
+                "case {case:?}: {entries} entries are inside the maximum of {maximum}, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    /// A count past the maximum is stated by the layer that states that bound for the
+    /// request's own map — the schema finding over the count at fault and the maximum, which
+    /// reports no member and so blames none.
+    #[test]
+    fn a_map_past_its_entry_maximum_is_stated_by_the_schema_layer() {
+        // The rows differ along what the rule generalises over: how far past the maximum the
+        // count reaches, which member carried the map, and what the maximum is.
+        for (case, member, entries, maximum) in [
+            (
+                "one entry past the modelled maximum",
+                "tags",
+                MAX_TAGS_PER_CONTACT + 1,
+                MAX_TAGS_PER_CONTACT,
+            ),
+            (
+                "far past the modelled maximum",
+                "tags",
+                2 * MAX_TAGS_PER_CONTACT,
+                MAX_TAGS_PER_CONTACT,
+            ),
+            ("another member past a smaller maximum", "addedTags", 7, 5),
+        ] {
+            let stated = refuse_map_over_its_entry_maximum(member, entries, maximum)
+                .expect_err(&format!("case {case:?}: a count past the maximum is refused"));
+            let expected = format!(
+                "[object has too many properties (found {entries} but schema requires at most \
+                 {maximum})]"
+            );
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+            assert_eq!(
+                stated.reason, VALIDATION_REASON_FIELD,
+                "case {case:?}: expected the reason {VALIDATION_REASON_FIELD:?}, got {:?}",
+                stated.reason
+            );
+            assert!(
+                stated.field_list.is_none(),
+                "case {case:?}: a sentence reporting no member blames none, got {:?}",
+                stated.field_list
+            );
+        }
+    }
 }

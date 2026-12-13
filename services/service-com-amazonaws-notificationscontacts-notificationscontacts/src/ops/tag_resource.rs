@@ -12,7 +12,11 @@
 //! `ResourceNotFoundException` (see `crate::state::tagged_resource_not_found`, which
 //! words that refusal for every ARN-addressed tag operation). The stored set is kept
 //! inside the modelled `TagMap` bound, because `ListTagsForResource` reports it through
-//! a member carrying that same bound.
+//! a member carrying that same bound: a merge that would take it past that bound is
+//! refused in the words this service states the same modelled maximum in when the
+//! centralized walk counts the request's own map
+//! (`crate::state::refuse_map_over_its_entry_maximum`), so which layer counted the bound
+//! cannot be read off the answer.
 //!
 //! Tags are resource metadata held beside the contact: the modelled `EmailContact`
 //! shape reports none of them, so tagging leaves every member of the contact itself —
@@ -227,18 +231,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .keys()
             .filter(|key| !contact.tags.contains_key(key.as_str()))
             .count();
-        if contact.tags.len() + fresh_keys > crate::state::MAX_TAGS_PER_CONTACT {
-            return Err(TagResourceErrorModeled::ValidationException(
-                crate::state::field_validation_failure(
-                    "tags",
-                    &format!(
-                        "would take this resource past the maximum of {} tags",
-                        crate::state::MAX_TAGS_PER_CONTACT
-                    ),
-                ),
-            )
-            .into());
-        }
+        // The modelled `TagMap` maximum, counted over the set this merge would leave
+        // STORED. The walk in front of this handler holds the request's OWN map to that
+        // same maximum but cannot hold this count to it — the stored set is no part of the
+        // request — so the handler counts it and states it through the one path that words
+        // a map's entry maximum (`crate::state::refuse_map_over_its_entry_maximum`), which
+        // is why a merge past the maximum and a request map past it read alike.
+        crate::state::refuse_map_over_its_entry_maximum(
+            "tags",
+            contact.tags.len() + fresh_keys,
+            crate::state::MAX_TAGS_PER_CONTACT,
+        )
+        .map_err(TagResourceErrorModeled::ValidationException)?;
 
         for (key, value) in input.tags {
             contact.tags.insert(key, value);

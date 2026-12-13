@@ -51,6 +51,15 @@ mod header_states_the_refusal_it_answers;
 #[path = "refusal_wording/one_assembler_words_every_validation_exception.rs"]
 mod one_assembler_words_every_validation_exception;
 
+/// That a modelled bound a HANDLER of this service counts — the merged tag set against the
+/// modelled `TagMap` entry maximum, which the walk in front of the handler cannot count
+/// because the stored set is no part of the request — is stated in the words this suite pins
+/// for that same maximum counted on the request's own map. A child module of this suite for
+/// the same reason as the one above: it is the same rule about the same answers, and it reads
+/// the renderings transcribed below.
+#[path = "refusal_wording/a_counted_entry_maximum_reads_like_a_walked_one.rs"]
+mod a_counted_entry_maximum_reads_like_a_walked_one;
+
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
