@@ -299,34 +299,19 @@ impl MessageTemplate {
     /// the digest: two templates with the same content have the same checksum, and a write
     /// that changes any of the four changes it.
     ///
-    /// Each part is length-prefixed ([`request_fingerprint`]) so no value can run into its
-    /// neighbour, and the two attribute maps are rendered in KEY order
-    /// ([`tags_fingerprint`]) so the checksum does not depend on hash iteration order. The
-    /// result is 64 lowercase hex digits, which is what the modelled
-    /// `MessageTemplateContentSha256` admits (`len 1..64`, `^[a-zA-Z0-9]+$`).
+    /// The digest is taken over the CANONICAL rendering of those four parts
+    /// ([`message_template_content_sha256`]) — each modelled shape as this service's own
+    /// restJson1 codec puts it on the wire, re-emitted with object members in key order —
+    /// so the value is a function of the content a caller sent and not of any rendering
+    /// internal to this emulator. The result is 64 lowercase hex digits, which is what the
+    /// modelled `MessageTemplateContentSha256` admits (`len 1..64`, `^[a-zA-Z0-9]+$`).
     pub fn content_sha256(&self) -> String {
-        use ::sha2::Digest;
-
-        let attachments = request_fingerprint(
-            &self
-                .attachments
-                .iter()
-                .map(|attachment| {
-                    request_fingerprint(&[
-                        attachment.attachment_id.as_str(),
-                        attachment.name.as_str(),
-                        attachment.content_disposition.as_str(),
-                    ])
-                })
-                .collect::<Vec<String>>(),
-        );
-        let parts = request_fingerprint(&[
-            content_fingerprint(self.content.as_ref()),
-            self.language.clone().unwrap_or_default(),
-            attributes_fingerprint(self.default_attributes.as_ref()),
-            attachments,
-        ]);
-        ::hex::encode(::sha2::Sha256::digest(parts.as_bytes()))
+        message_template_content_sha256(
+            self.content.as_ref(),
+            self.language.as_deref(),
+            self.default_attributes.as_ref(),
+            &self.attachments,
+        )
     }
 
     /// The `attributeTypes` this template reports: the categories of attribute the
@@ -472,17 +457,6 @@ impl MessageTemplate {
     }
 }
 
-/// The content union as ONE part of a [`request_fingerprint`].
-///
-/// No member the `MessageTemplateContentProvider` union reaches is a map — the shapes it
-/// nests carry strings, structures, unions and the email header LIST, whose order is the
-/// caller's and is part of the content — so the shape's own `Debug` rendering is a
-/// deterministic, field-ordered rendering of it. THE ONE PLACE that decision is made, so
-/// the content checksum and a create's idempotency fingerprint render the content alike.
-pub fn content_fingerprint(content: Option<&MessageTemplateContentProvider>) -> String {
-    content.map(|content| format!("{content:?}")).unwrap_or_default()
-}
-
 /// The source configuration as ONE part of a [`request_fingerprint`]: the members the
 /// stored configuration carries, named rather than rendered, so the fingerprint does not
 /// depend on how any shape derives `Debug`.
@@ -498,41 +472,6 @@ pub fn source_configuration_fingerprint(
     ];
     parts.extend(configuration.components.clone().unwrap_or_default());
     request_fingerprint(&parts)
-}
-
-/// A `MessageTemplateAttributes` object as ONE part of a [`request_fingerprint`], rendered
-/// so the same attributes always render the same way: the two maps it reaches
-/// (`customAttributes`, and the `custom` map of `customerProfileAttributes`) go in in KEY
-/// order, and the rest of the structure through its `Debug` rendering, which is a fixed
-/// field order.
-///
-/// THE ONE PLACE this service renders that shape for a digest, so the content checksum and
-/// a create's idempotency fingerprint cannot disagree about it. A `HashMap`'s iteration — and
-/// therefore its `Debug` — order is not stable across two map instances holding the same
-/// pairs, so rendering this shape through `Debug` alone would make a replayed identical
-/// create fingerprint differently and be refused as an idempotency conflict.
-pub fn attributes_fingerprint(attributes: Option<&MessageTemplateAttributes>) -> String {
-    let Some(attributes) = attributes else {
-        return String::new();
-    };
-    let mut customer_profile = attributes.customer_profile_attributes.clone();
-    let customer_profile_custom = customer_profile
-        .as_mut()
-        .and_then(|profile| profile.custom.take());
-    request_fingerprint(&[
-        format!("{:?}", attributes.system_attributes),
-        format!("{:?}", attributes.agent_attributes),
-        format!("{customer_profile:?}"),
-        customer_profile_custom
-            .as_ref()
-            .map(tags_fingerprint)
-            .unwrap_or_default(),
-        attributes
-            .custom_attributes
-            .as_ref()
-            .map(tags_fingerprint)
-            .unwrap_or_default(),
-    ])
 }
 
 /// The metadata `UpdateMessageTemplateMetadata` writes: the three members that operation

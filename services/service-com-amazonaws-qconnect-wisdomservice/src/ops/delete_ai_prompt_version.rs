@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAIPromptVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteAIPromptVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteAIPromptVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! RELEASES one published version of an AI prompt: the snapshot `CreateAIPromptVersion`
+//! published under the `versionNumber` the request names. Once it is gone the label
+//! `<aiPromptId>:<versionNumber>` names no revision, so every operation that REPORTS the
+//! prompt a label names — `GetAIPrompt` first of all — answers its modelled
+//! `ResourceNotFoundException` for it, and a listing no longer carries it. A route naming
+//! an assistant this account does not hold, a prompt that assistant does not hold, or a
+//! version that prompt never published (or a previous delete already released) is the
+//! modelled `ResourceNotFoundException` (HTTP 404) and changes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -79,6 +79,16 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> DeleteAIPromptVersionError {
+    DeleteAIPromptVersionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -153,18 +163,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteAIPromptVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteAIPromptVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteAIPromptVersion"))
+        // Modelled constraints (both label patterns and `versionNumber`'s `range min 1`)
+        // are already refused BEFORE this handler runs, so reaching here means the input
+        // satisfies every one of them. Nothing here mints an ARN, so the request's region
+        // is not read.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            crate::scaffolded::Scaffolded::not_implemented("DeleteAIPromptVersion")
+        })?;
+        let mut store = state.lock();
+
+        // A version exists only inside the prompt that published it, and that prompt only
+        // inside its assistant, so both parents are resolved first: an assistant this
+        // account does not hold, and a prompt that assistant does not hold, are not found
+        // whatever version number the route names.
+        let Some(assistant) = store.assistant(&input.assistant_id) else {
+            return Err(not_found(
+                crate::state::MESSAGE_ASSISTANT_NOT_FOUND,
+                &input.assistant_id,
+            ));
+        };
+        let assistant_id = assistant.assistant_id.clone();
+        // The label resolves to the PROMPT: the version this call releases is the one
+        // `versionNumber` names — "the version number of the AI Prompt version to be
+        // deleted" — so a label that carries a qualifier still names the prompt whose
+        // version that is.
+        let (prompt_label, _) = crate::state::resolve_qualified_id(&input.ai_prompt_id);
+        let Some(prompt) = assistant.ai_prompt(prompt_label) else {
+            return Err(not_found(
+                crate::state::MESSAGE_AI_PROMPT_NOT_FOUND,
+                &input.ai_prompt_id,
+            ));
+        };
+        let ai_prompt_id = prompt.ai_prompt_id.clone();
+
+        let Some(assistant) = store.assistant_mut(&assistant_id) else {
+            // Unreachable: the assistant was resolved above under the same lock.
+            return Err(not_found(
+                crate::state::MESSAGE_ASSISTANT_NOT_FOUND,
+                &input.assistant_id,
+            ));
+        };
+        // A version the prompt never published, or one a previous delete already released,
+        // names nothing to remove: the caller gets the modelled not-found rather than a 204
+        // for work nothing did.
+        if !assistant.remove_ai_prompt_version(&ai_prompt_id, input.version_number) {
+            return Err(not_found(
+                crate::state::MESSAGE_AI_PROMPT_VERSION_NOT_FOUND,
+                &input.version_number.to_string(),
+            ));
+        }
+        Ok(DeleteAIPromptVersionOutput {})
     }
 }

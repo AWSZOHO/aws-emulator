@@ -205,6 +205,30 @@ impl Assistant {
         Some(version_number)
     }
 
+    /// Forget one published version of an AI prompt, as `DeleteAIPromptVersion` does,
+    /// answering whether the prompt held a version under that number at all.
+    ///
+    /// The number itself is NOT released: [`AiPromptVersionHistory::last_version_number`]
+    /// stands, so a later publish is handed a number this prompt has never used and one
+    /// number never names two snapshots. Nothing else is consulted — a version an
+    /// assistant's `aiAgentConfiguration` still names is removed all the same, the way the
+    /// sibling version family's delete ([`Assistant::remove_ai_agent_version`]) removes
+    /// one.
+    ///
+    /// Once it is gone, the label `<aiPromptId>:<versionNumber>` names nothing, so
+    /// [`Self::ai_prompt_revision`] resolves no revision for it and every operation that
+    /// reports the prompt a label names answers its not-found.
+    pub fn remove_ai_prompt_version(&mut self, ai_prompt_id: &str, version_number: i64) -> bool {
+        let Some(history) = self.ai_prompt_versions.get_mut(ai_prompt_id) else {
+            return false;
+        };
+        let before = history.versions.len();
+        history
+            .versions
+            .retain(|version| version.version_number != version_number);
+        history.versions.len() != before
+    }
+
     /// Forget everything one AI prompt published — what the delete of the prompt calls, so
     /// a prompt that is gone takes its versions with it.
     pub fn forget_ai_prompt_versions_of(&mut self, ai_prompt_id: &str) {

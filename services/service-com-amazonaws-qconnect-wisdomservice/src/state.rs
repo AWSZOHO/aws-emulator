@@ -44,6 +44,11 @@ pub use message_template_versions::*;
 mod message_template_attachments;
 pub use message_template_attachments::*;
 
+/// The content checksum a message template reports, and the canonical rendering of the
+/// parts it is digested over.
+mod message_template_checksum;
+pub use message_template_checksum::*;
+
 /// Rendering a message template: the variable placeholders its content names and the
 /// attribute values a render resolves them from.
 mod message_template_render;
