@@ -393,12 +393,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(refusal);
         }
-        if !crate::state::is_valid_group_name(&name) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                "The AutoScalingGroupName may contain only ASCII characters 33 to 126, and may \
-                 not contain a colon (:)",
-            ));
-        }
+        // WHICH names a group may be created under is the member's own modelled bound and
+        // character class and NOTHING narrower: `AutoScalingGroupName` targets
+        // `XmlStringMaxLen255` (`@length(1..255)`, the printable range of XML), which the
+        // request-validation layer in front of every operation of this service applies to the
+        // REQUEST before this handler runs ([`crate::service::constraint_clauses`]). So no
+        // character rule is restated here: a value that class admits — an embedded space, a
+        // tab, a letter outside ASCII, a character of a plane above the Basic Multilingual
+        // Plane — names a group this service creates and then addresses under that exact name,
+        // and a value outside it never reaches this handler at all. The prose this module's
+        // header quotes from the model for this member states a NARROWER set (ASCII 33 to 126,
+        // no colon); a recorded create accepts a name outside that set, so the prose is advice
+        // about the names to choose rather than the rule the service applies, and the half of
+        // it that singles the colon out is not applied on its own either.
         if input.availability_zones.is_some() && input.availability_zone_ids.is_some() {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 "You cannot specify both AvailabilityZones and AvailabilityZoneIds in the same \

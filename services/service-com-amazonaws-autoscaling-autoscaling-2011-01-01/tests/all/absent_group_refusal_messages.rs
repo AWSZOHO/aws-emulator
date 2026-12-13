@@ -147,8 +147,8 @@ async fn an_update_of_an_absent_group_answers_one_constant_message() {
 async fn a_stored_group_updates_and_its_deleted_name_is_refused() {
     let router = router_with(new_engine());
 
-    // Names a create accepts: `CreateAutoScalingGroup` admits only ASCII 33..=126
-    // without a colon, so these are the creatable corner of the table above.
+    // Names a create accepts: every value the member's modelled character class
+    // admits, so these are the creatable corner of the table above.
     for name in ["asg-1", "null", "ASG.name_with-separators"] {
         let (status, body) = query(
             &router,

@@ -20,7 +20,10 @@
 //! constraint, which character of the class the value broke and where in the value it sat,
 //! and — for the group's own existence — whether the account holds the group at all.
 
-use crate::support::{borrowed, new_engine, p, query, router_with, tag_value, xml_unescape};
+use crate::support::{
+    borrowed, new_engine, p, pattern_error, query, router_with, tag_value, xml_unescape,
+    XML_STRING_PATTERN,
+};
 
 /// The error code Amazon EC2 Auto Scaling answers a refusal of a request's arguments with.
 /// Spelled out here rather than imported, so a wrong constant in the implementation cannot
@@ -29,27 +32,6 @@ const VALIDATION_ERROR: &str = "ValidationError";
 
 /// The error code it answers a value it could only read as an ARN and could not with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
-
-/// The expression `XmlStringMaxLen255`, `XmlStringMaxLen19` and `ResourceName` all declare, as
-/// the MODEL writes it
-/// (`smithy_query(query="shape",shape="XmlStringMaxLen255,XmlStringMaxLen19,ResourceName")`)
-/// — the printable range of XML, with the planes above the Basic Multilingual Plane written as
-/// the UTF-16 surrogate-pair range that encodes them.
-const XML_STRING_PATTERN: &str =
-    r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\r\n\t]*$";
-
-/// The whole message one validation error about a member outside its `@pattern` states: the
-/// member path, the expression's body, and no value at all.
-fn pattern_error(member: &str, expression: &str) -> String {
-    let printed = expression
-        .strip_prefix('^')
-        .and_then(|body| body.strip_suffix('$'))
-        .unwrap_or(expression);
-    format!(
-        "1 validation error detected: Value at '{member}' failed to satisfy constraint: Member \
-         must satisfy regular expression pattern: {printed}"
-    )
-}
 
 /// The sentence AWS states for a value on a name-or-ARN member written in the ARN form that it
 /// could not read as an ARN of the resource that member takes: fixed text, naming neither the

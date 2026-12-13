@@ -164,8 +164,8 @@ pub fn workload(group_arn: &str, instance_id: &str) -> String {
 /// ends with.
 ///
 /// Read from the RIGHT, because a group name may itself contain a `/`
-/// (`AutoScalingGroupName` admits every ASCII character 33 to 126 but the colon), so only
-/// the last separator is the one this form added.
+/// (`AutoScalingGroupName` admits every character of the printable range its modelled
+/// `@pattern` states), so only the last separator is the one this form added.
 fn group_arn_of(workload: &str) -> Option<&str> {
     workload.rsplit_once('/').map(|(group_arn, _)| group_arn)
 }

@@ -4095,14 +4095,6 @@ where
     (!rejected.is_empty()).then(|| invalid_termination_policy_message(&rejected))
 }
 
-/// Whether `name` satisfies the character rule the model documents for
-/// `AutoScalingGroupName`: "The name can contain any ASCII character 33 to 126
-/// including most punctuation characters, digits, and upper and lowercased
-/// letters. You cannot use a colon (:) in the name."
-pub fn is_valid_group_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| matches!(c, '!'..='~') && c != ':')
-}
-
 /// The smallest non-zero `MaxInstanceLifetime` the service accepts.
 ///
 /// From the model's own documentation for

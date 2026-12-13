@@ -689,6 +689,35 @@ pub fn xml_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// The expression `XmlStringMaxLen255`, `XmlStringMaxLen19` and `ResourceName` all declare, as
+/// the MODEL writes it
+/// (`smithy_query(query="shape",shape="XmlStringMaxLen255,XmlStringMaxLen19,ResourceName")`)
+/// — the printable range of XML, with the planes above the Basic Multilingual Plane written as
+/// the UTF-16 surrogate-pair range that encodes them.
+///
+/// THE ONE COPY for this crate's tests: every suite whose subject is a member held to that
+/// class reads the expression from here, so no suite can assert a class the model does not
+/// declare.
+pub const XML_STRING_PATTERN: &str =
+    r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\r\n\t]*$";
+
+/// The whole message one validation error about a member outside its `@pattern` states: the
+/// member path, the expression's body — the expression without the anchor PAIR a whole-value
+/// pattern wraps it in — and no value at all, which the answer's own document could not carry.
+///
+/// THE ONE COPY for this crate's tests, written out here rather than taken from the service's
+/// own builder: a test that re-used the implementation's literal would assert nothing.
+pub fn pattern_error(member: &str, expression: &str) -> String {
+    let printed = expression
+        .strip_prefix('^')
+        .and_then(|body| body.strip_suffix('$'))
+        .unwrap_or(expression);
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: Member \
+         must satisfy regular expression pattern: {printed}"
+    )
+}
+
 /// The whole message the service refuses a request whose maximum group size is below its
 /// minimum with: fixed text apart from the two bounds, and the MAXIMUM is named first.
 ///

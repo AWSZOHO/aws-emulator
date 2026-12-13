@@ -1436,47 +1436,17 @@ async fn sizes_past_the_capacity_ceiling_are_refused() {
 }
 
 /// The member constraints the model documents in prose — which the boundary
-/// validator cannot enforce — are enforced here: the group-name character rule,
-/// the mutual exclusion of `AvailabilityZones` and `AvailabilityZoneIds`, and the
-/// `MaxInstanceLifetime` range.
+/// validator cannot enforce — are enforced here: the mutual exclusion of
+/// `AvailabilityZones` and `AvailabilityZoneIds`, and the `MaxInstanceLifetime`
+/// range.
+///
+/// The group NAME is not among them: which names a group may be created under is the
+/// member's own modelled `@length`/`@pattern` and nothing narrower, which
+/// `group_name_character_class` is the suite for.
 #[tokio::test]
 async fn documented_member_rules_are_enforced() {
     let engine = new_engine();
     let router = router_with(engine.clone());
-
-    // "The name can contain any ASCII character 33 to 126 ... You cannot use a
-    // colon (:) in the name."
-    for (case, name, accepted) in [
-        ("punctuation inside the documented range", "asg-1.name_ok+", true),
-        ("the smallest and largest documented characters", "!~", true),
-        ("a colon, which the model forbids", "asg:1", false),
-        ("a space, which is ASCII 32", "asg 1", false),
-        ("a character outside ASCII", "asg-\u{e9}", false),
-    ] {
-        let (status, body) = query(
-            &router,
-            "CreateAutoScalingGroup",
-            &[
-                ("AutoScalingGroupName", name),
-                LAUNCH_SOURCE,
-                ("MinSize", "0"),
-                ("MaxSize", "0"),
-                ("AvailabilityZones.member.1", "us-west-2a"),
-            ],
-        )
-        .await;
-        let expected = if accepted { 200 } else { 400 };
-        assert_eq!(
-            status, expected,
-            "case {case:?} ({name:?}): expected {expected}, got {status}: {body}"
-        );
-        if !accepted {
-            assert!(
-                body.contains("<Code>ValidationError</Code>"),
-                "case {case:?}: expected ValidationError, got {body}"
-            );
-        }
-    }
 
     // "If specified, the value must be either 0 or a number equal to or greater
     // than 86,400 seconds (1 day)."
@@ -2132,8 +2102,30 @@ fn held_and_headroom(engine: &Arc<engine::InMemoryEngine>, group: &str) -> (usiz
 /// a termination waits: nothing the clock owes moves a held instance on, so no leg here races
 /// a transient span however slow the host is, and the state each assertion is about holds for
 /// as long as the assertions take.
+///
+/// The rows are one test EACH, on an emulator of their own: a row fills a group to the
+/// per-group ceiling, which is the figure under test and so cannot be shrunk, and three of them
+/// in one test is three ceilings' worth of launches in one run.
 #[tokio::test]
-async fn the_ceiling_headroom_decides_a_capacity_change_at_every_door() {
+async fn the_ceiling_headroom_decides_a_capacity_change_with_one_instance_leaving() {
+    the_headroom_boundary_holds_at_every_door(1).await;
+}
+
+/// The same rule with two instances on their way out, so the boundary is a different figure.
+#[tokio::test]
+async fn the_ceiling_headroom_decides_a_capacity_change_with_two_instances_leaving() {
+    the_headroom_boundary_holds_at_every_door(2).await;
+}
+
+/// And with five, so no row's boundary is the count of instances plus one.
+#[tokio::test]
+async fn the_ceiling_headroom_decides_a_capacity_change_with_five_instances_leaving() {
+    the_headroom_boundary_holds_at_every_door(5).await;
+}
+
+/// ONE row of that rule: `leaving` instances are held on their way out of a group, and the
+/// three doors that change a group's size are driven at the boundary the ceiling then leaves.
+async fn the_headroom_boundary_holds_at_every_door(leaving: i32) {
     let engine = new_engine();
     let router = router_with(engine.clone());
 
@@ -2141,9 +2133,7 @@ async fn the_ceiling_headroom_decides_a_capacity_change_at_every_door() {
     let stored_ceiling = usize::try_from(ceiling).expect("the ceiling fits");
     let full = ceiling.to_string();
 
-    // How many instances the group is still taking out of service: the rule generalises over
-    // that count, so each row's boundary is a different figure.
-    for leaving in [1, 2, 5] {
+    {
         let case = format!("{leaving} instance(s) still leaving the group");
         let name = format!("asg-headroom-{leaving}");
         let leaving_stored = usize::try_from(leaving).expect("the row's count fits");
